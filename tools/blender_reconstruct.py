@@ -103,6 +103,7 @@ def set_custom_props(obj, draw, comp, blend_mode: str, unique_vertices: int):
     obj['efmi_draw_count'] = draw.count
     obj['efmi_conditions'] = ' && '.join(draw.conditions)
     obj['efmi_ttl_draw'] = draw.ttl
+    obj['efmi_color_bindings_json'] = json.dumps(draw.color_bindings, ensure_ascii=False, separators=(',', ':'))
     obj['efmi_commented_vertex_count'] = draw.commented_vertex_count or -1
     obj['efmi_unique_vertex_count'] = unique_vertices
     obj['efmi_blend_mode'] = blend_mode
@@ -216,6 +217,8 @@ def main():
     manifest = {
         'source': str(mod_root),
         'output_blend': str(output_blend),
+        'key_swaps': parsed.key_swaps,
+        'resources': {name: {'filename': res.filename, 'normalized_filename': res.normalized_filename} for name, res in parsed.resources.items()},
         'objects': [],
         'warnings': [],
         'notes': [
@@ -278,6 +281,9 @@ def main():
                 manifest['warnings'].append(warning)
 
     scene['efmi_reconstruction_source'] = str(mod_root)
+    scene['efmi_key_swaps_json'] = json.dumps(parsed.key_swaps, ensure_ascii=False, separators=(',', ':'))
+    scene['efmi_defaults_json'] = json.dumps(parsed.defaults, ensure_ascii=False, separators=(',', ':'))
+    scene['efmi_resources_json'] = json.dumps(manifest['resources'], ensure_ascii=False, separators=(',', ':'))
     scene['efmi_reconstruction_notes'] = manifest['notes'][0]
     scene['efmi_missing_for_full_restore'] = 'bone names/hierarchy, Unity asset identities, original material parameters, EFMITTL render semantics'
 

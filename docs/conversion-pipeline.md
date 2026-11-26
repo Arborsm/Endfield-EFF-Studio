@@ -24,7 +24,7 @@
 - `global $draw_* = 1` 只是初值，默认可见性必须由 `CommandListProcessToggles` 等命令重新计算；
 - 嵌套 CommandList 也要展开，否则会漏 draw；
 - 被 EFMI 拦截但没有重绘的 Component 应输出 `handling=skip`，不能凭空保留官方 mesh；
-- `$swapkey*=1/2` 等替代变体默认不导出，当前只导出默认状态。
+- `$swapkey*` 替代变体可通过 `--efmi-switches` 导出为 EFF key switch；三状态 key 的空状态表示隐藏部件。
 
 ## 3. Buffer 和几何重建
 
@@ -84,7 +84,44 @@
 
 EFMITTL 原本还会按正/背面分层捕获并排序；当前 EFF 单 pass 材质不能完全复现这一行为，但 v6e 已达到当前可接受效果。
 
-## 7. 导出和安装
+## 7. 运行时换装和颜色变体
+
+`--efmi-switches` 会从 EFMI INI 的 `[KeySwap_*]` section 读取 key/type/values，创建 EFF switch collection，并把同一 Replacement 下不同状态的 mesh 写成多个 Part。替代 mesh 不再通过 `hide_render` 表达隐藏；空 state collection 也会保留。
+
+`--efmi-color-switches` 依赖重建时提取到的 `$clothcolor/$underwearcolor -> Diffuse` 绑定。由于上游 material switch 不能表达同一 target 内不同 Part 的独立颜色变量，当前实现复制颜色 mesh Part，并让可见性同时满足原 swapkey 条件和颜色条件，例如 `($switch_7 == 0) && ($switch_11 == 1)`。颜色贴图会完整打包，包体会显著增大。
+
+`ctrl [`/`ctrl ]` 不在当前 EFF key 词表中；导出器会退到未占用的 F4/F5，并在报告里保留原始 key。
+
+## 8. Physics 实验链
+
+physics 不再应简单写成“完全未实现”。当前已验证的事实：
+
+- 官方角色 prefab 里的 `BeyondDynamicBone`/`BeyondBoneCloth` 主要挂在 `MC_*` 控制对象上，直接驱动 hair/clothes/pants/tail 等骨骼链，而不是绑定某个具体 mesh renderer；
+- 只替换 mesh 时，原皮 physics 理论上不会被自动删除；头发、尾巴、胸部等骨骼仍可能继续由原 physics 驱动；
+- `include_physics=True` 导入官方包只会得到 `NATIVE_GROUP/NATIVE_COLLIDER`，这些不会被 exporter 直接写出；
+- `tools/attach_native_physics.py` 可以把官方 `physics/components.json` 转成可导出的 author `GROUP`；
+- 场景里存在 author `GROUP` 后，EFF exporter 会根据导出 mesh 实际使用的骨骼自动把相关 physics 编进 Format 3 包。
+
+庄方宜 v7 实验包已验证格式链路可通：
+
+```powershell
+blender -b work/blender/zhuangfangyi_conversion_static_v6.blend -noaudio `
+  --python tools/attach_native_physics.py -- `
+  inputs/eff-character-sources/chr_0030_zhuangfy_postmodel.eff/physics/components.json `
+  work/blender/zhuangfangyi_conversion_static_v6_physics.blend
+```
+
+随后按正常命令导出。v7 包中出现：
+
+```text
+[ResourcePhysics]
+type=physics
+targets=ReplaceS_actor_zhuangfy_cloth_01_lod0,ReplaceS_actor_zhuangfy_hair_01_lod0
+```
+
+限制：physics 只会驱动已经绑到对应物理骨链的顶点。当前泳装上衣/纱裙主要绑在躯干、骨盆、大腿和胸部骨骼上，没有绑 `clothes_base_*` 布料链；因此显式导出 physics 不等于纱裙会自动飘动。要让新衣服有真正布料物理，还需要把服装顶点重新绑到已有物理链，或用 EFF physics authoring 新建/移植布料链。
+
+## 8. 导出和安装
 
 通用导出脚本：
 
@@ -108,7 +145,7 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 旧包应移到 `plugin\disabled_mods\`；不要放 `plugin\mods\_disabled`，EFF 仍会扫描。
 
-## 8. 验证策略
+## 9. 验证策略
 
 当前几何/骨骼/材质主线已稳定。按用户要求，普通迭代默认不再强制三项审计。只有以下情况再按需运行：
 
@@ -125,10 +162,10 @@ tools/verify_eff_import.py
 tools/audit_eff_import_geometry.py
 ```
 
-## 9. 当前未实现
+## 10. 当前未实现
 
 - EFMI key toggle / OutfitMenu 完整换装；
-- `$swapkey*` 替代变体导出和运行时切换；
-- clothcolor/underwearcolor 颜色变体；
-- physics；
+- OutfitMenu 文案/分组的进一步本地化；当前 Format 3 只有 key switch label，没有独立 OutfitMenu section；
+- 全部 LOD 强制替换；
+- 新衣服布料链的 authoring/重新绑骨；Format 3 physics resource 导出本身已有 v7 实验实现；
 - 全部 LOD 强制替换为 LOD0；当前只替换 LOD0，远处切回官方模型是已知行为。

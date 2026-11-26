@@ -14,6 +14,8 @@ if len(argv)<2: raise SystemExit('usage: export_reconstructed_efmi.py -- <bone_s
 map_path=Path(argv[0]).resolve(); out=Path(argv[1]).resolve()
 report_path=None; lod_levels=[0]; use_efmi_materials='--efmi-materials' in argv
 use_ttl_transparent='--ttl-transparent' in argv
+use_efmi_switches='--efmi-switches' in argv
+use_efmi_color_switches='--efmi-color-switches' in argv
 ttl_material_token=None
 for i,a in enumerate(argv):
     if a=='--report' and i+1<len(argv): report_path=Path(argv[i+1]).resolve()
@@ -29,7 +31,41 @@ if not arm: raise RuntimeError('missing armature')
 all_reconstructed=[o for o in bpy.data.objects if o.type=='MESH' and 'efmi_component' in o]
 all_reconstructed=sorted(all_reconstructed,key=lambda o:(int(o['efmi_component']),o.name))
 if not all_reconstructed: raise RuntimeError('no reconstructed EFMI objects')
-reconstructed=[o for o in all_reconstructed if not o.get('hidden_by_default_key_state',False)]
+
+def simple_swapkey_condition(obj):
+    text=str(obj.get('efmi_conditions','')).strip()
+    m=re.fullmatch(r'\$(\w+)\s*==\s*(-?\d+)',text)
+    if not m: return None
+    return '$'+m.group(1),int(m.group(2))
+
+try:
+    key_swaps=json.loads(bpy.context.scene.get('efmi_key_swaps_json','{}') or '{}')
+except Exception:
+    key_swaps={}
+try:
+    efmi_defaults=json.loads(bpy.context.scene.get('efmi_defaults_json','{}') or '{}')
+except Exception:
+    efmi_defaults={}
+try:
+    efmi_resources=json.loads(bpy.context.scene.get('efmi_resources_json','{}') or '{}')
+except Exception:
+    efmi_resources={}
+if use_efmi_color_switches:
+    use_efmi_switches=True
+
+switchable={}
+if use_efmi_switches:
+    for obj in all_reconstructed:
+        condition=simple_swapkey_condition(obj)
+        if condition and condition[0] in key_swaps:
+            switchable[obj.name]=condition
+
+reconstructed=[]
+for obj in all_reconstructed:
+    if not obj.get('hidden_by_default_key_state',False):
+        reconstructed.append(obj)
+    elif use_efmi_switches and obj.name in switchable:
+        reconstructed.append(obj)
 mapped_cids=set(components)
 all_recon_cids={int(o['efmi_component']) for o in all_reconstructed}
 recon_cids={int(o['efmi_component']) for o in reconstructed}
@@ -166,9 +202,17 @@ if ttl_material_token:
     ttl_source_mat=next((s.material for s in ttl_source_obj.material_slots if s.material),None)
     if ttl_source_mat is None:
         raise RuntimeError('TTL material token %s has no material'%ttl_material_token)
-ttl_ordered=sorted((o for o in reconstructed if o.get('efmi_ttl_draw')),
+ttl_objects=sorted((o for o in reconstructed if o.get('efmi_ttl_draw')),
                    key=lambda o:(int(o.get('efmi_component',0)),int(o.get('efmi_draw_first',0)),int(o.get('efmi_draw_count',0)),o.name))
-ttl_layer_order={o.name:index+1 for index,o in enumerate(ttl_ordered)}
+ttl_groups={}
+for obj in ttl_objects:
+    key=(int(obj.get('efmi_component',0)),int(obj.get('efmi_draw_count',0)))
+    ttl_groups.setdefault(key,[]).append(obj)
+ttl_ordered_groups=sorted(ttl_groups.values(),key=lambda objs:(min(int(o.get('efmi_draw_first',0)) for o in objs),min(o.name for o in objs)))
+ttl_layer_order={}
+for layer,objs in enumerate(ttl_ordered_groups,1):
+    for obj in objs:
+        ttl_layer_order[obj.name]=layer
 for ef in reconstructed:
     token=target_token(ef)
     off=find_official(token)
@@ -235,11 +279,73 @@ for ef in reconstructed:
 
     mod=ef.modifiers.get('EFF Armature') or ef.modifiers.new('EFF Armature','ARMATURE')
     mod.object=arm
-    ef.hide_render=bool(ef.get('hidden_by_default_key_state',False))
+    is_switch_member=use_efmi_switches and ef.name in switchable
+    ef.hide_render=False if is_switch_member else bool(ef.get('hidden_by_default_key_state',False))
     try: ef.hide_set(False)
     except Exception: pass
     bound.append(ef)
     bindings.append({'efmi_object':ef.name,'component':cid,'target_token':token,'official_object':off.name,'target_path':str(ef.data.get('eiem_target_path','')),'target_asset':str(ef.data.get('eiem_target_asset','')),'vertices':len(ef.data.vertices),'triangles':len(ef.data.loop_triangles) if ef.data.loop_triangles else len(ef.data.polygons),'vertex_groups':len(ef.vertex_groups),'hidden_by_default':ef.hide_render,'material_slot':material_slot,'materials':[s.material.name if s.material else None for s in ef.material_slots]})
+
+def efmi_resource_path(resource_name):
+    info=efmi_resources.get(resource_name) or {}
+    rel=str(info.get('normalized_filename') or info.get('filename') or '')
+    if not rel: return None
+    path=(mod_root/rel).resolve()
+    return str(path) if path.is_file() else None
+
+
+colour_variant_reports=[]
+if use_efmi_color_switches:
+    additions=[]
+    for obj in list(bound):
+        color_bindings=json_prop(obj,'efmi_color_bindings_json',[])
+        if not isinstance(color_bindings,list) or not color_bindings: continue
+        variables={str(x.get('variable','')) for x in color_bindings if isinstance(x,dict)}
+        variables.discard('')
+        if len(variables)!=1:
+            material_reports.append({'object':obj.name,'warnings':['ambiguous EFMI colour variables: '+','.join(sorted(variables))]})
+            continue
+        variable=next(iter(variables))
+        by_value={}
+        for item in color_bindings:
+            try: value=int(item.get('value'))
+            except Exception: continue
+            if value not in by_value: by_value[value]=str(item.get('resource',''))
+        if 0 not in by_value or len(by_value)<2: continue
+        obj['efmi_colour_variable']=variable
+        obj['efmi_colour_option']=0
+        cid=int(obj['efmi_component']); entry=components[cid]
+        material_slot=material_slot_for_object(obj,entry)
+        for value,resource in sorted(by_value.items()):
+            if value==0: continue
+            texture_path=efmi_resource_path(resource)
+            if not texture_path:
+                material_reports.append({'object':obj.name,'warnings':['missing colour texture resource '+resource]})
+                continue
+            dup=obj.copy()
+            dup.data=obj.data.copy()
+            base_name=obj.name+'__'+variable.lstrip('$')+str(value)
+            dup.name=base_name[:60]
+            link_collection=obj.users_collection[0] if obj.users_collection else bpy.context.scene.collection
+            link_collection.objects.link(dup)
+            dup['efmi_colour_variable']=variable
+            dup['efmi_colour_option']=value
+            if obj.name in switchable:
+                switchable[dup.name]=switchable[obj.name]
+            source=dup.data.materials[material_slot] if material_slot<len(dup.data.materials) else None
+            if source is not None:
+                clone=source.copy()
+                clone.name=(source.name+'_'+variable.lstrip('$')+str(value))[:60]
+                clone['eiem_texture._BaseMap']=texture_path
+                dup.data.materials[material_slot]=clone
+            dup.hide_render=False
+            try: dup.hide_set(False)
+            except Exception: pass
+            additions.append(dup)
+            colour_variant_reports.append({'object':dup.name,'source_object':obj.name,'variable':variable,'value':value,'texture':texture_path})
+            bindings.append({'efmi_object':dup.name,'component':cid,'target_token':target_token(dup),'official_object':find_official(target_token(dup)).name,'target_path':str(dup.data.get('eiem_target_path','')),'target_asset':str(dup.data.get('eiem_target_asset','')),'vertices':len(dup.data.vertices),'triangles':len(dup.data.polygons),'vertex_groups':len(dup.vertex_groups),'hidden_by_default':False,'material_slot':material_slot,'materials':[s.material.name if s.material else None for s in dup.material_slots],'colour_variant':{'variable':variable,'value':value}})
+    bound.extend(additions)
+    print('EFMI_COLOUR_VARIANTS',len(additions),sorted({x['variable'] for x in colour_variant_reports}))
 
 # Remove malformed metadata from any unbound EFMI leftovers attached to the rig.
 bound_set=set(bound)
@@ -248,6 +354,100 @@ for obj in bpy.data.objects:
     if 'efmi_component' in obj:
         for key in list(obj.keys()):
             if key.startswith('eiem_'): del obj[key]
+
+def efmi_key_to_eff(raw_key,used_keys):
+    parts=[part for part in re.split(r'[\s+]+',str(raw_key or '').strip()) if part]
+    modifiers=[]
+    for part in parts[:-1]:
+        token=part.upper()
+        if token in ('CTRL','SHIFT','ALT') and token not in modifiers:
+            modifiers.append(token)
+    key=parts[-1].upper() if parts else ''
+    candidate='+'.join(modifiers+[key]) if key else ''
+    if candidate:
+        try:
+            valid=addon.validate_switch_key(candidate)
+            if valid not in used_keys:
+                used_keys.add(valid)
+                return valid
+        except Exception:
+            pass
+    for index in range(4,25):
+        fallback='F%d'%index
+        if fallback not in used_keys:
+            used_keys.add(fallback)
+            return fallback
+    raise RuntimeError('no available EFF fallback switch key')
+
+
+def create_efmi_switch_collections(objects):
+    by_variable={}
+    for obj in objects:
+        condition=switchable.get(obj.name)
+        if condition:
+            variable,value=condition
+            if re.fullmatch(r'\$swapkey\d+',variable):
+                by_variable.setdefault(variable,{}).setdefault(value,[]).append(obj)
+        if use_efmi_color_switches and obj.get('efmi_colour_variable'):
+            try:
+                variable=str(obj['efmi_colour_variable']); value=int(obj.get('efmi_colour_option',0))
+                by_variable.setdefault(variable,{}).setdefault(value,[]).append(obj)
+            except Exception:
+                pass
+    if not by_variable: return []
+
+    root=next((collection for collection in bpy.context.scene.collection.children
+               if collection.get('eiem_switch_root')),None)
+    if root is None:
+        root=bpy.data.collections.new('EFF Switches')
+        root['eiem_switch_root']=True
+        bpy.context.scene.collection.children.link(root)
+
+    def variable_order(item):
+        variable=item[0]
+        m=re.search(r'(\d+)$',variable)
+        return int(m.group(1)) if m else 9999
+
+    used_keys=set(); switch_info=[]
+    for variable,states_by_value in sorted(by_variable.items(),key=variable_order):
+        info=key_swaps.get(variable,{})
+        values=[int(x) for x in info.get('values',[]) if isinstance(x,(int,float))]
+        for value in sorted(states_by_value):
+            if value not in values: values.append(value)
+        if not values: values=[0,1]
+        if len(values)<2:
+            values.append(max(values)+1)
+        default=int(efmi_defaults.get(variable,values[0] if values else 0))
+        if default not in values: default=values[0]
+        key=efmi_key_to_eff(info.get('key',''),used_keys)
+        group=bpy.data.collections.new('EFMI_'+variable.lstrip('$'))
+        group['eiem_switch_group']=True
+        group['eiem_key']=key
+        group['eiem_label']='EFMI '+variable
+        root.children.link(group)
+        states={}
+        for value in values:
+            state=bpy.data.collections.new('value%d'%value)
+            state['eiem_switch_state']=True
+            state['eiem_state_value']=value
+            state['eiem_default']=(value==default)
+            group.children.link(state)
+            states[value]=state
+        group['eiem_next_state']=max(values)+1
+        for value,objs in states_by_value.items():
+            if value not in states: continue
+            for obj in objs:
+                if obj.name not in group.objects: group.objects.link(obj)
+                if obj.name not in states[value].objects: states[value].objects.link(obj)
+        switch_info.append({
+            'variable':variable,'group':group.name,'key':key,'source_key':info.get('key',''),
+            'values':values,'default':default,
+            'states':{str(value):[o.name for o in states[value].objects] for value in values},
+        })
+    return switch_info
+
+
+switch_info=create_efmi_switch_collections(bound) if use_efmi_switches else []
 
 # Components intercepted by EFMI but never redrawn are hidden replacements.
 hidden_targets=[]
@@ -298,14 +498,14 @@ if original_inherited_material_slot is not None:
     addon.native_export.inherited_source_material_slot=reconstructed_material_slot
 try:
     result=addon.export_package(out, mesh_objects=export_objects, armatures=[], physics_objects=[], lod_levels=lod_levels,
-                                include_switches=False, effect_roots=[])
+                                include_switches=use_efmi_switches, effect_roots=[])
 finally:
     addon.shared_bone_source_candidates=original_shared_candidates
     addon.export_skin_binding=original_export_skin_binding
     if original_inherited_material_slot is not None:
         addon.native_export.inherited_source_material_slot=original_inherited_material_slot
 print('EXPORT_RESULT',{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')})
-report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'hidden_targets':[o.name for o in hidden_targets],'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'output':str(out)}
+report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
 if report_path:
     report_path.parent.mkdir(parents=True,exist_ok=True)
     report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')

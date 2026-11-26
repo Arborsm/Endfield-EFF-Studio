@@ -76,4 +76,4 @@ v6e 最终路线：
 - Ctrl+I clothcolor；
 - Ctrl+L underwearcolor。
 
-当前包只导出 `$swapkey*=0` 默认状态；替代变体、运行时切换、颜色变体、physics、OutfitMenu 和全部 LOD 替换尚未实现。
+v8b 已导出 `$swapkey*` 替代变体和 `$clothcolor/$underwearcolor` 颜色变体。`ctrl [`/`ctrl ]` 因 EFF key 词表限制退到 F4/F5。颜色实现采用复制 mesh Part + visibility AND，包体约 584MB。physics 已有实验链但新衣服布料链仍需重新绑骨；全部 LOD 替换尚未实现。

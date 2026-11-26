@@ -30,8 +30,9 @@ plugin\mods\梨诺-efmi-static-test
 ### 当前包
 
 ```text
-outputs/exports/zhuangfangyi-efmi-static-test-v6e-cloth02queue
-plugin\mods\zhuangfangyi-efmi-static-test
+outputs/exports/zhuangfangyi-efmi-switch-test-v8b-colours  # 当前实机实验包，含 swapkey/颜色切换
+outputs/exports/zhuangfangyi-efmi-static-test-v6e-cloth02queue  # 已验证视觉基线
+plugin\mods\zhuangfangyi-efmi-static-test  # 当前安装为 v8b swapkey/颜色实验包
 ```
 
 ### 当前导出内容
@@ -40,14 +41,15 @@ plugin\mods\zhuangfangyi-efmi-static-test
 - 16 个 Material；
 - 9 个 EFMI DDS Texture section；
 - C2 hairshadow、C8 cloth_02 输出隐藏替换；
-- `$swapkey*=1/2` 替代变体默认不导出。
+- `$swapkey*` 和颜色变体已导出到 v8b，实机按键验证待确认。
 
 ### 已验证
 
 - 坐标手性修复后，严重变形消失；
 - custom normals 修复后，硬边低模感消失；
 - face 导出顶点数从约 11538 降至 2263；
-- 透明泳衣外套 v6e 实机效果已被用户确认可用。
+- 透明泳衣外套 v6e 实机效果已被用户确认可用；
+- v7 已离线验证能写出 `[ResourcePhysics]`，target 覆盖 `cloth_01` 和 `hair_01`；v7b 进一步把 `.007` 纱裙部分权重转移到官方 `clothes_base_*` 链，roundtrip 已能实例化 `MC_ClothL/R`，实机表现待确认。
 
 ### 透明布料最终路线
 
@@ -79,11 +81,12 @@ v6e 正确做法：
 - Ctrl+I clothcolor；
 - Ctrl+L underwearcolor。
 
-同时未实现：OutfitMenu、颜色变体、physics、全部 LOD 替换。
+同时未实现：OutfitMenu、颜色变体、新衣服布料链 authoring/重新绑骨、全部 LOD 替换。Format 3 physics resource 导出本身已有 v7 实验实现，但泳装布料是否明显受物理影响取决于骨链绑定。
 
 ## 当前优先级
 
-1. 实现庄方宜 `$swapkey*` / key toggle 换装语义；
-2. 再评估 clothcolor/underwearcolor 材质变体；
-3. physics 暂不作为当前优先级；
-4. LOD 仍按用户要求暂缓。
+1. 实机确认 v7 physics 实验包是否有 positive/negative 变化；
+2. 实机确认 v8b 的 `$swapkey*` / 颜色 key toggle；
+3. 再评估 clothcolor/underwearcolor 材质变体；
+4. 如需要明显布料飘动，再评估新衣服布料链 authoring/重新绑骨；
+5. LOD 仍按用户要求暂缓。

@@ -44,6 +44,7 @@ class DrawRange:
     mesh_name: str
     commented_vertex_count: int | None
     ttl: bool = False
+    color_bindings: list[dict] = field(default_factory=list)
 
     @property
     def triangle_count(self) -> int:
@@ -71,6 +72,7 @@ class ParsedMod:
     resources: dict[str, ResourceDef]
     components: dict[int, ComponentDef]
     defaults: dict[str, int]
+    key_swaps: dict[str, dict]
 
     def section(self, name: str) -> IniSection | None:
         for section in self.sections:
@@ -249,6 +251,30 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             type=section.kv.get('type'),
         )
 
+    key_swaps: dict[str, dict] = {}
+    for section in sections:
+        if not section.name.startswith('Key'):
+            continue
+        variables = [key for key in section.kv if key.startswith('$')]
+        for variable in variables:
+            raw_values = section.kv.get(variable, '')
+            values = []
+            for item in raw_values.split(','):
+                item = item.strip()
+                if not item:
+                    continue
+                try:
+                    values.append(int(float(item)))
+                except ValueError:
+                    pass
+            key_swaps[variable] = {
+                'section': section.name,
+                'key': section.kv.get('key', ''),
+                'type': section.kv.get('type', ''),
+                'condition': section.kv.get('condition', ''),
+                'values': values,
+            }
+
     defaults: dict[str, int] = {}
     global_re = re.compile(r'global\s+(?:persist\s+)?(\$\w+)\s*=\s*(-?\d+)')
     for key, value in pre_kv.items():
@@ -299,6 +325,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         condition_stack: list[str] = []
         pending_mesh_name = f'Component{cid}'
         pending_vertex_count: int | None = None
+        pending_color_bindings: list[dict] = []
         seen_draws: set[tuple[int, int, tuple[str, ...]]] = set()
 
         for raw in section.lines:
@@ -310,6 +337,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             if mm:
                 pending_mesh_name = mm.group(1)
                 pending_vertex_count = int(mm.group(2))
+                pending_color_bindings = []
                 continue
 
             # Mesh resource bindings. The first binding is the authoritative LOD0 resource;
@@ -319,8 +347,21 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 comp.resources[bind.group(1)] = bind.group(2)
 
             tex = diffuse_re.search(stripped)
-            if tex and tex.group(1) not in comp.texture_refs:
-                comp.texture_refs[tex.group(1)] = tex.group(2)
+            if tex:
+                if tex.group(1) not in comp.texture_refs:
+                    comp.texture_refs[tex.group(1)] = tex.group(2)
+                if tex.group(1) == 'Diffuse':
+                    for condition in reversed(condition_stack):
+                        cm = re.fullmatch(r'\$(\w*color\w*)\s*==\s*(-?\d+)', condition.strip(), re.IGNORECASE)
+                        if cm:
+                            binding = {
+                                'variable': '$' + cm.group(1),
+                                'value': int(cm.group(2)),
+                                'resource': tex.group(2),
+                            }
+                            if binding not in pending_color_bindings:
+                                pending_color_bindings.append(binding)
+                            break
 
             if stripped.startswith('if '):
                 condition_stack.append(stripped[3:].strip())
@@ -354,6 +395,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 mesh_name=pending_mesh_name,
                 commented_vertex_count=pending_vertex_count,
                 ttl=is_ttl_draw,
+                color_bindings=list(pending_color_bindings),
             ))
 
     section_map = {section.name: section for section in sections}
@@ -470,7 +512,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 comp.texture_refs.setdefault(tex.group(1), tex.group(2))
 
     return ParsedMod(root=root, ini_path=ini_path, pre_kv=pre_kv, sections=sections,
-                     resources=resources, components=components, defaults=defaults)
+                     resources=resources, components=components, defaults=defaults,
+                     key_swaps=key_swaps)
 
 
 def resource_path(root: Path, resource: ResourceDef) -> Path:
@@ -654,6 +697,7 @@ def parsed_mod_summary(parsed: ParsedMod) -> dict:
         'root': str(parsed.root),
         'ini': str(parsed.ini_path),
         'defaults': parsed.defaults,
+        'key_swaps': parsed.key_swaps,
         'components': {
             str(cid): {
                 'hash': comp.hash,
