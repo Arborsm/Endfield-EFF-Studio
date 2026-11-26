@@ -1,0 +1,18 @@
+[submodule "reference/upstream/AnimeStudio"]
+	path = reference/upstream/AnimeStudio
+	url = https://github.com/ssice-a/AnimeStudio.git
+[submodule "reference/upstream/EFF"]
+	path = reference/upstream/EFF
+	url = https://github.com/ssice-a/EFF.git
+[submodule "reference/upstream/EFF-blender"]
+	path = reference/upstream/EFF-blender
+	url = https://github.com/ssice-a/EFF-blender.git
+[submodule "reference/upstream/EFMI-Package"]
+	path = reference/upstream/EFMI-Package
+	url = https://github.com/SpectrumQT/EFMI-Package.git
+[submodule "reference/upstream/EFMI-Tools"]
+	path = reference/upstream/EFMI-Tools
+	url = https://github.com/SpectrumQT/EFMI-Tools.git
+[submodule "reference/upstream/XXMITools"]
+	path = reference/upstream/XXMITools
+	url = https://github.com/leotorrez/XXMITools.git

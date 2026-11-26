@@ -1,0 +1,106 @@
+from pathlib import Path
+import sys,json,re
+
+ROOT=Path(__file__).resolve().parents[1]
+TOOLS=ROOT/'tools'
+sys.path.insert(0,str(TOOLS))
+sys.path.insert(0,str(ROOT/'reference/upstream/EFF-blender'))
+import eiem_format
+import efmi_mod_reconstruct as emr
+
+argv=sys.argv[1:]
+if len(argv) >= 3:
+    MOD=Path(argv[0]); PKG=Path(argv[1]); OUT=Path(argv[2])
+else:
+    MOD=ROOT/'inputs/efmi-mods/zhuangfangyi-summer-1.1'
+    PKG=ROOT/'inputs/eff-character-sources/chr_0030_zhuangfy_postmodel.eff'
+    OUT=ROOT/'outputs/reports/merged-skeleton-bone-slot-map.json'
+
+parsed=emr.parse_mod(MOD)
+
+def parse_merged_skeleton_ranges(parsed):
+    sec=parsed.section('CommandListInitializeMergedSkeleton')
+    if not sec:
+        return {}
+    cid=None; out={}
+    assign_re=re.compile(r'^\$(\w+)\s*=\s*(\d+)$')
+    off_re=re.compile(r'^\$Pool_MergedSkeleton_Component_VertexGroupOffsets\[\$(\w+)\]\s*=\s*(\d+)')
+    cnt_re=re.compile(r'^\$Pool_MergedSkeleton_Component_VertexGroupCounts\[\$(\w+)\]\s*=\s*(\d+)')
+    for raw in sec.lines:
+        s=raw.strip()
+        m=assign_re.match(s)
+        if m and m.group(1) in ('component_id','cmp_id'):
+            cid=int(m.group(2)); continue
+        m=off_re.match(s)
+        if m and cid is not None:
+            out.setdefault(cid,{})['offset']=int(m.group(2)); continue
+        m=cnt_re.match(s)
+        if m and cid is not None:
+            out.setdefault(cid,{})['count']=int(m.group(2)); continue
+    return {cid:(v['offset'],v['count']) for cid,v in out.items() if 'offset' in v and 'count' in v}
+
+ranges=parse_merged_skeleton_ranges(parsed)
+meshes=[]
+for p in sorted((PKG/'meshes').glob('*_lod0.mesh')):
+    m=eiem_format.read_mesh(p)
+    meshes.append({'file':p.name,'path':p,'name':m['name'],'index_count':m['index_count'],
+                   'vertex_count':m['vertex_count'],'submeshes':m['submeshes'],
+                   'bone_paths':m['bone_paths'],'bone_index_paths':m['bone_index_paths']})
+
+def match_mesh(comp):
+    want=comp.match_index_count
+    exact=[m for m in meshes if m['index_count']==want]
+    if exact:
+        return exact[0],None,0 if len(exact[0]['submeshes'])==1 else None
+    subs=[]
+    for m in meshes:
+        for index,sub in enumerate(m['submeshes']):
+            _topo,start,count,base,firstv,vcount=sub
+            if count==want:
+                subs.append((m,sub,index))
+    if subs: return subs[0]
+    return None,None,None
+
+result={'mod_root':str(MOD),'source_package':str(PKG),'components':{},'total_slots':0,'warnings':[]}
+for cid in sorted(ranges):
+    off,count=ranges[cid]
+    comp=parsed.components.get(cid)
+    if comp is None:
+        result['warnings'].append(f'component {cid}: merged skeleton range has no entry point')
+        continue
+    mesh,sub,material_slot=match_mesh(comp)
+    if mesh is None:
+        result['warnings'].append(f'component {cid}: no official mesh matches index count {comp.match_index_count}')
+        continue
+    if material_slot is None:
+        result['warnings'].append(f'component {cid}: official mesh has multiple submeshes but no exact submesh match')
+        material_slot=0
+    paths=mesh['bone_paths'] or mesh['bone_index_paths'] or []
+    if len(paths)<count:
+        result['warnings'].append(f'component {cid}: official palette {len(paths)} shorter than merged range {count}')
+    palette=paths[:count]
+    textures={}
+    for kind,resource_name in comp.texture_refs.items():
+        resource=parsed.resources.get(resource_name)
+        if resource and resource.normalized_filename:
+            textures[kind]={'resource':resource_name,'path':resource.normalized_filename}
+    entry={
+        'offset':off,'count':count,'mesh':mesh['file'],'official_name':mesh['name'],
+        'official_vertex_count':mesh['vertex_count'],'official_index_count':mesh['index_count'],
+        'official_submeshes':mesh.get('submeshes',[]),
+        'matched_submesh':sub,'material_slot':material_slot,
+        'textures':textures,
+        'palette_count':len(paths),'palette_matches_count':len(paths)==count,
+        'slots':{}
+    }
+    for local,path in enumerate(palette):
+        entry['slots'][str(off+local)]={'local_index':local,'path':path,'leaf':path.rsplit('/',1)[-1] or 'root'}
+    result['components'][str(cid)]=entry
+result['total_slots']=max((off+count for off,count in ranges.values()),default=0)
+OUT.parent.mkdir(parents=True,exist_ok=True)
+OUT.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+print('wrote',OUT)
+for cid,e in result['components'].items():
+    print(cid,e['offset'],e['count'],e['mesh'],'palette',e['palette_count'],'match',e['palette_matches_count'],'sub',e['matched_submesh'])
+for w in result['warnings']:
+    print('WARNING',w)

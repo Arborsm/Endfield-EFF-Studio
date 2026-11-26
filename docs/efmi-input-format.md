@@ -1,0 +1,158 @@
+﻿# EFMI/XXMI 输入格式说明
+
+本文档记录当前转换器依赖的输入格式事实，只覆盖本仓库样例已经验证过的部分。不要把它当成完整 EFMI 规范。
+
+## 包结构
+
+典型角色 mod root：
+
+```text
+<mod root>/
+├─ mod.ini                  # 或角色专用 ini，例如 zhuangfangyi.ini
+├─ Buffers/
+│  ├─ <component>.vb0
+│  ├─ <component>.ib
+│  └─ ...
+└─ Textures/
+   └─ *.dds / *.png / 其他贴图
+```
+
+解析入口：`tools/efmi_mod_reconstruct.py::parse_mod()`。
+
+INI 不是标准键值配置，很多 section 是命令脚本。当前解析器会同时保存：
+
+- `kv`：标准 `key=value` 行；
+- `lines`：命令式原始行，用于 `drawindexed`、条件判断和 merged-skeleton 初始化。
+
+## Component 和资源
+
+Component 由 EFMI command list 定义，常见字段：
+
+- `match_hash` 或对应 hash；
+- `match_index_count`：用于匹配官方 mesh 的总 index count；
+- `match_first_index` / `match_first_vertex`；
+- `vb0 = Resource_...` 或 `vb0 = ref Resource_...`；
+- `ib = Resource_...` 或 `ib = ref Resource_...`；
+- 贴图引用，例如 `Resource\EFMITTL\Diffuse = ref Resource-...`。
+
+`[Resource*]` 给出二进制文件路径、stride/format/type。当前解析器支持：
+
+- `vb0 = Resource_X`
+- `vb0 = ref Resource_X`
+- `ib = Resource_X`
+- `ib = ref Resource_X`
+
+不要把 `ref` 当成已经解开的别名；它只是资源引用语法。
+
+## Draw range
+
+一个 Component 可以有多条 `drawindexed`。每条 draw 记录：
+
+- `count`：使用多少个 index；
+- `first`：起始 index offset；
+- 条件表达式：决定默认状态是否显示；
+- mesh name：通常来自 `if ... checktextureoverride ...` 附近上下文；
+- INI 注释里的 vertex count：只作为审计线索，不能直接当作真实 unique vertex count。
+
+当前重建会为每个 draw range 生成一个独立 mesh。暂时按 `np.unique(ib[first:first+count])` 提取 compact vertex set；这意味着共享顶点或异常 draw range 必须单独审计。
+
+## Index buffer
+
+已验证格式：
+
+- `DXGI_FORMAT_R32_UINT`
+- `DXGI_FORMAT_R16_UINT`
+
+注意：`tools/efmi_mod_reconstruct.py` 早期版本固定按 `uint32` 解码。梨诺 样例的 IB 是 `R16_UINT`，旧解码会把两个 index 拼错，造成严重网格错乱。当前代码按 resource `format`/stride 分派。
+
+## Vertex buffer
+
+当前静态重建需要：
+
+- position；
+- UV（转换为 Blender/EFF 方向时使用 `v = 1 - v`）；
+- encoded normals；
+- blend weights；
+- blend indices。
+
+具体 stride/layout 由 Resource 定义和解析器判断。新样例接入时必须先写 summary/audit，不能直接假定同 stride。
+
+## 条件表达式
+
+样例中已见到的默认状态表达形式：
+
+- `$flag`：非 0 为真；
+- `!$flag`：0 为真；
+- `$var == N`、`!=`、`>`、`<`、`>=`、`<=`；
+- `&&` 组合。
+
+`parse_mod()` 会从前置 `global $xxx = N`、`[Constants]` 里的 `global` 语句，以及 `[CommandListProcessToggles]` 的默认分支赋值收集默认状态。`global` 初始值不等于最终默认值；梨诺 样例大量 `$draw_*` 会先写成 1，再由 `CommandListProcessToggles` 计算为 0/1。`default_condition_visible()` 仍只是默认状态近似：未知变量按可见处理，不猜测。
+
+## merged skeleton
+
+`[CommandListInitializeMergedSkeleton]` 不是每个 Component 的私有 palette，而是全局共享槽位表。关键字段：
+
+```ini
+$component_id = <cid>
+$Pool_MergedSkeleton_Component_VertexGroupOffsets[$component_id] = <offset>
+$Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
+```
+
+语义：
+
+- 每个 Component 在全局 merged-skeleton 数组中占 `[offset, offset+count)`；
+- draw 中 vertex group 的数字值是这个全局 slot；
+- 一个 Component 的顶点可能引用另一个 Component 范围内的骨骼 slot，例如衣服 mesh 借身体骨；
+- 因此不能只用“当前 Component 的 offset/count”解释所有 vertex group。
+
+`tools/build_bone_slot_map.py` 负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path。
+
+## EFF bone_sources 约束
+
+导出给游戏运行时使用时，Format 3 mesh 的每个骨骼 path 还要有一个 `bone_sources` donor，表示该 palette entry 来自哪个官方 mesh/slot。
+
+约束：
+
+- 同一 bone path 可能出现在多个官方 mesh palette 中；
+- merged slot 的 donor 必须取该 slot 所属 Component 对应的官方 mesh；
+- 不能从共享骨架的所有 Mesh 候选里随便取第一个；
+- 错误的 donor 在 Blender rest pose 下通常看不出，但游戏运行时会产生拉丝。
+
+当前元数据链路：
+
+1. `build_bone_slot_map.py`：slot → Component → official palette；
+2. `apply_bone_names.py`：vertex group → slot/path/component；
+3. `export_reconstructed_efmi.py`：按对象限定 candidate catalog；
+4. `audit_exported_bone_sources.py`：导出后逐 vertex group 审计。
+
+## 贴图资源语义
+
+当前样例里至少有两类贴图机制，不能混为一谈：
+
+1. `CommandList*TexturesBeginC*` / RabbitFx 或 EFMITTL 命名资源，例如 `Resource_body_DiffuseMap`、`Resource_body_NormalMap`、`Resource_body_LightMap`。这类资源与 draw command 直接绑定，是第一优先级的语义化材质输入。
+2. `TextureOverride_Texture*` + `Textures/Components-* t=<hash> *.dds`。这类文件按 3dmigoto texture hash 在 `$object_detected` 时替换原 texture，文件名只说明受影响 Component 集合，不直接说明 `_BaseMap`/`_BumpMap` 等材质槽。梨诺 样例中多数是原贴图或流媒体 mip 捕获；不能用它们覆盖命名资源。
+
+当前第一版 EFF 材质映射：
+
+- `Diffuse → _BaseMap`
+- `NormalMap → _BumpMap`；没有 `_BumpMap` 的 hair 类材质才尝试 `_SplitNormalMap`
+- `LightMap → _MetallicGlossMap`（语义近似，需要实机验证）
+- `Mask`、`FXMap` 暂未证明对应槽位，跳过并记录 warning
+
+## 空绘制/隐藏替换
+
+有些 Component 会匹配官方 mesh，但没有 draw range 或只用于拦截原生绘制。当前样例已验证：
+
+- 庄方宜：`Component2 → hairshadow_01`，`Component8 → cloth_02`；
+- 梨诺：`Component17 → cloth_02`。
+
+这些不是解析漏掉的 mesh；导出时应对目标 official mesh 输出 `handling=skip`/隐藏替换语义。
+
+## 新样例接入检查清单
+
+1. 跑 `parse_mod()` 并写 `*-parsed-summary.json`；
+2. 确认 INI 入口文件名、默认值、Component 数量、资源绑定；
+3. 检查 VB/IB format 和 stride；
+4. 跑 `build_bone_slot_map.py`，确认每个 Component 都能匹配官方 mesh 或明确属于隐藏替换；
+5. 对比 draw count、triangle count、commented vertex count 和重建 unique vertex count；
+6. 再进入 Blender 重建和导出。

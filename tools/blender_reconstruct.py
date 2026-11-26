@@ -1,0 +1,299 @@
+"""Blender-side reconstruction runner for the Zhuangfangyi EFMI sample.
+
+Run with:
+blender -b --factory-startup -noaudio --python blender_reconstruct.py -- <mod_root> <output_blend> <preview_dir> <manifest_json>
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import time
+import traceback
+
+import bpy
+import numpy as np
+
+TOOLS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS_DIR))
+
+from efmi_mod_reconstruct import (  # noqa: E402
+    parse_mod,
+    load_mesh_buffers,
+    compact_range,
+    default_condition_visible,
+)
+
+
+def parse_args():
+    argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    if len(argv) < 4:
+        raise SystemExit('usage: blender_reconstruct.py -- <mod_root> <output_blend> <preview_dir> <manifest_json>')
+    return [Path(x) for x in argv[:4]]
+
+
+def reset_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.unit_settings.system = 'METRIC'
+    scene.unit_settings.scale_length = 1.0
+    return scene
+
+
+def new_collection(name: str, parent=None):
+    col = bpy.data.collections.new(name)
+    (parent or bpy.context.scene.collection).children.link(col)
+    return col
+
+
+def safe_name(name: str, limit: int = 58) -> str:
+    bad = '<>:"/\\|?*'
+    for ch in bad:
+        name = name.replace(ch, '_')
+    return name[:limit]
+
+
+def load_image(path: Path):
+    if not path.is_file():
+        return None
+    try:
+        img = bpy.data.images.load(str(path), check_existing=True)
+        # Keep the reconstruction self-contained. Preview PNGs are intentionally small.
+        try:
+            img.pack()
+        except Exception:
+            pass
+        return img
+    except Exception as exc:
+        print(f'IMAGE_FAIL {path.name}: {exc}')
+        return None
+
+
+def material_for(resource_name: str | None, texture_path: Path | None):
+    mat_name = safe_name(resource_name.replace('Resource-', 'M_') if resource_name else 'M_untextured')
+    mat = bpy.data.materials.get(mat_name)
+    if mat:
+        return mat
+    mat = bpy.data.materials.new(mat_name)
+    mat.use_nodes = True
+    mat.diffuse_color = (0.55, 0.55, 0.60, 1.0)
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    bsdf = nodes.get('Principled BSDF')
+    if bsdf:
+        bsdf.inputs['Roughness'].default_value = 0.68
+        if 'Specular' in bsdf.inputs:
+            bsdf.inputs['Specular'].default_value = 0.25
+    if texture_path and texture_path.is_file():
+        img = load_image(texture_path)
+        if img:
+            tex = nodes.new('ShaderNodeTexImage')
+            tex.name = 'EFMI Diffuse Preview'
+            tex.image = img
+            if bsdf:
+                links.new(tex.outputs['Color'], bsdf.inputs['Base Color'])
+    return mat
+
+
+def set_custom_props(obj, draw, comp, blend_mode: str, unique_vertices: int):
+    obj['efmi_component'] = comp.component_id
+    obj['efmi_hash'] = comp.hash or ''
+    obj['efmi_mesh_name'] = draw.mesh_name
+    obj['efmi_draw_first'] = draw.first
+    obj['efmi_draw_count'] = draw.count
+    obj['efmi_conditions'] = ' && '.join(draw.conditions)
+    obj['efmi_ttl_draw'] = draw.ttl
+    obj['efmi_commented_vertex_count'] = draw.commented_vertex_count or -1
+    obj['efmi_unique_vertex_count'] = unique_vertices
+    obj['efmi_blend_mode'] = blend_mode
+    obj['reconstruction_status'] = 'geometry_uv_normals_numeric_vertex_groups'
+
+
+def add_vertex_groups(obj, weights, blend_indices):
+    groups = {}
+    batches: dict[tuple[int, int], list[int]] = {}
+    for vi, (wrow, irow) in enumerate(zip(weights, blend_indices)):
+        for weight, bone in zip(wrow, irow):
+            bone = int(bone)
+            if weight <= 0.0:
+                continue
+            # Use the original normalized integer as batch key; this avoids one
+            # Blender Python call per vertex influence while preserving exact weights.
+            weight_u16 = int(round(float(weight) * 65535.0))
+            if weight_u16 <= 0:
+                continue
+            batches.setdefault((bone, weight_u16), []).append(vi)
+
+    for (bone, weight_u16), vertex_ids in sorted(batches.items()):
+        group = groups.get(bone)
+        if group is None:
+            group = obj.vertex_groups.new(name=f'vg_{bone:03d}')
+            groups[bone] = group
+        group.add(vertex_ids, weight_u16 / 65535.0, 'REPLACE')
+
+    obj['efmi_vertex_group_meaning'] = 'numeric merged-skeleton bone slots; bone names are not present in the EFMI package'
+    obj['efmi_vertex_group_count'] = len(groups)
+
+
+def build_mesh_object(draw, comp, buffers, collection, material, defaults):
+    compact = compact_range(
+        buffers['positions'], buffers['uv'], buffers['normals'],
+        buffers['weights'], buffers['blend_indices'], buffers['ib'],
+        draw.first, draw.count,
+    )
+    src_ids = compact['src_ids']
+    faces_np = compact['faces']
+    positions = compact['positions'].copy()
+    uv = compact['uv']
+    normals = compact['normals'].copy()
+    # EFMI/3dmigoto positions are already in the game's left-handed mesh space.
+    # Blender's officially imported EFF meshes use the mirrored authoring-space X,
+    # so convert once here; the EFF exporter will convert back on write.
+    positions[:, 0] *= -1.0
+    normals[:, 0] *= -1.0
+    # Mirroring X reverses triangle orientation. Restore the original winding so
+    # exported meshes keep the same front faces as the source data.
+    faces_np = faces_np[:, ::-1]
+
+    condition_suffix = ''
+    if draw.conditions:
+        condition_suffix = '__' + '_'.join(
+            x.replace('$', '').replace(' ', '').replace('==', '=') for x in draw.conditions
+        )
+    obj_name = safe_name(f"C{comp.component_id}_{draw.mesh_name}{condition_suffix}")
+    mesh = bpy.data.meshes.new(obj_name)
+    obj = bpy.data.objects.new(obj_name, mesh)
+
+    verts = positions.astype(np.float64).tolist()
+    faces = faces_np.astype(np.uint32).tolist()
+    mesh.from_pydata(verts, [], faces)
+    mesh.validate(verbose=False)
+    mesh.update()
+
+    # UVs are loop data. from_pydata preserves the input triangle order, so the
+    # flattened compact face array is the loop-source order for a triangle-only mesh.
+    face_flat = faces_np.reshape(-1)
+    # positions/uv/normals returned by compact_range are already compacted,
+    # so loop lookup uses compact vertex ids directly rather than original ids.
+    uv_layer = mesh.uv_layers.new(name='TEXCOORD0.xy')
+    uv_blender = uv.copy()
+    uv_blender[:, 1] = 1.0 - uv_blender[:, 1]
+    loop_uv = uv_blender[face_flat].reshape(-1).astype(np.float32)
+    uv_layer.data.foreach_set('uv', loop_uv)
+    uv_layer.active = True
+    uv_layer.active_render = True
+
+    # Import the encoded per-vertex normals as custom split normals. Blender
+    # 4.1+ (including 5.x) writes them directly from vertices; the removed
+    # create_normals_split() API must not be used here.
+    try:
+        mesh.polygons.foreach_set('use_smooth', np.ones(len(mesh.polygons), dtype=np.int8))
+        mesh.normals_split_custom_set_from_vertices(normals.astype(np.float32).tolist())
+        mesh.update()
+    except Exception as exc:
+        obj['normal_import_warning'] = str(exc)
+
+    if material:
+        obj.data.materials.append(material)
+
+    add_vertex_groups(obj, compact['weights'], compact['blend_indices'])
+    set_custom_props(obj, draw, comp, str(buffers['blend_mode']), len(src_ids))
+    collection.objects.link(obj)
+    if not default_condition_visible(draw.conditions, defaults):
+        obj.hide_set(True)
+        obj['hidden_by_default_key_state'] = True
+
+    return obj, len(src_ids), len(faces_np)
+
+
+def main():
+    mod_root, output_blend, preview_dir, manifest_path = parse_args()
+    start = time.time()
+    scene = reset_scene()
+    parsed = parse_mod(mod_root)
+
+    root_col = new_collection('Zhuangfangyi Summer Collection - reconstructed')
+    manifest = {
+        'source': str(mod_root),
+        'output_blend': str(output_blend),
+        'objects': [],
+        'warnings': [],
+        'notes': [
+            'Geometry, UV0, encoded normals and numeric merged-skeleton vertex groups were reconstructed.',
+            'Bone names, original skeleton hierarchy, exact material parameters and EFMITTL translucency are not present in the EFMI package.',
+            'Hidden objects are variants whose simple swapkey condition is false at default persisted key state 0.',
+        ],
+    }
+
+    for cid, comp in sorted(parsed.components.items()):
+        if not comp.draws:
+            continue
+        comp_col = new_collection(f'Component{cid}_{comp.hash or "unknown"}', root_col)
+
+        try:
+            buffers = load_mesh_buffers(mod_root, parsed, comp.resources)
+        except Exception as exc:
+            warning = f'Component{cid}: failed to load mesh buffers: {exc}'
+            print('WARNING', warning)
+            manifest['warnings'].append(warning)
+            continue
+
+        diffuse_res = comp.texture_refs.get('Diffuse')
+        diffuse_file = None
+        if diffuse_res and diffuse_res in parsed.resources:
+            filename = parsed.resources[diffuse_res].normalized_filename
+            if filename:
+                diffuse_file = preview_dir / (Path(filename).stem + '.png')
+        material = material_for(diffuse_res, diffuse_file)
+
+        for draw_index, draw in enumerate(comp.draws):
+            try:
+                obj, unique_vertices, triangle_count = build_mesh_object(
+                    draw, comp, buffers, comp_col, material, parsed.defaults,
+                )
+                entry = {
+                    'object': obj.name,
+                    'component': cid,
+                    'hash': comp.hash,
+                    'mesh_name': draw.mesh_name,
+                    'first': draw.first,
+                    'count': draw.count,
+                    'conditions': draw.conditions,
+                    'triangles': triangle_count,
+                    'unique_vertices': unique_vertices,
+                    'commented_vertex_count': draw.commented_vertex_count,
+                    'hidden_by_default_key_state': bool(obj.get('hidden_by_default_key_state', False)),
+                }
+                if draw.commented_vertex_count and draw.commented_vertex_count != unique_vertices:
+                    entry['vertex_count_mismatch'] = True
+                    manifest['warnings'].append(
+                        f'{obj.name}: INI comment says {draw.commented_vertex_count} vertices, actual unique range vertices {unique_vertices}'
+                    )
+                manifest['objects'].append(entry)
+                print(f'OBJECT {obj.name}: {triangle_count} tris, {unique_vertices} verts')
+            except Exception as exc:
+                warning = f'Component{cid} draw {draw_index} {draw.mesh_name}: {exc}'
+                print('WARNING', warning)
+                print(traceback.format_exc())
+                manifest['warnings'].append(warning)
+
+    scene['efmi_reconstruction_source'] = str(mod_root)
+    scene['efmi_reconstruction_notes'] = manifest['notes'][0]
+    scene['efmi_missing_for_full_restore'] = 'bone names/hierarchy, Unity asset identities, original material parameters, EFMITTL render semantics'
+
+    output_blend.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(output_blend), check_existing=False)
+
+    manifest['elapsed_seconds'] = round(time.time() - start, 3)
+    manifest['object_count'] = len(manifest['objects'])
+    manifest['triangle_count'] = sum(x['triangles'] for x in manifest['objects'])
+    manifest['vertex_count_sum_across_split_objects'] = sum(x['unique_vertices'] for x in manifest['objects'])
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf-8')
+    print(f'SAVED {output_blend}')
+    print(f'MANIFEST {manifest_path}')
+    print(f'ELAPSED {manifest["elapsed_seconds"]}s')
+
+
+if __name__ == '__main__':
+    main()

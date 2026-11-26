@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local secrets
+.env
+*.local
+
+# Local source inputs and generated outputs (kept on disk, not committed)
+inputs/
+outputs/
+
+# Large third-party reference payloads
+reference/AnimeStudio_v1.9.7_net10.0-windows/*
+!reference/AnimeStudio_v1.9.7_net10.0-windows/.gitkeep
+reference/efmittl-0.5.7/*
+!reference/efmittl-0.5.7/.gitkeep
+
+# Mutable work area
+work/
