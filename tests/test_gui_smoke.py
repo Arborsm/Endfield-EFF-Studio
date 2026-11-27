@@ -5,6 +5,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import _bootstrap  # noqa: F401
 import studio.version as version
+from studio.i18n import set_language
 
 
 class GuiSmokeTests(unittest.TestCase):
@@ -25,12 +26,14 @@ class GuiSmokeTests(unittest.TestCase):
 
     def test_update_and_changelog_dialogs_construct(self):
         from studio.gui.pages.home import ChangelogDialog, UpdateNoticeDialog
+        old_language = set_language('zh-CN')
         changelog = ChangelogDialog(version.APP_VERSION, '### 测试\n- 更新日志')
         try:
             self.assertIn('更新日志', changelog.windowTitle())
         finally:
             changelog.close()
             changelog.deleteLater()
+            set_language(old_language)
 
         update = UpdateNoticeDialog([{
             'key': 'studio',

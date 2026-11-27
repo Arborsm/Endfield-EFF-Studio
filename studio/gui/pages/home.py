@@ -1,5 +1,6 @@
 """Studio Home Page (compact single-screen dashboard) & Update Notice Dialog."""
 from __future__ import annotations
+from studio.i18n import tr
 
 from pathlib import Path
 from typing import Any
@@ -123,7 +124,7 @@ class UpdateNoticeDialog(QDialog):
     def __init__(self, updates: list[dict[str, Any]], parent: QWidget | None = None):
         super().__init__(parent)
         self.updates = list(updates)
-        self.setWindowTitle(f'发现 {len(updates)} 项更新 · {APP_NAME}')
+        self.setWindowTitle(tr('home.init.window_title', p0=(len(updates)), p1=(APP_NAME)))
         self.resize(720, 520)
         dark = isDarkTheme()
         self.setStyleSheet(f'QDialog {{ background-color: {"#171A21" if dark else "#F5F7FA"}; }}')
@@ -132,7 +133,7 @@ class UpdateNoticeDialog(QDialog):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(12)
 
-        lay.addWidget(SubtitleLabel(f'发现 {len(updates)} 项更新', self))
+        lay.addWidget(SubtitleLabel(tr('home.init.text', p0=(len(updates))), self))
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
@@ -155,14 +156,14 @@ class UpdateNoticeDialog(QDialog):
             top.addWidget(_Pill(f"{mod['local_version']} → {mod['remote_version']}", 'info', card))
             top.addStretch(1)
             if mod.get('can_in_app_update') and mod.get('action'):
-                btn_go = PrimaryPushButton(FIF.UPDATE, '立即更新', card)
+                btn_go = PrimaryPushButton(FIF.UPDATE, tr('home.btn_go.text'), card)
                 btn_go.setFixedHeight(28)
                 btn_go.clicked.connect(
                     lambda _=False, k=mod['key'], a=mod['action']: (self.install_module_requested.emit(k, a), self.accept())
                 )
                 top.addWidget(btn_go)
             if mod.get('url'):
-                btn_web = PushButton(FIF.LINK, '发布页', card)
+                btn_web = PushButton(FIF.LINK, tr('home.btn_web.text'), card)
                 btn_web.setFixedHeight(28)
                 btn_web.clicked.connect(lambda _=False, u=mod['url']: QDesktopServices.openUrl(QUrl(u)))
                 top.addWidget(btn_web)
@@ -179,11 +180,11 @@ class UpdateNoticeDialog(QDialog):
         lay.addWidget(scroll, 1)
 
         footer = QHBoxLayout()
-        btn_skip = PushButton('跳过这些版本', self)
+        btn_skip = PushButton(tr('home.btn_skip.text'), self)
         btn_skip.clicked.connect(self._on_skip)
         footer.addWidget(btn_skip)
         footer.addStretch(1)
-        btn_later = PrimaryPushButton('稍后', self)
+        btn_later = PrimaryPushButton(tr('home.btn_later.text'), self)
         btn_later.clicked.connect(self.accept)
         footer.addWidget(btn_later)
         lay.addLayout(footer)
@@ -199,7 +200,7 @@ class ChangelogDialog(QDialog):
 
     def __init__(self, version: str, notes_markdown: str, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setWindowTitle(f'v{version} 更新日志 · {APP_NAME}')
+        self.setWindowTitle(tr('home.init.window_title_2c0048', p0=(version), p1=(APP_NAME)))
         self.resize(680, 520)
         dark = isDarkTheme()
         self.setStyleSheet(f'QDialog {{ background-color: {"#171A21" if dark else "#F5F7FA"}; }}')
@@ -207,8 +208,8 @@ class ChangelogDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(10)
-        lay.addWidget(SubtitleLabel(f'v{version} 更新日志', self))
-        hint = CaptionLabel('以下是本次版本变更内容；完整记录见发行包内的 CHANGELOG.md。', self)
+        lay.addWidget(SubtitleLabel(tr('home.init.text_9ff2ce', p0=(version)), self))
+        hint = CaptionLabel(tr('home.hint.text'), self)
         hint.setTextColor(QColor('#525866'), QColor('#94A3B8'))
         lay.addWidget(hint)
 
@@ -225,7 +226,7 @@ class ChangelogDialog(QDialog):
 
         footer = QHBoxLayout()
         footer.addStretch(1)
-        btn_ok = PrimaryPushButton('知道了', self)
+        btn_ok = PrimaryPushButton(tr('home.btn_ok.text'), self)
         btn_ok.setFixedWidth(110)
         btn_ok.clicked.connect(self.accept)
         footer.addWidget(btn_ok)
@@ -261,21 +262,21 @@ class HomePage(QWidget):
         hdr.addWidget(TitleLabel(APP_NAME, self))
         self.ver_pill = _Pill(f'v{APP_VERSION}', 'info', self)
         hdr.addWidget(self.ver_pill)
-        self.guide_overall_pill = _Pill('检测中', 'neutral', self)
+        self.guide_overall_pill = _Pill(tr('home.status.checking'), 'neutral', self)
         hdr.addWidget(self.guide_overall_pill)
         hdr.addStretch(1)
 
-        btn_go_conv = PrimaryPushButton(FIF.SYNC, '转换 Mod', self)
+        btn_go_conv = PrimaryPushButton(FIF.SYNC, tr('home.btn_go_conv.text'), self)
         btn_go_conv.setFixedHeight(34)
         btn_go_conv.clicked.connect(lambda: self.navigate_requested.emit('workspace'))
         hdr.addWidget(btn_go_conv)
 
-        btn_go_lib = PushButton(FIF.TILES, 'Mod 库', self)
+        btn_go_lib = PushButton(FIF.TILES, tr('home.btn_go_lib.text'), self)
         btn_go_lib.setFixedHeight(34)
         btn_go_lib.clicked.connect(lambda: self.navigate_requested.emit('library'))
         hdr.addWidget(btn_go_lib)
 
-        btn_go_deps = PushButton(FIF.UPDATE, '依赖', self)
+        btn_go_deps = PushButton(FIF.UPDATE, tr('home.btn_go_deps.text'), self)
         btn_go_deps.setFixedHeight(34)
         btn_go_deps.clicked.connect(lambda: self.navigate_requested.emit('deps'))
         hdr.addWidget(btn_go_deps)
@@ -288,7 +289,7 @@ class HomePage(QWidget):
         ef_lay.setSpacing(10)
         self.efmi_alert_lbl = BodyLabel('', self.efmi_alert)
         ef_lay.addWidget(self.efmi_alert_lbl, 1)
-        btn_efmi_go = PrimaryPushButton(FIF.DOWNLOAD, '去转库', self.efmi_alert)
+        btn_efmi_go = PrimaryPushButton(FIF.DOWNLOAD, tr('home.btn_efmi_go.text'), self.efmi_alert)
         btn_efmi_go.setFixedHeight(28)
         btn_efmi_go.clicked.connect(self.open_efmi_import_requested.emit)
         ef_lay.addWidget(btn_efmi_go)
@@ -302,7 +303,7 @@ class HomePage(QWidget):
         self.warn_body = BodyLabel('', self.warn_card)
         self.warn_body.setWordWrap(True)
         w_lay.addWidget(self.warn_body, 1)
-        self.btn_warn_fix = PrimaryPushButton(FIF.UPDATE, '去处理', self.warn_card)
+        self.btn_warn_fix = PrimaryPushButton(FIF.UPDATE, tr('home.btn_warn_fix.text'), self.warn_card)
         self.btn_warn_fix.setFixedHeight(28)
         self.btn_warn_fix.clicked.connect(lambda: self.navigate_requested.emit('deps'))
         w_lay.addWidget(self.btn_warn_fix)
@@ -320,16 +321,16 @@ class HomePage(QWidget):
         g_lay.setSpacing(12)
 
         g_hdr = QHBoxLayout()
-        g_hdr.addWidget(StrongBodyLabel('环境状态', self.guide_card))
+        g_hdr.addWidget(StrongBodyLabel(tr('home.init.text_5b32a1'), self.guide_card))
         g_hdr.addStretch(1)
         g_lay.addLayout(g_hdr)
 
         self._steps: dict[str, tuple[_Pill, BodyLabel, CaptionLabel, PushButton]] = {}
         step_defs = [
-            ('game', '游戏目录', '修改', lambda: self.navigate_requested.emit('deps')),
-            ('runtime', '游戏内插件', '管理', lambda: self.navigate_requested.emit('deps')),
-            ('converter', '转换核心', '补全', self.install_missing_deps_requested.emit),
-            ('library', 'Mod 库', '打开', lambda: self.navigate_requested.emit('library')),
+            ('game', tr('home.steps.game.title'), tr('home.steps.game.action'), lambda: self.navigate_requested.emit('deps')),
+            ('runtime', tr('home.steps.runtime.title'), tr('home.steps.runtime.action'), lambda: self.navigate_requested.emit('deps')),
+            ('converter', tr('home.steps.converter.title'), tr('home.steps.converter.action'), self.install_missing_deps_requested.emit),
+            ('library', tr('home.steps.library.title'), tr('home.steps.library.action'), lambda: self.navigate_requested.emit('library')),
         ]
         self._seps: list[QFrame] = []
         for idx, (key, title, btn_text, cb) in enumerate(step_defs):
@@ -346,12 +347,12 @@ class HomePage(QWidget):
             t_row.setSpacing(8)
             tl = BodyLabel(title, self.guide_card)
             t_row.addWidget(tl)
-            pill = _Pill('检测中', 'neutral', self.guide_card)
+            pill = _Pill(tr('home.status.checking'), 'neutral', self.guide_card)
             t_row.addWidget(pill)
             t_row.addStretch(1)
             col.addLayout(t_row)
 
-            dl = CaptionLabel('扫描中…', self.guide_card)
+            dl = CaptionLabel(tr('home.dl.text'), self.guide_card)
             dl.setTextColor(QColor('#525866'), QColor('#8E96A4'))
             col.addWidget(dl)
             row.addLayout(col, 1)
@@ -372,21 +373,21 @@ class HomePage(QWidget):
         u_lay.setSpacing(10)
 
         u_hdr = QHBoxLayout()
-        u_hdr.addWidget(StrongBodyLabel('模块版本', self.upd_card))
-        self.upd_time_lbl = CaptionLabel('未检测', self.upd_card)
+        u_hdr.addWidget(StrongBodyLabel(tr('home.init.text_68a0a9'), self.upd_card))
+        self.upd_time_lbl = CaptionLabel(tr('home.upd_time_lbl.text'), self.upd_card)
         self.upd_time_lbl.setTextColor(QColor('#525866'), QColor('#8E96A4'))
         u_hdr.addWidget(self.upd_time_lbl)
         u_hdr.addStretch(1)
         self.btn_check_upd = ToolButton(FIF.SYNC, self.upd_card)
         self.btn_check_upd.setFixedSize(28, 28)
-        self.btn_check_upd.setToolTip('立即检查更新')
+        self.btn_check_upd.setToolTip(tr('home.btn_check_upd.tooltip'))
         self.btn_check_upd.clicked.connect(lambda: self.check_updates_requested.emit(True))
         u_hdr.addWidget(self.btn_check_upd)
         u_lay.addLayout(u_hdr)
 
         self.upd_table = TableWidget(self.upd_card)
         self.upd_table.setColumnCount(4)
-        self.upd_table.setHorizontalHeaderLabels(['模块', '版本', '状态', '操作'])
+        self.upd_table.setHorizontalHeaderLabels([tr('home.upd_table.header'), tr('home.upd_table.header_989d1a'), tr('home.upd_table.header_62e951'), tr('home.upd_table.header_f3ea6d')])
         self.upd_table.verticalHeader().setVisible(False)
         self.upd_table.verticalHeader().setDefaultSectionSize(42)
         uh = self.upd_table.horizontalHeader()
@@ -425,13 +426,15 @@ class HomePage(QWidget):
     def set_checking_updates(self, busy: bool) -> None:
         self.btn_check_upd.setEnabled(not busy)
         if busy:
-            self.upd_time_lbl.setText('检查中…')
+            self.upd_time_lbl.setText(tr('home.upd_time_lbl.text_5fc65a'))
 
     def update_version_report(self, report: dict[str, Any]) -> None:
         self._last_upd = report or {}
         checked_at = report.get('checked_at') or '-'
         cnt = int(report.get('update_count') or 0)
-        self.upd_time_lbl.setText(f'{checked_at} · ' + (f'{cnt} 项更新' if cnt else '均最新'))
+        self.upd_time_lbl.setText(
+            tr('home.update_time.some', checked_at=checked_at, count=cnt) if cnt else tr('home.update_time.none', checked_at=checked_at)
+        )
         mods = report.get('modules') or []
         self.upd_table.setRowCount(len(mods))
         for r, m in enumerate(mods):
@@ -445,7 +448,7 @@ class HomePage(QWidget):
             ver_txt = f'{lv} → {rv}' if (m.get('has_update') and rv != lv) else lv
             self.upd_table.setItem(r, 1, QTableWidgetItem(ver_txt))
 
-            st_txt = '有更新' if m.get('has_update') else ('检查失败' if m.get('error') else '最新')
+            st_txt = tr('home.update_status.available') if m.get('has_update') else (tr('home.update_status.failed') if m.get('error') else tr('home.update_status.latest'))
             st_item = QTableWidgetItem(st_txt)
             st_item.setToolTip(str(m.get('status_text') or ''))
             if m.get('has_update'):
@@ -461,19 +464,19 @@ class HomePage(QWidget):
             cl.setContentsMargins(4, 4, 4, 4)
             cl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             if m.get('has_update') and m.get('can_in_app_update') and m.get('action'):
-                btn = PrimaryPushButton('更新', cell)
+                btn = PrimaryPushButton(tr('home.btn.text'), cell)
                 btn.setFixedHeight(26)
                 btn.clicked.connect(lambda _=False, k=m['key'], a=m['action']: self.dep_action_requested.emit(k, a))
                 cl.addWidget(btn)
             elif m.get('has_update') and m.get('url'):
-                btn = PrimaryPushButton('下载', cell)
+                btn = PrimaryPushButton(tr('home.btn.text_2b9d01'), cell)
                 btn.setFixedHeight(26)
                 btn.clicked.connect(lambda _=False, u=m['url']: QDesktopServices.openUrl(QUrl(u)))
                 cl.addWidget(btn)
             elif m.get('url'):
                 btn = ToolButton(FIF.LINK, cell)
                 btn.setFixedSize(26, 26)
-                btn.setToolTip('打开发布页')
+                btn.setToolTip(tr('home.btn.tooltip'))
                 btn.clicked.connect(lambda _=False, u=m['url']: QDesktopServices.openUrl(QUrl(u)))
                 cl.addWidget(btn)
             self.upd_table.setCellWidget(r, 3, cell)
@@ -489,33 +492,33 @@ class HomePage(QWidget):
         gd = env.get('game_dir') or {}
         pill, _, dl, _ = self._steps['game']
         if gd.get('ok'):
-            pill.set_state('ok', '已定位')
+            pill.set_state('ok', tr('home.status.located'))
             gpath = str(gd.get('path') or '')
             dl.setText(Path(gpath).name or gpath)
             dl.setToolTip(gpath)
             ready_steps += 1
         else:
-            pill.set_state('err', '未定位')
-            dl.setText('未找到 Endfield.exe')
-            warnings.append('未定位游戏目录')
+            pill.set_state('err', tr('home.status.not_located'))
+            dl.setText(tr('home.dl.text_50aef3'))
+            warnings.append(tr('home.warning.game_dir_missing'))
 
         # 2. Runtime + Switcher
         rt = env.get('eff_runtime') or {}
         sw = env.get('eff_switcher') or {}
         pill, _, dl, _ = self._steps['runtime']
         if rt.get('ok') and sw.get('ok'):
-            pill.set_state('ok', '就绪')
-            dl.setText('EFF · F9 切换器')
+            pill.set_state('ok', tr('home.status.ready'))
+            dl.setText(tr('home.dl.text_bfc664'))
             ready_steps += 1
         elif rt.get('ok') and sw.get('needs_update'):
-            pill.set_state('info', '可更新')
-            dl.setText('F9 切换器有新版')
-            warnings.append('F9 切换器可更新')
+            pill.set_state('info', tr('home.status.update_available'))
+            dl.setText(tr('home.dl.text_347db1'))
+            warnings.append(tr('home.warning.switcher_update'))
         else:
-            pill.set_state('warn', '待安装')
-            miss = [x for ok, x in ((rt.get('ok'), 'EFF'), (sw.get('installed'), 'F9 切换器')) if not ok]
-            dl.setText('缺 ' + ' / '.join(miss))
-            warnings.append('缺少 ' + ' / '.join(miss))
+            pill.set_state('warn', tr('home.status.pending_install'))
+            miss = [x for ok, x in ((rt.get('ok'), 'EFF'), (sw.get('installed'), tr('home.runtime.switcher_name'))) if not ok]
+            dl.setText(tr('home.runtime.missing_short', items=' / '.join(miss)))
+            warnings.append(tr('home.warning.runtime_missing', items=' / '.join(miss)))
 
         # 3. Core deps
         core_keys = ['blender', 'eff_addon', 'shared_tools', 'animestudio', 'eff_index']
@@ -523,13 +526,13 @@ class HomePage(QWidget):
         pill, _, dl, _ = self._steps['converter']
         if core_ok == len(core_keys):
             pill.set_state('ok', f'{core_ok}/{len(core_keys)}')
-            dl.setText('Blender · 插件 · 工具 · 索引')
+            dl.setText(tr('home.dl.text_5ebca5'))
             ready_steps += 1
         else:
             miss_n = len(core_keys) - core_ok
             pill.set_state('warn', f'{core_ok}/{len(core_keys)}')
-            dl.setText(f'缺 {miss_n} 项核心依赖')
-            warnings.append(f'缺少 {miss_n} 项转换依赖')
+            dl.setText(tr('home.dl.text_1e9d07', p0=(miss_n)))
+            warnings.append(tr('home.warning.core_deps_missing', count=miss_n))
 
         # 4. Mod library
         pill, _, dl, _ = self._steps['library']
@@ -537,31 +540,31 @@ class HomePage(QWidget):
         act_cnt = int(lib.get('active_count') or 0)
         conflicts = int(lib.get('conflict_count') or 0)
         if conflicts > 0:
-            pill.set_state('warn', f'{conflicts} 冲突')
-            dl.setText(f'{total_m} 套 · mods 有冲突')
-            warnings.append(f'mods 中有 {conflicts} 项同角色冲突')
+            pill.set_state('warn', tr('home.library.conflicts_pill', count=conflicts))
+            dl.setText(tr('home.dl.text_e07fd4', p0=(total_m)))
+            warnings.append(tr('home.warning.mod_conflicts', count=conflicts))
         else:
-            pill.set_state('ok' if total_m else 'neutral', f'{total_m} 套')
-            extra = f' · {self._efmi_pending} 待转' if self._efmi_pending > 0 else ''
-            dl.setText(f'{act_cnt} 生效{extra}')
+            pill.set_state('ok' if total_m else 'neutral', tr('home.library.mods_count', count=total_m))
+            extra = tr('home.library.pending_suffix', count=self._efmi_pending) if self._efmi_pending > 0 else ''
+            dl.setText(tr('home.dl.text_7b33d7', p0=(act_cnt), p1=(extra)))
             ready_steps += 1
 
         # EFMI mods reminder banner (shown whenever EFMI Mods dir has unconverted mods)
         if self._efmi_pending > 0:
-            self.efmi_alert_lbl.setText(f'检测到 EFMI 目录有 {self._efmi_pending} 个未收录 Mod（共 {self._efmi_total} 个），可一键转换并收录到 Mod 库')
+            self.efmi_alert_lbl.setText(tr('home.efmi_alert_lbl.text', p0=(self._efmi_pending), p1=(self._efmi_total)))
             self.efmi_alert.show()
         else:
             self.efmi_alert.hide()
 
         upd_cnt = int(self._last_upd.get('update_count') or 0)
         if upd_cnt > 0:
-            warnings.append(f'{upd_cnt} 项模块有新版本')
+            warnings.append(tr('home.warning.modules_update_available', count=upd_cnt))
 
         if ready_steps == 4 and not warnings:
-            self.guide_overall_pill.set_state('ok', '全部就绪')
+            self.guide_overall_pill.set_state('ok', tr('home.status.all_ready'))
             self.warn_card.hide()
         else:
-            self.guide_overall_pill.set_state('warn' if ready_steps < 4 else 'info', f'就绪 {ready_steps}/4')
+            self.guide_overall_pill.set_state('warn' if ready_steps < 4 else 'info', tr('home.status.ready_fraction', count=ready_steps))
             if warnings:
                 self.warn_body.setText(' · '.join(warnings))
                 self.warn_card.show()

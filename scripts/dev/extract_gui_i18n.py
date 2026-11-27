@@ -26,7 +26,8 @@ CALL_NAMES = {
     'getOpenFileNames', 'getExistingDirectory', 'warning', 'information', 'error',
     'success', 'info', 'question', 'critical', 'BodyLabel', 'CaptionLabel', 'TitleLabel',
     'StrongBodyLabel', 'PushButton', 'PrimaryPushButton', 'PillPushButton', 'CheckBox',
-    'RadioButton', 'GroupBox', 'Label', 'HyperlinkLabel',
+    'RadioButton', 'GroupBox', 'Label', 'HyperlinkLabel', 'QLabel', 'QCheckBox', 'SubtitleLabel',
+    'GoldCTAButton', 'QTableWidgetItem', 'addItems', 'setHorizontalHeaderLabels',
 }
 MODULE_PREFIX = {
     'main_window.py': 'app',
@@ -143,6 +144,7 @@ def role_for(call: ast.Call, node: ast.AST, parent: dict[ast.AST, ast.AST]) -> s
         'setText': 'text', 'setToolTip': 'tooltip', 'setPlaceholderText': 'placeholder',
         'setWindowTitle': 'window_title', 'addItem': 'item', 'addTab': 'tab',
         'setTitle': 'title', 'setInformativeText': 'informative_text', 'setHeaderLabel': 'header',
+        'addItems': 'item', 'setHorizontalHeaderLabels': 'header',
     }
     if name in mapping:
         return mapping[name]
@@ -323,6 +325,11 @@ def extract_file(path: Path, apply: bool, translate: bool) -> dict:
         par = parent.get(node)
         if isinstance(par, ast.keyword):
             par = parent.get(par)
+        elif isinstance(par, (ast.List, ast.Tuple)):
+            container = par
+            par = parent.get(container)
+            if isinstance(par, ast.keyword):
+                par = parent.get(par)
         if not isinstance(par, ast.Call):
             skipped.append((node.lineno, raw_static, 'not-direct-call'))
             continue
@@ -390,7 +397,7 @@ def main() -> int:
     for file_arg in args.files:
         path = file_arg if file_arg.is_absolute() else ROOT / file_arg
         reports.append(extract_file(path, args.apply, args.translate))
-    print(json.dumps(reports, ensure_ascii=False, indent=2))
+    print(json.dumps(reports, ensure_ascii=True, indent=2))
     return 0
 
 

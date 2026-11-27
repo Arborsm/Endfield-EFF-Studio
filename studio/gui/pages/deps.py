@@ -31,19 +31,19 @@ class DependencyCard(StudioCard):
         top.setSpacing(8)
         self.title_lbl = StrongBodyLabel(title, self)
         top.addWidget(self.title_lbl)
-        self.badge = StatusBadge('检测中', 'neutral', self)
+        self.badge = StatusBadge(tr('deps.status.checking'), 'neutral', self)
         top.addWidget(self.badge)
         top.addStretch(1)
 
         if can_browse:
-            self.btn_browse = PushButton(FIF.FOLDER, '指定路径', self)
+            self.btn_browse = PushButton(FIF.FOLDER, tr('deps.btn_browse.text'), self)
             self.btn_browse.setFixedHeight(30)
             self.btn_browse.clicked.connect(lambda: self.browse_requested.emit(self.dep_key))
             top.addWidget(self.btn_browse)
 
         self.btn_open = ToolButton(FIF.LINK, self)
         self.btn_open.setFixedSize(30, 30)
-        self.btn_open.setToolTip('打开所在目录')
+        self.btn_open.setToolTip(tr('deps.btn_open.tooltip'))
         self.btn_open.setEnabled(False)
         self.btn_open.clicked.connect(self._open_dir)
         top.addWidget(self.btn_open)
@@ -61,7 +61,7 @@ class DependencyCard(StudioCard):
             self._action_btn_map[action_name] = btn
         lay.addLayout(top)
 
-        self.path_lbl = CaptionLabel('正在检测…', self)
+        self.path_lbl = CaptionLabel(tr('deps.path_lbl.text'), self)
         self.path_lbl.setTextColor(QColor('#525866'), QColor('#8E96A4'))
         self.path_lbl.setWordWrap(True)
         lay.addWidget(self.path_lbl)
@@ -75,7 +75,7 @@ class DependencyCard(StudioCard):
         self.prog_lbl = CaptionLabel('', self.prog_wrap)
         self.prog_lbl.setTextColor(QColor('#1E293B'), QColor('#E2E8F0'))
         p_hdr.addWidget(self.prog_lbl, 1)
-        self.btn_stop = PushButton(FIF.CLOSE, '停止', self.prog_wrap)
+        self.btn_stop = PushButton(FIF.CLOSE, tr('deps.btn_stop.text'), self.prog_wrap)
         self.btn_stop.setFixedHeight(24)
         self.btn_stop.clicked.connect(self.cancel_requested.emit)
         p_hdr.addWidget(self.btn_stop)
@@ -93,11 +93,11 @@ class DependencyCard(StudioCard):
         installed = bool(data.get('installed', ok))
         self._path = data.get('path', '')
         if ok:
-            self.badge.set_tone('success', '已就绪')
+            self.badge.set_tone('success', tr('deps.status.ready'))
         elif needs_update:
-            self.badge.set_tone('info', '可更新')
+            self.badge.set_tone('info', tr('deps.status.update_available'))
         else:
-            self.badge.set_tone('warning', '未安装' if self.dep_key in ('eff_switcher', 'eff_runtime') else '未就绪')
+            self.badge.set_tone('warning', tr('deps.status.not_installed') if self.dep_key in ('eff_switcher', 'eff_runtime') else tr('deps.status.not_ready'))
         hint = data.get('hint', '')
         txt = f'{self._path}  ({hint})' if self._path and hint and hint not in self._path else (self._path or hint)
         self.path_lbl.setText(txt or '-')
@@ -108,11 +108,11 @@ class DependencyCard(StudioCard):
                 uninst_btn.setVisible(installed)
         inst_sw = self._action_btn_map.get('install-switcher')
         if inst_sw is not None:
-            inst_sw.setText('更新插件' if needs_update else ('重新安装' if ok else '一键安装'))
+            inst_sw.setText(tr('deps.action.update_plugin') if needs_update else (tr('deps.action.reinstall') if ok else tr('deps.action.install')))
             inst_sw.setEnabled(bool(data.get('installable', False)))
         inst_rt = self._action_btn_map.get('install-eff-runtime')
         if inst_rt is not None:
-            inst_rt.setText('检查并更新' if installed else '一键安装')
+            inst_rt.setText(tr('deps.action.check_update') if installed else tr('deps.action.install'))
             inst_rt.setEnabled(bool(data.get('installable', False)))
 
     def set_progress(self, visible: bool, text: str = '', pct: int = 0) -> None:
@@ -164,40 +164,40 @@ class DepsPage(QScrollArea):
         lay.setSpacing(12)
 
         hdr = QHBoxLayout()
-        hdr.addWidget(TitleLabel('依赖与下载', self))
+        hdr.addWidget(TitleLabel(tr('deps.init.text'), self))
         hdr.addStretch(1)
 
-        btn_recheck = PushButton(FIF.SYNC, '重新检测', self)
+        btn_recheck = PushButton(FIF.SYNC, tr('deps.btn_recheck.text'), self)
         btn_recheck.clicked.connect(self.reprobe_requested.emit)
         hdr.addWidget(btn_recheck)
 
-        self.btn_install_all = PrimaryPushButton(FIF.UPDATE, '一键补全缺失依赖', self)
+        self.btn_install_all = PrimaryPushButton(FIF.UPDATE, tr('deps.btn_install_all.text'), self)
         self.btn_install_all.clicked.connect(self._on_install_all_or_cancel)
         hdr.addWidget(self.btn_install_all)
         lay.addLayout(hdr)
 
         specs = [
-            ('blender', 'Blender 5.2.5 Portable', [('install-blender', '下载安装', True)], True),
-            ('eff_addon', 'EFF_Blender 插件', [('update-addon', '安装 / 更新', True)], False),
-            ('shared_tools', 'EFF Shared Native Tools', [('install-shared-tools', '自动准备', True)], False),
-            ('animestudio', 'AnimeStudio', [('update-animestudio', '安装 / 更新', True)], False),
+            ('blender', 'Blender 5.2.5 Portable', [('install-blender', tr('deps.action.download_install'), True)], True),
+            ('eff_addon', tr('deps.name.eff_addon'), [('update-addon', tr('deps.action.install_update'), True)], False),
+            ('shared_tools', 'EFF Shared Native Tools', [('install-shared-tools', tr('deps.action.auto_prepare'), True)], False),
+            ('animestudio', 'AnimeStudio', [('update-animestudio', tr('deps.action.install_update'), True)], False),
             (
                 'eff_index',
-                'Endfield 资产索引 (eidx)',
+                tr('deps.name.eff_index'),
                 [
-                    ('import-index', '导入本地包', False),
-                    ('download-index', '下载预建索引', False),
-                    ('update-index', '本地增量更新', True),
+                    ('import-index', tr('deps.action.import_local'), False),
+                    ('download-index', tr('deps.action.download_prebuilt'), False),
+                    ('update-index', tr('deps.action.local_incremental_update'), True),
                 ],
                 False,
             ),
-            ('game_dir', '终末地游戏目录', [], True),
+            ('game_dir', tr('deps.name.game_dir'), [], True),
             (
                 'eff_runtime',
-                'EFF 运行时框架 (eff.dll)',
+                tr('deps.name.eff_runtime'),
                 [
-                    ('uninstall-eff-runtime', '卸载', False),
-                    ('install-eff-runtime', '一键安装', True),
+                    ('uninstall-eff-runtime', tr('deps.action.uninstall'), False),
+                    ('install-eff-runtime', tr('deps.action.install'), True),
                 ],
                 False,
             ),
@@ -205,8 +205,8 @@ class DepsPage(QScrollArea):
                 'eff_switcher',
                 f'EFF Mod Switcher v{SWITCHER_VERSION}',
                 [
-                    ('uninstall-switcher', '卸载', False),
-                    ('install-switcher', '一键安装', True),
+                    ('uninstall-switcher', tr('deps.action.uninstall'), False),
+                    ('install-switcher', tr('deps.action.install'), True),
                 ],
                 False,
             ),
@@ -223,13 +223,13 @@ class DepsPage(QScrollArea):
         p_lay = QVBoxLayout(self.pref_card)
         p_lay.setContentsMargins(16, 12, 16, 12)
         p_lay.setSpacing(10)
-        p_lay.addWidget(StrongBodyLabel('界面与下载偏好', self.pref_card))
+        p_lay.addWidget(StrongBodyLabel(tr('deps.init.text_b94c34'), self.pref_card))
 
         t_row = QHBoxLayout()
-        t_row.addWidget(BodyLabel('界面主题', self.pref_card))
+        t_row.addWidget(BodyLabel(tr('deps.init.text_31472e'), self.pref_card))
         t_row.addStretch(1)
         self.theme_combo = ComboBox(self.pref_card)
-        self.theme_combo.addItems(['深色模式', '浅色模式', '跟随系统'])
+        self.theme_combo.addItems([tr('deps.theme_combo.item'), tr('deps.theme_combo.item_a17555'), tr('deps.theme_combo.item_f4bbd9')])
         t_map = {'dark': 0, 'light': 1, 'auto': 2}
         self.theme_combo.setCurrentIndex(t_map.get(settings.get('theme', 'dark'), 0))
         self.theme_combo.currentIndexChanged.connect(lambda i: self.theme_changed.emit(('dark', 'light', 'auto')[i]))
@@ -254,11 +254,11 @@ class DepsPage(QScrollArea):
         p_lay.addLayout(lang_row)
 
         dl_row = QHBoxLayout()
-        dl_row.addWidget(BodyLabel('转换时若缺少依赖自动下载', self.pref_card))
+        dl_row.addWidget(BodyLabel(tr('deps.init.text_5e5dbf'), self.pref_card))
         dl_row.addStretch(1)
         self.sw_auto_dl = SwitchButton(self.pref_card)
-        self.sw_auto_dl.setOnText('允许')
-        self.sw_auto_dl.setOffText('禁止')
+        self.sw_auto_dl.setOnText(tr('deps.download_allowed'))
+        self.sw_auto_dl.setOffText(tr('deps.download_blocked'))
         self.sw_auto_dl.setChecked(settings.get('allow_download', True))
         dl_row.addWidget(self.sw_auto_dl)
         p_lay.addLayout(dl_row)
@@ -269,7 +269,7 @@ class DepsPage(QScrollArea):
         if action_name == 'import-index':
             picked, _ = QFileDialog.getOpenFileName(
                 self,
-                '选择预建索引压缩包 (.effindex.gz)',
+                tr('deps.qfile_dialog.title'),
                 str(ROOT / 'dependencies' / '_downloads'),
                 'Endfield Index (*.effindex.gz *.gz);;All Files (*.*)',
             )
@@ -293,12 +293,12 @@ class DepsPage(QScrollArea):
             if k != dep_key:
                 card.set_progress(False)
         if busy:
-            self.btn_install_all.setText('停止当前任务')
+            self.btn_install_all.setText(tr('deps.btn_install_all.text_cc6362'))
             self.btn_install_all.setIcon(FIF.CLOSE)
             if dep_key in self.cards:
-                self.cards[dep_key].set_progress(True, '正在启动任务…', -1)
+                self.cards[dep_key].set_progress(True, tr('deps.progress.starting'), -1)
         else:
-            self.btn_install_all.setText('一键补全缺失依赖')
+            self.btn_install_all.setText(tr('deps.btn_install_all.text'))
             self.btn_install_all.setIcon(FIF.UPDATE)
 
     def handle_progress(self, payload: dict[str, Any]) -> None:
@@ -313,17 +313,17 @@ class DepsPage(QScrollArea):
             t_mb = payload.get('total_mb', 0.0)
             spd = payload.get('speed_mbps', 0.0)
             txt = (
-                f'⬇ 正在下载 {name}：{d_mb:.1f} / {t_mb:.1f} MB ({pct}%)  |  {spd:.1f} MB/s'
+                tr('deps.progress.download_total', name=name, done_mb=d_mb, total_mb=t_mb, percent=pct, speed_mbps=spd)
                 if t_mb else
-                f'⬇ 正在下载 {name}：{d_mb:.1f} MB  |  {spd:.1f} MB/s'
+                tr('deps.progress.download_unknown_total', name=name, done_mb=d_mb, speed_mbps=spd)
             )
             card.set_progress(True, txt, pct)
         elif stage == 'extract':
-            card.set_progress(True, f'📦 正在解压 {name}：{pct}% ({payload.get("done_files", 0):,} / {payload.get("total_files", 0):,} 文件)', pct)
+            card.set_progress(True, tr('deps.progress.extract', name=name, percent=pct, done_files=payload.get('done_files', 0), total_files=payload.get('total_files', 0)), pct)
         elif stage == 'index':
             card.set_progress(True, format_index_progress_text(payload), pct)
         elif stage in ('shared_tools', 'download_done', 'switcher', 'eff_runtime', 'addon', 'animestudio'):
-            card.set_progress(True, f'⚙ {name}', pct)
+            card.set_progress(True, tr('deps.progress.working', name=name), pct)
 
     def _on_install_all_or_cancel(self) -> None:
         if self._active_dep is not None:
@@ -333,9 +333,9 @@ class DepsPage(QScrollArea):
 
     def _browse_dep(self, key: str) -> None:
         if key == 'blender':
-            picked, _ = QFileDialog.getOpenFileName(self, '选择 Blender 5.2 blender.exe', 'C:/Program Files', 'Blender (blender.exe)')
+            picked, _ = QFileDialog.getOpenFileName(self, tr('deps.qfile_dialog.title_6999c1'), 'C:/Program Files', 'Blender (blender.exe)')
         else:
-            picked = QFileDialog.getExistingDirectory(self, '选择终末地游戏目录（含 Endfield.exe）', str(ROOT))
+            picked = QFileDialog.getExistingDirectory(self, tr('deps.qfile_dialog.title_3d4e2f'), str(ROOT))
         if picked:
             self.custom_path_changed.emit(key, picked)
 
