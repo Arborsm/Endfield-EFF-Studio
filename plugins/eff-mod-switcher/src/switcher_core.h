@@ -166,7 +166,7 @@ public:
     bool                              blockModHotkeys = true; // Default ON: block physical mod keys, operate via GUI
     std::vector<std::wstring>         suspendedFolders;
     std::map<std::string, std::wstring> selectedByChar;  // last explicitly selected mod per character
-    std::wstring                      lastStatus = L"就绪";
+    std::wstring                      lastStatus = SwitcherI18n::tr("core.ready");
     ULONGLONG                         pendingStateSyncTick = 0;
     mutable std::mutex                mtx;
 
@@ -196,8 +196,8 @@ public:
         EffHotkeyBridge::SetBlockModHotkeys(blockModHotkeys);
         SaveStateLocked();
         lastStatus = blockModHotkeys
-            ? L"已开启：屏蔽所有 Mod 键盘热键（避免按键冲突，仅在面板内点击切换部件）"
-            : L"已关闭热键屏蔽：恢复 Mod 原生键盘热键响应";
+            ? SwitcherI18n::tr("core.hotkeys.blocked.on")
+            : SwitcherI18n::tr("core.hotkeys.blocked.off");
         Log(std::string("ToggleBlockModHotkeys -> ") + (blockModHotkeys ? "BLOCKED" : "ALLOWED"));
     }
 
@@ -223,7 +223,7 @@ public:
             for (auto& m : grp.mods) {
                 if (m.folderName != folderName) continue;
                 if (!m.active) {
-                    lastStatus = L"请先加载并启用「" + m.displayName + L"」再切换其部件";
+                    lastStatus = SwitcherI18n::trf("core.switch.load_first", {{L"name", m.displayName}});
                     return false;
                 }
                 if (switchIdx < 0 || switchIdx >= static_cast<int>(m.switches.size())) return false;
@@ -237,13 +237,13 @@ public:
                 }
                 EffHotkeyBridge::KeyChord chord = EffHotkeyBridge::ParseKeyChord(sw.keyExpr);
                 if (chord.vk == 0) {
-                    lastStatus = L"无法解析开关热键：" + Utf8ToWide(sw.keyExpr);
+                    lastStatus = SwitcherI18n::trf("core.switch.bad_hotkey", {{L"key", Utf8ToWide(sw.keyExpr)}});
                     return false;
                 }
 
                 bool effLoaded = GetModuleHandleW(L"eff.dll") != nullptr;
                 if (effLoaded && (!EffHotkeyBridge::IsInstalled() || !EffControlHook::IsInstalled())) {
-                    lastStatus = L"当前 EFF 版本未识别，已阻止本次部件切换以避免串键（详情见日志）";
+                    lastStatus = SwitcherI18n::tr("core.switch.unrecognized_eff");
                     Log("InvokeModSwitch blocked: targeted control hook unavailable keyHook=" +
                         std::string(EffHotkeyBridge::IsInstalled() ? "1" : "0") +
                         " controlHook=" + std::string(EffControlHook::IsInstalled() ? "1" : "0") +
@@ -251,7 +251,7 @@ public:
                     return false;
                 }
                 if (effLoaded && m.runtimeInstanceId.empty()) {
-                    lastStatus = L"该 Mod 缺少可用 [Mod] id，已阻止本次部件切换以避免串键";
+                    lastStatus = SwitcherI18n::tr("core.switch.missing_runtime_id");
                     Log("InvokeModSwitch blocked: empty runtime instance id mod=" + WideToUtf8(folderName));
                     return false;
                 }
@@ -269,8 +269,11 @@ public:
                 }
                 EffHotkeyBridge::EnqueuePulse(chord, m.runtimeInstanceId, sw.section);
                 pendingStateSyncTick = GetTickCount64() + 550;
-                lastStatus = L"已切换部件「" + sw.label + L"」→ " + std::to_wstring(sw.currentVal) +
-                             (effLoaded ? L"" : L"（预览模式）");
+                lastStatus = SwitcherI18n::trf("core.switch.done", {
+                    {L"label", sw.label},
+                    {L"value", std::to_wstring(sw.currentVal)},
+                    {L"preview", effLoaded ? std::wstring() : SwitcherI18n::tr("core.switch.preview_suffix")}
+                });
                 Log("InvokeModSwitch: mod=" + WideToUtf8(folderName) + " sw=" + sw.section +
                     " key=" + sw.keyExpr + " target=" + m.runtimeInstanceId +
                     " next=" + std::to_string(sw.currentVal));
@@ -325,26 +328,29 @@ public:
             totalMods += static_cast<int>(g.mods.size());
             activeMods += g.activeCount;
         }
-        lastStatus = L"已刷新：" + std::to_wstring(groups.size()) + L" 位角色 · " +
-                     std::to_wstring(totalMods) + L" 个 Mod（生效中 " + std::to_wstring(activeMods) + L"）";
+        lastStatus = SwitcherI18n::trf("core.refresh_summary", {
+            {L"characters", std::to_wstring(groups.size())},
+            {L"mods", std::to_wstring(totalMods)},
+            {L"active", std::to_wstring(activeMods)}
+        });
     }
 
     bool TriggerEffReload(std::wstring& noteOut) {
         HMODULE hEff = GetModuleHandleW(L"eff.dll");
         if (!hEff) {
-            noteOut = L"（未检测到 eff.dll，目录已切换）";
+            noteOut = SwitcherI18n::tr("core.reload.no_eff");
             Log("TriggerEffReload: eff.dll not loaded in process (standalone preview mode)");
             return false;
         }
         using FnReload = bool (*)();
         auto fn = reinterpret_cast<FnReload>(GetProcAddress(hEff, "AP_ReloadConfig"));
         if (!fn) {
-            noteOut = L"（未找到 AP_ReloadConfig 导出，请手动按 F10）";
+            noteOut = SwitcherI18n::tr("core.reload.no_export");
             Log("TriggerEffReload: AP_ReloadConfig export missing");
             return false;
         }
         bool ok = SafeInvokeReload(fn);
-        noteOut = ok ? L"已触发 EFF 热重载" : L"触发 EFF 热重载失败，请按 F10";
+        noteOut = ok ? SwitcherI18n::tr("core.reload.ok") : SwitcherI18n::tr("core.reload.fail");
         Log(std::string("TriggerEffReload: AP_ReloadConfig -> ") + (ok ? "true" : "false"));
         return ok;
     }
@@ -407,9 +413,9 @@ public:
         // Careful: "failed=" also matches the prefix position of nothing else here -
         // but "failedPaths=" does not contain "failed=" since 'P' follows 'failed'.
         if (failed == 0 && failedPaths == 0) {
-            return L"热重载已全部生效";
+            return SwitcherI18n::tr("core.reload.all_ok");
         }
-        return L"部分角色重载未完成（通常因该角色界面正打开），稍后自动重试或离开界面后点热重载";
+        return SwitcherI18n::tr("core.reload.partial");
     }
 
     // Called from the UI thread loop. Fires due retry triggers and refreshes feedback.
@@ -425,7 +431,7 @@ public:
         TriggerEffReload(note);
         std::wstring feedback = ReadReloadFeedback();
         if (!feedback.empty()) {
-            lastStatus = feedback + (pendingReloadTicks.empty() ? L"" : L"（自动重试中）");
+            lastStatus = feedback + (pendingReloadTicks.empty() ? std::wstring() : SwitcherI18n::tr("core.reload.retrying"));
         }
         Log("PollReloadScheduler: retry fired, remaining=" + std::to_string(pendingReloadTicks.size()) +
             " feedback=" + WideToUtf8(feedback));
@@ -458,7 +464,7 @@ public:
         if (!target->inMods) {
             fs::path finalDst;
             if (!MoveFolderLocked(libraryDir / folderName, modsDir / folderName, true, &finalDst)) {
-                lastStatus = L"切换失败：无法把 " + folderName + L" 移入 mods（可能被占用），详情见日志";
+                lastStatus = SwitcherI18n::trf("core.select.move_failed", {{L"folder", folderName}});
                 ScanLocked();
                 return false;
             }
@@ -470,7 +476,7 @@ public:
             int failed = 0;
             int turned = SetInisLiveLocked(modsDir / effectiveFolder, true, failed);
             if (turned == 0 || failed > 0) {
-                lastStatus = L"切换失败：无法启用 " + targetDisplay + L" 的 mod.ini（被占用或缺失），详情见日志";
+                lastStatus = SwitcherI18n::trf("core.select.enable_failed", {{L"name", targetDisplay}});
                 ScanLocked();
                 return false;
             }
@@ -513,9 +519,13 @@ public:
         ScanLocked();
 
         std::wstring charDisp = grp->charDisplay;
-        lastStatus = L"已切换 " + charDisp + L" → " + targetDisplay + L" · " + reloadNote;
+        lastStatus = SwitcherI18n::trf("core.select.done", {
+            {L"character", charDisp},
+            {L"name", targetDisplay},
+            {L"reload", reloadNote}
+        });
         if (disableFailed > 0) {
-            lastStatus += L"（警告：" + std::to_wstring(disableFailed) + L" 个旧 Mod 未能关闭，详见日志）";
+            lastStatus += SwitcherI18n::trf("core.select.disable_warning", {{L"count", std::to_wstring(disableFailed)}});
         }
         Log("SelectMod: char=" + charKey + " folder=" + WideToUtf8(folderName) +
             " disabled=" + std::to_string(disabled) + " disableFailed=" + std::to_string(disableFailed));
@@ -560,14 +570,18 @@ public:
         }
 
         if (disabled > 0 && failedCount == 0) {
-            lastStatus = L"已恢复 " + charDisp + L" 原皮（停用 " + std::to_wstring(disabled) + L" 个）· " + reloadNote;
+            lastStatus = SwitcherI18n::trf("core.disable.restored", {
+                {L"character", charDisp}, {L"count", std::to_wstring(disabled)}, {L"reload", reloadNote}
+            });
         } else if (disabled > 0) {
-            lastStatus = L"已停用 " + charDisp + L" " + std::to_wstring(disabled) + L" 个 Mod，但 " +
-                         std::to_wstring(failedCount) + L" 个关闭失败（文件被占用），请重试 · " + reloadNote;
+            lastStatus = SwitcherI18n::trf("core.disable.partial", {
+                {L"character", charDisp}, {L"count", std::to_wstring(disabled)},
+                {L"failed", std::to_wstring(failedCount)}, {L"reload", reloadNote}
+            });
         } else if (failedCount > 0) {
-            lastStatus = L"关闭失败：" + charDisp + L" 的 mod.ini 暂时无法重命名（被占用），请稍后重试，详情见日志";
+            lastStatus = SwitcherI18n::trf("core.disable.failed", {{L"character", charDisp}});
         } else {
-            lastStatus = charDisp + L" 当前已是官方原皮";
+            lastStatus = SwitcherI18n::trf("core.disable.already_original", {{L"character", charDisp}});
         }
         Log("DisableCharacter: char=" + charKey + " disabled=" + std::to_string(disabled) +
             " failed=" + std::to_string(failedCount));
@@ -597,8 +611,8 @@ public:
             }
             if (turnedOff.empty()) {
                 lastStatus = lockedCount > 0
-                    ? L"mod.ini 暂时无法重命名（共 " + std::to_wstring(lockedCount) + L" 个被占用），请稍后重试"
-                    : L"当前没有正在生效的 Mod";
+                    ? SwitcherI18n::trf("core.suspend.rename_locked", {{L"count", std::to_wstring(lockedCount)}})
+                    : SwitcherI18n::tr("core.suspend.none_active");
                 return false;
             }
             globalSuspended = true;
@@ -613,9 +627,11 @@ public:
                 MoveFolderLocked(modsDir / fn, libraryDir / fn, false);
             }
             ScanLocked();
-            lastStatus = L"已全局临时关闭 " + std::to_wstring(suspendedFolders.size()) + L" 个 Mod" +
-                         (lockedCount > 0 ? (L"（" + std::to_wstring(lockedCount) + L" 个被占用跳过）") : L"") +
-                         L" · " + reloadNote;
+            lastStatus = SwitcherI18n::trf("core.suspend.closed", {
+                {L"count", std::to_wstring(suspendedFolders.size())},
+                {L"locked", lockedCount > 0 ? SwitcherI18n::trf("core.suspend.locked_suffix", {{L"count", std::to_wstring(lockedCount)}}) : std::wstring()},
+                {L"reload", reloadNote}
+            });
             Log("GlobalSuspend ON count=" + std::to_string(suspendedFolders.size()) + " locked=" + std::to_string(lockedCount));
             return true;
         } else {
@@ -658,9 +674,11 @@ public:
             std::wstring reloadNote;
             TriggerEffReload(reloadNote);
             ScheduleReloadRetriesLocked();
-            lastStatus = L"已恢复 " + std::to_wstring(restored) + L" 个 Mod" +
-                         (failedRestore > 0 ? (L"（" + std::to_wstring(failedRestore) + L" 个恢复失败，详情见日志）") : L"") +
-                         L" · " + reloadNote;
+            lastStatus = SwitcherI18n::trf("core.suspend.restored", {
+                {L"count", std::to_wstring(restored)},
+                {L"failed", failedRestore > 0 ? SwitcherI18n::trf("core.suspend.failed_suffix", {{L"count", std::to_wstring(failedRestore)}}) : std::wstring()},
+                {L"reload", reloadNote}
+            });
             Log("GlobalSuspend OFF restored=" + std::to_string(restored) + " failed=" + std::to_string(failedRestore));
             return failedRestore == 0;
         }
@@ -795,7 +813,7 @@ private:
 
     static void ParseModIni(const fs::path& iniPath, const std::wstring& folderName, ModEntry& out) {
         out.charKey = "other";
-        out.charDisplay = L"其他 / 未分组";
+        out.charDisplay = SwitcherI18n::tr("core.other");
         out.displayName = folderName;
         out.modId.clear();
         out.runtimeInstanceId.clear();
@@ -1033,7 +1051,7 @@ private:
                 TriggerEffReload(reloadNote);
                 ScheduleReloadRetriesLocked();
             }
-            lastStatus = L"互斥整理：同角色仅保留一个生效 Mod，已停用 " + std::to_wstring(totalDisabled) + L" 个冲突项";
+            lastStatus = SwitcherI18n::trf("core.mutex.summary", {{L"count", std::to_wstring(totalDisabled)}});
         }
         return acted;
     }

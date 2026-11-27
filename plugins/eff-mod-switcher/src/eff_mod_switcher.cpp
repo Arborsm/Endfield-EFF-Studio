@@ -59,19 +59,26 @@ void LoadConfig(const fs::path& pluginDir) {
                 << "; 备用 Mod 放在 plugin\\mod_library\\（停用通过重命名 mod.ini 为 mod.ini.off 实现，不受文件占用影响）\r\n"
                 << "[gui]\r\n"
                 << "; 游戏内呼出/收起面板热键（默认 F9，支持 F1-F24 / HOME / END / PAGEUP / PAGEDOWN）\r\n"
-                << "toggle_key=F9\r\n";
+                << "toggle_key=F9\r\n"
+                << "; 界面语言（auto / zh-CN / en-US；auto 依次跟随宿主 AP_SetLanguage 与系统 UI 语言）\r\n"
+                << "language=auto\r\n";
         }
         g_toggleVK.store(VK_F9);
+        SwitcherI18n::SetConfiguredLanguage("auto");
         return;
     }
     std::ifstream ifs(ini, std::ios::binary);
     std::string line;
+    std::string language = "auto";
     while (std::getline(ifs, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.rfind("toggle_key=", 0) == 0) {
             g_toggleVK.store(ParseVKName(line.substr(11)));
+        } else if (line.rfind("language=", 0) == 0) {
+            language = line.substr(9);
         }
     }
+    SwitcherI18n::SetConfiguredLanguage(language.c_str());
 }
 
 bool IsCurrentProcessForeground() {
@@ -200,7 +207,9 @@ APPLEPIE_PLUGIN_EXPORT int AP_GetHotkeys(AP_HotkeyInfo* outArray, int maxCount) 
     return 0;
 }
 
-APPLEPIE_PLUGIN_EXPORT void AP_SetLanguage(const char*) {}
+APPLEPIE_PLUGIN_EXPORT void AP_SetLanguage(const char* langCode) {
+    SwitcherI18n::SetHostLanguage(langCode);
+}
 
 BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {

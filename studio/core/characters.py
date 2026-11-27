@@ -24,6 +24,8 @@ import struct
 from pathlib import Path
 from typing import Any
 
+from studio.i18n import current_language
+
 
 PIPELINE_DEFAULTS: dict[str, Any] = {
     'efmi_materials': True,
@@ -48,6 +50,17 @@ def _prefab_for(internal: str, configured: str | None = None) -> str:
     return f'assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/{internal}_postmodel.prefab'
 
 
+def localized_display_name(item: dict[str, Any], language: str | None = None) -> str:
+    """Return the localized character display name with display_name compatibility fallback."""
+    names = item.get('display_names') if isinstance(item, dict) else None
+    if isinstance(names, dict):
+        lang = language or current_language()
+        value = names.get(lang) or names.get('zh-CN') or names.get('en-US')
+        if value:
+            return str(value)
+    return str(item.get('display_name') or item.get('id') or '')
+
+
 def list_characters(root: Path) -> list[dict[str, Any]]:
     """Return the complete character roster from characters.json + local .eff sources."""
     root = Path(root).resolve()
@@ -70,7 +83,7 @@ def list_characters(root: Path) -> list[dict[str, Any]]:
                 off_path = _official_path_for(root, internal, item.get('official_package'))
                 entry = {
                     'id': cid,
-                    'display_name': str(item.get('display_name') or cid),
+                    'display_name': localized_display_name(item),
                     'internal': internal,
                     'prefab': _prefab_for(internal, prefab),
                     'official_package': str(off_path),
@@ -102,7 +115,7 @@ def list_characters(root: Path) -> list[dict[str, Any]]:
             off_path = _official_path_for(root, internal, data.get('official_package'))
             entry = {
                 'id': cid,
-                'display_name': str(data.get('display_name') or cid),
+                'display_name': localized_display_name(data),
                 'internal': internal,
                 'prefab': _prefab_for(internal, prefab),
                 'official_package': str(off_path),

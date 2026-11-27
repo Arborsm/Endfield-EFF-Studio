@@ -259,7 +259,7 @@ public:
             sf.SetAlignment(StringAlignmentCenter);
             sf.SetLineAlignment(StringAlignmentCenter);
             SolidBrush fg(Color(255, 100, 116, 139));
-            g.DrawString(L"暂无预览图", -1, &f, RectF(x, y, w, h), &sf, &fg);
+            g.DrawString(SwitcherI18n::tr("overlay.no_preview").c_str(), -1, &f, RectF(x, y, w, h), &sf, &fg);
         }
         g.Restore(st);
     }
@@ -269,11 +269,11 @@ public:
             int a = sw.values[0], b = sw.values[1];
             if ((a == 0 && b == 1) || (a == 1 && b == 0)) {
                 bool on = (sw.currentVal != 0);
-                return { on ? L"开" : L"关", on };
+                return { on ? SwitcherI18n::tr("common.on") : SwitcherI18n::tr("common.off"), on };
             }
             if ((a == -1 && b == 0) || (a == 0 && b == -1)) {
                 bool on = (sw.currentVal == 0);
-                return { on ? L"开" : L"关", on };
+                return { on ? SwitcherI18n::tr("common.on") : SwitcherI18n::tr("common.off"), on };
             }
         }
         if (sw.values.size() >= 2) {
@@ -358,7 +358,7 @@ public:
         hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
             wc.lpszClassName,
-            L"EFF Mod 角色切换器",
+            SwitcherI18n::tr("overlay.title").c_str(),
             WS_POPUP,
             px, py, kW, kH,
             nullptr, nullptr, wc.hInstance, this
@@ -546,8 +546,8 @@ public:
 
             SolidBrush txtLight(Color(255, 241, 245, 249));
             SolidBrush txtMuted(Color(255, 148, 163, 184));
-            g.DrawString(L"EFF Mod 切换器", -1, &fTitle, RectF(18, 7, 260, 22), &fmtLeft, &txtLight);
-            g.DrawString(L"F9 呼出/隐藏", -1, &fSub, RectF(18, 30, 200, 18), &fmtLeft, &txtMuted);
+            g.DrawString(SwitcherI18n::tr("overlay.title").c_str(), -1, &fTitle, RectF(18, 7, 260, 22), &fmtLeft, &txtLight);
+            g.DrawString(SwitcherI18n::tr("overlay.subtitle").c_str(), -1, &fSub, RectF(18, 30, 200, 18), &fmtLeft, &txtMuted);
 
             auto addBtn = [&](float x, float y, float w, float h, const wchar_t* label, int kind, Color bg, Color fg, Color bd) {
                 int idx = static_cast<int>(hits.size());
@@ -568,18 +568,18 @@ public:
 
             // Header action buttons (right aligned)
             addBtn(kW - 40.0f,  13.0f, 28.0f,  28.0f, L"×",     1, Color(255, 40, 46, 60), Color(255, 226, 232, 240), Color(255, 58, 66, 86));
-            addBtn(kW - 114.0f, 13.0f, 66.0f,  28.0f, L"热重载", 4, Color(255, 34, 42, 58), Color(255, 226, 232, 240), Color(255, 58, 70, 94));
-            addBtn(kW - 174.0f, 13.0f, 52.0f,  28.0f, L"刷新",   3, Color(255, 34, 42, 58), Color(255, 226, 232, 240), Color(255, 58, 70, 94));
+            addBtn(kW - 114.0f, 13.0f, 66.0f,  28.0f, SwitcherI18n::tr("overlay.reload").c_str(), 4, Color(255, 34, 42, 58), Color(255, 226, 232, 240), Color(255, 58, 70, 94));
+            addBtn(kW - 174.0f, 13.0f, 52.0f,  28.0f, SwitcherI18n::tr("overlay.refresh").c_str(),   3, Color(255, 34, 42, 58), Color(255, 226, 232, 240), Color(255, 58, 70, 94));
             if (suspended) {
-                addBtn(kW - 300.0f, 13.0f, 118.0f, 28.0f, L"恢复全部 Mod", 2, Color(255, 22, 163, 74), Color(255, 255, 255, 255), Color(255, 34, 197, 94));
+                addBtn(kW - 300.0f, 13.0f, 118.0f, 28.0f, SwitcherI18n::tr("overlay.restore_all").c_str(), 2, Color(255, 22, 163, 74), Color(255, 255, 255, 255), Color(255, 34, 197, 94));
             } else {
-                addBtn(kW - 300.0f, 13.0f, 118.0f, 28.0f, L"临时关闭全部", 2, Color(255, 185, 28, 28), Color(255, 255, 255, 255), Color(255, 239, 68, 68));
+                addBtn(kW - 300.0f, 13.0f, 118.0f, 28.0f, SwitcherI18n::tr("overlay.suspend_all").c_str(), 2, Color(255, 185, 28, 28), Color(255, 255, 255, 255), Color(255, 239, 68, 68));
             }
             if (blockHotkeys) {
-                addBtn(kW - 456.0f, 13.0f, 148.0f, 28.0f, L"● 热键已屏蔽 · 仅GUI", 8,
+                addBtn(kW - 456.0f, 13.0f, 148.0f, 28.0f, SwitcherI18n::tr("overlay.hotkeys.blocked").c_str(), 8,
                        Color(255, 18, 56, 46), Color(255, 110, 231, 183), Color(255, 16, 185, 129));
             } else {
-                addBtn(kW - 456.0f, 13.0f, 148.0f, 28.0f, L"○ 原生热键已开启", 8,
+                addBtn(kW - 456.0f, 13.0f, 148.0f, 28.0f, SwitcherI18n::tr("overlay.hotkeys.native").c_str(), 8,
                        Color(255, 66, 45, 18), Color(255, 253, 224, 71), Color(255, 234, 179, 8));
             }
 
@@ -592,8 +592,8 @@ public:
             g.FillRectangle(&bgLeft, 0.0f, bodyTop, static_cast<float>(kLeftW), bodyH);
             g.DrawLine(&sepPen, static_cast<float>(kLeftW), bodyTop, static_cast<float>(kLeftW), bodyTop + bodyH);
 
-            g.DrawString(L"角色列表", -1, &fSub, RectF(14, bodyTop + 6, 110, 20), &fmtLeft, &txtMuted);
-            std::wstring cntTxt = std::to_wstring(groups.size()) + L" 位";
+            g.DrawString(SwitcherI18n::tr("overlay.character_list").c_str(), -1, &fSub, RectF(14, bodyTop + 6, 110, 20), &fmtLeft, &txtMuted);
+            std::wstring cntTxt = SwitcherI18n::trf("overlay.character_count", {{L"count", std::to_wstring(groups.size())}});
             g.DrawString(cntTxt.c_str(), -1, &fSub, RectF(kLeftW - 58.0f, bodyTop + 6, 46, 20), &fmtRight, &txtMuted);
 
             float leftListY = bodyTop + 28.0f;
@@ -655,8 +655,11 @@ public:
                 Bitmap* hdrBmp = GetAvatarBitmap(selGroup->charKey);
                 Color hdrRing = selGroup->activeCount > 0 ? Color(255, 74, 222, 128) : Color(255, 242, 194, 0);
                 DrawAvatar(g, hdrBmp, selGroup->charDisplay.c_str(), rx0, bodyTop + 10.0f, 36.0f, 8.0f, hdrRing, selGroup->activeCount > 0);
-                std::wstring rTitle = selGroup->charDisplay + L"  ·  " + std::to_wstring(selGroup->mods.size()) +
-                                      L" 套" + (selGroup->activeCount > 0 ? L"（已启用）" : L"（原皮）");
+                std::wstring rTitle = SwitcherI18n::trf("overlay.character_header", {
+                                      {L"name", selGroup->charDisplay},
+                                      {L"count", std::to_wstring(selGroup->mods.size())},
+                                      {L"state", selGroup->activeCount > 0 ? SwitcherI18n::tr("overlay.state.enabled") : SwitcherI18n::tr("overlay.state.original")}
+                                  });
                 g.DrawString(rTitle.c_str(), -1, &fTitle, RectF(rx0 + 44.0f, bodyTop + 14.0f, rw - 220.0f, 26.0f), &fmtLeft, &txtLight);
 
                 // Compact restore-original pill button aligned right in character header
@@ -670,7 +673,7 @@ public:
                 FillRoundRect(g, ob, origRect.X, origRect.Y, origRect.Width, origRect.Height, 7.0f);
                 DrawRoundRect(g, op, origRect.X, origRect.Y, origRect.Width, origRect.Height, 7.0f);
                 SolidBrush origFg(isOrigNow ? Color(255, 250, 204, 21) : Color(255, 226, 232, 240));
-                g.DrawString(isOrigNow ? L"● 当前为官方原皮" : L"○ 恢复官方原皮", -1, &fBtn, origRect, &fmtCenter, &origFg);
+                g.DrawString((isOrigNow ? SwitcherI18n::tr("overlay.original.current") : SwitcherI18n::tr("overlay.original.restore")).c_str(), -1, &fBtn, origRect, &fmtCenter, &origFg);
 
                 // Scrollable 3-column visual card gallery
                 float galleryY = bodyTop + 56.0f;
@@ -747,17 +750,16 @@ public:
                                 SolidBrush spBg(Color(232, 22, 163, 74));
                                 FillRoundRect(g, spBg, stPill.X, stPill.Y, stPill.Width, stPill.Height, 11.0f);
                                 SolidBrush spFg(Color(255, 255, 255, 255));
-                                g.DrawString(L"● 生效中", -1, &fBadge, stPill, &fmtCenter, &spFg);
+                                g.DrawString(SwitcherI18n::tr("overlay.active").c_str(), -1, &fBadge, stPill, &fmtCenter, &spFg);
                             } else if (m.switchCount > 0) {
-                                wchar_t swTxt[32];
-                                std::swprintf(swTxt, 32, L"%d 开关", m.switchCount);
+                                std::wstring swTxt = SwitcherI18n::trf("overlay.switch_count", {{L"count", std::to_wstring(m.switchCount)}});
                                 RectF stPill(cardRect.X + 8.0f, cardRect.Y + 8.0f, 54.0f, 22.0f);
                                 SolidBrush spBg(Color(205, 15, 23, 42));
                                 Pen spBd(Color(180, 71, 85, 105), 1.0f);
                                 FillRoundRect(g, spBg, stPill.X, stPill.Y, stPill.Width, stPill.Height, 11.0f);
                                 DrawRoundRect(g, spBd, stPill.X, stPill.Y, stPill.Width, stPill.Height, 11.0f);
                                 SolidBrush spFg(Color(255, 226, 232, 240));
-                                g.DrawString(swTxt, -1, &fBadge, stPill, &fmtCenter, &spFg);
+                                g.DrawString(swTxt.c_str(), -1, &fBadge, stPill, &fmtCenter, &spFg);
                             }
 
                             // Floating top-right zoom pill button when preview image exists (kind=9, pushed on top of card hit!)
@@ -775,7 +777,7 @@ public:
                                 FillRoundRect(g, zBg, zRect.X, zRect.Y, zRect.Width, zRect.Height, 11.0f);
                                 DrawRoundRect(g, zBd, zRect.X, zRect.Y, zRect.Width, zRect.Height, 11.0f);
                                 SolidBrush zFg(zHov ? Color(255, 15, 23, 42) : Color(255, 241, 245, 249));
-                                g.DrawString(L"放大", -1, &fBadge, zRect, &fmtCenter, &zFg);
+                                g.DrawString(SwitcherI18n::tr("overlay.zoom").c_str(), -1, &fBadge, zRect, &fmtCenter, &zFg);
                             }
 
                             // Card footer: Name, metadata, full-width primary action button
@@ -783,13 +785,13 @@ public:
                             g.DrawString(m.displayName.c_str(), -1, &fCardTitle,
                                          RectF(cardRect.X + 10.0f, footY + 7.0f, cardRect.Width - 20.0f, 20.0f), &fmtLeft, &txtLight);
 
-                            wchar_t meta[96];
-                            if (m.switchCount > 0) {
-                                std::swprintf(meta, 96, L"%.1f MB  ·  %d 个部件开关", m.sizeMb, m.switchCount);
-                            } else {
-                                std::swprintf(meta, 96, L"%.1f MB  ·  无部件开关", m.sizeMb);
-                            }
-                            g.DrawString(meta, -1, &fSub,
+                            wchar_t sizeText[32];
+                            std::swprintf(sizeText, 32, L"%.1f", m.sizeMb);
+                            std::wstring meta = SwitcherI18n::trf(m.switchCount > 0 ? "overlay.switch_meta" : "overlay.switch_meta_none", {
+                                {L"size", sizeText},
+                                {L"count", std::to_wstring(m.switchCount)}
+                            });
+                            g.DrawString(meta.c_str(), -1, &fSub,
                                          RectF(cardRect.X + 10.0f, footY + 28.0f, cardRect.Width - 20.0f, 16.0f), &fmtLeft, &txtMuted);
 
                             RectF actBtn(cardRect.X + 10.0f, footY + 52.0f, cardRect.Width - 20.0f, 28.0f);
@@ -798,7 +800,7 @@ public:
                                 : (cardHov ? Color(255, 59, 130, 246) : Color(255, 37, 99, 235)));
                             FillRoundRect(g, actBg, actBtn.X, actBtn.Y, actBtn.Width, actBtn.Height, 6.0f);
                             SolidBrush actFg(Color(255, 255, 255, 255));
-                            g.DrawString(m.active ? L"生效中" : L"加载此套", -1, &fBtn, actBtn, &fmtCenter, &actFg);
+                            g.DrawString((m.active ? SwitcherI18n::tr("overlay.active") : SwitcherI18n::tr("overlay.load_mod")).c_str(), -1, &fBtn, actBtn, &fmtCenter, &actFg);
 
                             // Outer card border drawn last so it cleanly wraps cover + footer
                             Pen cPen(cBd, m.active ? 1.8f : (cardHov ? 1.4f : 1.0f));
@@ -824,13 +826,13 @@ public:
                             SolidBrush notchBr(Color(255, 34, 197, 94));
                             g.FillRectangle(&notchBr, notchX - 18.0f, dy - 2.0f, 36.0f, 3.0f);
 
-                            std::wstring cap = L"部件开关 · " + am.displayName + L"（点击即时生效）";
+                            std::wstring cap = SwitcherI18n::trf("overlay.part_switches", {{L"name", am.displayName}});
                             SolidBrush capFg(Color(255, 134, 239, 172));
                             g.DrawString(cap.c_str(), -1, &fBtn,
                                          RectF(drawerRect.X + 12.0f, drawerRect.Y + 6.0f, drawerRect.Width - 170.0f, 20.0f), &fmtLeft, &capFg);
 
                             SolidBrush modeFg(blockHotkeys ? Color(255, 110, 231, 183) : Color(255, 253, 224, 71));
-                            g.DrawString(blockHotkeys ? L"键盘热键已屏蔽" : L"键盘热键同步开启", -1, &fSub,
+                            g.DrawString((blockHotkeys ? SwitcherI18n::tr("overlay.keyboard.blocked") : SwitcherI18n::tr("overlay.keyboard.enabled")).c_str(), -1, &fSub,
                                          RectF(drawerRect.X + drawerRect.Width - 156.0f, drawerRect.Y + 6.0f, 144.0f, 20.0f), &fmtRight, &modeFg);
 
                             float chipsOriginX = drawerRect.X + 12.0f;
@@ -874,7 +876,7 @@ public:
                     }
                 }
             } else {
-                g.DrawString(L"未在 plugin\\mods 或 plugin\\mod_library 中找到 EFF Mod 包",
+                g.DrawString(SwitcherI18n::tr("overlay.empty").c_str(),
                              -1, &fBody, RectF(rx0, bodyTop + 60, rw, 40), &fmtCenter, &txtMuted);
             }
 
@@ -927,7 +929,7 @@ public:
                 }
                 g.DrawString(lightboxTitle.c_str(), -1, &fBodyBold,
                              RectF(fx + 14.0f, fy + drawH + 18.0f, frameW - 130.0f, 28.0f), &fmtLeft, &txtLight);
-                g.DrawString(L"点击任意处关闭", -1, &fSub,
+                g.DrawString(SwitcherI18n::tr("overlay.click_close").c_str(), -1, &fSub,
                              RectF(fx + frameW - 120.0f, fy + drawH + 18.0f, 106.0f, 28.0f), &fmtRight, &txtMuted);
             }
 
