@@ -1,4 +1,5 @@
 """Full conversion task log page."""
+from studio.i18n import tr
 from studio.gui.common import *  # noqa: F401,F403
 from studio.gui.log_format import _log_line_level
 from studio.gui.widgets.cards import StudioCard
@@ -18,16 +19,16 @@ class LogPage(QWidget):
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
-        hdr.addWidget(TitleLabel('任务日志', self))
+        hdr.addWidget(TitleLabel(tr('logs.init.text'), self))
         hdr.addStretch(1)
 
-        btn_export_log = PushButton(FIF.SAVE, '导出日志', self)
-        btn_export_log.setToolTip('将当前控制台日志保存为 .log 文件')
+        btn_export_log = PushButton(FIF.SAVE, tr('logs.btn_export_log.text'), self)
+        btn_export_log.setToolTip(tr('logs.btn_export_log.tooltip'))
         btn_export_log.clicked.connect(self._export_log_file)
         hdr.addWidget(btn_export_log)
 
-        btn_export_zip = PrimaryPushButton(FIF.ZIP_FOLDER if hasattr(FIF, 'ZIP_FOLDER') else FIF.SHARE, '导出诊断包', self)
-        btn_export_zip.setToolTip('一键打包控制台日志、转换日志、审查报告与游戏插件日志 (.zip)')
+        btn_export_zip = PrimaryPushButton(FIF.ZIP_FOLDER if hasattr(FIF, 'ZIP_FOLDER') else FIF.SHARE, tr('logs.btn_export_zip.text'), self)
+        btn_export_zip.setToolTip(tr('logs.btn_export_zip.tooltip'))
         btn_export_zip.clicked.connect(self._export_diagnostic_zip)
         hdr.addWidget(btn_export_zip)
         lay.addLayout(hdr)
@@ -35,12 +36,12 @@ class LogPage(QWidget):
         bar = QHBoxLayout()
         bar.setSpacing(6)
         self.filter_edit = SearchLineEdit(self)
-        self.filter_edit.setPlaceholderText('过滤日志关键字（如 WARNING / ERROR / INSTALLED）…')
+        self.filter_edit.setPlaceholderText(tr('logs.filter_edit.placeholder'))
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._rerender)
         bar.addWidget(self.filter_edit, 1)
 
-        self.btn_only_issues = PillPushButton('仅警告/错误', self)
+        self.btn_only_issues = PillPushButton(tr('logs.btn_only_issues.text'), self)
         self.btn_only_issues.setCheckable(True)
         self.btn_only_issues.setFixedHeight(32)
         self.btn_only_issues.clicked.connect(self._toggle_only_issues)
@@ -48,25 +49,25 @@ class LogPage(QWidget):
 
         btn_copy = ToolButton(FIF.COPY, self)
         btn_copy.setFixedSize(32, 32)
-        btn_copy.setToolTip('复制全部日志')
+        btn_copy.setToolTip(tr('logs.btn_copy.tooltip'))
         btn_copy.clicked.connect(self._copy_all)
         bar.addWidget(btn_copy)
 
         btn_clr = ToolButton(FIF.BROOM, self)
         btn_clr.setFixedSize(32, 32)
-        btn_clr.setToolTip('清空日志')
+        btn_clr.setToolTip(tr('logs.btn_clr.tooltip'))
         btn_clr.clicked.connect(self._clear)
         bar.addWidget(btn_clr)
 
         btn_logs = ToolButton(FIF.FOLDER, self)
         btn_logs.setFixedSize(32, 32)
-        btn_logs.setToolTip('打开阶段日志目录')
+        btn_logs.setToolTip(tr('logs.btn_logs.tooltip'))
         btn_logs.clicked.connect(lambda: self._open_dir(self.last_paths.get('logs') or str(ROOT / 'work' / 'convert')))
         bar.addWidget(btn_logs)
 
         btn_rep = ToolButton(FIF.DOCUMENT, self)
         btn_rep.setFixedSize(32, 32)
-        btn_rep.setToolTip('打开审查报告目录')
+        btn_rep.setToolTip(tr('logs.btn_rep.tooltip'))
         btn_rep.clicked.connect(lambda: self._open_dir(self.last_paths.get('reports') or str(ROOT / 'outputs' / 'reports')))
         bar.addWidget(btn_rep)
         lay.addLayout(bar)
@@ -179,27 +180,27 @@ class LogPage(QWidget):
         ts = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
         base_dir = Path.home() / 'Desktop' if (Path.home() / 'Desktop').is_dir() else ROOT
         default_path = str(base_dir / f'eff-studio-{ts}.log')
-        picked, _ = QFileDialog.getSaveFileName(self, '导出运行日志', default_path, 'Log Files (*.log *.txt);;All Files (*.*)')
+        picked, _ = QFileDialog.getSaveFileName(self, tr('logs.export_log_file.dialog_title'), default_path, 'Log Files (*.log *.txt);;All Files (*.*)')
         if not picked:
             return
         try:
             Path(picked).write_text(''.join(self._raw_lines), encoding='utf-8')
-            InfoBar.success('日志已导出', Path(picked).name, duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.success(tr('logs.export_log_file.title'), Path(picked).name, duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
         except Exception as exc:
-            InfoBar.error('导出失败', str(exc), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.error(tr('logs.export_log_file.error_title'), str(exc), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _export_diagnostic_zip(self) -> None:
         ts = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
         base_dir = Path.home() / 'Desktop' if (Path.home() / 'Desktop').is_dir() else ROOT
         default_path = str(base_dir / f'eff-studio-diag-{ts}.zip')
-        picked, _ = QFileDialog.getSaveFileName(self, '导出诊断日志包', default_path, 'ZIP Archive (*.zip)')
+        picked, _ = QFileDialog.getSaveFileName(self, tr('logs.export_diagnostic_zip.dialog_title'), default_path, 'ZIP Archive (*.zip)')
         if not picked:
             return
         try:
             cnt = self.write_diagnostic_zip(Path(picked))
-            InfoBar.success('诊断包已导出', f'{Path(picked).name}（共 {cnt} 个文件）', duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.success(tr('logs.export_diagnostic_zip.title'), tr('logs.export_diagnostic_zip.content', p0=(Path(picked).name), p1=(cnt)), duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
         except Exception as exc:
-            InfoBar.error('导出诊断包失败', str(exc), duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.error(tr('logs.export_diagnostic_zip.error_title'), str(exc), duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _clear(self) -> None:
         self._raw_lines.clear()
@@ -207,14 +208,14 @@ class LogPage(QWidget):
 
     def _copy_all(self) -> None:
         QApplication.clipboard().setText(''.join(self._raw_lines))
-        InfoBar.success('已复制', '完整日志已复制到剪贴板', duration=2000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+        InfoBar.success(tr('logs.copy_all.title'), tr('logs.copy_all.content'), duration=2000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _open_dir(self, path_str: str) -> None:
         p = Path(path_str)
         if p.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(p.resolve())))
         else:
-            InfoBar.warning('目录尚不存在', str(p), duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.warning(tr('logs.open_dir.title'), str(p), duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def refresh_theme(self) -> None:
         self.card.refresh_theme()
