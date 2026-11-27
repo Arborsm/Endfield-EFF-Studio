@@ -66,6 +66,11 @@ class ComponentDef:
     resources: dict[str, str] = field(default_factory=dict)
     texture_refs: dict[str, str] = field(default_factory=dict)
     draws: list[DrawRange] = field(default_factory=list)
+    # CPU-posed components cannot have their vertex buffers modded (EFMIv1
+    # framework limitation); their draw command list uses `draw = from_caller`
+    # so the vanilla mesh is redrawn as-is with only texture overrides. Such
+    # components must NOT be treated as hidden replacements.
+    cpu_posed: bool = False
 
 
 @dataclass
@@ -675,6 +680,11 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                     comp.resources[key] = resource_name
                 if key not in current_resources or not _is_non_lod0_branch(condition_stack):
                     current_resources[key] = resource_name
+
+            # `draw = from_caller` marks a CPU-posed pass-through component:
+            # the vanilla mesh is redrawn unchanged and only textures are modded.
+            if re.match(r'^draw\s*=\s*from_caller\s*$', stripped, re.IGNORECASE):
+                comp.cpu_posed = True
 
             tex = texture_bind_re.search(stripped)
             ps_tex = ps_tex_bind_re.match(stripped) if not tex else None
@@ -1341,6 +1351,15 @@ def decode_blend(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray, str]:
         weights = np.zeros((len(rows), 4), dtype=np.float32)
         weights[:, 0] = 1.0
         return weights, indices, 'inferred-rigid-u16index'
+    if stride == 4:
+        # Rigid single-bone skinning used by small rigid parts (e.g. iris/eye
+        # meshes in EFMIv1 captures): one little-endian u32 bone index per
+        # vertex, weights omitted because they are uniformly 1.0.
+        indices = np.zeros((len(rows), 4), dtype=np.uint16)
+        indices[:, 0] = rows.copy().view('<u4').ravel().astype(np.uint16)
+        weights = np.zeros((len(rows), 4), dtype=np.float32)
+        weights[:, 0] = 1.0
+        return weights, indices, 'u32index-rigid'
     raise ValueError(f'{path}: unsupported Blend stride {stride}')
 
 

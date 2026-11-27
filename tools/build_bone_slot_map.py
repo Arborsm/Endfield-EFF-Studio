@@ -95,6 +95,7 @@ for cid,off,count in range_items:
         'official_submeshes':mesh.get('submeshes',[]),
         'matched_submesh':sub,'material_slot':material_slot,
         'textures':textures,
+        'cpu_posed':bool(getattr(comp,'cpu_posed',False)),
         'palette_count':len(paths),'palette_matches_count':len(paths)==count,
         'slots':{}
     }

@@ -860,9 +860,16 @@ for obj in bound:
     skin_sanitized_reports.append({'object':obj.name,'removed_groups':bad_names,'reassigned_vertices':reassigned})
     print('SKIN_SANITIZED',obj.name,'removed',bad_names,'reassigned',reassigned)
 
-# Components intercepted by EFMI but never redrawn are hidden replacements.
+# Components intercepted by EFMI but never redrawn are hidden replacements,
+# EXCEPT CPU-posed pass-through components: those redraw the vanilla mesh
+# unchanged (draw = from_caller) with only texture overrides, so hiding them
+# would incorrectly erase body parts (e.g. eyebrows) the author never meant
+# to remove.
 hidden_targets=[]
 for cid in sorted(mapped_cids-recon_cids):
+    if components[cid].get('cpu_posed'):
+        print('CPU_POSED_PASSTHROUGH', cid, Path(components[cid]['mesh']).stem, '(kept visible, texture overrides not yet applied)')
+        continue
     token=Path(components[cid]['mesh']).stem
     obj=find_official(token)
     obj.hide_render=True
