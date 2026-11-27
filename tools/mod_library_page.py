@@ -429,6 +429,7 @@ class ModLibraryPage(QWidget):
 
     convert_efmi_mods_requested = Signal(list, str)  # ([mod_dir, ...], target_library_dir)
     efmi_dir_changed = Signal(str)
+    paths_dropped = Signal(list)                     # list[Path] routed to smart drop handler
 
     def __init__(self, root: Path, settings: dict[str, Any], parent: QWidget | None = None):
         super().__init__(parent)
@@ -878,7 +879,7 @@ class ModLibraryPage(QWidget):
     def dropEvent(self, event: QDropEvent) -> None:
         paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
         if paths:
-            self.import_paths(paths)
+            self.paths_dropped.emit(paths)
 
     def refresh_theme(self) -> None:
         self.notice_card.refresh_theme()

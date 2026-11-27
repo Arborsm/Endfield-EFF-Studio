@@ -2973,6 +2973,7 @@ class ConverterStudioWindow(FluentWindow):
         # Wire Mod Library
         self.library_page.convert_efmi_mods_requested.connect(self._on_convert_efmi_to_library)
         self.library_page.efmi_dir_changed.connect(self._on_efmi_dir_changed)
+        self.library_page.paths_dropped.connect(self._handle_dropped_paths)
 
         # Wire Deps
         self.deps_page.reprobe_requested.connect(self._start_env_probe)
@@ -3474,30 +3475,99 @@ class ConverterStudioWindow(FluentWindow):
 
     def dropEvent(self, event: QDropEvent) -> None:
         paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
-        if not paths:
-            return
-        archives = [p for p in paths if p.is_file() and p.suffix.lower() in ('.zip', '.7z', '.rar')]
-        if archives or self.stackedWidget.currentWidget() is self.library_page:
+        if paths:
+            self._handle_dropped_paths(paths)
+
+    def _missing_convert_deps(self) -> list[str]:
+        """Return list of human-readable missing dependencies required to convert & install."""
+        env = self._last_env_info or {}
+        if not env:
+            env = DependencyResolver(ROOT, interactive=False, allow_download=False).probe_all(
+                explicit_game=self.settings.get('game_dir') or None,
+                explicit_blender=self.settings.get('blender_path') or None,
+            )
+            self._last_env_info = env
+        missing: list[str] = []
+        checks = (
+            ('game_dir', '终末地游戏目录'),
+            ('blender', 'Blender 5.2'),
+            ('eff_addon', 'EFF_Blender 插件'),
+            ('shared_tools', 'EFF Shared Native Tools'),
+        )
+        for key, label in checks:
+            if not (env.get(key) or {}).get('ok'):
+                missing.append(label)
+        return missing
+
+    def _handle_dropped_paths(self, paths: list[Path]) -> None:
+        import mod_library_manager as mlm
+
+        eff_items: list[Path] = []
+        efmi_dirs: list[Path] = []
+        unknown: list[str] = []
+        staging = ROOT / 'work' / 'dropped-efmi'
+
+        for p in paths:
+            try:
+                kind, resolved = mlm.classify_and_prepare_drop(p, staging)
+            except Exception as exc:
+                unknown.append(f'{p.name} ({exc})')
+                continue
+            if kind == 'eff':
+                eff_items.extend(resolved)
+            elif kind == 'efmi':
+                efmi_dirs.extend(resolved)
+            else:
+                unknown.append(p.name)
+
+        if eff_items:
             self.switchTo(self.library_page)
-            self.library_page.import_paths(paths)
-            return
-        dirs = [str(p) for p in paths if p.is_dir()]
-        if not dirs:
-            return
-        # If dropped folder is an EFF package (contains mod.ini with [Mod]/target.path), route to Mod Library
-        if len(dirs) == 1:
-            ini = Path(dirs[0]) / 'mod.ini'
-            if ini.is_file() and '[Mod]' in ini.read_text(encoding='utf-8', errors='ignore')[:2048]:
-                self.switchTo(self.library_page)
-                self.library_page.import_paths([Path(dirs[0])])
-                return
-        if len(dirs) > 1:
-            self.switchTo(self.queue_page)
-            for d in dirs:
-                self.queue_page.add_mod(d)
-        else:
-            self.switchTo(self.workspace_page)
-            self.workspace_page.set_mod_dir(dirs[0])
+            self.library_page.import_paths(eff_items)
+
+        if efmi_dirs:
+            missing = self._missing_convert_deps()
+            # Preload dropped EFMI mod(s) so user never has to re-drop even if deps are missing
+            if len(efmi_dirs) == 1:
+                self.workspace_page.set_mod_dir(str(efmi_dirs[0]))
+            else:
+                for d in efmi_dirs:
+                    self.queue_page.add_mod(str(d), '')
+
+            if missing:
+                self.switchTo(self.deps_page)
+                InfoBar.warning(
+                    '检测到缺少必要环境，无法直接转换',
+                    '缺少：' + '、'.join(missing) + '。请先在本页补全依赖后，再回到工作台/队列开始转换（已自动填入刚拖入的 EFMI Mod）。',
+                    duration=7500,
+                    position=InfoBarPosition.TOP_RIGHT,
+                    parent=self,
+                )
+            else:
+                # Environment is ready: default install target to mod_library and start immediately!
+                pref_lib = self._preferred_install_dir(self._last_env_info)
+                if pref_lib:
+                    set_path_text(self.workspace_page.install_edit, pref_lib)
+                    self.workspace_page.btn_open_install.setEnabled(True)
+                if self._convert_worker and self._convert_worker.isRunning():
+                    self.switchTo(self.queue_page)
+                    for d in efmi_dirs:
+                        self.queue_page.add_mod(str(d), '')
+                    InfoBar.info('当前有转换任务运行中', f'已将拖入的 {len(efmi_dirs)} 个 EFMI Mod 加入批量队列。', duration=3500, position=InfoBarPosition.TOP_RIGHT, parent=self)
+                elif len(efmi_dirs) == 1:
+                    self.switchTo(self.workspace_page)
+                    self.workspace_page.selected_char_id = ''
+                    InfoBar.success('已识别 EFMI Mod，立即开始转换并收录', efmi_dirs[0].name, duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self)
+                    QTimer.singleShot(120, self._start_single_convert)
+                else:
+                    self.switchTo(self.queue_page)
+                    self.queue_page._clear_all()
+                    for d in efmi_dirs:
+                        self.queue_page.add_mod(str(d), '')
+                    InfoBar.success('已识别多个 EFMI Mod，立即批量转换收录', f'共 {len(efmi_dirs)} 个将自动收录到 mod_library', duration=3600, position=InfoBarPosition.TOP_RIGHT, parent=self)
+                    QTimer.singleShot(120, self.queue_page._on_run_clicked)
+
+        if unknown and not eff_items and not efmi_dirs:
+            InfoBar.warning('未能识别拖入内容', '请拖入 EFF Mod（含 mod.ini）或 EFMI/XXMI 角色 Mod 文件夹/压缩包：' + '、'.join(unknown[:2]), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self)
 
     def closeEvent(self, event) -> None:
         self._persist_settings()
