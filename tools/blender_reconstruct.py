@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import re
 import sys
 import time
 import traceback
@@ -141,7 +142,7 @@ def add_vertex_groups(obj, weights, blend_indices):
     obj['efmi_vertex_group_count'] = len(groups)
 
 
-def build_mesh_object(draw, comp, buffers, collection, material, defaults):
+def build_mesh_object(draw, comp, buffers, collection, material, defaults, parsed=None):
     compact = compact_range(
         buffers['positions'], buffers['uv'], buffers['normals'],
         buffers['weights'], buffers['blend_indices'], buffers['ib'],
@@ -286,8 +287,17 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults):
         obj.data.materials.append(material)
 
     blend_indices = compact['blend_indices']
-    if comp.bone_index_offset:
-        blend_indices = blend_indices.astype(np.uint32) + int(comp.bone_index_offset)
+    effective_bone_offset = int(comp.bone_index_offset or 0)
+    if parsed is not None and not getattr(parsed, 'has_merged_skeleton', True):
+        vb2_name = str((draw.resources or {}).get('vb2') or comp.resources.get('vb2') or '')
+        m_vb2 = re.search(r'Component(\d+)_VB2', vb2_name, re.IGNORECASE)
+        if m_vb2:
+            src_cid = int(m_vb2.group(1))
+            src_comp = parsed.components.get(src_cid)
+            if src_comp is not None:
+                effective_bone_offset = int(src_comp.bone_index_offset or 0)
+    if effective_bone_offset:
+        blend_indices = blend_indices.astype(np.uint32) + effective_bone_offset
     add_vertex_groups(obj, compact['weights'], blend_indices)
     set_custom_props(obj, draw, comp, str(buffers['blend_mode']), len(src_ids))
     collection.objects.link(obj)
@@ -319,6 +329,7 @@ def main():
         ],
     }
 
+    failed_cids: set[int] = set()
     for cid, comp in sorted(parsed.components.items()):
         if not comp.draws:
             continue
@@ -346,10 +357,14 @@ def main():
         for draw_index, draw in enumerate(comp.draws):
             try:
                 obj, unique_vertices, triangle_count = build_mesh_object(
-                    draw, comp, buffers_for_draw(draw), comp_col, material, parsed.defaults,
+                    draw, comp, buffers_for_draw(draw), comp_col, material, parsed.defaults, parsed=parsed,
                 )
                 texture_meta = {}
-                src_tex = draw.texture_refs if any_draw_has_tex else comp.texture_refs
+                if any_draw_has_tex:
+                    src_tex = dict(comp.texture_refs or {})
+                    src_tex.update(draw.texture_refs or {})
+                else:
+                    src_tex = comp.texture_refs
                 for kind, resource_name in (src_tex or {}).items():
                     resource = parsed.resources.get(resource_name)
                     if resource and resource.normalized_filename:
@@ -377,6 +392,7 @@ def main():
                 manifest['objects'].append(entry)
                 print(f'OBJECT {obj.name}: {triangle_count} tris, {unique_vertices} verts')
             except Exception as exc:
+                failed_cids.add(cid)
                 warning = f'Component{cid} draw {draw_index} {draw.mesh_name}: {exc}'
                 print('WARNING', warning)
                 manifest['warnings'].append(warning)
@@ -385,6 +401,8 @@ def main():
     scene['efmi_key_swaps_json'] = json.dumps(parsed.key_swaps, ensure_ascii=False, separators=(',', ':'))
     scene['efmi_defaults_json'] = json.dumps(parsed.defaults, ensure_ascii=False, separators=(',', ':'))
     scene['efmi_resources_json'] = json.dumps(manifest['resources'], ensure_ascii=False, separators=(',', ':'))
+    scene['efmi_failed_components_json'] = json.dumps(sorted(failed_cids), separators=(',', ':'))
+    scene['efmi_toggle_aliases_json'] = json.dumps(getattr(parsed, 'toggle_aliases', {}) or {}, ensure_ascii=False, separators=(',', ':'))
     scene['efmi_reconstruction_notes'] = manifest['notes'][0]
     scene['efmi_missing_for_full_restore'] = 'bone names/hierarchy, Unity asset identities, original material parameters, EFMITTL render semantics'
 

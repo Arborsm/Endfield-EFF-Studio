@@ -89,6 +89,7 @@ def _reconstruct_into_scene(mod_root: Path, preview_dir: Path, manifest_path: Pa
     }
 
     created_objects = []
+    failed_cids: set[int] = set()
     for cid, comp in sorted(parsed.components.items()):
         if not comp.draws:
             continue
@@ -115,10 +116,14 @@ def _reconstruct_into_scene(mod_root: Path, preview_dir: Path, manifest_path: Pa
         for draw_index, draw in enumerate(comp.draws):
             try:
                 obj, unique_vertices, triangle_count = br.build_mesh_object(
-                    draw, comp, buffers_for_draw(draw), comp_col, material, parsed.defaults,
+                    draw, comp, buffers_for_draw(draw), comp_col, material, parsed.defaults, parsed=parsed,
                 )
                 texture_meta = {}
-                src_tex = draw.texture_refs if any_draw_has_tex else comp.texture_refs
+                if any_draw_has_tex:
+                    src_tex = dict(comp.texture_refs or {})
+                    src_tex.update(draw.texture_refs or {})
+                else:
+                    src_tex = comp.texture_refs
                 for kind, resource_name in (src_tex or {}).items():
                     resource = parsed.resources.get(resource_name)
                     if resource and resource.normalized_filename:
@@ -142,6 +147,7 @@ def _reconstruct_into_scene(mod_root: Path, preview_dir: Path, manifest_path: Pa
                 manifest['objects'].append(entry)
                 print(f'OBJECT {obj.name}: {triangle_count} tris, {unique_vertices} verts')
             except Exception as exc:
+                failed_cids.add(cid)
                 warning = f'Component{cid} draw {draw_index} {draw.mesh_name}: {exc}'
                 print('WARNING', warning)
                 manifest['warnings'].append(warning)
@@ -150,6 +156,8 @@ def _reconstruct_into_scene(mod_root: Path, preview_dir: Path, manifest_path: Pa
     scene['efmi_key_swaps_json'] = json.dumps(parsed.key_swaps, ensure_ascii=False, separators=(',', ':'))
     scene['efmi_defaults_json'] = json.dumps(parsed.defaults, ensure_ascii=False, separators=(',', ':'))
     scene['efmi_resources_json'] = json.dumps(manifest['resources'], ensure_ascii=False, separators=(',', ':'))
+    scene['efmi_failed_components_json'] = json.dumps(sorted(failed_cids), separators=(',', ':'))
+    scene['efmi_toggle_aliases_json'] = json.dumps(getattr(parsed, 'toggle_aliases', {}) or {}, ensure_ascii=False, separators=(',', ':'))
 
     manifest['elapsed_seconds'] = round(time.time() - start, 3)
     manifest['object_count'] = len(manifest['objects'])
@@ -164,10 +172,19 @@ def _apply_bone_names_in_memory(slot_map_path: Path) -> None:
     components = {int(k): v for k, v in slot_map['components'].items()}
     global_slots = {}
     slot_component = {}
-    for component_id, ce in components.items():
-        global_slots.update(ce['slots'])
-        for global_slot in ce['slots']:
-            slot_component[str(global_slot)] = component_id
+    slot_collisions = []
+    for component_id, ce in sorted(components.items()):
+        for global_slot, info in ce['slots'].items():
+            gs = str(global_slot)
+            if gs in global_slots:
+                slot_collisions.append((gs, slot_component[gs], component_id))
+            global_slots[gs] = info
+            slot_component[gs] = component_id
+    if slot_collisions:
+        raise RuntimeError(
+            f'slot_map has {len(slot_collisions)} colliding global bone slots across components '
+            f'(first 5: {slot_collisions[:5]}); non-merged-skeleton offsets must be disjoint'
+        )
 
     renamed_objects = 0
     renamed_groups = 0

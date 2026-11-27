@@ -61,11 +61,18 @@ def match_mesh(comp):
     if subs: return subs[0]
     return None,None,None
 
-result={'mod_root':str(MOD),'source_package':str(PKG),'components':{},'total_slots':0,'warnings':[]}
+result={'mod_root':str(MOD),'source_package':str(PKG),'has_merged_skeleton':bool(getattr(parsed,'has_merged_skeleton',bool(ranges))),'components':{},'total_slots':0,'warnings':[]}
 if ranges:
     range_items=[(cid,ranges[cid][0],ranges[cid][1]) for cid in sorted(ranges)]
+    next_extra_off=max((off+cnt for _,off,cnt in range_items),default=0)
+    next_extra_off=((next_extra_off//4096)+1)*4096
+    for cid,comp in sorted(parsed.components.items()):
+        if cid not in ranges and not comp.draws and not getattr(comp,'cpu_posed',False):
+            range_items.append((cid,next_extra_off,None))
+            next_extra_off+=4096
 else:
     range_items=[(cid,comp.bone_index_offset,None) for cid,comp in sorted(parsed.components.items()) ]
+seen_global_slots={}
 for cid,off,count in range_items:
     comp=parsed.components.get(cid)
     if comp is None:
@@ -100,7 +107,11 @@ for cid,off,count in range_items:
         'slots':{}
     }
     for local,path in enumerate(palette):
-        entry['slots'][str(off+local)]={'local_index':local,'path':path,'leaf':path.rsplit('/',1)[-1] or 'root'}
+        gs=str(off+local)
+        if gs in seen_global_slots:
+            raise RuntimeError(f'bone slot collision: global slot {gs} claimed by both Component {seen_global_slots[gs]} and Component {cid}')
+        seen_global_slots[gs]=cid
+        entry['slots'][gs]={'local_index':local,'path':path,'leaf':path.rsplit('/',1)[-1] or 'root'}
     result['components'][str(cid)]=entry
 result['total_slots']=max(
     (int(slot) + 1 for entry in result['components'].values() for slot in entry['slots']),

@@ -89,15 +89,24 @@
 
 EFMITTL 原本还会按正/背面分层捕获并排序；当前 EFF 单 pass 材质不能完全复现这一行为，但 v6e 已达到当前可接受效果。
 
-## 7. 运行时换装和颜色变体
+## 7. 运行时换装、UI 开关解析、预览图与游戏内切换器
 
-`--efmi-switches` 会从 EFMI INI 的 `[KeySwap_*]` section 读取 key/type/values，创建 EFF switch collection，并把同一 Replacement 下不同状态的 mesh 写成多个 Part。替代 mesh 不再通过 `hide_render` 表达隐藏；空 state collection 也会保留。
+`--efmi-switches` 会同时解析两类换装控制：
+
+1. **传统 `[Key*]` 按键开关**：从 EFMI INI 的 `[KeySwap_*]` / `[Key*]` 读取 key/type/values，创建 EFF switch collection，并把同一 Replacement 下不同状态的 mesh 写成多个 Part（空 state collection 也会保留）。
+2. **UI 驱动部件开关（无 `[Key*]` section）**：针对大量使用自定义屏幕菜单/轮盘 UI 切换部件的 Mod（例如 `$\gujun\qiuli\gui\ui_show_*`、`$zfgui_show_*`、`$draw_component_*_<part>`、以及 `[CommandListProcessToggles]` 中的单变量与复合 `&&`/`||`/`!=` 别名），`tools/efmi_mod_reconstruct.py` 会按默认常量求值修正各别名的真实默认可见性，并将同源复合条件折叠为干净的互斥多态变量；`tools/export_reconstructed_efmi.py` 会自动为这些非静态 UI 变量合成 `[KeySwitchN]`，去除 `EFMI_`/`ui_show_`/`zfgui_show_`/`draw_component_N_<hash>_`/`swapvar_` 等前缀作为可读标签，并按 Mod 名称哈希偏移分配互不重叠的安全组合键（优先双修饰键 `CTRL+SHIFT+*` / `CTRL+ALT+*` / `SHIFT+ALT+*`，避开 `F9`/`F10`/`F11`/`F12`/`INSERT`/`HOME`/`END`/`ESCAPE`/`ALT+F4` 等全局保留键）。
 
 `--efmi-color-switches` 依赖重建时提取到的 `$clothcolor/$underwearcolor -> Diffuse` 绑定。由于上游 material switch 不能表达同一 target 内不同 Part 的独立颜色变量，当前实现复制颜色 mesh Part，并让可见性同时满足原 swapkey 条件和颜色条件，例如 `($switch_7 == 0) && ($switch_11 == 1)`。颜色贴图会完整打包，包体会显著增大。
 
-`ctrl [`/`ctrl ]` 等不在当前 EFF key 词表中的按键会回退到安全键池（`F4..F8`、`CTRL+F1..F8`、`SHIFT+F1..F8`、`ALT/CTRL/SHIFT+1..9`、`F13..F24`）；明确禁用 `F9`/`F10`/`F11`/`F12`/`INSERT`/`HOME`/`END`/`ESCAPE`/`ALT+F4` 等全局保留热键，防止触发 EFF `[DEMAND-F10-MOD-SKIP]` 整包拒载。
+上游 `EFF_Blender` 在写出 `[KeySwitchN]` 时使用 Blender switch collection 的 `group.name` 作为 `label=`（忽略 `group['eiem_label']`）。因此 `tools/export_reconstructed_efmi.py` 会直接将自定义显示名（UTF-8 长度裁剪至 58 字节以内并去重）设为 collection 名称，支持中文显示名。`--switch-overrides` 文件使用 `utf-8-sig` 读取以兼容带 BOM 的 JSON。
 
-上游 `EFF_Blender` 在写出 `[KeySwitchN]` 时使用 Blender switch collection 的 `group.name` 作为 `label=`（忽略 `group['eiem_label']`）。因此 `tools/export_reconstructed_efmi.py` 会直接将自定义显示名（UTF-8 长度裁剪至 58 字节以内并去重）设为 collection 名称，支持中文显示名并直接呈现在游戏内「EFF Mod 按键控制」面板中。`--switch-overrides` 文件使用 `utf-8-sig` 读取以兼容带 BOM 的 JSON。
+### 预览图复制与 `eff_mod_switcher` 集成控制
+
+- `tools/convert_mod.py` 在导出后会自动查找源 Mod 根目录（及最多两层包装父目录）中的 `preview.*` / `1.*` / `cover.*` 等预览图，缩放到 `<=768px` 并保存为导出包内的 `preview.jpg`（过滤 `Textures/` 与 `UI*.png` 等界面小图标）。
+- `plugins/eff-mod-switcher/`（`F9` 呼出）已集成：
+  - 每个 Mod 卡片左侧展示 `preview.jpg` 缩略图（采用内存流解码，不占用磁盘文件句柄，避免阻碍目录切换），点击缩略图可弹出放大预览；
+  - 生效中的 Mod 卡片直接**内联展开**自身的所有 `[KeySwitchN]` 部件开关胶囊（无需独立全局下拉列表，也无需再打开 EFF 的第二个 `INSERT` 面板），点击后通过 `eff_hotkey_bridge.h` 注入虚拟组合键脉冲即时切换并同步 `<mod>/state.ini`；
+  - 顶部栏提供**默认开启**的「热键已屏蔽 · 仅GUI」开关（持久化至 `eff_mod_switcher_state.ini` 的 `block_hotkeys=1/0`）：通过 Hook `eff.dll` 的 `user32.dll!GetAsyncKeyState` IAT 槽位屏蔽所有物理键盘触发的 Mod 热键（放行 `eff.ini` 中的全局热重载 `F10` 与 GUI `INSERT` 键），避免多 Mod 键位冲突；需要原生键盘热键时可手动点按关闭屏蔽。
 
 ## 8. Physics 实验链
 
@@ -194,15 +203,15 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 ## 10. 验证策略
 
-`tools/convert_mod.py --audit`（Studio GUI 默认开启「Blender 三件套审查」）会在导出后自动串行执行完整三件套与 `mod.ini` 门禁：
+`tools/convert_mod.py --audit`（Studio GUI 默认开启「Blender 三件套审查」）默认走单会话高速管线 `tools/blender_fast_pipeline.py`（复用每角色官方 `.blend` 缓存 `work/official-blend-cache/`，单进程内完成重建、命名、挂接、导出、骨骼源审查与向量化导入几何审查），并在导出后执行完整门禁：
 
 ```text
-tools/audit_exported_bone_sources.py   # 要求 bone_sources mismatch == 0
+tools/audit_exported_bone_sources.py   # 要求 bone_sources mismatch == 0 且 slot_collisions == 0
 tools/verify_eff_import.py             # 要求官方 EFF importer 返回 FINISHED
 tools/audit_eff_import_geometry.py     # 要求坏顶点/坏权重/超长畸变边 (>0.85m) 均为 0
 ```
 
-同时检查导出的 `mod.ini` 不存在 `F9`/`F10`/`INSERT`/`HOME` 等全局热键冲突，并在源包有 `.dds` 但导出 0 贴图时发出告警。注意多包批量转换时必须串行（`max_workers=1`），避免并发写入 `EFF_Blender` 共享 nativepack 缓存引发竞争失败。
+同时检查导出的 `mod.ini` 不存在 `F9`/`F10`/`INSERT`/`HOME` 等全局热键冲突，并在源包有 `.dds` 但导出 0 贴图时发出告警。批量并行转换时应为每个 worker 隔离 `TEMP`/`TMP` 并确保同角色任务落在同一队列或先预热官方 `.blend` 缓存，避免并发读写共享缓存或解包锁。
 
 ## 11. 当前限制
 

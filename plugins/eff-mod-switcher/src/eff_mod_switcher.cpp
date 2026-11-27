@@ -87,7 +87,10 @@ DWORD WINAPI UiThreadProc(LPVOID) {
     fs::path dir = GetPluginDir();
     LoadConfig(dir);
     g_manager.Init(dir);
-    g_manager.Log("Plugin started (toggleVK=" + std::to_string(g_toggleVK.load()) + ")");
+    bool hookOk = EffHotkeyBridge::Install(dir);
+    g_manager.Log("Plugin started (toggleVK=" + std::to_string(g_toggleVK.load()) +
+                  ", effKeyHook=" + std::string(hookOk ? "1" : "0") +
+                  ", blockHotkeys=" + std::string(g_manager.blockModHotkeys ? "1" : "0") + ")");
 
     if (!g_ui.Create(&g_manager, false)) {
         g_manager.Log("OverlayWindow::Create failed");
@@ -95,6 +98,7 @@ DWORD WINAPI UiThreadProc(LPVOID) {
     }
 
     bool prevDown = false;
+    ULONGLONG lastHookRetry = GetTickCount64();
     MSG msg{};
     while (!g_stopping.load()) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -107,8 +111,23 @@ DWORD WINAPI UiThreadProc(LPVOID) {
         }
         if (g_stopping.load()) break;
 
-        // Fire due hot-reload retries and refresh status feedback from eff_log.
-        if (g_manager.PollReloadScheduler() && g_ui.visible) {
+        // If eff.dll loaded slightly after us, retry IAT hook quietly every 1s until attached.
+        if (!EffHotkeyBridge::IsInstalled()) {
+            ULONGLONG now = GetTickCount64();
+            if (now - lastHookRetry >= 1000) {
+                lastHookRetry = now;
+                if (EffHotkeyBridge::Install(dir)) {
+                    g_manager.Log("EffHotkeyBridge attached to eff.dll (delayed)");
+                }
+            }
+        }
+
+        // Drive queued virtual switch pulses and sync EFF state.ini back into UI.
+        EffHotkeyBridge::PollPulse();
+        bool needRedraw = false;
+        if (g_manager.PollReloadScheduler()) needRedraw = true;
+        if (g_manager.PollSwitchStateSync()) needRedraw = true;
+        if (needRedraw && g_ui.visible) {
             g_ui.Render();
         }
 
@@ -126,6 +145,7 @@ DWORD WINAPI UiThreadProc(LPVOID) {
     }
 
     g_ui.Destroy();
+    EffHotkeyBridge::Uninstall();
     return 0;
 }
 

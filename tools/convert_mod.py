@@ -565,6 +565,9 @@ def main():
             run_blender_script(ROOT / 'tools/audit_eff_import_geometry.py', [out, geom_rep],
                                logs / '06c_audit_geometry.log', args.backend, blender, args.dry_run, addon_path=addon_path)
 
+    if not args.dry_run:
+        copy_mod_preview(mod, out, dry=False)
+
     if args.audit and not args.dry_run:
         emit_progress(stage='pipeline', step='audit_check', name='校验审查报告与热键门禁', percent=93)
 
@@ -627,6 +630,82 @@ def main():
     print('LOGS', logs)
     print('REPORTS', reports)
     return 0
+
+
+def find_mod_preview_image(mod_root: Path) -> Path | None:
+    """Locate the best preview image (preview.* / 1.* / cover) in mod_root or its wrapper parent."""
+    exts = ('.png', '.jpg', '.jpeg', '.webp')
+    bad_stems = {'logo', 'icon', 'button', 'slot', 'slothover', 'menu', 'bg', 'ui', 'panel', 'eff', 'k', 'mme', 'panel_icon'}
+    search_dirs = [mod_root]
+    cur = mod_root.parent
+    for _ in range(2):
+        if cur != mod_root and cur.is_dir() and cur.name.lower() not in ('efmi-mods', 'downloads', 'reconvert-inputs', 'work', 'inputs', 'mods'):
+            try:
+                subdirs = [d for d in cur.iterdir() if d.is_dir()]
+                if len(subdirs) <= 6:
+                    search_dirs.append(cur)
+                    cur = cur.parent
+                    continue
+            except Exception:
+                pass
+        break
+
+    candidates: list[tuple[tuple[int, int], Path]] = []
+    for depth, sdir in enumerate(search_dirs):
+        try:
+            entries = list(sdir.iterdir())
+        except Exception:
+            continue
+        for p in entries:
+            if not p.is_file() or p.suffix.lower() not in exts:
+                continue
+            stem = p.stem.lower()
+            if stem in bad_stems or any(stem.startswith(b) for b in ('bg_', 'ui_', 'slot', 'icon_', 'btn_')) or (stem.startswith('ui') and stem[2:].isdigit()):
+                continue
+            sz = p.stat().st_size
+            if sz < 8192:
+                continue
+            if stem == 'preview':
+                prio = 100
+            elif stem in ('1', '0', 'cover', 'thumb', 'thumbnail', 'banner'):
+                prio = 90
+            elif any(tok in stem for tok in ('preview', 'cover', '展示', '预览', '效果')):
+                prio = 80
+            else:
+                prio = 50 - depth * 5
+            candidates.append(((prio, sz), p))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def copy_mod_preview(mod_root: Path, out_dir: Path, dry: bool = False) -> Path | None:
+    src = find_mod_preview_image(mod_root)
+    if src is None:
+        return None
+    if dry:
+        return out_dir / 'preview.jpg'
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old in out_dir.glob('preview.*'):
+        old.unlink(missing_ok=True)
+    dst = out_dir / 'preview.jpg'
+    try:
+        from PIL import Image
+        with Image.open(src) as im:
+            im = im.convert('RGB')
+            im.thumbnail((768, 768), Image.Resampling.LANCZOS)
+            im.save(dst, format='JPEG', quality=88, optimize=True)
+        print(f'[preview] saved {dst.name} from {src.name} ({dst.stat().st_size // 1024} KB)', flush=True)
+        return dst
+    except Exception:
+        ext = src.suffix.lower()
+        if ext in ('.jpg', '.jpeg', '.png'):
+            fallback = out_dir / f'preview{ext}'
+            shutil.copy2(src, fallback)
+            print(f'[preview] copied {fallback.name} from {src.name}', flush=True)
+            return fallback
+        return None
 
 
 if __name__ == '__main__':

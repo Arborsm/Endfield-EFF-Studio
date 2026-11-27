@@ -21,6 +21,30 @@ int wmain(int argc, wchar_t** argv) {
         for (const auto& g : mgr.groups) {
             std::printf("  char=%s mods=%zu active=%d\n", g.charKey.c_str(), g.mods.size(), g.activeCount);
         }
+        // Exercise OverlayWindow Render + OpenLightboxForMod (verifies zero mutex deadlock on zoom!)
+        SwitcherUI::OverlayWindow ui;
+        if (!ui.Create(&mgr, false)) {
+            std::fprintf(stderr, "SELF_TEST: Create failed\n");
+            return 3;
+        }
+        for (const auto& g : mgr.groups) {
+            for (const auto& m : g.mods) {
+                if (!m.previewPath.empty()) {
+                    ui.selectedCharKey = g.charKey;
+                    ui.Render();
+                    ui.OpenLightboxForMod(g.charKey, m.folderName);
+                    if (ui.lightboxPath.empty()) {
+                        std::fprintf(stderr, "SELF_TEST: Lightbox did not open\n");
+                        ui.Destroy();
+                        return 4;
+                    }
+                    std::printf("LIGHTBOX_OK path=%s\n", SwitcherCore::WideToUtf8(ui.lightboxPath.filename().wstring()).c_str());
+                    ui.Destroy();
+                    return 0;
+                }
+            }
+        }
+        ui.Destroy();
         return mgr.groups.empty() ? 2 : 0;
     }
 

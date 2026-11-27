@@ -43,16 +43,6 @@ all_reconstructed=[o for o in bpy.data.objects if o.type=='MESH' and 'efmi_compo
 all_reconstructed=sorted(all_reconstructed,key=lambda o:(int(o['efmi_component']),o.name))
 if not all_reconstructed: raise RuntimeError('no reconstructed EFMI objects')
 
-def simple_swapkey_condition(obj):
-    text=str(obj.get('efmi_conditions','')).strip()
-    if not text: return None
-    parts=[p.strip() for p in text.split('&&') if p.strip()]
-    user_parts=[p for p in parts if '\\efmittl\\' not in p.lower() and '$ttl_' not in p.lower()]
-    if len(user_parts)!=1: return None
-    m=re.fullmatch(r'\$(\w+)\s*==\s*(-?\d+)',user_parts[0])
-    if not m: return None
-    return '$'+m.group(1),int(m.group(2))
-
 try:
     key_swaps=json.loads(bpy.context.scene.get('efmi_key_swaps_json','{}') or '{}')
 except Exception:
@@ -65,15 +55,94 @@ try:
     efmi_resources=json.loads(bpy.context.scene.get('efmi_resources_json','{}') or '{}')
 except Exception:
     efmi_resources={}
+try:
+    toggle_aliases=json.loads(bpy.context.scene.get('efmi_toggle_aliases_json','{}') or '{}')
+except Exception:
+    toggle_aliases={}
+
+_RUNTIME_NON_TOGGLE_RE=re.compile(
+    r'^\$(?:lod_level|slot_pass|efmi_guard_\w+_pass|velo_\w+_pass|mod_enabled|object_detected|active\d*|gui_\w+|menu\w*|ssmtdrag_\w+|outfit_draw|hair_draw|face_skin_draw|window_\w+|hover\w*|hold\w*|drag|slot\w*|dt|ts|cpx|cpy|ww|wh|mx|my|ui_scale|ui_px|inputmode|nav\w*)$',
+    re.IGNORECASE,
+)
+
+def simple_swapkey_condition(obj):
+    text=str(obj.get('efmi_conditions','')).strip()
+    if not text: return None
+    parts=[p.strip() for p in text.split('&&') if p.strip()]
+    def _is_non_user_guard(expr):
+        low=expr.lower()
+        if '\\efmittl\\' in low or '$ttl_' in low:
+            return True
+        if re.search(r'(?:\bvs\b|\bps\b|\$slot_pass\b|\$efmi_guard_\w+_pass\b|\$velo_\w+_pass\b|\$lod_level\b)', low):
+            return True
+        return False
+    user_parts=[p for p in parts if not _is_non_user_guard(p)]
+    if len(user_parts)!=1: return None
+    expr=user_parts[0].strip()
+    neg=False
+    if expr.startswith('!(') and expr.endswith(')'):
+        neg=True
+        expr=expr[2:-1].strip()
+    elif expr.startswith('(') and expr.endswith(')'):
+        expr=expr[1:-1].strip()
+    m=re.fullmatch(r'(\$[\\\w]+)\s*(==|!=)\s*(-?\d+)',expr)
+    if m:
+        var,op,val=m.group(1),m.group(2),int(m.group(3))
+        if _RUNTIME_NON_TOGGLE_RE.fullmatch(var): return None
+        if (op=='==' and not neg) or (op=='!=' and neg):
+            return var,val
+        if val in (0,1):
+            return var,(1-val)
+        return None
+    m_bool=re.fullmatch(r'(!)?(\$[\\\w]+)',expr)
+    if m_bool:
+        is_neg=bool(m_bool.group(1)) ^ neg
+        var=m_bool.group(2)
+        if _RUNTIME_NON_TOGGLE_RE.fullmatch(var): return None
+        if not is_neg and var in toggle_aliases:
+            alias=toggle_aliases[var]
+            if isinstance(alias,(list,tuple)) and len(alias)==2:
+                return str(alias[0]),int(alias[1])
+        return var,(0 if is_neg else 1)
+    return None
+
 if use_efmi_color_switches:
     use_efmi_switches=True
 
+# Determine which UI-driven toggle variables (variables without a [Key*] section in INI)
+# represent genuine user-toggleable outfit components vs static per-component wrappers.
+def _is_static_component_wrapper(var_name, objs_for_var, comp_obj_counts):
+    if var_name in key_swaps:
+        return False
+    low=var_name.lower()
+    # Auto-generated EFMIv1 static wrappers like `$draw_component_0_component_0_deffba8c_velo_sync`
+    # or `$draw_component_1_db438d56` (no part suffix, single draw on component) are not outfit toggles.
+    if low.endswith('_velo_sync'):
+        return True
+    if re.fullmatch(r'\$draw_(?:component_|c)\d+_(?:component_\d+_)?[0-9a-f]{8}(?:_\d{3})?', low):
+        if len(objs_for_var)==1 and comp_obj_counts.get(int(objs_for_var[0]['efmi_component']),0)<=1:
+            return True
+    return False
+
 switchable={}
 if use_efmi_switches:
+    comp_obj_counts={}
+    for obj in all_reconstructed:
+        cid_o=int(obj['efmi_component'])
+        comp_obj_counts[cid_o]=comp_obj_counts.get(cid_o,0)+1
+    cand_by_var={}
+    cand_cond={}
     for obj in all_reconstructed:
         condition=simple_swapkey_condition(obj)
-        if condition and condition[0] in key_swaps:
-            switchable[obj.name]=condition
+        if condition:
+            cand_cond[obj.name]=condition
+            cand_by_var.setdefault(condition[0],[]).append(obj)
+    for obj in all_reconstructed:
+        cond=cand_cond.get(obj.name)
+        if not cond: continue
+        var=cond[0]
+        if var in key_swaps or not _is_static_component_wrapper(var, cand_by_var.get(var,[]), comp_obj_counts):
+            switchable[obj.name]=cond
 
 reconstructed=[]
 for obj in all_reconstructed:
@@ -206,7 +275,18 @@ def material_texture_overrides(entry,source_mat,mod_root):
             warnings.append(f'{kind}: missing texture file {path}')
             continue
         if kind=='Diffuse':
+            if 'eiem_texture._BaseMap' not in source_mat:
+                warnings.append(f'{kind}: source material has no _BaseMap; skipped {path.name}')
+                continue
             prop='_BaseMap'
+        elif kind=='Emissive':
+            if 'eiem_texture._EmissionMap' in source_mat:
+                prop='_EmissionMap'
+            elif 'eiem_texture._EmissiveTex' in source_mat:
+                prop='_EmissiveTex'
+            else:
+                warnings.append(f'{kind}: source material has no _EmissionMap/_EmissiveTex; skipped {path.name}')
+                continue
         elif kind=='NormalMap':
             if 'eiem_texture._BumpMap' in source_mat:
                 prop='_BumpMap'
@@ -637,14 +717,30 @@ EFF_RESERVED_KEYS={
     'F9','F10','F11','F12','INSERT','INS','HOME','END','ESCAPE','ESC','PRINTSCREEN','ALT+F4',
 }
 EFF_SAFE_FALLBACK_KEYS=(
-    ['F4','F5','F6','F7','F8']
+    [f'CTRL+SHIFT+{i}' for i in range(1,10)]
+    +[f'CTRL+ALT+{i}' for i in range(1,10)]
+    +[f'SHIFT+ALT+{i}' for i in range(1,10)]
+    +[f'CTRL+SHIFT+{chr(c)}' for c in range(ord('A'),ord('Z')+1)]
+    +[f'CTRL+ALT+{chr(c)}' for c in range(ord('A'),ord('Z')+1)]
     +[f'CTRL+F{i}' for i in range(1,9)]
     +[f'SHIFT+F{i}' for i in range(1,9)]
     +[f'ALT+{i}' for i in range(1,10)]
     +[f'CTRL+{i}' for i in range(1,10)]
     +[f'SHIFT+{i}' for i in range(1,10)]
+    +['F4','F5','F6','F7','F8']
     +[f'F{i}' for i in range(13,25)]
 )
+_FALLBACK_KEY_OFFSET=int(hashlib.sha1(out.name.encode('utf-8')).hexdigest()[:8],16)%len(EFF_SAFE_FALLBACK_KEYS)
+
+def _clean_switch_label(variable):
+    raw=variable.lstrip('$')
+    if '\\' in raw:
+        raw=raw.rsplit('\\',1)[-1]
+    raw=re.sub(r'^(?:ui_show_|zfgui_show_)','',raw,flags=re.IGNORECASE)
+    raw=re.sub(r'^draw_(?:component_|c)\d+_(?:[0-9a-f]{8}_)?','',raw,flags=re.IGNORECASE)
+    raw=re.sub(r'^swapvar_','',raw,flags=re.IGNORECASE)
+    raw=raw.strip('_ ')
+    return raw or ('EFMI_'+variable.lstrip('$').replace('\\','_'))
 
 def efmi_key_to_eff(raw_key,used_keys):
     parts=[part for part in re.split(r'[\s+]+',str(raw_key or '').strip()) if part]
@@ -663,7 +759,9 @@ def efmi_key_to_eff(raw_key,used_keys):
                 return valid
         except Exception:
             pass
-    for fallback in EFF_SAFE_FALLBACK_KEYS:
+    n=len(EFF_SAFE_FALLBACK_KEYS)
+    for step in range(n):
+        fallback=EFF_SAFE_FALLBACK_KEYS[(_FALLBACK_KEY_OFFSET+step)%n]
         try:
             valid=addon.validate_switch_key(fallback)
         except Exception:
@@ -709,14 +807,22 @@ def create_efmi_switch_collections(objects):
             if value not in values: values.append(value)
         if not values: values=[0,1]
         if len(values)<2:
-            values.append(max(values)+1)
-        default=int(efmi_defaults.get(variable,values[0] if values else 0))
+            if values==[1]:
+                values=[0,1]
+            elif values==[0]:
+                values=[0,1]
+            elif values==[-1]:
+                values=[-1,0]
+            else:
+                values.append(max(values)+1)
+        default_fallback=1 if (1 in states_by_value and 0 not in states_by_value and variable not in efmi_defaults) else (values[0] if values else 0)
+        default=int(efmi_defaults.get(variable,default_fallback))
         if default not in values: default=values[0]
         override=switch_overrides.get(variable,{}) if isinstance(switch_overrides,dict) else {}
         key=efmi_key_to_eff(override.get('key') or info.get('key',''),used_keys)
         raw_label=str(override.get('label') or override.get('name') or '').strip()
         raw_label=re.sub(r'[\r\n=]+',' ',raw_label).strip()
-        default_col_name='EFMI_'+variable.lstrip('$')
+        default_col_name=_clean_switch_label(variable)
         desired_label=raw_label or default_col_name
         # EFF_Blender writes group.name directly to [KeySwitchN] label= in mod.ini.
         # Clamp by UTF-8 byte length (Blender ID.name limit is 63 bytes) and deduplicate.
@@ -865,10 +971,14 @@ for obj in bound:
 # unchanged (draw = from_caller) with only texture overrides, so hiding them
 # would incorrectly erase body parts (e.g. eyebrows) the author never meant
 # to remove.
+failed_cids=set(int(x) for x in json_prop(bpy.context.scene,'efmi_failed_components_json',[]) if isinstance(x,(int,float)))
 hidden_targets=[]
 for cid in sorted(mapped_cids-recon_cids):
     if components[cid].get('cpu_posed'):
         print('CPU_POSED_PASSTHROUGH', cid, Path(components[cid]['mesh']).stem, '(kept visible, texture overrides not yet applied)')
+        continue
+    if cid in failed_cids:
+        print('FAILED_RECON_PASSTHROUGH', cid, Path(components[cid]['mesh']).stem, '(kept visible because reconstruction failed)')
         continue
     token=Path(components[cid]['mesh']).stem
     obj=find_official(token)

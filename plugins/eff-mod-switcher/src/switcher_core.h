@@ -16,21 +16,38 @@
 #include <vector>
 
 #include "character_table.h"
+#include "eff_hotkey_bridge.h"
 
 namespace fs = std::filesystem;
 
 namespace SwitcherCore {
 
+struct SwitchEntry {
+    std::string      section;       // e.g. "KeySwitch1"
+    std::string      keyExpr;       // e.g. "CTRL+5"
+    std::string      type = "cycle";// "cycle" / "press" / "hold"
+    std::string      variable;      // e.g. "$switch"
+    std::wstring     label;         // clean display label
+    std::vector<int> values;        // e.g. {0, 1} or {0, 1, 2}
+    int              defaultVal = 0;
+    int              currentVal = 0;
+};
+
 struct ModEntry {
     std::wstring folderName;      // top-level folder name inside mods/ or mod_library/
     std::wstring displayName;     // clean UI label
+    std::string  modId;           // [Mod] id=...
     std::string  charKey;         // e.g. "zhuangfangyi" or "other"
     std::wstring charDisplay;     // e.g. L"庄方宜" or L"其他 / 特效"
     bool         inMods = false;  // physically located in plugin/mods (vs mod_library)
     bool         live = false;    // has at least one live mod.ini in its tree
     bool         active = false;  // inMods && live  (visible to EFF right now)
+    bool         keySwitchEnabled = true;
     int          switchCount = 0;
     double       sizeMb = 0.0;
+    fs::path     iniPath;
+    fs::path     previewPath;     // optional preview.jpg / preview.png / 1.png
+    std::vector<SwitchEntry> switches;
 };
 
 struct CharacterGroup {
@@ -80,8 +97,16 @@ struct FolderInfo {
     bool        hasOff = false;
     fs::path    firstLive;   // shallowest/lexically-first live mod.ini
     fs::path    firstOff;    // same for mod.ini.off
+    fs::path    previewPath; // best preview image in folder root
     double      sizeMb = 0.0;
 };
+
+inline int PreviewNamePriority(const std::wstring& lowerName) {
+    if (lowerName == L"preview.jpg" || lowerName == L"preview.jpeg" || lowerName == L"preview.png") return 100;
+    if (lowerName == L"1.jpg" || lowerName == L"1.jpeg" || lowerName == L"1.png") return 90;
+    if (lowerName == L"cover.jpg" || lowerName == L"cover.png" || lowerName == L"thumb.jpg" || lowerName == L"thumb.png") return 80;
+    return 0;
+}
 
 inline void ConsiderIniCandidate(fs::path& best, const fs::path& cand) {
     if (best.empty() || cand.wstring().size() < best.wstring().size() ||
@@ -93,6 +118,7 @@ inline void ConsiderIniCandidate(fs::path& best, const fs::path& cand) {
 inline FolderInfo ScanFolderInfo(const fs::path& folder) {
     FolderInfo info;
     uint64_t total = 0;
+    int bestPreviewPrio = 0;
     std::error_code ec;
     fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec);
     fs::recursive_directory_iterator end;
@@ -110,6 +136,14 @@ inline FolderInfo ScanFolderInfo(const fs::path& folder) {
             } else if (IsModIniOffName(fn)) {
                 info.hasOff = true;
                 ConsiderIniCandidate(info.firstOff, p);
+            } else if (p.parent_path() == folder) {
+                std::wstring low = fn;
+                for (wchar_t& c : low) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+                int prio = PreviewNamePriority(low);
+                if (prio > bestPreviewPrio) {
+                    bestPreviewPrio = prio;
+                    info.previewPath = p;
+                }
             }
         }
         it.increment(ec);
@@ -128,9 +162,11 @@ public:
 
     std::vector<CharacterGroup>       groups;
     bool                              globalSuspended = false;
+    bool                              blockModHotkeys = true; // Default ON: block physical mod keys, operate via GUI
     std::vector<std::wstring>         suspendedFolders;
     std::map<std::string, std::wstring> selectedByChar;  // last explicitly selected mod per character
     std::wstring                      lastStatus = L"就绪";
+    ULONGLONG                         pendingStateSyncTick = 0;
     mutable std::mutex                mtx;
 
     void Init(const fs::path& dir) {
@@ -144,12 +180,104 @@ public:
         fs::create_directories(modsDir, ec);
         fs::create_directories(libraryDir, ec);
         LoadStateLocked();
+        EffHotkeyBridge::SetBlockModHotkeys(blockModHotkeys);
         ScanLocked();
         // Enforce one-active-per-character at startup. No hot reload here:
         // EFF's initial scan may not have happened yet and picks the rename up naturally.
         if (EnforceMutexLocked(false)) {
             ScanLocked();
         }
+    }
+
+    void ToggleBlockModHotkeys() {
+        std::lock_guard<std::mutex> lk(mtx);
+        blockModHotkeys = !blockModHotkeys;
+        EffHotkeyBridge::SetBlockModHotkeys(blockModHotkeys);
+        SaveStateLocked();
+        lastStatus = blockModHotkeys
+            ? L"已开启：屏蔽所有 Mod 键盘热键（避免按键冲突，仅在面板内点击切换部件）"
+            : L"已关闭热键屏蔽：恢复 Mod 原生键盘热键响应";
+        Log(std::string("ToggleBlockModHotkeys -> ") + (blockModHotkeys ? "BLOCKED" : "ALLOWED"));
+    }
+
+    // Ensure key_switch_enabled=1 inside mod.ini so EFF honors our virtual chord pulse.
+    bool EnsureModKeySwitchEnabledLocked(const fs::path& iniPath) {
+        std::ifstream ifs(iniPath, std::ios::binary);
+        if (!ifs) return false;
+        std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        ifs.close();
+        size_t pos = text.find("key_switch_enabled=0");
+        if (pos == std::string::npos) return true;
+        text.replace(pos, 20, "key_switch_enabled=1");
+        std::ofstream ofs(iniPath, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs << text;
+        return true;
+    }
+
+    bool InvokeModSwitch(const std::string& charKey, const std::wstring& folderName, int switchIdx) {
+        std::lock_guard<std::mutex> lk(mtx);
+        for (auto& grp : groups) {
+            if (grp.charKey != charKey) continue;
+            for (auto& m : grp.mods) {
+                if (m.folderName != folderName) continue;
+                if (!m.active) {
+                    lastStatus = L"请先加载并启用「" + m.displayName + L"」再切换其部件";
+                    return false;
+                }
+                if (switchIdx < 0 || switchIdx >= static_cast<int>(m.switches.size())) return false;
+                auto& sw = m.switches[static_cast<size_t>(switchIdx)];
+                if (!m.keySwitchEnabled && !m.iniPath.empty()) {
+                    if (EnsureModKeySwitchEnabledLocked(m.iniPath)) {
+                        m.keySwitchEnabled = true;
+                        std::wstring note;
+                        TriggerEffReload(note);
+                    }
+                }
+                EffHotkeyBridge::KeyChord chord = EffHotkeyBridge::ParseKeyChord(sw.keyExpr);
+                if (chord.vk == 0) {
+                    lastStatus = L"无法解析开关热键：" + Utf8ToWide(sw.keyExpr);
+                    return false;
+                }
+                // Advance optimistically to match EFF's exact cycle semantics
+                if (sw.type == "cycle" && !sw.values.empty()) {
+                    auto it = std::find(sw.values.begin(), sw.values.end(), sw.currentVal);
+                    if (it == sw.values.end() || ++it == sw.values.end()) {
+                        sw.currentVal = sw.values.front();
+                    } else {
+                        sw.currentVal = *it;
+                    }
+                } else if (!sw.values.empty()) {
+                    sw.currentVal = sw.values.front();
+                }
+                EffHotkeyBridge::EnqueuePulse(chord);
+                pendingStateSyncTick = GetTickCount64() + 550;
+                lastStatus = L"已切换部件「" + sw.label + L"」→ " + std::to_wstring(sw.currentVal) +
+                             (EffHotkeyBridge::IsInstalled() ? L"" : L"（预览模式）");
+                Log("InvokeModSwitch: mod=" + WideToUtf8(folderName) + " sw=" + sw.section +
+                    " key=" + sw.keyExpr + " next=" + std::to_string(sw.currentVal));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Re-read state.ini for active mods after EFF finishes its 250ms preference flush.
+    bool PollSwitchStateSync() {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (pendingStateSyncTick == 0) return false;
+        if (GetTickCount64() < pendingStateSyncTick) return false;
+        pendingStateSyncTick = 0;
+        bool changed = false;
+        for (auto& grp : groups) {
+            for (auto& m : grp.mods) {
+                if (!m.active || m.switches.empty() || m.iniPath.empty()) continue;
+                if (LoadModStateIni(m.iniPath.parent_path() / L"state.ini", m)) {
+                    changed = true;
+                }
+            }
+        }
+        return changed;
     }
 
     void Log(const std::string& msg) const {
@@ -603,11 +731,45 @@ private:
         return false;
     }
 
+    static bool LoadModStateIni(const fs::path& stateIniPath, ModEntry& out) {
+        std::ifstream ifs(stateIniPath, std::ios::binary);
+        if (!ifs) return false;
+        std::map<std::string, int> vals;
+        std::string line;
+        bool inValues = false;
+        while (std::getline(ifs, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line == "[Values]") { inValues = true; continue; }
+            if (!inValues || line.empty() || line[0] == ';') continue;
+            if (line[0] == '[') { inValues = false; continue; }
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string var = line.substr(0, eq);
+            std::string val = line.substr(eq + 1);
+            while (!var.empty() && (var.back() == ' ' || var.back() == '\t')) var.pop_back();
+            while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.erase(val.begin());
+            vals[var] = static_cast<int>(std::strtod(val.c_str(), nullptr));
+        }
+        bool any = false;
+        for (auto& sw : out.switches) {
+            auto it = vals.find(sw.variable);
+            if (it != vals.end() && sw.currentVal != it->second) {
+                sw.currentVal = it->second;
+                any = true;
+            }
+        }
+        return any;
+    }
+
     static void ParseModIni(const fs::path& iniPath, const std::wstring& folderName, ModEntry& out) {
         out.charKey = "other";
         out.charDisplay = L"其他 / 未分组";
         out.displayName = folderName;
+        out.modId.clear();
+        out.keySwitchEnabled = true;
         out.switchCount = 0;
+        out.switches.clear();
+        out.iniPath = iniPath;
 
         std::ifstream ifs(iniPath, std::ios::binary);
         if (!ifs) return;
@@ -616,12 +778,84 @@ private:
         std::map<std::string, std::wstring> voteDisplay;
         std::map<std::string, int> sourceVotes;
         std::map<std::string, std::wstring> srcDisplay;
+        std::map<std::string, int> constDefaults;
+
+        std::string curSec;
+        SwitchEntry curSw;
+        bool inKeySwitch = false;
+        auto flushSwitch = [&]() {
+            if (!inKeySwitch) return;
+            inKeySwitch = false;
+            if (curSw.keyExpr.empty() && curSw.variable.empty()) return;
+            auto defIt = constDefaults.find(curSw.variable);
+            if (defIt != constDefaults.end()) {
+                curSw.defaultVal = defIt->second;
+                curSw.currentVal = defIt->second;
+            } else if (!curSw.values.empty()) {
+                curSw.defaultVal = curSw.values.front();
+                curSw.currentVal = curSw.values.front();
+            }
+            if (curSw.label.empty()) {
+                curSw.label = Utf8ToWide(curSw.section);
+            }
+            out.switches.push_back(std::move(curSw));
+            curSw = SwitchEntry{};
+        };
 
         std::string line;
         while (std::getline(ifs, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.rfind("[KeySwitch", 0) == 0) {
-                ++out.switchCount;
+            if (!line.empty() && line[0] == '[') {
+                flushSwitch();
+                size_t rb = line.find(']');
+                curSec = (rb != std::string::npos) ? line.substr(1, rb - 1) : line.substr(1);
+                if (curSec.rfind("KeySwitch", 0) == 0) {
+                    ++out.switchCount;
+                    inKeySwitch = true;
+                    curSw = SwitchEntry{};
+                    curSw.section = curSec;
+                }
+                continue;
+            }
+            if (curSec == "Mod") {
+                if (line.rfind("id=", 0) == 0) out.modId = line.substr(3);
+                else if (line.rfind("key_switch_enabled=", 0) == 0) {
+                    std::string v = line.substr(19);
+                    out.keySwitchEnabled = (v != "0" && v != "false");
+                }
+            } else if (curSec == "Constants") {
+                size_t d = line.find('$');
+                size_t eq = (d != std::string::npos) ? line.find('=', d) : std::string::npos;
+                if (d != std::string::npos && eq != std::string::npos) {
+                    std::string var = line.substr(d, eq - d);
+                    while (!var.empty() && (var.back() == ' ' || var.back() == '\t')) var.pop_back();
+                    int val = static_cast<int>(std::strtod(line.c_str() + eq + 1, nullptr));
+                    constDefaults[var] = val;
+                }
+            } else if (inKeySwitch) {
+                size_t eq = line.find('=');
+                if (eq != std::string::npos) {
+                    std::string k = line.substr(0, eq);
+                    std::string v = line.substr(eq + 1);
+                    if (k == "key") curSw.keyExpr = v;
+                    else if (k == "type") curSw.type = v;
+                    else if (k == "label") {
+                        std::string lbl = v;
+                        if (lbl.rfind("EFMI_", 0) == 0) lbl = lbl.substr(5);
+                        curSw.label = Utf8ToWide(lbl);
+                    } else if (!k.empty() && k[0] == '$') {
+                        curSw.variable = k;
+                        curSw.values.clear();
+                        size_t pos = 0;
+                        while (pos < v.size()) {
+                            size_t comma = v.find(',', pos);
+                            std::string tok = (comma == std::string::npos) ? v.substr(pos) : v.substr(pos, comma - pos);
+                            if (!tok.empty()) curSw.values.push_back(static_cast<int>(std::strtod(tok.c_str(), nullptr)));
+                            if (comma == std::string::npos) break;
+                            pos = comma + 1;
+                        }
+                    }
+                }
                 continue;
             }
             if (line.rfind("target.path=", 0) == 0 || line.rfind("target.asset=", 0) == 0) {
@@ -641,6 +875,12 @@ private:
                     srcDisplay[k] = disp;
                 }
             }
+        }
+        flushSwitch();
+
+        // Populate live persisted switch values from EFF's state.ini if present
+        if (!out.switches.empty()) {
+            LoadModStateIni(iniPath.parent_path() / L"state.ini", out);
         }
 
         const auto& chosenVotes = !targetVotes.empty() ? targetVotes : sourceVotes;
@@ -672,6 +912,7 @@ private:
                 m.live = info.hasLive;
                 m.active = inMods && info.hasLive;
                 m.sizeMb = info.sizeMb;
+                m.previewPath = info.previewPath;
                 const fs::path parseFrom = info.hasLive ? info.firstLive : info.firstOff;
                 ParseModIni(parseFrom, fn, m);
                 auto& grp = byChar[m.charKey];
@@ -791,6 +1032,7 @@ private:
             std::ofstream ofs(stateFile, std::ios::trunc | std::ios::binary);
             if (!ofs) return;
             ofs << "suspended=" << (globalSuspended ? "1" : "0") << "\r\n";
+            ofs << "block_hotkeys=" << (blockModHotkeys ? "1" : "0") << "\r\n";
             for (const auto& fn : suspendedFolders) {
                 ofs << "mod=" << WideToUtf8(fn) << "\r\n";
             }
@@ -803,8 +1045,7 @@ private:
     void LoadStateLocked() {
         globalSuspended = false;
         suspendedFolders.clear();
-        // Note: selectedByChar is intentionally NOT cleared here - selections persist
-        // across refresh cycles and only get overwritten by explicit user actions.
+        // blockModHotkeys defaults to true unless explicitly saved as 0.
         std::ifstream ifs(stateFile, std::ios::binary);
         if (!ifs) return;
         std::string line;
@@ -812,6 +1053,10 @@ private:
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line == "suspended=1") {
                 globalSuspended = true;
+            } else if (line == "block_hotkeys=0") {
+                blockModHotkeys = false;
+            } else if (line == "block_hotkeys=1") {
+                blockModHotkeys = true;
             } else if (line.rfind("mod=", 0) == 0) {
                 std::wstring fn = Utf8ToWide(line.substr(4));
                 if (!fn.empty()) suspendedFolders.push_back(fn);

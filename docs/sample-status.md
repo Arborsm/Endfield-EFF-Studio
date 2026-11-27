@@ -198,12 +198,25 @@ outputs/exports/ardelia-campus-jk-test
   重建成功、body 回归、warnings 归零、安装包 27 mesh 含 body+hood=0 衣服。
 
 ### 调查中
-- **Twin Flames 2DD045 姿态扭曲**：静态证据链全部排除（IB/blend stride12 解码验证
-  权重和精确 1.0 索引界内/slotmap 匹配/groups 无重分配/0 mismatch）。核心结构差异
-  =唯一 gpu_posed=1 包。需离线姿势模拟分离"转换数据 vs EFF 运行时驱动"责任层。
-  注意其名为"EFMI修复测试版"，mod 本身或为半成品。
-- **贴图错乱**：mod-E662E9 裤面粉色方块、1548EA 嘴部黑色横条（后者可能为 mod
-  自带 KeyPart 可切换部件，待用户确认）。疑似 emission/mask 槽绑定错位，未查。
-- **mod-48EDE2/Typhoeus OG GUI 0 贴图**：ResourceNativePS 快照绑定语义未覆盖。
-- **Emerald Wonderland 408C9F 转换失败**：材质槽 `_BaseMap` 在官方原生材质不存在。
+- **Typhoeus OG GUI 0 贴图**：复杂自定义模块贴图绑定语义未覆盖。
+
+## 2026-11-27 晚间第四轮实机回归修复（8/8 三件套审查通过并覆盖安装）
+
+针对第三轮实机截图反馈的 5 类问题定位并修复，全部 8 个直接受影响包以 `--audit` 重转覆盖写入 `plugin\mod_library\`（0 error / 0 warning / 0 bone mismatch / 0 slot collision / 0 畸变几何）：
+
+1. **`mod-A537D9-eff`（弭弗礼服变成原皮花纹）**：`if $color == 0 ... elif $color == 1 ... endif` 在进入 `elif` 时把 `current_texture_refs['Diffuse']` 清空，导致 `0D.dds`/`3D.dds` 丢失而回退到官方原皮贴图。现保留 `$*color*` 默认分支贴图并在重建层以组件默认贴图兜底合并，`A537D9` 贴图文件由 4 增至 6（`0D.dds` 黑红礼服 + `3D.dds` 肤色丝袜回归，13 个按键开关正常）。
+2. **`mod-48EDE2-eff`（诀 0 贴图 + 脸部/眼部缺失）**：两处叠加——(a) 多个原生透传组件共享 `CommandList_Draw_Native` / `CommandList_Draw_Face`（`drawindexed = INDEX_COUNT, FIRST_INDEX, 0`），此前既未识别 `INDEX_COUNT` 透传又因 `draw_section_to_cid` 一对一覆盖导致脸/眼被隐藏；(b) 贴图由 `$outfit_draw = 1..8` 分发到 `[TextureOverride_Texture_*]`。现支持多组件共享透传段与变量分发贴图，`48EDE2` 贴图文件由 **0 恢复至 19 张**，脸/眼/眉透传保留。
+3. **`TangTang Seaside Breeze 1.4-6C424B-eff` & `tangtang-26CF54-eff`（汤汤胸/腰穿模与原皮长条叠模）**：实测 `6C424B` 自身 C2 上衣位于 C0 胸部前方 1.2–1.6 cm，并无自身模型穿模；实机穿模原因是主 INI 内 6 个 `[TextureOverride_IB_*]` `handling = skip` 段此前仅解析独立 `IBSkip*.ini` 而被漏掉，导致官方 `cloth_02/03/04` 原皮衣服未隐藏直接叠在泳装上。现主 INI 内 `[TextureOverride_IB_*]` 同步纳入隐藏目标（`build_bone_slot_map` 在有 merged skeleton 时亦追加此类空 draw 隐藏组件），两包均恢复隐藏 3 个官方原皮部件。
+4. **`mod-E662E9-eff`（莱万汀牛仔裤橙粉发光块）**：官方终末地材质自发光贴图槽名为 `_EmissionMap`（而非 `_EmissiveTex`），导致作者消光用纯黑自发光图 `5e888920` 未写入，官方火焰自发光透出。现优先绑定 `_EmissionMap`。
+5. **半红半黑分裂脸（`akekuri` 秋栗、`E662E9` 莱万汀、`21336E` 洁尔佩塔、`FCAE10` 洛茜等）**：实测 `t=9750205d` 是终末地全角色共用的 2×2 透明表情叠加图（红晕 + 眼部黑影，83.9% 像素 `alpha=0`），因仅标单组件而在 `[TextureOverride_Texture*]` 兜底中击败双组件真脸漫反射（`ec93f88d` / `ec2e8f4b` / `1ccdee86`）。现 RGBA 采样拦截高透明叠加图（`trans_alpha > 65%` 且 `alpha_mean < 0.30`）与 `9750205d`，全部恢复真脸 `_BaseMap`。
+
+## 2026-11-27 晚间第三轮系统性根因修复（8/8 三件套审查通过并覆盖安装）
+
+针对实机反馈的 `CB2057`（诀）、`A537D9`（弭弗）、`2DD045`（莱万汀 Twin Flames 姿态扭曲）、`E662E9`/`1548EA`/`akekuri`（衣服发黑或粉红发光方块）及 `408C9F`（Emerald Wonderland 导出失败），定位并修复四类通用根因，全部 8 包以 `--audit` 重转覆盖安装到 `plugin\mod_library\`（0 error / 0 warning / 0 bone mismatch / 0 slot collision / 0 畸变几何）：
+
+1. **非合并骨架全局骨骼槽位碰撞（`CB2057`、`A537D9`、`2DD045`、`1548EA`、`D477A2` 共 5 包）**：缺少 `[CommandListInitializeMergedSkeleton]` 时所有组件 `offset = 0`，`apply_bone_names` / `audit_exported_bone_sources` 的全局槽位表被后续组件静默覆盖（此前 5 包碰撞 72–418 槽位，且审计漏报）。现统一分配 `cid * 4096` 互不重叠槽位、跨组件借用 `VB2` 按源组件偏置解析，并在 `build_bone_slot_map` / `apply_bone_names` / `blender_fast_pipeline` / `audit_exported_bone_sources` 加入硬性槽位冲突拦截。
+2. **VELO CrossIB 非主色 pass 重复导出与开关丢失（`A537D9` 腿部花纹理叠模、`CB2057` 重复绘制与 pass 守卫误隐藏）**：过滤 Provider 的纯非主色 pass（`vs`/`$slot_pass`/`$efmi_guard_*_pass` 仅命中 `200/201/204/205`），在默认可见性与开关解析中忽略运行时 pass/LOD 守卫变量，并对轻微 IB 尾部越界按整三角截断而非整段丢弃。`A537D9` 恢复为 35 mesh + 13 个有效按键切换，`CB2057` 稳定 22 mesh / 263 bones 0 mismatch。
+3. **`BC7-sRGB` 纯黑 `_EmissiveTex` 抢占 `_BaseMap` + 分支局部贴图污染（`akekuri` 衣服纯黑、`E662E9` 裤面粉红块、`1548EA` C0 发黑）**：并非 RabbitFX 着色器上色导致；实测源包内存在真正的全彩 `_BaseMap`（如 `akekuri` `6ce62a4b` 37.7MB、`E662E9` `a265ced0` 16MB 与 `f32baaa7` 8MB、`1548EA` `9742a9bb` 16MB），仅因同为 `BC7-sRGB` 的纯黑 `_EmissiveTex` 排序在前抢占了 `Diffuse`。现通过 32×32 缩略采样把极暗稀疏 sRGB 自动分流至 `Emissive → _EmissiveTex`，多候选按分辨率与非零覆盖率优选，并隔离分支内局部 `ps-t*` 不污染组件默认贴图。
+4. **`_BaseMap` 槽缺失保护（`408C9F` Emerald Wonderland 1.2）**：`material_texture_overrides` 补齐 `'eiem_texture._BaseMap' in source_mat` 保护，重转通过（28 mesh / 18 tex / 12 switches / 554 bones 0 mismatch）。
+
 

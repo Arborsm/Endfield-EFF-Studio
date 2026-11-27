@@ -109,12 +109,12 @@ stride 声明有两种语义：`2`/`4` 为单索引字节宽（新版工具）�
 
 样例中已见到的默认状态表达形式：
 
-- `$flag`：非 0 为真；
-- `!$flag`：0 为真；
+- `$flag` / `$\ns\flag`：非 0 为真（支持带命名空间路径的全局 UI 变量）；
+- `!$flag` / `!($flag)`：0 为真；
 - `$var == N`、`!=`、`>`、`<`、`>=`、`<=`；
-- `&&` 组合。
+- `&&` / `||` 组合（含 `[CommandListProcessToggles]` 中的复合别名赋值，如 `$alias = ($swapvar_toggle_0 == -1) && ($swapvar_toggle_7 == -1)`）。
 
-`parse_mod()` 会从前置 `global $xxx = N`、`[Constants]` 里的 `global` 语句，以及 `[CommandListProcessToggles]` 的默认分支赋值收集默认状态。`global` 初始值不等于最终默认值；梨诺 样例大量 `$draw_*` 会先写成 1，再由 `CommandListProcessToggles` 计算为 0/1。`default_condition_visible()` 仍只是默认状态近似：未知变量按可见处理，不猜测。
+`parse_mod()` 会从前置 `global $xxx = N`、`[Constants]` 里的 `global` 语句，以及 `[CommandListProcessToggles]` 的单变量与复合条件求值收集默认状态并生成 `toggle_aliases`（同源变量的多个互斥复合表达式自动折叠为单个多态开关）。`global` 初始值不等于最终默认值；梨诺、CB2057 等样例大量 `$draw_*`/随机别名变量会先写成 1，再由 `CommandListProcessToggles` 计算为 0/1。`default_condition_visible()` 仍只是默认状态近似：未知变量按可见处理，不猜测。
 
 ## Shape Keys 池化位置缓冲（EFMIv1 ShapeKeys 系统）
 
@@ -136,7 +136,7 @@ EFF blendshape 的后续增强方向。伴随资源通常还有
 注意 bind 解析：此类行不匹配 `Resource_` 前缀，vertex buffer 键会缺失，
 重建时必须回退到 `Resource_ComponentN_VB0`，而不是按"数据缺失"丢弃组件。
 
-## merged skeleton
+## merged skeleton 与非合并骨架（Non-Merged-Skeleton / CrossIB）
 
 `[CommandListInitializeMergedSkeleton]` 不是每个 Component 的私有 palette，而是全局共享槽位表。关键字段：
 
@@ -153,7 +153,14 @@ $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 - 一个 Component 的顶点可能引用另一个 Component 范围内的骨骼 slot，例如衣服 mesh 借身体骨；
 - 因此不能只用“当前 Component 的 offset/count”解释所有 vertex group。
 
-`tools/build_bone_slot_map.py` 负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path。官方 mesh 匹配必须包含 `*_lod0*.mesh`，不能只匹配严格的 `*_lod0.mesh`；Ardelia 的高质量 fur mesh 文件名是 `S_actor_ardelia_fur_01_lod0_20.mesh`，component12/13 分别对应它内部两个 submesh。
+**非合并骨架（无 `[CommandListInitializeMergedSkeleton]` 的 EFMI / VELO CrossIB 包）**：
+
+- 这类包（如 `CB2057` 诀、`A537D9` 弭弗、`2DD045` 莱万汀 Twin Flames、`1548EA` 弹弓比基尼、`D477A2` 洁尔佩塔）的 `VB2` 多为 `stride=12`（u8 局部骨骼索引）或 `stride=4`（u32 单骨刚性索引），索引都是**从 0 开始的组件局部编号**；
+- `efmi_mod_reconstruct.py` 在缺少 `[CommandListInitializeMergedSkeleton]` 时必须为每个 Component 分配互不重叠的全局槽位基址 `cid * 4096`，否则所有组件 `offset = 0` 会在 `apply_bone_names` / `audit_exported_bone_sources` 中相互覆盖，导致身体/服装顶点绑到其他组件的骨骼上（实机表现为严重炸模或姿态扭曲）；
+- 跨组件借用 buffer（例如 VELO CrossIB 中 Consumer `Component 3` 绑定 `vb2 = ref Resource_Component0_VB2`）在非合并骨架模式下必须按 `vb2` 源组件 ID（`src_cid * 4096`）加偏置，而不是按调用方 `cid * 4096`；
+- VELO CrossIB 的 Provider 组件在 `vs == 200 || vs == 201 || vs == 204 || vs == 205`（或 `$slot_pass` / `$efmi_guard_*_pass` 同等非主色 pass）中绘制被借用 submesh，而 Consumer 组件在 `vs == 202 || vs == 203`（主色 pass）重绘同一几何；转换器过滤纯非主色 pass 的重复绘制，避免衣服与皮肤在主色 pass 叠模 z-fighting，并在默认可见性/开关提取时忽略 `$slot_pass`/`$efmi_guard_*_pass`/`vs`/`$lod_level` 等运行时 pass 守卫变量。
+
+`tools/build_bone_slot_map.py` 负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path，并硬性校验各组件全局 slot 不可冲突。官方 mesh 匹配必须包含 `*_lod0*.mesh`，不能只匹配严格的 `*_lod0.mesh`；Ardelia 的高质量 fur mesh 文件名是 `S_actor_ardelia_fur_01_lod0_20.mesh`，component12/13 分别对应它内部两个 submesh。
 
 同一骨骼 path 可能重复出现在多个 Component palette。`apply_bone_names.py` 会在同一个 mesh object 内合并这些完全同 path 的重复 vertex group；否则 Blender 会自动生成 `<bone>.001` 名称，导出器会把它误当成不存在的骨骼。不同 path 但 leaf 相同的骨骼仍保留确定性后缀。
 
@@ -180,14 +187,16 @@ $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 当前样例里至少有两类贴图机制，不能混为一谈：
 
 1. `CommandList*TexturesBeginC*` / RabbitFx 或 EFMITTL 命名资源，例如 `Resource_body_DiffuseMap`、`Resource_body_NormalMap`、`Resource_body_LightMap`。这类资源与 draw command 直接绑定，是第一优先级的语义化材质输入。
-2. `TextureOverride_Texture*` + `Textures/Components-* t=<hash> *.dds`。这类文件按 3dmigoto texture hash 在 `$object_detected` 时替换原 texture，文件名只说明受影响 Component 集合，不直接说明 `_BaseMap`/`_BumpMap` 等材质槽。梨诺 样例中多数是原贴图或流媒体 mip 捕获；不能用它们覆盖命名资源。
+2. `TextureOverride_Texture*` + `Textures/Components-* t=<hash> *.dds`。这类文件按 3dmigoto texture hash 在 `$object_detected` 时替换原 texture，文件名只说明受影响 Component 集合，不直接说明 `_BaseMap`/`_BumpMap` 等材质槽。
+   - **重要实测结论（`_EmissionMap` 与 `9750205d` 表情叠加图均同为 `BC7-sRGB`）**：终末地组件常同时拥有多张 `BC7-sRGB` 贴图——`_EmissionMap`（90–100% 纯黑，仅局部发光色块，常排在前面）、全局共用 2×2 透明脸部表情叠加图 `t=9750205d`（83.9% 像素透明，含红晕与眼部阴影），以及真正的 `_BaseMap`。解析器现对未命名 `BC7-sRGB` 做 32×32 RGBA 缩略采样：高透明叠加图（`trans_alpha > 65%` 且 `alpha_mean < 0.30`）与 `9750205d` 直接排除出漫反射；极暗稀疏图（`rgb_mean_max < 0.03` 且 `nonzero < 12%`）归类为 `Emissive`（映射至 `_EmissionMap`）；多候选按分辨率与非零覆盖率优选；同时支持主 INI 内 `[TextureOverride_IB_*]` `handling = skip`、`drawindexed = INDEX_COUNT` 共享原生透传段、`$color` 条件分支默认贴图保留，以及 `$outfit_draw` 变量分发式 `[TextureOverride_Texture*]` 绑定。
 
 当前第一版 EFF 材质映射：
 
-- `Diffuse → _BaseMap`
+- `Diffuse → _BaseMap`（仅当源官方材质存在 `_BaseMap` 槽时写入；不存在时跳过并记 warning，避免无 `_BaseMap` 特殊材质导出报错）
+- `Emissive → _EmissionMap`（次选 `_EmissiveTex`，仅当源官方材质存在对应槽时写入）
 - `NormalMap → _BumpMap`；donor material 没有 `_BumpMap` 但有 `_SplitNormalMap` 时使用 `_SplitNormalMap`；两者都不存在时跳过并记录 warning，不能强行创建一个上游 exporter 无法证明的 normal slot
-- `LightMap → _MetallicGlossMap`（语义近似，需要实机验证）
-- `Mask`、`FXMap` 暂未证明对应槽位，跳过并记录 warning
+- `LightMap → _MetallicGlossMap`（语义近似，过滤 `<512×512` 与全黑掩码图，需要实机验证）
+- `Mask`、`FXMap` 暂未证明对应槽位，跳过并记录 warning；`CommandList\RabbitFX\SetTextures`/`Run` 属于外部 XXMI 运行时辅助插件（不在 mod INI 内定义），mod 中的 `Resource\RabbitFX\Diffuse/NormalMap/LightMap` 已由直接正则解析。
 
 ## 空绘制/隐藏替换
 

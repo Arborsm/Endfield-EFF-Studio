@@ -30,10 +30,16 @@ for obj in bpy.data.objects:
     # another component's palette segment (for example cloth using body bones).
     global_slots={}
     slot_component={}
-    for component_id,ce in components.items():
-        global_slots.update(ce['slots'])
-        for global_slot in ce['slots']:
-            slot_component[str(global_slot)]=component_id
+    slot_collisions=[]
+    for component_id,ce in sorted(components.items()):
+        for global_slot,sinfo in ce['slots'].items():
+            gs=str(global_slot)
+            if gs in global_slots:
+                slot_collisions.append((gs,slot_component[gs],component_id))
+            global_slots[gs]=sinfo
+            slot_component[gs]=component_id
+    if slot_collisions:
+        raise RuntimeError(f'slot_map has {len(slot_collisions)} colliding global bone slots (first 5: {slot_collisions[:5]})')
     group_slots={}; group_components={}
     entries=[]
     for group in list(obj.vertex_groups):

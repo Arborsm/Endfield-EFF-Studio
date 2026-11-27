@@ -53,11 +53,17 @@ def slot_donor(off,local_index):
     return (target_path,target_asset,int(local_index)) if target_path and target_asset else None
 
 slot_donors={}
-for cid,entry in components.items():
+slot_owner={}
+slot_collisions=[]
+for cid,entry in sorted(components.items()):
     off=find_official(Path(entry['mesh']).stem)
     for slot,info in entry.get('slots',{}).items():
+        gs=str(slot)
+        if gs in slot_owner:
+            slot_collisions.append({'slot':int(slot),'first_component':slot_owner[gs],'second_component':cid})
+        slot_owner[gs]=cid
         donor=slot_donor(off,int(info.get('local_index',0)))
-        if donor: slot_donors[str(slot)]=donor
+        if donor: slot_donors[gs]=donor
 
 cp=configparser.ConfigParser(interpolation=None); cp.optionxform=str; cp.read(package/'mod.ini',encoding='utf-8')
 rows=[]; mismatches=[]
@@ -85,7 +91,7 @@ for obj in sorted([o for o in bpy.data.objects if o.type=='MESH' and 'efmi_compo
     rows.append({'object':obj.name,'section':section,'exported_paths':len(paths),'checked_groups':checked,'mismatches':len(bad)})
     if bad:
         mismatches.append({'object':obj.name,'section':section,'bad':bad})
-report={'package':str(package),'slot_map':str(slot_map_path),'objects':rows,'mismatch_objects':mismatches,'counts':{'objects':len(rows),'checked_groups':sum(r['checked_groups'] for r in rows),'mismatched_groups':sum(r['mismatches'] for r in rows),'mismatch_objects':len(mismatches)}}
+report={'package':str(package),'slot_map':str(slot_map_path),'slot_collisions':slot_collisions[:20],'objects':rows,'mismatch_objects':mismatches,'counts':{'objects':len(rows),'checked_groups':sum(r['checked_groups'] for r in rows),'mismatched_groups':sum(r['mismatches'] for r in rows)+len(slot_collisions),'mismatch_objects':len(mismatches)+(1 if slot_collisions else 0),'slot_collisions':len(slot_collisions)}}
 out.parent.mkdir(parents=True,exist_ok=True)
 out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
 print('BONE_SOURCE_AUDIT',report['counts'])

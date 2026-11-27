@@ -171,6 +171,78 @@ int wmain() {
     for (const auto& g : mgr2.groups) legacyActive += g.activeCount;
     CHECK(legacyActive == 1, "restored legacy mod counts as active");
 
+    std::printf("== KeySwitch parsing, state.ini sync, preview detection, and hotkey block ==\n");
+    fs::remove_all(sandbox, ec);
+    {
+        fs::path modDir = pluginDir / L"mods" / L"akekuri_gui_test";
+        std::string ini;
+        ini += "[Mod]\n";
+        ini += "id=akekuri_gui_test\n";
+        ini += "name=Akekuri Rabbit\n";
+        ini += "key_switch_enabled=1\n";
+        ini += "[Constants]\n";
+        ini += "$sw_ears=1\n";
+        ini += "$sw_pants=0\n";
+        ini += "[KeySwitch1]\n";
+        ini += "key=CTRL+SHIFT+F4\n";
+        ini += "type=cycle\n";
+        ini += "label=EFMI_Ears\n";
+        ini += "$sw_ears=0,1\n";
+        ini += "[KeySwitch2]\n";
+        ini += "key=CTRL+SHIFT+F5\n";
+        ini += "type=cycle\n";
+        ini += "label=Pants Style\n";
+        ini += "$sw_pants=0,1,2\n";
+        ini += "[TextureOverride_Test]\n";
+        ini += "target.path=assets/beyond/dynamicassets/gameplay/actors/actor_akekuri_body/mesh.fbx\n";
+        WriteFile(modDir / L"mod.ini", ini);
+        WriteFile(modDir / L"state.ini", "[Values]\n$sw_pants=2\n");
+        WriteFile(modDir / L"preview.jpg", "fakejpeg");
+
+        SwitcherCore::Manager mgr3;
+        mgr3.Init(pluginDir);
+        CHECK(mgr3.blockModHotkeys == true, "blockModHotkeys defaults to ON");
+        CHECK(EffHotkeyBridge::GetBlockModHotkeys() == true, "EffHotkeyBridge mirrors default ON");
+
+        const SwitcherCore::ModEntry* found = nullptr;
+        for (const auto& g : mgr3.groups) {
+            for (const auto& m : g.mods) {
+                if (m.folderName == L"akekuri_gui_test") found = &m;
+            }
+        }
+        CHECK(found != nullptr, "found akekuri_gui_test mod");
+        if (found) {
+            CHECK(found->previewPath.filename() == L"preview.jpg", "detected preview.jpg in mod root");
+            CHECK(found->switches.size() == 2, "parsed 2 KeySwitch sections");
+            if (found->switches.size() == 2) {
+                CHECK(found->switches[0].label == L"Ears", "stripped EFMI_ prefix from label");
+                CHECK(found->switches[0].currentVal == 1, "loaded default from [Constants]");
+                CHECK(found->switches[1].currentVal == 2, "overrode currentVal from state.ini");
+            }
+        }
+
+        // Invoke switch 0 (values {0, 1}, currentVal=1 -> wraps to 0)
+        bool swOk = mgr3.InvokeModSwitch(found ? found->charKey : "other", L"akekuri_gui_test", 0);
+        CHECK(swOk, "InvokeModSwitch succeeds for active mod");
+        int afterVal = -1;
+        for (const auto& g : mgr3.groups) {
+            for (const auto& m : g.mods) {
+                if (m.folderName == L"akekuri_gui_test" && !m.switches.empty()) afterVal = m.switches[0].currentVal;
+            }
+        }
+        CHECK(afterVal == 0, "InvokeModSwitch cycled $sw_ears 1 -> 0");
+
+        // Toggle blockModHotkeys OFF and verify persistence across re-init
+        mgr3.ToggleBlockModHotkeys();
+        CHECK(mgr3.blockModHotkeys == false, "ToggleBlockModHotkeys flipped to OFF");
+        SwitcherCore::Manager mgr4;
+        mgr4.Init(pluginDir);
+        CHECK(mgr4.blockModHotkeys == false, "block_hotkeys=0 persisted across Manager::Init");
+
+        auto chord = EffHotkeyBridge::ParseKeyChord("CTRL+SHIFT+F4");
+        CHECK(chord.vk == VK_F4 && chord.mods == (MOD_CONTROL | MOD_SHIFT), "ParseKeyChord parses CTRL+SHIFT+F4");
+    }
+
     std::printf("\n==== %d passed, %d failed ====\n", g_pass, g_fail);
     fs::remove_all(sandbox, ec);
     return g_fail == 0 ? 0 : 1;

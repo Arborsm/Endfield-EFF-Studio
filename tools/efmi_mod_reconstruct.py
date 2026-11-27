@@ -83,6 +83,8 @@ class ParsedMod:
     components: dict[int, ComponentDef]
     defaults: dict[str, int]
     key_swaps: dict[str, dict]
+    has_merged_skeleton: bool = False
+    toggle_aliases: dict[str, list] = field(default_factory=dict)
 
     def section(self, name: str) -> IniSection | None:
         for section in self.sections:
@@ -360,7 +362,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             }
 
     defaults: dict[str, int] = {}
-    global_re = re.compile(r'global\s+(?:persist\s+)?(\$\w+)\s*=\s*(-?\d+)')
+    global_re = re.compile(r'global\s+(?:persist\s+)?(\$[\\\w]+)\s*=\s*(-?\d+)')
     for key, value in pre_kv.items():
         if key.startswith('global persist $') or key.startswith('global $'):
             name = key.rsplit(' ', 1)[-1]
@@ -377,8 +379,93 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 defaults[pm.group(1)] = int(pm.group(2))
     apply_command_defaults(sections, 'CommandListProcessToggles', defaults)
 
+    # Extract boolean toggle aliases (single-var AND compound &&/||/!=) from [CommandListProcessToggles]
+    # e.g. `$FlJxMa0DgA = ($swapvar_toggle_5 == 0)` -> {'$FlJxMa0DgA': ['$swapvar_toggle_5', 0]}
+    # and compound `$gHf6Z9x5AQ = ($swapvar_toggle_0 == -1) && ($swapvar_toggle_7 == -1)`
+    # collapses all random-hash aliases sharing the same source vars into one clean switch variable.
+    toggle_aliases: dict[str, list] = {}
+    pt_sec = next((s for s in sections if s.name == 'CommandListProcessToggles'), None)
+    if pt_sec is not None:
+        alias_eq_re = re.compile(r'^(\$[\\\w]+)\s*=\s*\(?\s*(\$[\\\w]+)\s*==\s*(-?\d+)\s*\)?$')
+        assign_re = re.compile(r'^(\$[\\\w]+)\s*=\s*(.+)$')
+        cmp_re = re.compile(r'(\$[\\\w]+)\s*(==|!=)\s*(-?\d+)')
+
+        def _eval_toggle_rhs(expr: str) -> bool | None:
+            # Evaluate simple && / || combinations of ($var == N) and ($var != N) against defaults
+            or_terms = [t.strip() for t in expr.split('||')]
+            any_true = False
+            for ot in or_terms:
+                and_terms = [a.strip() for a in ot.split('&&')]
+                all_true = True
+                for at in and_terms:
+                    at = at.strip('() ')
+                    cm = cmp_re.fullmatch(at)
+                    if not cm:
+                        return None
+                    vname, op, rhs_v = cm.group(1), cm.group(2), int(cm.group(3))
+                    cur_v = int(defaults.get(vname, 0))
+                    ok = (cur_v == rhs_v) if op == '==' else (cur_v != rhs_v)
+                    if not ok:
+                        all_true = False
+                        break
+                if all_true:
+                    any_true = True
+                    break
+            return any_true
+
+        compound_entries: list[tuple[str, tuple[str, ...], str, bool]] = []
+        for raw in pt_sec.lines:
+            s = raw.strip()
+            if not s or s.startswith(';'):
+                continue
+            am = alias_eq_re.fullmatch(s)
+            if am:
+                alias_var, src_var, target_val = am.group(1), am.group(2), int(am.group(3))
+                toggle_aliases[alias_var] = [src_var, target_val]
+                defaults[alias_var] = 1 if int(defaults.get(src_var, 0)) == target_val else 0
+                continue
+            gm = assign_re.fullmatch(s)
+            if gm:
+                alias_var, rhs = gm.group(1), gm.group(2).strip()
+                if ('&&' in rhs or '||' in rhs or '!=' in rhs) and '$' in rhs:
+                    ev = _eval_toggle_rhs(rhs)
+                    if ev is not None:
+                        defaults[alias_var] = 1 if ev else 0
+                        vars_used = tuple(sorted(set(re.findall(r'\$[\\\w]+', rhs))))
+                        rhs_norm = re.sub(r'\s+', '', rhs)
+                        compound_entries.append((alias_var, vars_used, rhs_norm, ev))
+
+        # Group compound aliases by their involved source variables
+        by_var_group: dict[tuple[str, ...], dict[str, tuple[list[str], bool]]] = {}
+        for alias_var, vars_used, rhs_norm, ev in compound_entries:
+            grp = by_var_group.setdefault(vars_used, {})
+            entry = grp.setdefault(rhs_norm, ([], ev))
+            entry[0].append(alias_var)
+
+        for vars_used, expr_map in by_var_group.items():
+            clean_parts = [re.sub(r'^swapvar_', '', v.lstrip('$').rsplit('\\', 1)[-1], flags=re.IGNORECASE) for v in vars_used]
+            if len(vars_used) == 1:
+                synth_var = f'$swapvar_{clean_parts[0]}_alt'
+            else:
+                synth_var = '$swapvar_' + '_x_'.join(clean_parts)
+            if len(expr_map) >= 2:
+                # Multiple mutually exclusive combinations -> single multi-state switch (0..K-1)
+                default_state = 0
+                for state_idx, (rhs_norm, (aliases, ev)) in enumerate(expr_map.items()):
+                    if ev:
+                        default_state = state_idx
+                    for a in aliases:
+                        toggle_aliases[a] = [synth_var, state_idx]
+                defaults[synth_var] = default_state
+            else:
+                # Single compound condition -> single on/off switch (0/1)
+                rhs_norm, (aliases, ev) = next(iter(expr_map.items()))
+                for a in aliases:
+                    toggle_aliases[a] = [synth_var, 1]
+                defaults[synth_var] = 1 if ev else 0
+
     components: dict[int, ComponentDef] = {}
-    draw_section_to_cid: dict[str, int] = {}
+    draw_section_to_cids: dict[str, list[int]] = {}
     comp_id_assign_re = re.compile(r'^\$\\EFMIv1\\component_id\s*=\s*(\d+)', re.IGNORECASE)
     callback_draw_re = re.compile(r'^CommandList\\EFMIv1\\Callback_Component_DrawCustom\s*=\s*(?:ref\s+)?(\S+)', re.IGNORECASE)
 
@@ -419,11 +506,15 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         for raw in section.lines:
             cbm = callback_draw_re.match(raw.strip())
             if cbm:
-                draw_section_to_cid[cbm.group(1)] = cid
+                lst = draw_section_to_cids.setdefault(cbm.group(1), [])
+                if cid not in lst:
+                    lst.append(cid)
             else:
                 rm = re.match(r'^run\s*=\s*(CommandList_Draw_\S+)', raw.strip(), re.IGNORECASE)
                 if rm:
-                    draw_section_to_cid[rm.group(1)] = cid
+                    lst = draw_section_to_cids.setdefault(rm.group(1), [])
+                    if cid not in lst:
+                        lst.append(cid)
 
     mesh_comment_re = re.compile(r';\s*\[mesh:([^\]]+)\]\s*\[vertex_count:(\d+)\]')
     alpha_draw_comment_re = re.compile(r';\s*Draw\s+Component\s+\d+\s+(.+)', re.IGNORECASE)
@@ -444,10 +535,90 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         'fxmap': 'FXMap',
     }
 
+    _texconv_bin: list[Path | None] = []
+    _srgb_stats_cache: dict[str, tuple[float, float, float, float] | None] = {}
+
+    def _dds_dims(path: Path) -> tuple[int, int]:
+        try:
+            hdr = path.open('rb').read(20)
+            if len(hdr) >= 20 and hdr[:4] == b'DDS ':
+                h = int.from_bytes(hdr[12:16], 'little')
+                w = int.from_bytes(hdr[16:20], 'little')
+                return w, h
+        except Exception:
+            pass
+        return 0, 0
+
+    def _get_texconv() -> Path | None:
+        if not _texconv_bin:
+            found: Path | None = None
+            try:
+                from dependency_manager import DependencyResolver
+                td = DependencyResolver(Path(__file__).resolve().parents[1], interactive=False, assume_yes=False, allow_download=False).find_eff_native_tools()
+                if td and (td / 'nativepack' / 'texconv.exe').is_file():
+                    found = (td / 'nativepack' / 'texconv.exe').resolve()
+            except Exception:
+                found = None
+            _texconv_bin.append(found)
+        return _texconv_bin[0]
+
+    def _sample_dds_rgb_stats(path: Path) -> tuple[float, float, float, float] | None:
+        """Return (rgb_mean_max, nonzero_ratio, alpha_mean, trans_alpha_ratio) without PIL."""
+        key = str(path)
+        if key in _srgb_stats_cache:
+            return _srgb_stats_cache[key]
+        res_stats: tuple[float, float, float, float] | None = None
+        tc = _get_texconv()
+        if tc is not None and path.is_file():
+            import subprocess, tempfile
+            try:
+                with tempfile.TemporaryDirectory() as td:
+                    subprocess.run(
+                        [str(tc), '-ft', 'dds', '-f', 'R8G8B8A8_UNORM', '-dx10', '-m', '1', '-w', '32', '-h', '32', '-y', '-nologo', '-o', td, str(path)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+                    )
+                    out_dds = Path(td) / (path.stem + '.dds')
+                    if out_dds.is_file():
+                        raw = out_dds.read_bytes()
+                        if len(raw) >= 148 + 32 * 32 * 4 and raw[:4] == b'DDS ':
+                            hdr_len = 148 if raw[84:88] == b'DX10' else 128
+                            im = np.frombuffer(raw[hdr_len:hdr_len + 32 * 32 * 4], dtype=np.uint8).reshape((32, 32, 4)).astype(np.float32) / 255.0
+                            rgb = im[..., :3]
+                            alpha = im[..., 3]
+                            rgb_mean_max = float(rgb.mean(axis=(0, 1)).max())
+                            nonzero_ratio = float((rgb.max(axis=-1) > 0.02).mean())
+                            alpha_mean = float(alpha.mean())
+                            trans_alpha_ratio = float((alpha < 0.05).mean())
+                            res_stats = (rgb_mean_max, nonzero_ratio, alpha_mean, trans_alpha_ratio)
+            except Exception:
+                res_stats = None
+        _srgb_stats_cache[key] = res_stats
+        return res_stats
+
+    def _classify_srgb_dds(fpath: Path) -> str | None:
+        """Separate Endfield BC7-sRGB `_BaseMap`, `_EmissionMap` (pure black), and transparent overlays (e.g. `9750205d` face expression atlas)."""
+        low_fn = fpath.name.lower()
+        if '9750205d' in low_fn:
+            # Global Endfield shared 2x2 face expression overlay atlas (blush + gloom shadow).
+            return None
+        if fpath.is_file() and fpath.suffix.lower() == '.dds':
+            stats = _sample_dds_rgb_stats(fpath)
+            if stats is not None:
+                rgb_mean_max, nonzero_ratio, alpha_mean, trans_alpha_ratio = stats
+                if rgb_mean_max < 0.03 and nonzero_ratio < 0.12:
+                    return 'Emissive'
+                # Sparse transparent overlay/expression atlas (e.g. >65% fully transparent pixels,
+                # low mean alpha) is NOT an opaque diffuse albedo `_BaseMap`.
+                if trans_alpha_ratio > 0.65 and alpha_mean < 0.30:
+                    return None
+        return 'Diffuse'
+
     def infer_texture_kind(resource_name: str, format_hint: str | None = None) -> str | None:
         low = resource_name.lower()
-        if any(tok in low for tok in ('backup', 'saved', 'slotbackup', 'togglepanel', 'linogui', 'slothover', 'background', 'button')):
+        if any(tok in low for tok in ('backup', 'saved', 'slotbackup', 'togglepanel', 'linogui', 'slothover', 'background', 'button', '9750205d')):
             return None
+        if 'noemission' in low or 'emissive' in low or 'emission' in low:
+            return 'Emissive'
         if 'diffuse' in low or 'albedo' in low or low.endswith(('_d', '-d', '_d1', '_d2')):
             return 'Diffuse'
         if 'normal' in low or low.endswith(('_n', '-n', '_n1', '_n2', '_hn')):
@@ -456,23 +627,28 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             return 'LightMap'
         if 'fxmap' in low:
             return 'FXMap'
+        res_obj = resources.get(resource_name)
+        fname = (res_obj.normalized_filename or '').lower() if res_obj else ''
         if 'mask' in low:
+            if any(tok in fname for tok in ('bc7_linear', 'bc7-linear')) and 'hair_mask' not in low:
+                return 'LightMap'
             return 'Mask'
+        fpath = (root / res_obj.normalized_filename) if (res_obj and res_obj.normalized_filename) else None
         if format_hint:
             fh = format_hint.upper()
             if 'SRGB' in fh:
-                return 'Diffuse'
+                return _classify_srgb_dds(fpath) if fpath else 'Diffuse'
             if 'BC5_' in fh:
                 return 'NormalMap'
             if 'BC7_UNORM' in fh:
                 return 'LightMap'
-        res_obj = resources.get(resource_name)
-        fname = (res_obj.normalized_filename or '').lower() if res_obj else ''
         if fname:
             if any(bad in fname for bad in ('togglepanel', 'slothover', '/res/', 'background', 'button', 'logo')):
                 return None
-            if any(tok in fname for tok in ('bc7-srgb', 'bc7_srgb', 'bc3-srgb', 'bc3_srgb', 'bc1-srgb', 'albedo', '_d.dds', 'diffuse', 'skin.dds')):
+            if any(tok in fname for tok in ('albedo', '_d.dds', 'diffuse', 'skin.dds')):
                 return 'Diffuse'
+            if any(tok in fname for tok in ('bc7-srgb', 'bc7_srgb', 'bc3-srgb', 'bc3_srgb', 'bc1-srgb')):
+                return _classify_srgb_dds(fpath) if fpath else 'Diffuse'
             if any(tok in fname for tok in ('bc5-linear', 'bc5_linear', 'bc5-unorm', 'normal', '_n.dds', '_hn.dds')):
                 return 'NormalMap'
             if any(tok in fname for tok in ('bc7-linear', 'bc7_linear', 'lightmap', '_mor.dds', '_p.dds', '_l.dds')):
@@ -482,8 +658,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                     return None
                 return 'LightMap'
             # Peek actual DDS DXGI header when filename lacks format tags
-            fpath = root / res_obj.normalized_filename
-            if fpath.is_file() and fpath.suffix.lower() == '.dds':
+            if fpath and fpath.is_file() and fpath.suffix.lower() == '.dds':
                 try:
                     hdr = fpath.open('rb').read(148)
                     if len(hdr) >= 128 and hdr[:4] == b'DDS ':
@@ -493,7 +668,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                         if fourcc == b'DX10' and len(hdr) >= 148:
                             dxgi_fmt = int.from_bytes(hdr[128:132], 'little')
                             if dxgi_fmt in (29, 72, 75, 78, 99):
-                                return 'Diffuse'
+                                return _classify_srgb_dds(fpath)
                             if dxgi_fmt in (83, 84):
                                 return 'NormalMap'
                             if dxgi_fmt == 98:
@@ -618,25 +793,118 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                             if b not in out_color_bindings:
                                 out_color_bindings.append(b)
 
+    # Harvest variable-dispatched [TextureOverride_Texture*] sections (e.g. 48EDE2 where
+    # CommandList_Draw_C9 sets `$outfit_draw = 1..8` and [TextureOverride_Texture_*] maps
+    # `if $outfit_draw == N` -> `this = Resource_*`).
+    var_dispatch_textures: dict[tuple[str, int], dict[str, str]] = {}
+    var_dispatch_all: dict[str, dict[str, str]] = {}
+    _this_re_early = re.compile(r'^this\s*=\s*(?:ref\s+)?(Resource[^\s]+)', re.IGNORECASE)
+    for sec in sections:
+        if not sec.name.lower().startswith('textureoverride_texture'):
+            continue
+        t_conds: list[str] = []
+        for raw in sec.lines:
+            st = raw.strip()
+            if not st or st.startswith(';'):
+                continue
+            if st.startswith('if '):
+                t_conds.append(st[3:].strip())
+                continue
+            if st.startswith('elif '):
+                if t_conds:
+                    t_conds[-1] = st[5:].strip()
+                continue
+            if st.startswith('else if '):
+                if t_conds:
+                    t_conds[-1] = st[8:].strip()
+                continue
+            if st == 'else':
+                if t_conds:
+                    t_conds[-1] = f'!({t_conds[-1]})'
+                continue
+            if st.startswith('endif'):
+                if t_conds:
+                    t_conds.pop()
+                continue
+            tm = _this_re_early.match(st)
+            if not tm:
+                continue
+            res_name = tm.group(1)
+            res_obj = resources.get(res_name)
+            if not res_obj or not res_obj.normalized_filename:
+                continue
+            kind = infer_texture_kind(res_name)
+            if kind not in ('Diffuse', 'NormalMap', 'LightMap', 'Emissive'):
+                continue
+            # Look for dispatch variable tests (e.g. `$outfit_draw == 1`, `$outfit_draw == 8 || ...`,
+            # or bare `$outfit_draw` / `$hair_draw` with `$mod_enabled`).
+            dispatch_targets: list[tuple[str, int]] = []
+            dispatch_bare_vars: list[str] = []
+            other_conds: list[str] = []
+            for cond in t_conds:
+                eq_matches = re.findall(r'(\$\w*draw\w*)\s*==\s*(\d+)', cond, re.IGNORECASE)
+                if eq_matches:
+                    for vname, vval in eq_matches:
+                        dispatch_targets.append((vname, int(vval)))
+                    continue
+                bare_m = re.findall(r'(\$\w*draw\w*)\b', cond, re.IGNORECASE)
+                if bare_m and '==' not in cond and '!=' not in cond:
+                    for vname in bare_m:
+                        dispatch_bare_vars.append(vname)
+                    continue
+                other_conds.append(cond)
+            if not dispatch_targets and not dispatch_bare_vars:
+                continue
+            # Evaluate any nested toggle conditions (like `$hosiery_mode == 1` / `else`) against defaults.
+            nested_ok = True
+            for oc in other_conds:
+                if oc.startswith('!(') and oc.endswith(')'):
+                    inner = oc[2:-1].strip()
+                    val = eval_default_expression(inner, defaults)
+                    if val is True:
+                        nested_ok = False
+                        break
+                else:
+                    val = eval_default_expression(oc, defaults)
+                    if val is False:
+                        nested_ok = False
+                        break
+            if not nested_ok:
+                continue
+            if dispatch_targets:
+                for key_disp in dispatch_targets:
+                    var_dispatch_textures.setdefault(key_disp, {}).setdefault(kind, res_name)
+            elif dispatch_bare_vars:
+                for vname in dispatch_bare_vars:
+                    var_dispatch_all.setdefault(vname, {}).setdefault(kind, res_name)
+
     ttl_value_re = re.compile(r'^\$\\EFMITTL\\(first|count)\s*=\s*(\d+)\s*$', re.IGNORECASE)
     ttl_run_re = re.compile(r'^run\s*=\s*CommandList\\EFMITTL\\Draw\s*$', re.IGNORECASE)
     external_invocations: list[tuple[str, int, list[str], dict[str, str], dict[str, str]]] = []
 
     for section in sections:
-        cid_draw: int | None = None
-        if section.name in draw_section_to_cid:
-            cid_draw = draw_section_to_cid[section.name]
+        cids_for_section: list[int] = []
+        if section.name in draw_section_to_cids:
+            cids_for_section = list(draw_section_to_cids[section.name])
         else:
             m = re.fullmatch(r'CommandList_Draw_Component(\d+)', section.name)
             if m:
-                cid_draw = int(m.group(1))
-        if cid_draw is None:
+                cids_for_section = [int(m.group(1))]
+        if not cids_for_section:
             continue
-        cid = cid_draw
+        # If multiple components share one pass-through draw section (e.g. CommandList_Draw_Native
+        # running `drawindexed = INDEX_COUNT, FIRST_INDEX, 0`), propagate cpu_posed to every caller.
+        if any(
+            re.match(r'^(?:draw\s*=\s*from_caller|drawindexed(?:instanced)?\s*=\s*(?:INDEX_COUNT\b|auto\b))', raw.strip(), re.IGNORECASE)
+            for raw in section.lines
+        ):
+            for pass_cid in cids_for_section:
+                components.setdefault(pass_cid, ComponentDef(pass_cid)).cpu_posed = True
+        cid = cids_for_section[0]
         comp = components.setdefault(cid, ComponentDef(cid))
 
         condition_stack: list[str] = []
-        tex_stack: list[dict[str, str]] = []
+        tex_stack: list[tuple[dict[str, str], dict[str, str]]] = []
         pending_mesh_name = f'Component{cid}'
         pending_vertex_count: int | None = None
         pending_color_bindings: list[dict] = []
@@ -681,10 +949,32 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 if key not in current_resources or not _is_non_lod0_branch(condition_stack):
                     current_resources[key] = resource_name
 
-            # `draw = from_caller` marks a CPU-posed pass-through component:
-            # the vanilla mesh is redrawn unchanged and only textures are modded.
-            if re.match(r'^draw\s*=\s*from_caller\s*$', stripped, re.IGNORECASE):
+            # `draw = from_caller` or `drawindexed = INDEX_COUNT, FIRST_INDEX, 0` marks a
+            # pass-through component (vanilla mesh redrawn unchanged, e.g. CPU-posed brow or
+            # native face). Never treat such components as hidden replacements.
+            if re.match(r'^(?:draw\s*=\s*from_caller|drawindexed(?:instanced)?\s*=\s*(?:INDEX_COUNT\b|auto\b))', stripped, re.IGNORECASE):
                 comp.cpu_posed = True
+
+            # Track dispatch variable assignments (e.g. `$outfit_draw = 1`, `$hair_draw = 1`)
+            # used to select per-draw textures in [TextureOverride_Texture*] sections.
+            disp_assign = re.fullmatch(r'(\$\w*draw\w*)\s*=\s*(\d+)', stripped, re.IGNORECASE)
+            if disp_assign:
+                dvar, dval = disp_assign.group(1), int(disp_assign.group(2))
+                if dval == 0:
+                    pass
+                else:
+                    matched_tex = dict(var_dispatch_all.get(dvar, {}))
+                    matched_tex.update(var_dispatch_textures.get((dvar, dval), {}))
+                    if matched_tex:
+                        for mk, mv in matched_tex.items():
+                            current_texture_refs[mk] = mv
+                            if mk not in comp.texture_refs:
+                                comp.texture_refs[mk] = mv
+                continue
+
+            if re.fullmatch(r'run\s*=\s*CommandList_RestoreNativeTextures', stripped, re.IGNORECASE):
+                current_texture_refs = {}
+                continue
 
             tex = texture_bind_re.search(stripped)
             ps_tex = ps_tex_bind_re.match(stripped) if not tex else None
@@ -710,9 +1000,15 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                             break
                     default_color_value = defaults.get(color_match[0], 0) if color_match is not None else None
                     if color_match is None or color_match[1] == default_color_value:
-                        if kind not in comp.texture_refs:
+                        in_toggle_branch = any(
+                            ('$' in c) and not re.search(r'\$(?:lod_level|slot_pass|efmi_guard_\w+_pass|velo_\w+_pass|\w*color\w*)\b', c, re.IGNORECASE)
+                            for c in condition_stack
+                        )
+                        if kind not in comp.texture_refs and not in_toggle_branch:
                             comp.texture_refs[kind] = resource_name
                         current_texture_refs[kind] = resource_name
+                        if color_match is not None and tex_stack:
+                            tex_stack[-1][1][kind] = resource_name
                     if kind == 'Diffuse' and color_match is not None:
                         binding = {
                             'variable': color_match[0],
@@ -724,34 +1020,39 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
 
             if stripped.startswith('if '):
                 condition_stack.append(stripped[3:].strip())
-                tex_stack.append(dict(current_texture_refs))
+                tex_stack.append((dict(current_texture_refs), {}))
                 continue
             if stripped.startswith('elif '):
                 if condition_stack:
                     condition_stack[-1] = stripped[5:].strip()
                 if tex_stack:
-                    current_texture_refs = dict(tex_stack[-1])
+                    current_texture_refs = dict(tex_stack[-1][0])
                 continue
             if stripped.startswith('else if '):
                 if condition_stack:
                     condition_stack[-1] = stripped[8:].strip()
                 if tex_stack:
-                    current_texture_refs = dict(tex_stack[-1])
+                    current_texture_refs = dict(tex_stack[-1][0])
                 continue
             if stripped == 'else':
                 if condition_stack:
                     condition_stack[-1] = f'!({condition_stack[-1]})'
                 if tex_stack:
-                    current_texture_refs = dict(tex_stack[-1])
+                    current_texture_refs = dict(tex_stack[-1][0])
                 continue
             if stripped.startswith('endif'):
                 if condition_stack:
                     condition_stack.pop()
                 if tex_stack:
                     # Preserve texture bindings set inside shader-pass guards like `if ps != 1718.2`
-                    # or `if $color == 0`, while restoring branch-local state for unrelated branches.
-                    saved_tex = tex_stack.pop()
-                    if not current_texture_refs:
+                    # or default branches of `if $color == 0 ... elif $color == 1 ... endif`, while
+                    # restoring branch-local state for unrelated branches.
+                    saved_tex, color_default_tex = tex_stack.pop()
+                    if color_default_tex:
+                        merged = dict(saved_tex)
+                        merged.update(color_default_tex)
+                        current_texture_refs = merged
+                    elif not current_texture_refs:
                         current_texture_refs = saved_tex
                 continue
 
@@ -1175,8 +1476,15 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
 
     # Fallback: harvest component-scoped [TextureOverride_Texture*] (`this = Resource_Texture*`)
     # whose filename names target components (e.g. `Textures/Components-0-8 t=... BC7-sRGB.dds`).
+    # Crucially, Endfield's `_EmissiveTex` is ALSO BC7-sRGB and is typically 90-100% pure black
+    # (and often sorts before the real 4K `_BaseMap`!). Sample unnamed sRGB fallback textures
+    # via texconv (tiny 32x32 decode) to separate `_EmissiveTex` from `_BaseMap`, and rank
+    # multiple candidates per (component, kind) by resolution and nonzero coverage so the true
+    # albedo/lightmap always wins over small masks/LUTs/emissive maps.
     this_tex_re = re.compile(r'^this\s*=\s*(?:ref\s+)?(Resource[^\s]+)', re.IGNORECASE)
     comp_ids_in_name_re = re.compile(r'components-([\d-]+)', re.IGNORECASE)
+
+    fallback_candidates: dict[tuple[int, str], list[tuple[tuple, str]]] = {}
     for section in sections:
         if not section.name.lower().startswith('textureoverride_texture'):
             continue
@@ -1195,21 +1503,50 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             if not cids or len(cids) >= 4:
                 continue
             kind = infer_texture_kind(res_name)
-            if kind not in ('Diffuse', 'NormalMap', 'LightMap'):
+            if kind not in ('Diffuse', 'NormalMap', 'LightMap', 'Emissive'):
                 continue
-            for cid in cids:
-                comp = components.get(cid)
-                if comp is None:
+            fpath = root / res_obj.normalized_filename
+            w, h = _dds_dims(fpath)
+            area = w * h
+            nonzero_ratio = 1.0
+            if kind == 'Diffuse' and fpath.suffix.lower() == '.dds':
+                stats = _sample_dds_rgb_stats(fpath)
+                if stats is not None:
+                    _, nonzero_ratio, _, _ = stats
+            elif kind == 'LightMap' and fpath.suffix.lower() == '.dds':
+                # Skip tiny linear LUT/SDF masks (<512x512) and all-zero black masks
+                if area and area < 512 * 512:
                     continue
-                if kind not in comp.texture_refs:
-                    comp.texture_refs[kind] = res_name
-                for d in comp.draws:
-                    if kind not in d.texture_refs:
-                        d.texture_refs[kind] = res_name
+                stats = _sample_dds_rgb_stats(fpath)
+                if stats is not None:
+                    rgb_mean_max, nonzero_ratio, _, _ = stats
+                    if rgb_mean_max < 0.005 and nonzero_ratio < 0.01:
+                        continue
+            score = (area, round(nonzero_ratio, 3), -len(cids))
+            for cid in cids:
+                if cid in components:
+                    fallback_candidates.setdefault((cid, kind), []).append((score, res_name))
 
-    # Also parse sibling IBSkip*.ini `handling = skip` overrides (e.g. hiding vanilla
-    # cloth sub-meshes in Raw XXMI mods) as empty-draw components so the exporter hides them.
+    for (cid, kind), cand_list in fallback_candidates.items():
+        comp = components.get(cid)
+        if comp is None:
+            continue
+        cand_list.sort(key=lambda item: item[0], reverse=True)
+        best_res = cand_list[0][1]
+        if kind not in comp.texture_refs:
+            comp.texture_refs[kind] = best_res
+        for d in comp.draws:
+            if kind not in d.texture_refs:
+                d.texture_refs[kind] = best_res
+
+    # Parse `handling = skip` IB-skip overrides both inside the primary INI (e.g.
+    # `[TextureOverride_IB_8a76f261_27039_0]` in TangTang Seaside Breeze) AND in sibling
+    # `IBSkip*.ini` files, registering them as empty-draw components so the exporter hides them.
     existing_match_counts = {c.match_index_count for c in components.values() if c.match_index_count}
+    skip_section_sources: list[IniSection] = [
+        sec for sec in sections
+        if sec.name.lower().startswith('textureoverride_ib_')
+    ]
     for sib in sorted(root.glob('*.ini')):
         if sib == ini_path or sib.name.lower().startswith('disabled'):
             continue
@@ -1217,32 +1554,72 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             continue
         try:
             _, sib_sections = parse_ini(sib)
+            skip_section_sources.extend(sib_sections)
         except Exception:
             continue
-        for ssec in sib_sections:
-            if not ssec.name.lower().startswith('textureoverride'):
-                continue
-            if str(ssec.kv.get('handling', '')).strip().lower() != 'skip':
-                continue
-            mc_raw = ssec.kv.get('match_index_count', '')
-            if not mc_raw.isdigit():
-                continue
-            mc = int(mc_raw)
-            if mc in existing_match_counts:
-                continue
-            existing_match_counts.add(mc)
-            next_cid = (max(components) + 1) if components else 0
-            components[next_cid] = ComponentDef(
-                next_cid,
-                hash=ssec.kv.get('hash'),
-                match_index_count=mc,
-                match_first_index=int(ssec.kv['match_first_index']) if ssec.kv.get('match_first_index', '').isdigit() else 0,
-                bone_index_offset=next_cid * 4096,
-            )
+    for ssec in skip_section_sources:
+        if not ssec.name.lower().startswith('textureoverride'):
+            continue
+        has_skip = str(ssec.kv.get('handling', '')).strip().lower() == 'skip' or any(
+            re.fullmatch(r'handling\s*=\s*skip', raw.strip(), re.IGNORECASE) for raw in ssec.lines
+        )
+        if not has_skip:
+            continue
+        mc_raw = ssec.kv.get('match_index_count', '')
+        if not mc_raw.isdigit():
+            m_ib = re.search(r'_([0-9A-Fa-f]{8})_(\d+)_(\d+)$', ssec.name)
+            if m_ib:
+                mc_raw = m_ib.group(2)
+        if not mc_raw.isdigit():
+            continue
+        mc = int(mc_raw)
+        if mc in existing_match_counts:
+            continue
+        existing_match_counts.add(mc)
+        next_cid = (max(components) + 1) if components else 0
+        components[next_cid] = ComponentDef(
+            next_cid,
+            hash=ssec.kv.get('hash'),
+            match_index_count=mc,
+            match_first_index=int(ssec.kv['match_first_index']) if ssec.kv.get('match_first_index', '').isdigit() else 0,
+            bone_index_offset=next_cid * 4096,
+        )
+
+    # Non-merged-skeleton EFMI mods (without [CommandListInitializeMergedSkeleton]) use
+    # per-component local bone indices (stride 12 u8 or stride 4 rigid u32) starting at 0.
+    # Assign disjoint deterministic global slot bases (cid * 4096) so later components never
+    # collide with or overwrite earlier components' bone slots in build_bone_slot_map / apply_bone_names.
+    has_merged_skeleton = any(s.name == 'CommandListInitializeMergedSkeleton' for s in sections)
+    if not has_merged_skeleton:
+        for cid, comp in components.items():
+            comp.bone_index_offset = cid * 4096
+
+    # Filter out VELO CrossIB provider non-color-pass draws (e.g. `vs == 200 || vs == 201 ||
+    # vs == 204 || vs == 205`, `$slot_pass == 200 || ...`, `$efmi_guard_*_pass == 200 || ...`).
+    # In Endfield EFMI CrossIB, passes 200/201/204/205 are shadow/depth/outline/effect passes
+    # executed on the provider component while the main color pass (202/203) is borrowed and
+    # drawn by the consumer component with the consumer's material/shader. Exporting both
+    # duplicates identical geometry onto both components, causing severe z-fighting.
+    def _is_non_color_pass_condition(cond: str) -> bool:
+        if '!=' in cond:
+            return False
+        if not re.search(r'(?:\bvs\b|\$\w*pass\b)\s*==\s*20[0145]\b', cond, re.IGNORECASE):
+            return False
+        if re.search(r'\b20[23]\b', cond):
+            return False
+        return True
+
+    for comp in components.values():
+        if comp.draws:
+            comp.draws = [
+                d for d in comp.draws
+                if not any(_is_non_color_pass_condition(c) for c in d.conditions)
+            ]
 
     return ParsedMod(root=root, ini_path=ini_path, pre_kv=pre_kv, sections=sections,
                      resources=resources, components=components, defaults=defaults,
-                     key_swaps=key_swaps)
+                     key_swaps=key_swaps, has_merged_skeleton=has_merged_skeleton,
+                     toggle_aliases=toggle_aliases)
 
 
 def resource_path(root: Path, resource: ResourceDef) -> Path:
@@ -1415,8 +1792,16 @@ def compact_range(positions: np.ndarray, uv: np.ndarray, normals: np.ndarray,
                   weights: np.ndarray, blend_indices: np.ndarray,
                   ib: np.ndarray, first: int, count: int,
                   extra_uvs: dict[int, np.ndarray] | None = None):
-    if first < 0 or count < 0 or first + count > len(ib):
+    if first < 0 or count < 0 or first >= len(ib):
         raise ValueError(f'draw range {first}+{count} outside IB length {len(ib)}')
+    if first + count > len(ib):
+        # D3D11 pads out-of-bounds IB tail reads with 0 (degenerate triangles).
+        # Clamp minor tail overruns to the remaining complete triangles instead of
+        # dropping the entire draw range.
+        clamped = ((len(ib) - first) // 3) * 3
+        if clamped < 3:
+            raise ValueError(f'draw range {first}+{count} outside IB length {len(ib)}')
+        count = clamped
     range_indices = ib[first:first + count]
     if count % 3:
         raise ValueError(f'draw range {first}+{count} is not divisible by 3')
@@ -1444,25 +1829,39 @@ def compact_range(positions: np.ndarray, uv: np.ndarray, normals: np.ndarray,
 def default_condition_visible(conditions: Iterable[str], defaults: dict[str, int]) -> bool:
     """Evaluate simple default-state visibility for EFMI draw conditions.
 
-    Unknown variables and non-simple expressions are treated as visible rather
+    Unknown variables, runtime render-pass guards (`$slot_pass`, `$efmi_guard_*_pass`,
+    `$lod_level`, `vs`, `ps`), and non-simple expressions are treated as visible rather
     than guessed. Bare `$flag` means non-zero; `!$flag` means zero.
     """
+    runtime_pass_var_re = re.compile(r'^\$(?:slot_pass|efmi_guard_\w+_pass|velo_\w+_pass|lod_level)$', re.IGNORECASE)
+
     def atom_visible(atom: str) -> bool | None:
         atom = atom.strip()
-        m = re.fullmatch(r'(!)?\$(\w+)', atom)
+        neg = False
+        if atom.startswith('!(') and atom.endswith(')'):
+            neg = True
+            atom = atom[2:-1].strip()
+        m = re.fullmatch(r'(!)?(\$[\\\w]+)', atom)
         if m:
-            value = defaults.get('$' + m.group(2))
+            var_name = m.group(2)
+            if runtime_pass_var_re.fullmatch(var_name):
+                return None
+            value = defaults.get(var_name)
             if value is None:
                 return None
-            return (value == 0) if m.group(1) else (value != 0)
-        m = re.fullmatch(r'\$(\w+)\s*(==|!=|>=|<=|>|<)\s*(-?\d+)', atom)
+            is_neg = bool(m.group(1)) ^ neg
+            return (value == 0) if is_neg else (value != 0)
+        m = re.fullmatch(r'(\$[\\\w]+)\s*(==|!=|>=|<=|>|<)\s*(-?\d+)', atom)
         if not m:
             return None
-        value = defaults.get('$' + m.group(1))
+        var_name = m.group(1)
+        if runtime_pass_var_re.fullmatch(var_name):
+            return None
+        value = defaults.get(var_name)
         if value is None:
             return None
         expected = int(m.group(3))
-        return {
+        res = {
             '==': value == expected,
             '!=': value != expected,
             '>=': value >= expected,
@@ -1470,6 +1869,7 @@ def default_condition_visible(conditions: Iterable[str], defaults: dict[str, int
             '>': value > expected,
             '<': value < expected,
         }[m.group(2)]
+        return (not res) if neg else res
 
     for condition in conditions:
         for atom in re.split(r'\s*&&\s*', condition):
