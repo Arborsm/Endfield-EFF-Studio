@@ -1122,6 +1122,26 @@ class DropZoneCard(StudioCard):
 # Page 1: Clean, High-FPS Studio Workbench
 # ---------------------------------------------------------------------------
 
+_LOG_LEVEL_RE = re.compile(
+    r'^\s*(?:\[(?!warn(?:ing)?\]|error\]|fail(?:ed)?\]|traceback\]|exception\]|audit_fail\])[^\]]+\]\s*)*'
+    r'\[?(warning|warn|error|fail|failed|traceback|exception|audit_fail)\]?(?=\s*(?::|$)|\s+(?!=))',
+    re.IGNORECASE,
+)
+_PY_WARNING_RE = re.compile(r'\b\w*Warning:')
+_PY_ERROR_RE = re.compile(r'\b\w*Error:')
+
+
+def _log_line_level(line: str) -> str:
+    m = _LOG_LEVEL_RE.match(line)
+    if m:
+        return 'warning' if m.group(1).lower() in ('warn', 'warning') else 'error'
+    if _PY_WARNING_RE.search(line):
+        return 'warning'
+    if _PY_ERROR_RE.search(line):
+        return 'error'
+    return ''
+
+
 class _MiniLogHighlighter(QSyntaxHighlighter):
     """Highlight WARNING / ERROR / DONE lines directly inside WorkspacePage.mini_log."""
 
@@ -1130,12 +1150,13 @@ class _MiniLogHighlighter(QSyntaxHighlighter):
             return
         dark = isDarkTheme()
         up = text.upper()
+        level = _log_line_level(text)
         fmt = QTextCharFormat()
-        if any(tok in up for tok in ('ERROR', 'TRACEBACK', 'EXCEPTION', 'FAILED', 'AUDIT_FAIL', 'EXIT CODE')):
+        if level == 'error' or 'EXIT CODE' in up:
             fmt.setForeground(QColor('#F87171' if dark else '#DC2626'))
             fmt.setFontWeight(QFont.Weight.Bold)
             self.setFormat(0, len(text), fmt)
-        elif 'WARNING' in up or 'WARN:' in up or '[WARN]' in up:
+        elif level == 'warning':
             fmt.setForeground(QColor('#FBBF24' if dark else '#B45309'))
             fmt.setBackground(QColor('#3A2B11' if dark else '#FEF3C7'))
             fmt.setFontWeight(QFont.Weight.Bold)
@@ -2942,8 +2963,7 @@ class LogPage(QWidget):
 
     @staticmethod
     def _is_issue_line(line: str) -> bool:
-        up = line.upper()
-        return any(tok in up for tok in ('WARNING', 'WARN:', '[WARN]', 'ERROR', 'TRACEBACK', 'EXCEPTION', 'FAILED', 'AUDIT_FAIL'))
+        return bool(_log_line_level(line))
 
     def _toggle_only_issues(self) -> None:
         self._only_issues = self.btn_only_issues.isChecked()
@@ -2951,10 +2971,10 @@ class LogPage(QWidget):
 
     def _color_for(self, line: str) -> tuple[str, str]:
         dark = isDarkTheme()
-        up = line.upper()
-        if any(tok in up for tok in ('ERROR', 'TRACEBACK', 'EXCEPTION', 'FAILED', 'AUDIT_FAIL')):
+        level = _log_line_level(line)
+        if level == 'error':
             return ('#F87171' if dark else '#DC2626', '')
-        if 'WARNING' in up or 'WARN:' in up or '[WARN]' in up:
+        if level == 'warning':
             return ('#FBBF24' if dark else '#B45309', '#3A2B11' if dark else '#FEF3C7')
         if line.startswith(('INSTALLED ', 'DONE ', 'READY ')):
             return ('#4ADE80' if dark else '#15803D', '')
@@ -3589,8 +3609,7 @@ class ConverterStudioWindow(FluentWindow):
         self.workspace_page.append_mini_log(line)
         self.log_page.append_line(line)
         st = line.strip()
-        up = st.upper()
-        if st and ('WARNING' in up or 'WARN:' in up or '[WARN]' in up):
+        if st and _log_line_level(st) == 'warning':
             if st not in self._single_warnings:
                 self._single_warnings.append(st)
 
