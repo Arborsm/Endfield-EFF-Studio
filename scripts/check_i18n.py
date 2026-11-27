@@ -25,7 +25,7 @@ def load_catalog(namespace: str, lang: str) -> dict[str, str]:
     messages = data.get('messages')
     if not isinstance(messages, dict):
         raise ValueError(f'{path}: missing messages object')
-    bad = [key for key in messages if not re.fullmatch(r'[a-z0-9]+(?:\.[a-z0-9_\-]+)+', key)]
+    bad = [key for key in messages if not re.fullmatch(r'[a-z0-9_\-]+(?:\.[a-z0-9_\-]+)+', key)]
     if bad:
         raise ValueError(f'{path}: non-canonical keys: {bad[:5]}')
     return {str(k): str(v) for k, v in messages.items()}

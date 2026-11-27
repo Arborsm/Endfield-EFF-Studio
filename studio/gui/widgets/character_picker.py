@@ -1,4 +1,5 @@
 """Character tile and modal character picker dialog."""
+from studio.i18n import tr
 from studio.gui.common import *  # noqa: F401,F403
 from studio.gui.media import load_avatar
 
@@ -38,7 +39,7 @@ class CharacterTile(QFrame):
         top.addWidget(name_lbl)
         dot = QLabel('●', self)
         dot.setStyleSheet(f"color: {'#22C55E' if info.get('has_source') else '#F59E0B'}; font-size: 8px; background: transparent; border: none;")
-        dot.setToolTip('本地官方源已就绪' if info.get('has_source') else '首次转换自动生成官方源')
+        dot.setToolTip(tr('widgets.character_picker.source_ready') if info.get('has_source') else tr('widgets.character_picker.source_auto'))
         top.addWidget(dot)
         top.addStretch(1)
         col.addLayout(top)
@@ -86,7 +87,7 @@ class CharacterPickerDialog(QDialog):
         self.characters = characters
         self.selected_id = current_id
         self._filter_mode = 'all'
-        self.setWindowTitle(f'选择目标角色（共 {len(characters)} 位）')
+        self.setWindowTitle(tr('widgets.character_picker.init.window_title', p0=(len(characters))))
         self.resize(780, 580)
         dark = isDarkTheme()
         self.setStyleSheet(f"QDialog {{ background-color: {'#13161C' if dark else '#F3F5F9'}; }}")
@@ -98,19 +99,19 @@ class CharacterPickerDialog(QDialog):
         top = QHBoxLayout()
         top.setSpacing(8)
         self.search = SearchLineEdit(self)
-        self.search.setPlaceholderText('搜索中文名、英文代号、别名或 chr_xxxx 编号…')
+        self.search.setPlaceholderText(tr('widgets.character_picker.search.placeholder'))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._rebuild_grid)
         top.addWidget(self.search, 1)
 
-        self.btn_all = PillPushButton(f'全部 ({len(characters)})', self)
+        self.btn_all = PillPushButton(tr('widgets.character_picker.btn_all.text', p0=(len(characters))), self)
         self.btn_all.setCheckable(True)
         self.btn_all.setChecked(True)
         self.btn_all.clicked.connect(lambda: self._set_mode('all'))
         top.addWidget(self.btn_all)
 
         ready_cnt = sum(1 for c in characters if c.get('has_source'))
-        self.btn_ready = PillPushButton(f'本地源就绪 ({ready_cnt})', self)
+        self.btn_ready = PillPushButton(tr('widgets.character_picker.btn_ready.text', p0=(ready_cnt)), self)
         self.btn_ready.setCheckable(True)
         self.btn_ready.clicked.connect(lambda: self._set_mode('ready'))
         top.addWidget(self.btn_ready)

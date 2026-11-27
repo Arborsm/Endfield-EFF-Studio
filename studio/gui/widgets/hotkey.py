@@ -1,4 +1,5 @@
 """Interactive EFF hotkey recorder button."""
+from studio.i18n import tr
 from studio.gui.common import *  # noqa: F401,F403
 from studio.gui.keymap import format_eff_key_display, qt_key_event_to_eff, validate_eff_key
 
@@ -62,12 +63,12 @@ class HotkeyRecorderButton(PushButton):
         else:
             # Modifier-only press; wait for main key
             if event.key() not in (Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_Meta):
-                self.setText('不支持该键，请换字母/数字/F键')
+                self.setText(tr('widgets.hotkey.key_press_event.text'))
 
     def _refresh_ui(self) -> None:
         dark = isDarkTheme()
         if self._recording:
-            self.setText('请按下按键… (Esc 取消)')
+            self.setText(tr('widgets.hotkey.refresh_ui.text'))
             self.setStyleSheet("""
                 PushButton {
                     background-color: #2563EB;
@@ -97,8 +98,8 @@ class HotkeyRecorderButton(PushButton):
                 PushButton:hover {{ border-color: #EAB308; }}
             """)
         else:
-            disp = format_eff_key_display(self._default_key) if self._default_key else '未设置'
-            self.setText(f'点击修改 ({disp})')
+            disp = format_eff_key_display(self._default_key) if self._default_key else tr('widgets.hotkey.not_set')
+            self.setText(tr('widgets.hotkey.refresh_ui.text_fc5952', p0=(disp)))
             bg = '#232834' if dark else '#F3F5F9'
             fg = '#9CA3AF' if dark else '#4B5563'
             bd = '#343B4B' if dark else '#D1D5DB'

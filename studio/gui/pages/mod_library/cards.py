@@ -1,4 +1,5 @@
 """Mod grid preview cards and image lightbox."""
+from studio.i18n import tr
 from studio.gui.pages.mod_library.common import *  # noqa: F401,F403
 
 _PREVIEW_CACHE: dict[tuple[str, int, int, int], QPixmap] = {}
@@ -110,7 +111,7 @@ class _ModGridCard(QFrame):
             )
         else:
             self._prev_path = ''
-            self.thumb_lbl.setText('无预览')
+            self.thumb_lbl.setText(tr('mod_library.cards.thumb_lbl.text'))
             self.thumb_lbl.setStyleSheet('color: #64748B; font-size: 12px;')
         self._cover = cover
         self._last_cover_size = (0, 0)
@@ -127,7 +128,7 @@ class _ModGridCard(QFrame):
         top_pills.addWidget(char_pill)
         top_pills.addStretch(1)
         if entry.get('active'):
-            act_pill = QLabel('● 生效中', cover)
+            act_pill = QLabel(tr('mod_library.cards.active_badge'), cover)
             act_pill.setStyleSheet(
                 'QLabel { background: rgba(21, 128, 61, 0.90); color: #ECFDF5; '
                 'border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 600; }'
@@ -152,7 +153,7 @@ class _ModGridCard(QFrame):
         sw_cnt = int(entry.get('switch_count') or 0)
         meta_parts = [f"{entry['size_mb']:.1f} MB"]
         if sw_cnt > 0:
-            meta_parts.append(f'{sw_cnt} 开关')
+            meta_parts.append(tr('mod_library.cards.switch_count', count=sw_cnt))
         meta_lbl = CaptionLabel(' · '.join(meta_parts), self)
         meta_lbl.setTextColor(QColor('#64748B'), QColor('#94A3B8'))
         body.addWidget(meta_lbl)
@@ -163,10 +164,10 @@ class _ModGridCard(QFrame):
         foot.setContentsMargins(10, 0, 10, 0)
         foot.setSpacing(5)
         if entry.get('active'):
-            btn_tog = PushButton('停用', self)
+            btn_tog = PushButton(tr('mod_library.cards.btn_tog.text'), self)
             btn_tog.setFixedHeight(28)
         else:
-            btn_tog = PrimaryPushButton('启用', self)
+            btn_tog = PrimaryPushButton(tr('mod_library.cards.btn_tog.text_d4e9ca'), self)
             btn_tog.setFixedHeight(28)
         btn_tog.clicked.connect(lambda: self.toggle_active.emit(entry['folder_name'], bool(entry.get('active'))))
         foot.addWidget(btn_tog, 1)
@@ -174,19 +175,19 @@ class _ModGridCard(QFrame):
         btn_keys = ToolButton(FIF.SETTING, self)
         btn_keys.setFixedSize(28, 28)
         btn_keys.setEnabled(sw_cnt > 0)
-        btn_keys.setToolTip('按键设置' if sw_cnt > 0 else '无部件开关')
+        btn_keys.setToolTip(tr('mod_library.cards.keys_tooltip.enabled') if sw_cnt > 0 else tr('mod_library.cards.keys_tooltip.disabled'))
         btn_keys.clicked.connect(lambda: self.edit_keys.emit(entry['folder_name'], entry['path']))
         foot.addWidget(btn_keys)
 
         btn_open = ToolButton(FIF.FOLDER, self)
         btn_open.setFixedSize(28, 28)
-        btn_open.setToolTip('打开文件夹')
+        btn_open.setToolTip(tr('mod_library.cards.btn_open.tooltip'))
         btn_open.clicked.connect(lambda: self.open_folder.emit(entry['path']))
         foot.addWidget(btn_open)
 
         btn_del = ToolButton(FIF.DELETE, self)
         btn_del.setFixedSize(28, 28)
-        btn_del.setToolTip('删除')
+        btn_del.setToolTip(tr('mod_library.cards.btn_del.tooltip'))
         btn_del.clicked.connect(lambda: self.delete_mod.emit(entry['folder_name'], bool(entry.get('in_mods'))))
         foot.addWidget(btn_del)
         lay.addLayout(foot)

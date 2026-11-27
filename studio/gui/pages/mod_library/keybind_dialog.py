@@ -1,4 +1,5 @@
 """In-place EFF keybind and display-name editor dialog."""
+from studio.i18n import tr
 from studio.gui.pages.mod_library.common import *  # noqa: F401,F403
 
 class _HotkeyRecorderEdit(LineEdit):
@@ -48,7 +49,7 @@ class ModKeybindDialog(QDialog):
         super().__init__(parent)
         self.mod_path = Path(mod_path)
         self.data = mlm.load_eff_mod_switches(self.mod_path)
-        self.setWindowTitle(f'编辑按键与显示名 · {mod_name}')
+        self.setWindowTitle(tr('mod_library.keybind_dialog.init.window_title', p0=(mod_name)))
         self.resize(740, 500)
         dark = isDarkTheme()
         self.setStyleSheet(f'QDialog {{ background-color: {"#171A21" if dark else "#F5F7FA"}; }}')
@@ -58,18 +59,23 @@ class ModKeybindDialog(QDialog):
         lay.setSpacing(10)
 
         lay.addWidget(SubtitleLabel(mod_name, self))
-        sub = CaptionLabel('点击按键框按组合键录制，保存即生效', self)
+        sub = CaptionLabel(tr('mod_library.keybind_dialog.sub.text'), self)
         sub.setTextColor(QColor('#525866'), QColor('#8E96A4'))
         lay.addWidget(sub)
 
-        self.chk_enabled = QCheckBox('启用此 Mod 的按键切换 (key_switch_enabled=1)', self)
+        self.chk_enabled = QCheckBox(tr('mod_library.keybind_dialog.enable_key_switch'), self)
         self.chk_enabled.setChecked(bool(self.data.get('key_switch_enabled', True)))
         lay.addWidget(self.chk_enabled)
 
         switches = self.data.get('switches') or []
         self.table = TableWidget(self)
         self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(['开关节', '显示名称 (GUI 按钮文字)', '快捷键 (点击后按键录制)', '档位'])
+        self.table.setHorizontalHeaderLabels([
+            tr('mod_library.keybind_dialog.table.section'),
+            tr('mod_library.keybind_dialog.table.display_name'),
+            tr('mod_library.keybind_dialog.table.hotkey'),
+            tr('mod_library.keybind_dialog.table.values'),
+        ])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(40)
         hh = self.table.horizontalHeader()
@@ -92,7 +98,7 @@ class ModKeybindDialog(QDialog):
 
             key_edit = _HotkeyRecorderEdit(self.table)
             key_edit.setText(str(sw.get('key') or ''))
-            key_edit.setPlaceholderText('按下组合键…')
+            key_edit.setPlaceholderText(tr('mod_library.keybind_dialog.key_edit.placeholder'))
             self.table.setCellWidget(r, 2, key_edit)
 
             val_item = QTableWidgetItem(str(sw.get('values') or '-'))
@@ -103,10 +109,10 @@ class ModKeybindDialog(QDialog):
 
         btns = QHBoxLayout()
         btns.addStretch(1)
-        btn_cancel = PushButton('取消', self)
+        btn_cancel = PushButton(tr('mod_library.keybind_dialog.btn_cancel.text'), self)
         btn_cancel.clicked.connect(self.reject)
         btns.addWidget(btn_cancel)
-        btn_save = PrimaryPushButton(FIF.SAVE, '保存到 mod.ini', self)
+        btn_save = PrimaryPushButton(FIF.SAVE, tr('mod_library.keybind_dialog.btn_save.text'), self)
         btn_save.clicked.connect(self._on_save)
         btns.addWidget(btn_save)
         lay.addLayout(btns)
@@ -125,6 +131,6 @@ class ModKeybindDialog(QDialog):
         try:
             mlm.save_eff_mod_switches(Path(ini_str), edits, key_switch_enabled=self.chk_enabled.isChecked())
         except Exception as exc:
-            QMessageBox.warning(self, '保存失败', str(exc))
+            QMessageBox.warning(self, tr('mod_library.keybind_dialog.save.title'), str(exc))
             return
         self.accept()
