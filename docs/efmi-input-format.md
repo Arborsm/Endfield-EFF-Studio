@@ -116,6 +116,26 @@ stride 声明有两种语义：`2`/`4` 为单索引字节宽（新版工具）�
 
 `parse_mod()` 会从前置 `global $xxx = N`、`[Constants]` 里的 `global` 语句，以及 `[CommandListProcessToggles]` 的默认分支赋值收集默认状态。`global` 初始值不等于最终默认值；梨诺 样例大量 `$draw_*` 会先写成 1，再由 `CommandListProcessToggles` 计算为 0/1。`default_condition_visible()` 仍只是默认状态近似：未知变量按可见处理，不猜测。
 
+## Shape Keys 池化位置缓冲（EFMIv1 ShapeKeys 系统）
+
+部分 mod（如 Rossi writing 系）使用 EFMIv1 的 shape key 形变系统：
+
+```ini
+[CommandList_Draw_Component3]
+vb0 = ref Pool_ShapeKeyedPositionsRW[$shapekeyed_position_uid]
+vb3 = ref Pool_ShapeKeyedPositionsRW[$shapekeyed_position_uid]
+```
+
+`vb0`/`vb3` 不绑定静态 `Resource_*`，而是绑定运行时池化 RW 缓冲——游戏运行时
+由 `CommandList_ShapeKeys_*` 系列将形变后的位置写入该池。池的初始内容复制自
+组件基础 `Resource_ComponentN_VB0`，因此静态重建的正确输入就是该基础缓冲
+（bind pose 正确）；shape key 运行时变形效果本身超出静态转换范围，属于
+EFF blendshape 的后续增强方向。伴随资源通常还有
+`ComponentN_ShapeKeyBatchConfigs.buf` / `ShapeKeyVertexIds.buf` / `ShapeKeyVertexOffsets.buf`。
+
+注意 bind 解析：此类行不匹配 `Resource_` 前缀，vertex buffer 键会缺失，
+重建时必须回退到 `Resource_ComponentN_VB0`，而不是按"数据缺失"丢弃组件。
+
 ## merged skeleton
 
 `[CommandListInitializeMergedSkeleton]` 不是每个 Component 的私有 palette，而是全局共享槽位表。关键字段：
