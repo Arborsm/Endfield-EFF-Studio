@@ -63,7 +63,7 @@ def _fetch_latest_github_release(repo: str, timeout: float = 10.0) -> dict[str, 
         'tag': tag,
         'url': html_url,
         'published_at': pub,
-        'notes': body[:600],
+        'notes': body[:6000],
         'error': '',
     }
 

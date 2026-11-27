@@ -100,7 +100,7 @@ powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip
 
 工作流分为三条职责清晰的流水线：
 - **日常检查**（[`.github/workflows/check.yml`](.github/workflows/check.yml)）：每次推送 `main` 或 PR 自动执行（不打包 PyInstaller 发行包，极速完成）—— 编译 `eff_mod_switcher` 并跑完 40 项 C++ 单元测试 + Python 语法/单元测试 + Qt 无头 GUI 冒烟测试；
-- **正式发布**（[`.github/workflows/release.yml`](.github/workflows/release.yml)）：仅在推送 `v*` 标签（如 `v1.0.0`）或手动触发时打包 Studio 完整发行包与独立插件包并发布 GitHub Release；
+- **正式发布**（[`.github/workflows/release.yml`](.github/workflows/release.yml)）：仅在推送 `v*` 标签（如 `v1.0.0`）或手动触发时打包 Studio 完整发行包与独立插件包并发布 GitHub Release；发布说明自动提取 [`CHANGELOG.md`](CHANGELOG.md) 中对应版本的章节，因此每次升版本前需要同步更新该文件；
 - **每日 Nightly 构建**（[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml)）：每日 02:00（UTC+8）检查 `main` 是否有新提交，自动打包并滚动更新 `nightly` Pre-release。
 
 ---

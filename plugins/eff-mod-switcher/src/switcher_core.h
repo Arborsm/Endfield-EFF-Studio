@@ -37,6 +37,7 @@ struct ModEntry {
     std::wstring folderName;      // top-level folder name inside mods/ or mod_library/
     std::wstring displayName;     // clean UI label
     std::string  modId;           // [Mod] id=...
+    std::string  runtimeInstanceId;
     std::string  charKey;         // e.g. "zhuangfangyi" or "other"
     std::wstring charDisplay;     // e.g. L"庄方宜" or L"其他 / 特效"
     bool         inMods = false;  // physically located in plugin/mods (vs mod_library)
@@ -239,6 +240,22 @@ public:
                     lastStatus = L"无法解析开关热键：" + Utf8ToWide(sw.keyExpr);
                     return false;
                 }
+
+                bool effLoaded = GetModuleHandleW(L"eff.dll") != nullptr;
+                if (effLoaded && (!EffHotkeyBridge::IsInstalled() || !EffControlHook::IsInstalled())) {
+                    lastStatus = L"当前 EFF 版本未识别，已阻止本次部件切换以避免串键（详情见日志）";
+                    Log("InvokeModSwitch blocked: targeted control hook unavailable keyHook=" +
+                        std::string(EffHotkeyBridge::IsInstalled() ? "1" : "0") +
+                        " controlHook=" + std::string(EffControlHook::IsInstalled() ? "1" : "0") +
+                        " scanHits=" + std::to_string(EffControlHook::ScanHitCount()));
+                    return false;
+                }
+                if (effLoaded && m.runtimeInstanceId.empty()) {
+                    lastStatus = L"该 Mod 缺少可用 [Mod] id，已阻止本次部件切换以避免串键";
+                    Log("InvokeModSwitch blocked: empty runtime instance id mod=" + WideToUtf8(folderName));
+                    return false;
+                }
+
                 // Advance optimistically to match EFF's exact cycle semantics
                 if (sw.type == "cycle" && !sw.values.empty()) {
                     auto it = std::find(sw.values.begin(), sw.values.end(), sw.currentVal);
@@ -250,12 +267,13 @@ public:
                 } else if (!sw.values.empty()) {
                     sw.currentVal = sw.values.front();
                 }
-                EffHotkeyBridge::EnqueuePulse(chord);
+                EffHotkeyBridge::EnqueuePulse(chord, m.runtimeInstanceId, sw.section);
                 pendingStateSyncTick = GetTickCount64() + 550;
                 lastStatus = L"已切换部件「" + sw.label + L"」→ " + std::to_wstring(sw.currentVal) +
-                             (EffHotkeyBridge::IsInstalled() ? L"" : L"（预览模式）");
+                             (effLoaded ? L"" : L"（预览模式）");
                 Log("InvokeModSwitch: mod=" + WideToUtf8(folderName) + " sw=" + sw.section +
-                    " key=" + sw.keyExpr + " next=" + std::to_string(sw.currentVal));
+                    " key=" + sw.keyExpr + " target=" + m.runtimeInstanceId +
+                    " next=" + std::to_string(sw.currentVal));
                 return true;
             }
         }
@@ -780,6 +798,7 @@ private:
         out.charDisplay = L"其他 / 未分组";
         out.displayName = folderName;
         out.modId.clear();
+        out.runtimeInstanceId.clear();
         out.keySwitchEnabled = true;
         out.switchCount = 0;
         out.switches.clear();
@@ -891,6 +910,7 @@ private:
             }
         }
         flushSwitch();
+        out.runtimeInstanceId = EffControlHook::InstalledInstanceId(out.modId, iniPath.parent_path());
 
         // Populate live persisted switch values from EFF's state.ini if present
         if (!out.switches.empty()) {

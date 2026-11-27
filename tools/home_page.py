@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QScrollArea,
     QTableWidgetItem,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -98,6 +99,20 @@ class _Pill(QLabel):
         )
 
 
+def _make_markdown_browser(markdown_text: str, parent: QWidget, max_height: int = 0) -> QTextBrowser:
+    browser = QTextBrowser(parent)
+    browser.setMarkdown(str(markdown_text or '').strip())
+    browser.setOpenExternalLinks(True)
+    browser.setFrameShape(QFrame.Shape.NoFrame)
+    browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    if max_height > 0:
+        browser.setMaximumHeight(max_height)
+    fg = '#D8DEE9' if isDarkTheme() else '#263041'
+    browser.setStyleSheet(f'QTextBrowser {{ background: transparent; border: none; padding: 2px; color: {fg}; }}')
+    return browser
+
+
 class UpdateNoticeDialog(QDialog):
     """Modal dialog summarizing newly detected updates across Studio & runtime modules."""
 
@@ -108,7 +123,7 @@ class UpdateNoticeDialog(QDialog):
         super().__init__(parent)
         self.updates = list(updates)
         self.setWindowTitle(f'发现 {len(updates)} 项更新 · {APP_NAME}')
-        self.resize(640, 400)
+        self.resize(720, 520)
         dark = isDarkTheme()
         self.setStyleSheet(f'QDialog {{ background-color: {"#171A21" if dark else "#F5F7FA"}; }}')
 
@@ -154,10 +169,9 @@ class UpdateNoticeDialog(QDialog):
 
             notes = str(mod.get('notes') or '').strip()
             if notes:
-                nlbl = CaptionLabel(notes[:220] + ('…' if len(notes) > 220 else ''), card)
-                nlbl.setWordWrap(True)
-                nlbl.setTextColor(QColor('#525866'), QColor('#94A3B8'))
-                cl.addWidget(nlbl)
+                notes_browser = _make_markdown_browser(notes, card, max_height=150)
+                notes_browser.setMinimumHeight(72)
+                cl.addWidget(notes_browser)
             ilay.addWidget(card)
         ilay.addStretch(1)
         scroll.setWidget(inner)
@@ -177,6 +191,44 @@ class UpdateNoticeDialog(QDialog):
         skipped = {m['key']: m['remote_version'] for m in self.updates if m.get('remote_version')}
         self.skip_versions_requested.emit(skipped)
         self.accept()
+
+
+class ChangelogDialog(QDialog):
+    """Markdown dialog shown once after the installed Studio version changes."""
+
+    def __init__(self, version: str, notes_markdown: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle(f'v{version} 更新日志 · {APP_NAME}')
+        self.resize(680, 520)
+        dark = isDarkTheme()
+        self.setStyleSheet(f'QDialog {{ background-color: {"#171A21" if dark else "#F5F7FA"}; }}')
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(10)
+        lay.addWidget(SubtitleLabel(f'v{version} 更新日志', self))
+        hint = CaptionLabel('以下是本次版本变更内容；完整记录见发行包内的 CHANGELOG.md。', self)
+        hint.setTextColor(QColor('#525866'), QColor('#94A3B8'))
+        lay.addWidget(hint)
+
+        browser = _make_markdown_browser(notes_markdown, self)
+        browser.setFrameShape(QFrame.Shape.StyledPanel)
+        browser.setStyleSheet(
+            'QTextBrowser {'
+            f'background-color: {"#1C2029" if dark else "#FFFFFF"};'
+            f'color: {"#D8DEE9" if dark else "#263041"};'
+            f'border: 1px solid {"#2B3140" if dark else "#E3E7F0"};'
+            'border-radius: 8px; padding: 10px; }'
+        )
+        lay.addWidget(browser, 1)
+
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        btn_ok = PrimaryPushButton('知道了', self)
+        btn_ok.setFixedWidth(110)
+        btn_ok.clicked.connect(self.accept)
+        footer.addWidget(btn_ok)
+        lay.addLayout(footer)
 
 
 class HomePage(QWidget):

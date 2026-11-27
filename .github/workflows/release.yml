@@ -55,6 +55,7 @@ jobs:
           echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
           echo "STUDIO_ZIP=release/$pkg-v$ver-win64.zip" >> $env:GITHUB_ENV
           echo "SWITCHER_ZIP=release/eff-mod-switcher-v$ver-win64.zip" >> $env:GITHUB_ENV
+          python tools/changelog.py $tag --output release/RELEASE_NOTES.md
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
@@ -68,7 +69,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          generate_release_notes: true
+          body_path: release/RELEASE_NOTES.md
           files: |
             ${{ env.STUDIO_ZIP }}
             ${{ env.SWITCHER_ZIP }}

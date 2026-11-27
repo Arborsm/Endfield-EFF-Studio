@@ -34,15 +34,42 @@ jobs:
       - name: Verify Python syntax, unit tests & headless Qt smoke test
         shell: pwsh
         run: |
-          python -m py_compile tools/version.py tools/character_registry.py tools/dependency_manager.py tools/mod_library_manager.py tools/mod_library_page.py tools/texture_optimizer.py tools/update_checker.py tools/home_page.py tools/efmi_mod_reconstruct.py tools/build_bone_slot_map.py tools/convert_mod.py tools/convert_gui.py
+          python -m py_compile tools/version.py tools/changelog.py tools/character_registry.py tools/dependency_manager.py tools/mod_library_manager.py tools/mod_library_page.py tools/texture_optimizer.py tools/update_checker.py tools/home_page.py tools/efmi_mod_reconstruct.py tools/build_bone_slot_map.py tools/convert_mod.py tools/convert_gui.py
           python -c @"
           import os, sys, tempfile, zipfile
           from pathlib import Path
           sys.path.insert(0, 'tools')
           import version, mod_library_manager as mlm, update_checker as uc
+          import changelog as cl
 
           root = Path('.').resolve()
           assert version.APP_VERSION
+          sample_changelog = (
+              '# 更新日志\n'
+              '\n'
+              '## [Unreleased]\n'
+              '\n'
+              '- draft\n'
+              '\n'
+              '## [1.0.2] - 2026-11-28\n'
+              '\n'
+              '### 新增\n'
+              '- new feature\n'
+              '\n'
+              '## [1.0.1] - 2026-11-27\n'
+              '\n'
+              '### 修复\n'
+              '- bug fix\n'
+              '\n'
+              '## [1.0.0] - 2026-11-27\n'
+              '\n'
+              '### 新增\n'
+              '- initial release\n'
+          )
+          assert 'bug fix' in cl.extract_version_notes(sample_changelog, 'v1.0.1')
+          upgrade_notes = cl.extract_upgrade_notes(sample_changelog, '1.0.2', '1.0.0')
+          assert '1.0.2' in upgrade_notes and '1.0.1' in upgrade_notes and 'initial release' not in upgrade_notes
+          assert cl.extract_version_notes((root / 'CHANGELOG.md').read_text(encoding='utf-8-sig'), version.APP_VERSION)
           assert uc.is_newer_version('1.0.0', 'v1.0.1') is True
           assert uc.is_newer_version('v1.0.1', '1.0.0') is False
           assert uc.is_newer_version('1.0.0', '1.0.0') is False
@@ -76,5 +103,11 @@ jobs:
           assert version.APP_VERSION in win.windowTitle()
           assert win.home_page is not None
           win.close()
+          from home_page import ChangelogDialog, UpdateNoticeDialog
+          ch_dlg = ChangelogDialog(version.APP_VERSION, '### 测试\n- 更新日志')
+          assert '更新日志' in ch_dlg.windowTitle()
+          ch_dlg.close()
+          upd_dlg = UpdateNoticeDialog([{'key': 'studio', 'name': 'Studio', 'local_version': 'v1', 'remote_version': 'v2', 'notes': '### 修复\n- test', 'url': '', 'can_in_app_update': False, 'action': ''}])
+          upd_dlg.close()
           print('CI_CHECK_ALL_OK')
           "@

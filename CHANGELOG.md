@@ -1,0 +1,47 @@
+# 更新日志
+
+本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
+
+## [Unreleased]
+
+### 新增
+- 新增集中式版本更新日志，正式 Release 发布页复用对应版本章节。
+- 更新提醒对话框以 Markdown 形式展示发布说明；版本变更后的首次启动会显示本地更新日志。
+- 发行包附带 `CHANGELOG.md`，CI 会校验当前版本必须存在对应更新日志章节。
+
+### 变更
+- 统一任务日志的 warning/error 识别逻辑，减少日志导出与问题过滤中的误判。
+
+## [1.0.1] - 2026-11-27
+
+### 新增
+- 首页新手引导与多模块版本雷达：自动检测 Studio、EFF 运行时、F9 切换器、EFF_Blender 与 AnimeStudio 更新。
+- 自动定位国服/国际服 Endfield 游戏目录，支持 `Player.log`、Windows 注册表与 Epic manifest 探测。
+- AnimeStudio 与 EFF_Blender 支持应用内一键更新，安装后自动刷新版本雷达。
+- Mod 库、工作台与 CLI 新增可选 DDS 显存纹理优化档位。
+- 支持直接拖入 EFMI 文件夹或压缩包，按依赖状态自动转换或引导补全环境。
+- 全新 Studio UI、应用图标、5 档纹理优化、`.eff_managed` 纳管标记与 EFMI ALPHA-14 CrossIB 支持。
+- 日志页新增完整日志导出、诊断 ZIP 打包与 warning 过滤。
+
+### 修复
+- 从已安装的 EFF_Blender 插件解析 `eiem_format`，避免依赖源码目录布局。
+- CI 检出子模块，修复正式发布流水线缺少上游参考源码的问题。
+
+### 其他
+- 添加 GNU AGPL-3.0 许可证。
+
+## [1.0.0] - 2026-11-27
+
+### 新增
+- Endfield EFF Studio 首个正式版本，提供图形界面与命令行两种 EFMI/XXMI → EFF 转换入口。
+- 完整转换管线：官方源生成、槽位映射、网格重建、骨骼挂接、物理继承、Format 3 导出与安装。
+- 支持 EFMI/XXMI 按键开关、颜色变体、辅助 INI、状态化绘制命令、裸 XXMI Mod 与 LOD 发布。
+- 新增游戏内 EFF Mod Switcher 插件，支持 F9 角色切换、热重载与 Mod 启停管理。
+- 新增 Mod 库管理、同角色冲突检测、预览图、内联 KeySwitch 控制与按键绑定编辑器。
+- 新增 Blender/AnimeStudio/EFF 相关依赖自动解析、下载与安装流程。
+- 新增 CI 检查、正式发布与 Nightly 构建流水线。
+
+### 修复
+- 修复新版 XXMI 简写格式声明导致 index buffer 宽度误读的问题。
+- 修复刚性 blend 丢失与 CPU-posed 部件误隐藏问题。
+- 修复 shape-keyed Mod 池化位置缓冲解析问题。

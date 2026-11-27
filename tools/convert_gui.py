@@ -122,7 +122,8 @@ from character_registry import (  # noqa: E402
     save_mod_profile,
 )
 from dependency_manager import DependencyResolver  # noqa: E402
-from home_page import HomePage, UpdateNoticeDialog  # noqa: E402
+from changelog import extract_upgrade_notes, load_changelog_text  # noqa: E402
+from home_page import ChangelogDialog, HomePage, UpdateNoticeDialog  # noqa: E402
 from mod_library_page import ModLibraryPage  # noqa: E402
 import update_checker  # noqa: E402
 from version import APP_NAME, APP_VERSION, SWITCHER_VERSION  # noqa: E402
@@ -3213,6 +3214,7 @@ class ConverterStudioWindow(FluentWindow):
         self._update_timer.timeout.connect(lambda: self._start_update_check(False))
         self._update_timer.start()
         self._initial_update_checked = False
+        QTimer.singleShot(650, self._show_version_changelog_if_needed)
 
     def switchTo(self, interface: QWidget) -> None:
         """Instant zero-lag page switching with navigation indicator sync."""
@@ -3376,6 +3378,19 @@ class ConverterStudioWindow(FluentWindow):
                 dlg.exec()
         elif is_manual:
             InfoBar.success('已是最新版本', 'Studio 启动器与所有关联模块均为最新版本。', duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self)
+
+    def _show_version_changelog_if_needed(self) -> None:
+        seen_version = str(self.settings.get('changelog_seen_version') or '').strip()
+        if seen_version == APP_VERSION:
+            return
+        try:
+            notes = extract_upgrade_notes(load_changelog_text(ROOT), APP_VERSION, seen_version)
+        except Exception:
+            return
+        if notes:
+            ChangelogDialog(APP_VERSION, notes, self).exec()
+        self.settings['changelog_seen_version'] = APP_VERSION
+        save_settings(self.settings)
 
     def _on_skip_updates(self, skipped: dict[str, str]) -> None:
         ignored = dict(self.settings.get('ignored_updates') or {})

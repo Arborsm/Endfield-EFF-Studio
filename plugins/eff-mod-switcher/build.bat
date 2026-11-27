@@ -34,28 +34,42 @@ if errorlevel 1 (
 
 if not exist "%~dp0bin" mkdir "%~dp0bin"
 
+set "MINHOOK_INC=%~dp0..\..\reference\upstream\EFF\deps\minhook_lib\include"
+set "MINHOOK_LIB=%~dp0..\..\reference\upstream\EFF\deps\minhook_lib\lib\libMinHook.x64.lib"
+if not exist "%MINHOOK_INC%\MinHook.h" (
+    echo ERROR: MinHook headers not found: %MINHOOK_INC%
+    exit /b 1
+)
+if not exist "%MINHOOK_LIB%" (
+    echo ERROR: MinHook x64 library not found: %MINHOOK_LIB%
+    exit /b 1
+)
+
 echo Building eff_mod_switcher.dll ...
 cl /nologo /std:c++17 /O2 /MT /utf-8 /EHsc /LD ^
+   /I"%MINHOOK_INC%" ^
    "%~dp0src\eff_mod_switcher.cpp" ^
    /Fe:"%~dp0bin\eff_mod_switcher.dll" ^
    /Fo:"%~dp0bin\\" ^
-   user32.lib gdi32.lib gdiplus.lib ole32.lib
+   user32.lib gdi32.lib gdiplus.lib ole32.lib bcrypt.lib "%MINHOOK_LIB%"
 if errorlevel 1 exit /b 1
 
 echo Building eff_mod_switcher_preview.exe ...
 cl /nologo /std:c++17 /O2 /MT /utf-8 /EHsc ^
+   /I"%MINHOOK_INC%" ^
    "%~dp0src\preview_main.cpp" ^
    /Fe:"%~dp0bin\eff_mod_switcher_preview.exe" ^
    /Fo:"%~dp0bin\\" ^
-   user32.lib gdi32.lib gdiplus.lib ole32.lib
+   user32.lib gdi32.lib gdiplus.lib ole32.lib bcrypt.lib "%MINHOOK_LIB%"
 if errorlevel 1 exit /b 1
 
 echo Building test_core.exe (offline regression harness) ...
 cl /nologo /std:c++17 /O2 /MT /utf-8 /EHsc ^
+   /I"%MINHOOK_INC%" ^
    "%~dp0src\test_core.cpp" ^
    /Fe:"%~dp0bin\test_core.exe" ^
    /Fo:"%~dp0bin\\" ^
-   user32.lib gdi32.lib gdiplus.lib ole32.lib
+   user32.lib gdi32.lib gdiplus.lib ole32.lib bcrypt.lib "%MINHOOK_LIB%"
 if errorlevel 1 exit /b 1
 
 "%~dp0bin\test_core.exe"

@@ -12,6 +12,8 @@
 #include <mutex>
 #include <string>
 
+#include "eff_control_hook.h"
+
 namespace fs = std::filesystem;
 
 namespace EffHotkeyBridge {
@@ -112,8 +114,14 @@ inline std::atomic<bool>     g_pulseActive{ false };
 inline std::atomic<int>      g_pulseVk{ 0 };
 inline std::atomic<int>      g_pulseMods{ 0 };
 
+struct PulseRequest {
+    KeyChord    chord;
+    std::string packageInstanceId;
+    std::string bindingId;
+};
+
 inline std::mutex            g_queueMtx;
-inline std::deque<KeyChord>  g_pulseQueue;
+inline std::deque<PulseRequest> g_pulseQueue;
 inline ULONGLONG             g_pulseEndTick = 0;
 inline ULONGLONG             g_cooldownEndTick = 0;
 
@@ -225,9 +233,12 @@ inline void LoadEffGlobalKeys(const fs::path& pluginDir) {
 
 inline bool Install(const fs::path& pluginDir) {
     LoadEffGlobalKeys(pluginDir);
-    if (Detail::g_hookInstalled.load()) return true;
     HMODULE hEff = GetModuleHandleW(L"eff.dll");
     if (!hEff) return false;
+
+    EffControlHook::Install();
+
+    if (Detail::g_hookInstalled.load()) return true;
     void** slot = nullptr;
     void* orig = nullptr;
     bool ok = false;
@@ -248,17 +259,21 @@ inline bool Install(const fs::path& pluginDir) {
 
 inline void Uninstall() {
     Detail::g_pulseActive.store(false, std::memory_order_release);
-    if (!Detail::g_hookInstalled.exchange(false)) return;
-    if (Detail::g_iatSlot && Detail::g_origGetAsyncKeyState) {
-        DWORD oldProt = 0;
-        __try {
-            if (VirtualProtect(Detail::g_iatSlot, sizeof(void*), PAGE_READWRITE, &oldProt)) {
-                *Detail::g_iatSlot = reinterpret_cast<void*>(Detail::g_origGetAsyncKeyState);
-                VirtualProtect(Detail::g_iatSlot, sizeof(void*), oldProt, &oldProt);
-            }
-        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    if (Detail::g_hookInstalled.exchange(false)) {
+        if (Detail::g_iatSlot && Detail::g_origGetAsyncKeyState) {
+            DWORD oldProt = 0;
+            __try {
+                if (VirtualProtect(Detail::g_iatSlot, sizeof(void*), PAGE_READWRITE, &oldProt)) {
+                    *Detail::g_iatSlot = reinterpret_cast<void*>(Detail::g_origGetAsyncKeyState);
+                    VirtualProtect(Detail::g_iatSlot, sizeof(void*), oldProt, &oldProt);
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
     }
     Detail::g_iatSlot = nullptr;
+    Detail::g_origGetAsyncKeyState = nullptr;
+    EffControlHook::DisarmTarget();
+    EffControlHook::Uninstall();
 }
 
 inline bool IsInstalled() {
@@ -273,10 +288,12 @@ inline bool GetBlockModHotkeys() {
     return Detail::g_blockModHotkeys.load(std::memory_order_relaxed);
 }
 
-inline bool EnqueuePulse(const KeyChord& chord) {
+inline bool EnqueuePulse(const KeyChord& chord,
+                         const std::string& packageInstanceId = {},
+                         const std::string& bindingId = {}) {
     if (chord.vk == 0) return false;
     std::lock_guard<std::mutex> lk(Detail::g_queueMtx);
-    Detail::g_pulseQueue.push_back(chord);
+    Detail::g_pulseQueue.push_back({chord, packageInstanceId, bindingId});
     return true;
 }
 
@@ -287,20 +304,26 @@ inline bool PollPulse() {
         if (now >= Detail::g_pulseEndTick) {
             Detail::g_pulseActive.store(false, std::memory_order_release);
             Detail::g_cooldownEndTick = now + 65;
+            EffControlHook::DisarmTarget();
             return true;
         }
         return false;
     }
     if (now < Detail::g_cooldownEndTick) return false;
-    KeyChord next{};
+    Detail::PulseRequest next{};
     {
         std::lock_guard<std::mutex> lk(Detail::g_queueMtx);
         if (Detail::g_pulseQueue.empty()) return false;
         next = Detail::g_pulseQueue.front();
         Detail::g_pulseQueue.pop_front();
     }
-    Detail::g_pulseVk.store(next.vk, std::memory_order_relaxed);
-    Detail::g_pulseMods.store(next.mods, std::memory_order_relaxed);
+    if (!next.packageInstanceId.empty() && !next.bindingId.empty()) {
+        EffControlHook::ArmTarget(next.packageInstanceId, next.bindingId, 260);
+    } else {
+        EffControlHook::DisarmTarget();
+    }
+    Detail::g_pulseVk.store(next.chord.vk, std::memory_order_relaxed);
+    Detail::g_pulseMods.store(next.chord.mods, std::memory_order_relaxed);
     Detail::g_pulseEndTick = now + 95;
     Detail::g_pulseActive.store(true, std::memory_order_release);
     return false;

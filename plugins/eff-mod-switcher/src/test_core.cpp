@@ -213,6 +213,10 @@ int wmain() {
         CHECK(found != nullptr, "found akekuri_gui_test mod");
         if (found) {
             CHECK(found->previewPath.filename() == L"preview.jpg", "detected preview.jpg in mod root");
+            CHECK(found->runtimeInstanceId.rfind("akekuri_gui_test_INSTANCE_", 0) == 0,
+                  "computed EFF runtime instance id prefix");
+            CHECK(found->runtimeInstanceId.size() == std::string("akekuri_gui_test_INSTANCE_").size() + 64,
+                  "runtime instance id carries 64-char SHA256 suffix");
             CHECK(found->switches.size() == 2, "parsed 2 KeySwitch sections");
             if (found->switches.size() == 2) {
                 CHECK(found->switches[0].label == L"Ears", "stripped EFMI_ prefix from label");
@@ -241,6 +245,20 @@ int wmain() {
 
         auto chord = EffHotkeyBridge::ParseKeyChord("CTRL+SHIFT+F4");
         CHECK(chord.vk == VK_F4 && chord.mods == (MOD_CONTROL | MOD_SHIFT), "ParseKeyChord parses CTRL+SHIFT+F4");
+
+        const std::string fixedInstance = EffControlHook::InstanceIdFromNormalizedPath(
+            "foo", "e:/test/plugin/mods/foo");
+        CHECK(fixedInstance == "foo_INSTANCE_E1CECD5AC0717BED956B84297469DA4E8F28C0532DF2EFA16B42B6D8875F0B72",
+              "runtime instance id matches independent SHA256 vector");
+
+        std::string smallString = "KeySwitch1";
+        std::string longString = "akekuri_gui_test_INSTANCE_0123456789ABCDEF0123456789ABCDEF";
+        char readBuf[256]{};
+        CHECK(EffControlHook::TestReadMsvcString(&smallString, readBuf, sizeof(readBuf)) &&
+              std::string(readBuf) == "KeySwitch1", "reads MSVC small-string layout");
+        memset(readBuf, 0, sizeof(readBuf));
+        CHECK(EffControlHook::TestReadMsvcString(&longString, readBuf, sizeof(readBuf)) &&
+              std::string(readBuf) == longString, "reads MSVC heap-string layout");
     }
 
     std::printf("\n==== %d passed, %d failed ====\n", g_pass, g_fail);
