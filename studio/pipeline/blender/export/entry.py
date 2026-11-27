@@ -10,6 +10,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 from studio.pipeline.blender.runtime import ensure_eff_addon
 from studio.deps.resolver import DependencyResolver
+from studio.pipeline.blender.export.conditions import _is_static_component_wrapper, simple_swapkey_condition
+from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT, ensure_eff_supported_texture, material_texture_overrides
+from studio.pipeline.blender.export.materials import material_slot_for_object, transfer_author_channels
+from studio.pipeline.blender.export.bones import json_prop
 
 ensure_eff_addon()
 
@@ -60,69 +64,12 @@ try:
 except Exception:
     toggle_aliases={}
 
-_RUNTIME_NON_TOGGLE_RE=re.compile(
-    r'^\$(?:lod_level|slot_pass|efmi_guard_\w+_pass|velo_\w+_pass|mod_enabled|object_detected|active\d*|gui_\w+|menu\w*|ssmtdrag_\w+|outfit_draw|hair_draw|face_skin_draw|window_\w+|hover\w*|hold\w*|drag|slot\w*|dt|ts|cpx|cpy|ww|wh|mx|my|ui_scale|ui_px|inputmode|nav\w*)$',
-    re.IGNORECASE,
-)
-
-def simple_swapkey_condition(obj):
-    text=str(obj.get('efmi_conditions','')).strip()
-    if not text: return None
-    parts=[p.strip() for p in text.split('&&') if p.strip()]
-    def _is_non_user_guard(expr):
-        low=expr.lower()
-        if '\\efmittl\\' in low or '$ttl_' in low:
-            return True
-        if re.search(r'(?:\bvs\b|\bps\b|\$slot_pass\b|\$efmi_guard_\w+_pass\b|\$velo_\w+_pass\b|\$lod_level\b)', low):
-            return True
-        return False
-    user_parts=[p for p in parts if not _is_non_user_guard(p)]
-    if len(user_parts)!=1: return None
-    expr=user_parts[0].strip()
-    neg=False
-    if expr.startswith('!(') and expr.endswith(')'):
-        neg=True
-        expr=expr[2:-1].strip()
-    elif expr.startswith('(') and expr.endswith(')'):
-        expr=expr[1:-1].strip()
-    m=re.fullmatch(r'(\$[\\\w]+)\s*(==|!=)\s*(-?\d+)',expr)
-    if m:
-        var,op,val=m.group(1),m.group(2),int(m.group(3))
-        if _RUNTIME_NON_TOGGLE_RE.fullmatch(var): return None
-        if (op=='==' and not neg) or (op=='!=' and neg):
-            return var,val
-        if val in (0,1):
-            return var,(1-val)
-        return None
-    m_bool=re.fullmatch(r'(!)?(\$[\\\w]+)',expr)
-    if m_bool:
-        is_neg=bool(m_bool.group(1)) ^ neg
-        var=m_bool.group(2)
-        if _RUNTIME_NON_TOGGLE_RE.fullmatch(var): return None
-        if not is_neg and var in toggle_aliases:
-            alias=toggle_aliases[var]
-            if isinstance(alias,(list,tuple)) and len(alias)==2:
-                return str(alias[0]),int(alias[1])
-        return var,(0 if is_neg else 1)
-    return None
 
 if use_efmi_color_switches:
     use_efmi_switches=True
 
 # Determine which UI-driven toggle variables (variables without a [Key*] section in INI)
 # represent genuine user-toggleable outfit components vs static per-component wrappers.
-def _is_static_component_wrapper(var_name, objs_for_var, comp_obj_counts):
-    if var_name in key_swaps:
-        return False
-    low=var_name.lower()
-    # Auto-generated EFMIv1 static wrappers like `$draw_component_0_component_0_deffba8c_velo_sync`
-    # or `$draw_component_1_db438d56` (no part suffix, single draw on component) are not outfit toggles.
-    if low.endswith('_velo_sync'):
-        return True
-    if re.fullmatch(r'\$draw_(?:component_|c)\d+_(?:component_\d+_)?[0-9a-f]{8}(?:_\d{3})?', low):
-        if len(objs_for_var)==1 and comp_obj_counts.get(int(objs_for_var[0]['efmi_component']),0)<=1:
-            return True
-    return False
 
 switchable={}
 if use_efmi_switches:
@@ -133,7 +80,7 @@ if use_efmi_switches:
     cand_by_var={}
     cand_cond={}
     for obj in all_reconstructed:
-        condition=simple_swapkey_condition(obj)
+        condition=simple_swapkey_condition(obj,toggle_aliases)
         if condition:
             cand_cond[obj.name]=condition
             cand_by_var.setdefault(condition[0],[]).append(obj)
@@ -141,7 +88,7 @@ if use_efmi_switches:
         cond=cand_cond.get(obj.name)
         if not cond: continue
         var=cond[0]
-        if var in key_swaps or not _is_static_component_wrapper(var, cand_by_var.get(var,[]), comp_obj_counts):
+        if var in key_swaps or not _is_static_component_wrapper(var, cand_by_var.get(var,[]), comp_obj_counts, key_swaps):
             switchable[obj.name]=cond
 
 reconstructed=[]
@@ -172,149 +119,6 @@ def find_official(token):
         raise RuntimeError('official token %s candidates=%s'%(token,[o.name for o in candidates]))
     return candidates[0]
 
-def material_slot_for_object(obj,entry):
-    """Renderer/material slot represented by this one-draw reconstructed object."""
-    submeshes=entry.get('official_submeshes') or []
-    first=int(obj.get('efmi_draw_first',-1)); count=int(obj.get('efmi_draw_count',-1))
-    if len(submeshes)>1:
-        for slot,sub in enumerate(submeshes):
-            try:
-                if int(sub[1])==first and int(sub[2])==count:
-                    return slot
-            except (TypeError,ValueError,IndexError):
-                pass
-    try:
-        return int(entry.get('material_slot',0))
-    except Exception:
-        return 0
-
-_TEXCONV_PATH=None
-_TEXCONV_SEARCHED=False
-_TRANSCODED_CACHE={}
-_TRANSCODED_REPORT=[]
-
-def _find_texconv():
-    global _TEXCONV_PATH,_TEXCONV_SEARCHED
-    if not _TEXCONV_SEARCHED:
-        _TEXCONV_SEARCHED=True
-        try:
-            tools_dir=DependencyResolver(ROOT,interactive=False,assume_yes=False,allow_download=False).find_eff_native_tools()
-            if tools_dir and (tools_dir/'nativepack'/'texconv.exe').is_file():
-                _TEXCONV_PATH=(tools_dir/'nativepack'/'texconv.exe').resolve()
-        except Exception:
-            _TEXCONV_PATH=None
-    return _TEXCONV_PATH
-
-def _dds_is_eff_supported(path: Path) -> tuple[bool, str]:
-    """Return (supported, format_tag) matching EFF_Blender's RGBA8/BC5/BC7 requirement."""
-    if path.suffix.lower()!='.dds':
-        return True,'non-dds'
-    try:
-        hdr=path.open('rb').read(148)
-    except Exception:
-        return True,'unreadable'
-    if len(hdr)<128 or hdr[:4]!=b'DDS ':
-        return True,'non-dds'
-    pf_flags,fourcc,rgb_bits,r_mask,g_mask,b_mask,a_mask=struct.unpack_from('<I4sIIIII',hdr,80)
-    if fourcc==b'DX10' and len(hdr)>=148:
-        dxgi_fmt=struct.unpack_from('<I',hdr,128)[0]
-        # RGBA8 (28,29), BC5 (83,84), BC7 (98,99)
-        if dxgi_fmt in (28,29,83,84,98,99):
-            return True,f'DXGI_{dxgi_fmt}'
-        return False,f'DXGI_{dxgi_fmt}'
-    if fourcc in (b'ATI2',b'BC5U',b'BC5S'):
-        return True,fourcc.decode('ascii','replace')
-    if (pf_flags&0x40) and (pf_flags&0x1) and rgb_bits==32 and r_mask==0x000000FF and g_mask==0x0000FF00 and b_mask==0x00FF0000 and a_mask==0xFF000000:
-        return True,'RGBA8'
-    tag=fourcc.decode('ascii','replace').strip('\x00') if (pf_flags&0x4) else f'RGB{rgb_bits}'
-    return False,tag or 'legacy_dds'
-
-def ensure_eff_supported_texture(path: Path, prop: str) -> tuple[str, str | None]:
-    supported,fmt_tag=_dds_is_eff_supported(path)
-    if supported:
-        return str(path),None
-    is_srgb=(prop=='_BaseMap')
-    target_fmt='BC7_UNORM_SRGB' if is_srgb else 'BC7_UNORM'
-    cache_key=(str(path),target_fmt)
-    if cache_key in _TRANSCODED_CACHE:
-        return _TRANSCODED_CACHE[cache_key],f'transcoded {path.name} ({fmt_tag} -> {target_fmt})'
-    texconv=_find_texconv()
-    if texconv is None:
-        return str(path),f'unsupported DDS {fmt_tag} and texconv.exe not found'
-    cache_dir=(out.parent/'.eff_transcoded_dds').resolve()
-    cache_dir.mkdir(parents=True,exist_ok=True)
-    digest=hashlib.sha1(f'{path}|{path.stat().st_size}|{path.stat().st_mtime_ns}|{target_fmt}'.encode('utf-8')).hexdigest()[:10]
-    tmp_dir=cache_dir/f'tmp_{digest}'
-    tmp_dir.mkdir(parents=True,exist_ok=True)
-    dest=cache_dir/f'{path.stem}_{digest}.dds'
-    if not dest.is_file():
-        cmd=[str(texconv),'-f',target_fmt,'-dx10','-y','-nologo','-o',str(tmp_dir),str(path)]
-        cp=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')
-        produced=tmp_dir/(path.stem+'.dds')
-        if cp.returncode!=0 or not produced.is_file():
-            shutil.rmtree(tmp_dir,ignore_errors=True)
-            return str(path),f'texconv failed for {path.name} ({fmt_tag}): {(cp.stdout or "").strip()[-160:]}'
-        shutil.move(str(produced),str(dest))
-    shutil.rmtree(tmp_dir,ignore_errors=True)
-    _TRANSCODED_CACHE[cache_key]=str(dest)
-    _TRANSCODED_REPORT.append({'source':str(path),'source_format':fmt_tag,'target_format':target_fmt,'output':str(dest)})
-    print('TRANSCODED_DDS',path.name,fmt_tag,'->',target_fmt)
-    return str(dest),f'transcoded {path.name} ({fmt_tag} -> {target_fmt})'
-
-def material_texture_overrides(entry,source_mat,mod_root):
-    """Map parsed EFMI texture resources onto cloned EFF material slots."""
-    spec={}; warnings=[]
-    textures=entry.get('textures') or {}
-    for kind,info in textures.items():
-        rel=str((info or {}).get('path',''))
-        if not rel:
-            warnings.append(f'{kind}: resource has no filename')
-            continue
-        path=(Path(mod_root)/rel).resolve()
-        if not path.is_file():
-            warnings.append(f'{kind}: missing texture file {path}')
-            continue
-        if kind=='Diffuse':
-            if 'eiem_texture._BaseMap' not in source_mat:
-                warnings.append(f'{kind}: source material has no _BaseMap; skipped {path.name}')
-                continue
-            prop='_BaseMap'
-        elif kind=='Emissive':
-            if 'eiem_texture._EmissionMap' in source_mat:
-                prop='_EmissionMap'
-            elif 'eiem_texture._EmissiveTex' in source_mat:
-                prop='_EmissiveTex'
-            else:
-                warnings.append(f'{kind}: source material has no _EmissionMap/_EmissiveTex; skipped {path.name}')
-                continue
-        elif kind=='NormalMap':
-            if 'eiem_texture._BumpMap' in source_mat:
-                prop='_BumpMap'
-            elif 'eiem_texture._SplitNormalMap' in source_mat:
-                prop='_SplitNormalMap'
-            else:
-                warnings.append(f'{kind}: source material has no normal texture slot; skipped {path.name}')
-                continue
-        elif kind=='LightMap':
-            if 'eiem_texture._MetallicGlossMap' not in source_mat:
-                warnings.append(f'{kind}: source material has no _MetallicGlossMap; skipped {path.name}')
-                continue
-            prop='_MetallicGlossMap'
-        else:
-            warnings.append(f'{kind}: no proven EFF texture slot mapping; skipped {path.name}')
-            continue
-        final_path,note=ensure_eff_supported_texture(path,prop)
-        if note:
-            warnings.append(note)
-        spec[prop]=final_path
-    return spec,warnings
-
-def json_prop(owner,key,default):
-    try:
-        value=json.loads(owner.get(key,''))
-    except Exception:
-        return default
-    return value
 
 def normalized_donors(values):
     try:
@@ -424,100 +228,6 @@ ttl_layer_order={}
 for layer,objs in enumerate(ttl_ordered_groups,1):
     for obj in objs:
         ttl_layer_order[obj.name]=layer
-def transfer_author_channels(ef, off):
-    if len(ef.data.vertices) == 0 or len(off.data.vertices) == 0:
-        return None
-    ef_uv = ef.data.uv_layers.get('UV0')
-    off_uv = off.data.uv_layers.get('UV0')
-    if ef_uv is None or off_uv is None:
-        return None
-
-    def first_uvs(mesh, layer):
-        result = {}
-        for loop in mesh.loops:
-            if loop.vertex_index not in result:
-                uv = layer.data[loop.index].uv
-                result[loop.vertex_index] = (round(uv.x, 5), round(uv.y, 5))
-        return result
-
-    off_uvs = first_uvs(off.data, off_uv)
-    ef_uvs = first_uvs(ef.data, ef_uv)
-    exact = {}
-    positional = {}
-    for index, vertex in enumerate(off.data.vertices):
-        pos = tuple(round(x, 5) for x in vertex.co)
-        key = (pos, off_uvs.get(index, (0.0, 0.0)))
-        exact.setdefault(key, []).append(index)
-        positional.setdefault(pos, []).append(index)
-
-    matches = []
-    exact_count = 0
-    for index, vertex in enumerate(ef.data.vertices):
-        pos = tuple(round(x, 5) for x in vertex.co)
-        key = (pos, ef_uvs.get(index, (0.0, 0.0)))
-        candidates = exact.get(key, [])
-        chosen = candidates[0] if len(candidates) == 1 else None
-        if chosen is not None:
-            exact_count += 1
-        else:
-            candidates = positional.get(pos, [])
-            if candidates:
-                chosen = candidates[0]
-        matches.append(chosen)
-
-    coverage = exact_count / len(ef.data.vertices)
-    if coverage < 0.8:
-        return {'coverage': coverage, 'applied': False}
-
-    def point_values(mesh, name, data_type):
-        attribute = mesh.attributes.get(name)
-        if attribute is None or attribute.domain != 'POINT' or attribute.data_type != data_type:
-            return None
-        if data_type == 'FLOAT_VECTOR':
-            return [tuple(item.vector) for item in attribute.data]
-        return [item.value for item in attribute.data]
-
-    def write_points(mesh, name, data_type, values):
-        attribute = mesh.attributes.get(name)
-        if attribute is not None and (attribute.domain != 'POINT' or attribute.data_type != data_type):
-            mesh.attributes.remove(attribute)
-            attribute = None
-        if attribute is None:
-            attribute = mesh.attributes.new(name=name, type=data_type, domain='POINT')
-        if data_type == 'FLOAT_VECTOR':
-            for index, value in enumerate(values):
-                attribute.data[index].vector = value
-        else:
-            for index, value in enumerate(values):
-                attribute.data[index].value = value
-
-    transferred = []
-    for name, data_type in (('Tangent', 'FLOAT_VECTOR'), ('TangentSign', 'FLOAT'), ('SourceNormal', 'FLOAT_VECTOR')):
-        source_values = point_values(off.data, name, data_type)
-        if source_values is None:
-            continue
-        values = []
-        for index, vertex in enumerate(ef.data.vertices):
-            source_index = matches[index]
-            if source_index is None:
-                if data_type == 'FLOAT_VECTOR':
-                    fallback = tuple(vertex.normal) if name == 'SourceNormal' else (0.0, 0.0, 0.0)
-                    values.append(fallback)
-                else:
-                    values.append(1.0)
-            else:
-                values.append(source_values[source_index])
-        write_points(ef.data, name, data_type, values)
-        transferred.append(name)
-
-    source_normals = point_values(off.data, 'SourceNormal', 'FLOAT_VECTOR')
-    if source_normals is not None:
-        normals = []
-        for index, vertex in enumerate(ef.data.vertices):
-            source_index = matches[index]
-            normals.append(source_normals[source_index] if source_index is not None else tuple(vertex.normal))
-        ef.data.normals_split_custom_set_from_vertices(normals)
-    return {'coverage': coverage, 'applied': bool(transferred), 'attributes': transferred}
 
 channel_transfer_reports=[]
 for ef in reconstructed:
@@ -574,7 +284,7 @@ for ef in reconstructed:
             if isinstance(draw_textures,dict):
                 material_entry=dict(entry)
                 material_entry['textures']=draw_textures
-        material_spec,material_warnings=material_texture_overrides(material_entry,base_mat,mod_root)
+        material_spec,material_warnings=material_texture_overrides(material_entry,base_mat,mod_root,out)
         # On custom hair meshes replacing a dual-pass hair_01 + hairt_01 official renderer,
         # official M_actor_*_hair_01 has _DrawUnderBrow=1 + official _HairBrowMask (wrong UVs for
         # custom hair), which causes eyebrows/face stencil to cut straight through custom bangs.
@@ -642,7 +352,7 @@ def efmi_resource_path(resource_name, prop='_BaseMap'):
     if not rel: return None
     path=(mod_root/rel).resolve()
     if not path.is_file(): return None
-    final_path,_=ensure_eff_supported_texture(path,prop)
+    final_path,_=ensure_eff_supported_texture(path,prop,out)
     return final_path
 
 
