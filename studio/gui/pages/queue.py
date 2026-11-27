@@ -1,4 +1,5 @@
 """Batch conversion queue page."""
+from studio.i18n import tr
 from studio.gui.common import *  # noqa: F401,F403
 from studio.gui.settings import load_settings
 from studio.gui.ui_helpers import disable_smooth_scroll
@@ -22,23 +23,23 @@ class QueuePage(QWidget):
         lay.setContentsMargins(24, 16, 24, 18)
         lay.setSpacing(12)
 
-        lay.addWidget(TitleLabel('批量队列', self))
+        lay.addWidget(TitleLabel(tr('queue.init.text'), self))
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
-        btn_import_all = PrimaryPushButton(FIF.FOLDER_ADD, '导入 inputs/efmi-mods 全部', self)
+        btn_import_all = PrimaryPushButton(FIF.FOLDER_ADD, tr('queue.btn_import_all.text'), self)
         btn_import_all.clicked.connect(self._import_inputs_folder)
         bar.addWidget(btn_import_all)
 
-        btn_add = PushButton(FIF.ADD, '添加目录', self)
+        btn_add = PushButton(FIF.ADD, tr('queue.btn_add.text'), self)
         btn_add.clicked.connect(self._browse_add)
         bar.addWidget(btn_add)
 
-        btn_rm = PushButton(FIF.DELETE, '移除选中', self)
+        btn_rm = PushButton(FIF.DELETE, tr('queue.btn_rm.text'), self)
         btn_rm.clicked.connect(self._remove_selected)
         bar.addWidget(btn_rm)
 
-        btn_clr = PushButton(FIF.BROOM, '清空列表', self)
+        btn_clr = PushButton(FIF.BROOM, tr('queue.btn_clr.text'), self)
         btn_clr.clicked.connect(self._clear_all)
         bar.addWidget(btn_clr)
         bar.addStretch(1)
@@ -51,7 +52,10 @@ class QueuePage(QWidget):
         self.table = TableWidget(card)
         disable_smooth_scroll(self.table)
         self.table.setColumnCount(5)
-        self.table.setHorizontalHeaderLabels(['启用', 'Mod 目录', '目标角色（自动识别 / 可修改）', '识别依据', '状态'])
+        self.table.setHorizontalHeaderLabels([
+            tr('common.enabled'), tr('queue.headers.mod_dir'), tr('queue.headers.target_character'),
+            tr('queue.headers.detection_reason'), tr('queue.headers.status'),
+        ])
         self.table.verticalHeader().hide()
         self.table.setBorderVisible(True)
         self.table.setBorderRadius(8)
@@ -74,7 +78,7 @@ class QueuePage(QWidget):
         f_lay.setContentsMargins(14, 10, 14, 10)
         f_lay.setSpacing(12)
 
-        self.btn_run = GoldCTAButton(FIF.PLAY, '开始批量转换', foot)
+        self.btn_run = GoldCTAButton(FIF.PLAY, tr('queue.btn_run.text_4d7906'), foot)
         self.btn_run.setFixedHeight(36)
         self.btn_run.setMinimumWidth(156)
         self.btn_run.clicked.connect(self._on_run_clicked)
@@ -85,7 +89,7 @@ class QueuePage(QWidget):
         self.batch_prog.setValue(0)
         f_lay.addWidget(self.batch_prog, 1)
 
-        self.batch_lbl = CaptionLabel('队列为空', foot)
+        self.batch_lbl = CaptionLabel(tr('queue.batch_lbl.text'), foot)
         self.batch_lbl.setMinimumWidth(150)
         self.batch_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         f_lay.addWidget(self.batch_lbl)
@@ -95,11 +99,11 @@ class QueuePage(QWidget):
         p = str(Path(mod_dir).resolve())
         if any(x['mod_dir'] == p for x in self._items):
             return
-        reason = '手动指定'
+        reason = tr('queue.reason.manual')
         if not char_id:
             det, det_reason = auto_detect_character(ROOT, Path(p))
             char_id = det or (self.characters[0]['id'] if self.characters else '')
-            reason = det_reason or '未命中，请核对'
+            reason = det_reason or tr('queue.reason.unmatched')
         row = self.table.rowCount()
         self.table.insertRow(row)
         self.table.setRowHeight(row, 42)
@@ -131,17 +135,17 @@ class QueuePage(QWidget):
         it_reason.setFlags(it_reason.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.table.setItem(row, 3, it_reason)
 
-        it_status = QTableWidgetItem('等待中')
+        it_status = QTableWidgetItem(tr('queue.status.waiting'))
         it_status.setFlags(it_status.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.table.setItem(row, 4, it_status)
 
         self._items.append({'mod_dir': p, 'checkbox': chk, 'combo': combo})
-        self.batch_lbl.setText(f'共 {len(self._items)} 项待处理')
+        self.batch_lbl.setText(tr('queue.batch_lbl.text_e5e51a', p0=(len(self._items))))
 
     def _import_inputs_folder(self) -> None:
         base = ROOT / 'inputs' / 'efmi-mods'
         if not base.is_dir():
-            InfoBar.warning('目录不存在', str(base), duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.warning(tr('queue.import_inputs_folder.title_90adcd'), str(base), duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
         added = 0
         for p in sorted(base.iterdir()):
@@ -150,10 +154,10 @@ class QueuePage(QWidget):
                 self.add_mod(str(p))
                 if len(self._items) > before:
                     added += 1
-        InfoBar.success('导入完成', f'新增 {added} 个 Mod 到批量队列', duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+        InfoBar.success(tr('queue.import_inputs_folder.title'), tr('queue.import_inputs_folder.content', p0=(added)), duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _browse_add(self) -> None:
-        picked = QFileDialog.getExistingDirectory(self, '添加 EFMI/XXMI Mod 目录', str(ROOT / 'inputs' / 'efmi-mods'))
+        picked = QFileDialog.getExistingDirectory(self, tr('queue.qfile_dialog.title'), str(ROOT / 'inputs' / 'efmi-mods'))
         if picked:
             self.add_mod(picked)
 
@@ -164,7 +168,7 @@ class QueuePage(QWidget):
         for r in rows:
             self.table.removeRow(r)
             del self._items[r]
-        self.batch_lbl.setText(f'共 {len(self._items)} 项' if self._items else '队列为空')
+        self.batch_lbl.setText(tr('queue.batch_lbl.count_short', p0=len(self._items)) if self._items else tr('queue.batch_lbl.text'))
 
     def _clear_all(self) -> None:
         if self._running:
@@ -172,7 +176,7 @@ class QueuePage(QWidget):
         self.table.setRowCount(0)
         self._items.clear()
         self.batch_prog.setValue(0)
-        self.batch_lbl.setText('队列为空')
+        self.batch_lbl.setText(tr('queue.batch_lbl.text'))
 
     def _on_run_clicked(self) -> None:
         if self._running:
@@ -182,20 +186,20 @@ class QueuePage(QWidget):
         for idx, item in enumerate(self._items):
             if item['checkbox'].isChecked():
                 jobs.append({'row': idx, 'mod_dir': item['mod_dir'], 'char_id': item['combo'].currentData()})
-                self.set_row_status(idx, '排队中…')
+                self.set_row_status(idx, tr('queue.status.queued'))
         if not jobs:
-            InfoBar.warning('队列为空', '请先添加并勾选至少一个 Mod。', duration=2400, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.warning(tr('queue.run_clicked.title'), tr('queue.run_clicked.content'), duration=2400, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
         self.batch_start_requested.emit(jobs)
 
     def set_running(self, running: bool) -> None:
         self._running = running
         if running:
-            self.btn_run.setText('停止批量任务')
+            self.btn_run.setText(tr('queue.btn_run.text'))
             self.btn_run.set_fluent_icon(FIF.CLOSE)
             self.btn_run.set_danger(True)
         else:
-            self.btn_run.setText('开始批量转换')
+            self.btn_run.setText(tr('queue.btn_run.text_4d7906'))
             self.btn_run.set_fluent_icon(FIF.PLAY)
             self.btn_run.set_danger(False)
 
@@ -206,7 +210,7 @@ class QueuePage(QWidget):
     def set_batch_progress(self, done: int, total: int, ok: int, fail: int) -> None:
         pct = int(done * 100 / max(1, total))
         self.batch_prog.setValue(pct)
-        self.batch_lbl.setText(f'进度 {done}/{total} · 成功 {ok} · 失败 {fail}')
+        self.batch_lbl.setText(tr('queue.batch_lbl.text_40712f', p0=(done), p1=(total), p2=(ok), p3=(fail)))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():

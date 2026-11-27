@@ -1,4 +1,5 @@
 """VRAM texture optimization dialog and worker."""
+from studio.i18n import tr
 from studio.gui.pages.mod_library.common import *  # noqa: F401,F403
 
 class _TexOptWorker(QThread):
@@ -46,7 +47,7 @@ class TextureOptimizeDialog(QDialog):
         self._worker: _TexOptWorker | None = None
         self.did_modify = False
 
-        self.setWindowTitle('Mod 贴图显存优化 (VRAM 降压)')
+        self.setWindowTitle(tr('mod_library.texture_dialog.init.window_title'))
         self.resize(620, 380)
         dark = isDarkTheme()
         self.setStyleSheet(f'QDialog {{ background-color: {"#171A21" if dark else "#F5F7FA"}; }}')
@@ -55,46 +56,46 @@ class TextureOptimizeDialog(QDialog):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(12)
 
-        lay.addWidget(SubtitleLabel('贴图显存优化', self))
+        lay.addWidget(SubtitleLabel(tr('mod_library.texture_dialog.subtitle'), self))
 
         # Scope row
         s_row = QHBoxLayout()
-        s_row.addWidget(BodyLabel('优化范围', self))
+        s_row.addWidget(BodyLabel(tr('mod_library.texture_dialog.init.text'), self))
         s_row.addStretch(1)
         self.scope_combo = ComboBox(self)
         self.scope_combo.setMinimumWidth(340)
         if self.selected_mod_dir is not None:
-            self.scope_combo.addItem(f'仅当前选中 Mod（{self.selected_mod_dir.name}）')
-        self.scope_combo.addItem(f'整个 Mod 库（全部 {len(self.all_mod_dirs)} 套 Mod）')
+            self.scope_combo.addItem(tr('mod_library.texture_dialog.scope_combo.item_6abae5', p0=(self.selected_mod_dir.name)))
+        self.scope_combo.addItem(tr('mod_library.texture_dialog.scope_combo.item', p0=(len(self.all_mod_dirs))))
         self.scope_combo.currentIndexChanged.connect(self._refresh_estimate)
         s_row.addWidget(self.scope_combo)
         lay.addLayout(s_row)
 
         # Preset row
         p_row = QHBoxLayout()
-        p_row.addWidget(BodyLabel('压缩档位', self))
+        p_row.addWidget(BodyLabel(tr('mod_library.texture_dialog.init.text_6db01d'), self))
         p_row.addStretch(1)
         self.preset_combo = ComboBox(self)
         self.preset_combo.setMinimumWidth(340)
         self.preset_combo.addItems([
-            '4K 上限 (4096px · BC7，适合拼接大图)',
-            '智能半降 (8K→4K / 4K→2K · BC7)',
-            '2K 上限 (2048px · BC7)',
-            '1K 上限 (1024px · BC7)',
-            '仅压未压缩 RGBA8 → BC7',
+            tr('mod_library.texture_dialog.preset.4k'),
+            tr('mod_library.texture_dialog.preset.half'),
+            tr('mod_library.texture_dialog.preset.2k'),
+            tr('mod_library.texture_dialog.preset.1k'),
+            tr('mod_library.texture_dialog.preset.rgba_only'),
         ])
         self.preset_combo.currentIndexChanged.connect(self._refresh_estimate)
         p_row.addWidget(self.preset_combo)
         lay.addLayout(p_row)
 
-        self.chk_backup = QCheckBox('备份原图（支持一键还原）', self)
+        self.chk_backup = QCheckBox(tr('mod_library.texture_dialog.backup_originals'), self)
         self.chk_backup.setChecked(False)
         lay.addWidget(self.chk_backup)
 
         self.est_card = _Card(self)
         el = QVBoxLayout(self.est_card)
         el.setContentsMargins(14, 10, 14, 10)
-        self.est_lbl = BodyLabel('正在统计贴图大小…', self.est_card)
+        self.est_lbl = BodyLabel(tr('mod_library.texture_dialog.est_lbl.text'), self.est_card)
         self.est_lbl.setWordWrap(True)
         el.addWidget(self.est_lbl)
         lay.addWidget(self.est_card)
@@ -113,14 +114,14 @@ class TextureOptimizeDialog(QDialog):
         lay.addStretch(1)
 
         btns = QHBoxLayout()
-        self.btn_restore = PushButton(FIF.HISTORY, '还原已备份原图', self)
+        self.btn_restore = PushButton(FIF.HISTORY, tr('mod_library.texture_dialog.btn_restore.text'), self)
         self.btn_restore.clicked.connect(self._on_restore)
         btns.addWidget(self.btn_restore)
         btns.addStretch(1)
-        self.btn_close = PushButton('关闭', self)
+        self.btn_close = PushButton(tr('mod_library.texture_dialog.btn_close.text'), self)
         self.btn_close.clicked.connect(self._on_close)
         btns.addWidget(self.btn_close)
-        self.btn_start = PrimaryPushButton(FIF.PLAY, '开始优化贴图', self)
+        self.btn_start = PrimaryPushButton(FIF.PLAY, tr('mod_library.texture_dialog.btn_start.text'), self)
         self.btn_start.clicked.connect(self._on_start_or_stop)
         btns.addWidget(self.btn_start)
         lay.addLayout(btns)
@@ -149,13 +150,12 @@ class TextureOptimizeDialog(QDialog):
         stat = texopt.analyze_packages(dirs, max_dim=max_dim, compress_rgba=comp, half_step=half_step)
         if stat['candidate_dds'] > 0:
             self.est_lbl.setText(
-                f"扫描 {stat['mod_count']} 套 Mod 共 {stat['total_dds']} 张 DDS，其中 {stat['candidate_dds']} 张可优化：\n"
-                f"当前 {stat['before_mb']:.1f} MB → 预计优化后约 {stat['est_after_mb']:.1f} MB（预计可释放约 {stat['est_saved_mb']:.1f} MB 显存与磁盘）"
+                tr('mod_library.texture_dialog.est_lbl.text_49e6e9', p0=(stat['mod_count']), p1=(stat['total_dds']), p2=(stat['candidate_dds']), p3=(stat['before_mb']), p4=(stat['est_after_mb']), p5=(stat['est_saved_mb']))
             )
             self.btn_start.setEnabled(True)
         else:
             self.est_lbl.setText(
-                f"扫描 {stat['mod_count']} 套 Mod 共 {stat['total_dds']} 张 DDS：当前档位下所有贴图均已达标，无需重复优化。"
+                tr('mod_library.texture_dialog.est_lbl.text_53a214', p0=(stat['mod_count']), p1=(stat['total_dds']))
             )
             self.btn_start.setEnabled(False)
         self.btn_restore.setVisible(stat['backup_mods'] > 0)
@@ -163,7 +163,7 @@ class TextureOptimizeDialog(QDialog):
     def _on_start_or_stop(self) -> None:
         if self._worker and self._worker.isRunning():
             self._worker.cancel()
-            self.btn_start.setText('正在停止…')
+            self.btn_start.setText(tr('mod_library.texture_dialog.btn_start.text_a6dd18'))
             self.btn_start.setEnabled(False)
             return
         dirs = self._target_dirs()
@@ -173,8 +173,8 @@ class TextureOptimizeDialog(QDialog):
         self.chk_backup.setEnabled(False)
         self.btn_restore.setEnabled(False)
         self.btn_close.setEnabled(False)
-        self.btn_start.setText('停止优化')
-        self.prog_lbl.setText('正在启动 texconv 并发优化…')
+        self.btn_start.setText(tr('mod_library.texture_dialog.btn_start.text_9a60c0'))
+        self.prog_lbl.setText(tr('mod_library.texture_dialog.prog_lbl.text'))
         self.prog_lbl.show()
         self.prog_bar.setValue(0)
         self.prog_bar.show()
@@ -195,17 +195,16 @@ class TextureOptimizeDialog(QDialog):
         self.chk_backup.setEnabled(True)
         self.btn_restore.setEnabled(True)
         self.btn_close.setEnabled(True)
-        self.btn_start.setText('开始优化贴图')
+        self.btn_start.setText(tr('mod_library.texture_dialog.btn_start.text'))
         if err:
-            QMessageBox.warning(self, '贴图优化失败', err)
+            QMessageBox.warning(self, tr('mod_library.texture_dialog.finished.title'), err)
         else:
             if int(res.get('optimized') or 0) > 0:
                 self.did_modify = True
             QMessageBox.information(
                 self,
-                '贴图优化完成',
-                f"已优化 {res.get('optimized', 0)} 张贴图（失败 {res.get('failed', 0)} 张）\n"
-                f"体积变化：{res.get('before_mb', 0):.1f} MB → {res.get('after_mb', 0):.1f} MB（共节省 {res.get('saved_mb', 0):.1f} MB 显存与磁盘）",
+                tr('mod_library.texture_dialog.finished.title_5a3d43'),
+                tr('mod_library.texture_dialog.finished.text', p0=(res.get('optimized', 0)), p1=(res.get('failed', 0)), p2=(res.get('before_mb', 0)), p3=(res.get('after_mb', 0)), p4=(res.get('saved_mb', 0))),
             )
         self._refresh_estimate()
 
@@ -214,7 +213,7 @@ class TextureOptimizeDialog(QDialog):
         res = texopt.restore_texture_backups(dirs)
         if res['restored_files'] > 0:
             self.did_modify = True
-            QMessageBox.information(self, '已还原原图', f"已还原 {res['restored_mods']} 套 Mod 共 {res['restored_files']} 张原始贴图。")
+            QMessageBox.information(self, tr('mod_library.texture_dialog.restore.title'), tr('mod_library.texture_dialog.restore.text', p0=(res['restored_mods']), p1=(res['restored_files'])))
         self._refresh_estimate()
 
     def _on_close(self) -> None:

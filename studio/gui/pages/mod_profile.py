@@ -1,4 +1,5 @@
 """Per-mod switch profile editor page."""
+from studio.i18n import tr
 from studio.gui.common import *  # noqa: F401,F403
 from studio.gui.keymap import format_eff_key_display
 from studio.gui.widgets.buttons import GoldCTAButton
@@ -38,7 +39,7 @@ class SwitchRowWidget(QFrame):
         self.var_lbl = StrongBodyLabel(variable, self)
         self.var_lbl.setFont(QFont('Consolas', 10, QFont.Weight.DemiBold))
         c1.addWidget(self.var_lbl)
-        self.hint_lbl = CaptionLabel(hint or '开关变量', self)
+        self.hint_lbl = CaptionLabel(hint or tr('mod_profile.switch_variable'), self)
         self.hint_lbl.setTextColor(QColor('#525866'), QColor('#8E96A4'))
         c1.addWidget(self.hint_lbl)
         c1_wrap = QWidget(self)
@@ -49,16 +50,16 @@ class SwitchRowWidget(QFrame):
         # Col 2: Effective Default EFF Key (+ mapping note if raw EFMI key was invalid)
         c2 = QVBoxLayout()
         c2.setSpacing(2)
-        eff_disp = format_eff_key_display(default_eff_key) if default_eff_key else '自动分配'
+        eff_disp = format_eff_key_display(default_eff_key) if default_eff_key else tr('mod_profile.auto_assign')
         self.def_key_lbl = BodyLabel(eff_disp, self)
         self.def_key_lbl.setFont(QFont('Consolas', 9, QFont.Weight.DemiBold))
         c2.addWidget(self.def_key_lbl)
         if key_auto_mapped and source_key:
-            note = f'原 {source_key} 自动映射'
+            note = tr('mod_profile.key_auto_mapped', p0=source_key)
         elif source_key:
-            note = f'来自 INI ({source_key})'
+            note = tr('mod_profile.key_from_ini', p0=source_key)
         else:
-            note = '自动分配'
+            note = tr('mod_profile.auto_assign')
         self.def_note_lbl = CaptionLabel(note, self)
         self.def_note_lbl.setTextColor(QColor('#B45309') if key_auto_mapped else QColor('#6B7280'),
                                        QColor('#FBBF24') if key_auto_mapped else QColor('#9CA3AF'))
@@ -75,7 +76,7 @@ class SwitchRowWidget(QFrame):
 
         self.btn_reset_key = ToolButton(FIF.CANCEL, self)
         self.btn_reset_key.setFixedSize(30, 30)
-        self.btn_reset_key.setToolTip('恢复默认快捷键')
+        self.btn_reset_key.setToolTip(tr('mod_profile.btn_reset_key.tooltip'))
         self.btn_reset_key.clicked.connect(self._reset_key)
         lay.addWidget(self.btn_reset_key)
 
@@ -83,7 +84,7 @@ class SwitchRowWidget(QFrame):
         self.label_edit = LineEdit(self)
         self.label_edit.setFixedHeight(30)
         default_name = f'EFMI_{variable.lstrip("$")}'
-        self.label_edit.setPlaceholderText(f'留空显示 {default_name}（例如：外套配色 / 纱裙）')
+        self.label_edit.setPlaceholderText(tr('mod_profile.label_edit.placeholder', p0=(default_name)))
         self.label_edit.setText(custom_label)
         self.label_edit.setClearButtonEnabled(True)
         self.label_edit.textChanged.connect(self._on_edited)
@@ -93,7 +94,7 @@ class SwitchRowWidget(QFrame):
         self.preview_lbl = QLabel(self)
         self.preview_lbl.setFixedSize(210, 30)
         self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_lbl.setToolTip('导出后在游戏内「EFF Mod 按键控制」面板中显示的实际效果')
+        self.preview_lbl.setToolTip(tr('mod_profile.preview_lbl.tooltip'))
         lay.addWidget(self.preview_lbl)
 
         self._update_preview()
@@ -177,21 +178,21 @@ class ModProfilePage(QWidget):
         hdr = QHBoxLayout()
         t_col = QVBoxLayout()
         t_col.setSpacing(2)
-        t_col.addWidget(TitleLabel('游戏内按键与显示名配置', self))
-        self.target_lbl = CaptionLabel('修改后的快捷键与中文名称会直接写入导出包 mod.ini，并在游戏内「EFF Mod 按键控制」面板显示（按单个 Mod 独立保存）', self)
+        t_col.addWidget(TitleLabel(tr('mod_profile.init.text'), self))
+        self.target_lbl = CaptionLabel(tr('mod_profile.target_lbl.text'), self)
         self.target_lbl.setTextColor(QColor('#525866'), QColor('#8E96A4'))
         t_col.addWidget(self.target_lbl)
         hdr.addLayout(t_col, 1)
 
-        btn_scan = PushButton(FIF.SYNC, '重新扫描 INI', self)
+        btn_scan = PushButton(FIF.SYNC, tr('mod_profile.btn_scan.text'), self)
         btn_scan.clicked.connect(self.rescan_requested.emit)
         hdr.addWidget(btn_scan)
 
-        btn_clr = PushButton(FIF.BROOM, '全部恢复默认', self)
+        btn_clr = PushButton(FIF.BROOM, tr('mod_profile.btn_clr.text'), self)
         btn_clr.clicked.connect(self._clear_overrides)
         hdr.addWidget(btn_clr)
 
-        self.btn_save = GoldCTAButton(FIF.SAVE, '保存到当前 Mod', self)
+        self.btn_save = GoldCTAButton(FIF.SAVE, tr('mod_profile.btn_save.text'), self)
         self.btn_save.setFixedHeight(34)
         self.btn_save.clicked.connect(self._save_profile_explicit)
         hdr.addWidget(self.btn_save)
@@ -209,11 +210,11 @@ class ModProfilePage(QWidget):
         col_hdr.setContentsMargins(12, 0, 18, 0)
         col_hdr.setSpacing(10)
         for text, width in (
-            ('变量 / 作用部位', 215),
-            ('默认 EFF 按键', 128),
-            ('自定义快捷键（点击录制）', 188),
-            ('游戏内显示名称（直接输入）', 0),
-            ('游戏内面板预览', 210),
+            (tr('mod_profile.headers.variable'), 215),
+            (tr('mod_profile.headers.default_key'), 128),
+            (tr('mod_profile.headers.custom_key'), 188),
+            (tr('mod_profile.headers.display_name'), 0),
+            (tr('mod_profile.headers.panel_preview'), 210),
         ):
             lbl = CaptionLabel(text, sw_card)
             lbl.setTextColor(QColor('#6B7280'), QColor('#9CA3AF'))
@@ -235,7 +236,7 @@ class ModProfilePage(QWidget):
         self.rows_lay.setContentsMargins(0, 2, 4, 4)
         self.rows_lay.setSpacing(7)
 
-        self.empty_lbl = BodyLabel('请先在“转换工作台”加载一个 EFMI / XXMI Mod，这里将自动列出所有可自定义的游戏内按键。', self.rows_host)
+        self.empty_lbl = BodyLabel(tr('mod_profile.empty_lbl.text'), self.rows_host)
         self.empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_lbl.setStyleSheet('color: #8E96A4; padding: 40px;')
         self.rows_lay.addWidget(self.empty_lbl)
@@ -253,7 +254,7 @@ class ModProfilePage(QWidget):
         dev_lay.setSpacing(8)
 
         dev_hdr = QHBoxLayout()
-        self.btn_dev = PushButton(FIF.CHEVRON_RIGHT, '高级覆写（手动 TTL 透明材质 Token / 布料物理权重规则，通常无需修改）', dev_card)
+        self.btn_dev = PushButton(FIF.CHEVRON_RIGHT, tr('mod_profile.btn_dev.text'), dev_card)
         self.btn_dev.setFixedHeight(28)
         self.btn_dev.clicked.connect(self._toggle_dev)
         dev_hdr.addWidget(self.btn_dev)
@@ -266,15 +267,15 @@ class ModProfilePage(QWidget):
         db_lay.setSpacing(8)
 
         ttl_row = QHBoxLayout()
-        ttl_row.addWidget(BodyLabel('手动 TTL Donor Token:', self.dev_body))
+        ttl_row.addWidget(BodyLabel(tr('mod_profile.init.text_48332f'), self.dev_body))
         self.ttl_token_edit = LineEdit(self.dev_body)
-        self.ttl_token_edit.setPlaceholderText('留空 = 自动探测官方透明布料（推荐）；例：S_actor_zhuangfy_cloth_02_lod0')
+        self.ttl_token_edit.setPlaceholderText(tr('mod_profile.ttl_token_edit.placeholder'))
         self.ttl_token_edit.setClearButtonEnabled(True)
         self.ttl_token_edit.textChanged.connect(self._emit_summary)
         ttl_row.addWidget(self.ttl_token_edit, 1)
         db_lay.addLayout(ttl_row)
 
-        db_lay.addWidget(CaptionLabel('实验性布料物理权重转移规则 JSON（仅在开启 Physics 时生效）', self.dev_body))
+        db_lay.addWidget(CaptionLabel(tr('mod_profile.init.text_2adf7c'), self.dev_body))
         self.cloth_json_edit = PlainTextEdit(self.dev_body)
         self.cloth_json_edit.setFixedHeight(84)
         self.cloth_json_edit.setFont(QFont('Consolas', 9))
@@ -294,7 +295,7 @@ class ModProfilePage(QWidget):
     def load_for_mod(self, mod_dir: str, switches: list[dict[str, Any]], profile: dict[str, Any]) -> None:
         self._mod_dir = Path(mod_dir)
         dest = mod_profile_path(ROOT, self._mod_dir)
-        self.target_lbl.setText(f'当前 Mod：{self._mod_dir.name}  ·  修改实时生效于转换导出  ·  配置文件：{dest.name}')
+        self.target_lbl.setText(tr('mod_profile.target_lbl.text_6df594', p0=(self._mod_dir.name), p1=(dest.name)))
 
         # Clear existing row widgets
         for row in self._rows:
@@ -335,7 +336,7 @@ class ModProfilePage(QWidget):
             if var not in seen:
                 row = SwitchRowWidget(
                     variable=var,
-                    hint='已保存自定义项',
+                    hint=tr('mod_profile.saved_custom_item'),
                     source_key='',
                     default_eff_key='',
                     key_auto_mapped=False,
@@ -410,15 +411,15 @@ class ModProfilePage(QWidget):
 
     def _save_profile_explicit(self) -> None:
         if self._mod_dir is None:
-            InfoBar.warning('请先选择 Mod', '请先在工作台加载一个 Mod 目录。', duration=2400, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.warning(tr('mod_profile.save_profile_explicit.title_90edc1'), tr('mod_profile.save_profile_explicit.content_69b017'), duration=2400, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
         try:
             prof = self.build_profile_dict()
         except Exception as exc:
-            InfoBar.error('JSON 格式错误', f'布料物理规则 JSON 解析失败：{exc}', duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.error(tr('mod_profile.save_profile_explicit.title_f28576'), tr('mod_profile.save_profile_explicit.content_a9a630', p0=(exc)), duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
         path = save_mod_profile(ROOT, self._mod_dir, prof)
-        InfoBar.success('已保存按键与专属配置', f'下次转换自动生效：{path.name}', duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+        InfoBar.success(tr('mod_profile.save_profile_explicit.title'), tr('mod_profile.save_profile_explicit.content', p0=(path.name)), duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
         self._emit_summary()
 
     def _emit_summary(self, *_args) -> None:
