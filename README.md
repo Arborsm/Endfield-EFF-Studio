@@ -113,6 +113,8 @@ powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip
 
 ---
 
-## 致谢
+## 开源协议与致谢
+
+本项目基于 **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** 开源发布。
 
 本项目依赖并参考了上游开源工具生态：[EFF](https://github.com/ssice-a/EFF)、[EFF-blender](https://github.com/ssice-a/EFF-blender)、[AnimeStudio](https://github.com/ssice-a/AnimeStudio)、[EFMI-Package](https://github.com/SpectrumQT/EFMI-Package)、[XXMITools](https://github.com/leotorrez/XXMITools)。游戏资产版权归鹰角网络所有，本仓库不包含任何游戏本体资产。

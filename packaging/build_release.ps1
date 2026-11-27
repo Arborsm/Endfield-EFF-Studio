@@ -87,6 +87,7 @@ try {
   }
 
   Copy-Item README.md "$Output/README.md" -ErrorAction SilentlyContinue
+  Copy-Item LICENSE "$Output/LICENSE" -ErrorAction SilentlyContinue
   if (Test-Path docs) {
     Copy-Item -Recurse docs "$Output/docs"
   }
