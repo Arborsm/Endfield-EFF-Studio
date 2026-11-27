@@ -45,6 +45,8 @@ class DrawRange:
     commented_vertex_count: int | None
     ttl: bool = False
     color_bindings: list[dict] = field(default_factory=list)
+    resources: dict[str, str] = field(default_factory=dict)
+    texture_refs: dict[str, str] = field(default_factory=dict)
 
     @property
     def triangle_count(self) -> int:
@@ -325,7 +327,20 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
 
     mesh_comment_re = re.compile(r';\s*\[mesh:([^\]]+)\]\s*\[vertex_count:(\d+)\]')
     draw_re = re.compile(r'drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0')
-    diffuse_re = re.compile(r'Resource\\EFMITTL\\(Diffuse|LightMap|NormalMap|Mask)\s*=\s*ref\s*(Resource[^\s]+)')
+    texture_bind_re = re.compile(
+        r'Resource\\(?:EFMITTL|RabbitFx)\\(Diffuse|LightMap|NormalMap|Mask|FXMap)\s*=\s*ref\s*(Resource[^\s]+)',
+        re.IGNORECASE,
+    )
+    texture_kind_names = {
+        'diffuse': 'Diffuse',
+        'lightmap': 'LightMap',
+        'normalmap': 'NormalMap',
+        'mask': 'Mask',
+        'fxmap': 'FXMap',
+    }
+    ttl_value_re = re.compile(r'^\$\\EFMITTL\\(first|count)\s*=\s*(\d+)\s*$', re.IGNORECASE)
+    ttl_run_re = re.compile(r'^run\s*=\s*CommandList\\EFMITTL\\Draw\s*$', re.IGNORECASE)
+    external_invocations: list[tuple[str, int, list[str], dict[str, str], dict[str, str]]] = []
 
     for section in sections:
         m = re.fullmatch(r'CommandList_Draw_Component(\d+)', section.name)
@@ -338,7 +353,11 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         pending_mesh_name = f'Component{cid}'
         pending_vertex_count: int | None = None
         pending_color_bindings: list[dict] = []
-        seen_draws: set[tuple[int, int, tuple[str, ...]]] = set()
+        pending_ttl_first: int | None = None
+        pending_ttl_count: int | None = None
+        current_resources: dict[str, str] = {}
+        current_texture_refs: dict[str, str] = {}
+        seen_draws: set[tuple] = set()
 
         for raw in section.lines:
             stripped = raw.strip()
@@ -352,24 +371,35 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 pending_color_bindings = []
                 continue
 
-            # Mesh resource bindings. The first binding is the authoritative LOD0 resource;
-            # LOD1 normally reuses position/blend and only swaps texcoord.
+            # Mesh resource bindings are stateful within a draw command list.  Keep
+            # the first binding as the component default for backwards compatibility,
+            # but also track the current state so a component can deliberately borrow
+            # another component's buffers for an individual draw.  Bindings inside
+            # lod_level branches do not overwrite the LOD0 state once present.
             bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
-            if bind and bind.group(1) not in comp.resources:
-                comp.resources[bind.group(1)] = bind.group(2)
+            if bind:
+                key, resource_name = bind.group(1), bind.group(2)
+                if key not in comp.resources:
+                    comp.resources[key] = resource_name
+                in_lod_branch = any('lod_level' in condition for condition in condition_stack)
+                if key not in current_resources or not in_lod_branch:
+                    current_resources[key] = resource_name
 
-            tex = diffuse_re.search(stripped)
+            tex = texture_bind_re.search(stripped)
             if tex:
-                if tex.group(1) not in comp.texture_refs:
-                    comp.texture_refs[tex.group(1)] = tex.group(2)
-                if tex.group(1) == 'Diffuse':
+                kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
+                resource_name = tex.group(2)
+                if kind not in comp.texture_refs:
+                    comp.texture_refs[kind] = resource_name
+                current_texture_refs[kind] = resource_name
+                if kind == 'Diffuse':
                     for condition in reversed(condition_stack):
                         cm = re.fullmatch(r'\$(\w*color\w*)\s*==\s*(-?\d+)', condition.strip(), re.IGNORECASE)
                         if cm:
                             binding = {
                                 'variable': '$' + cm.group(1),
                                 'value': int(cm.group(2)),
-                                'resource': tex.group(2),
+                                'resource': resource_name,
                             }
                             if binding not in pending_color_bindings:
                                 pending_color_bindings.append(binding)
@@ -387,15 +417,52 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                     condition_stack.pop()
                 continue
 
+            ttl_value = ttl_value_re.match(stripped)
+            if ttl_value:
+                if ttl_value.group(1).lower() == 'first':
+                    pending_ttl_first = int(ttl_value.group(2))
+                else:
+                    pending_ttl_count = int(ttl_value.group(2))
+                continue
+
             is_ttl_draw = stripped.startswith(';') and 'EFMI TTL:' in stripped
-            if stripped.startswith(';') and not is_ttl_draw:
+            if ttl_run_re.match(stripped):
+                if pending_ttl_first is None or pending_ttl_count is None:
+                    continue
+                count, first = pending_ttl_count, pending_ttl_first
+                pending_ttl_count = None
+                pending_ttl_first = None
+                is_ttl_draw = True
+            else:
+                run = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
+                if run:
+                    external_invocations.append((
+                        run.group(1),
+                        cid,
+                        list(condition_stack),
+                        dict(current_resources),
+                        dict(current_texture_refs),
+                    ))
+                    continue
+                if stripped.startswith(';') and not is_ttl_draw:
+                    continue
+                dm = draw_re.search(stripped)
+                if not dm:
+                    continue
+                count, first = int(dm.group(1)), int(dm.group(2))
+            if count <= 3:
                 continue
-            dm = draw_re.search(stripped)
-            if not dm:
-                continue
-            count, first = int(dm.group(1)), int(dm.group(2))
             conditions = list(condition_stack)
-            key = (count, first, tuple(conditions))
+            draw_resources = dict(current_resources)
+            draw_textures = dict(current_texture_refs)
+            key = (
+                count,
+                first,
+                tuple(conditions),
+                is_ttl_draw,
+                tuple(sorted(draw_resources.items())),
+                tuple(sorted(draw_textures.items())),
+            )
             if key in seen_draws:
                 continue
             seen_draws.add(key)
@@ -408,20 +475,43 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 commented_vertex_count=pending_vertex_count,
                 ttl=is_ttl_draw,
                 color_bindings=list(pending_color_bindings),
+                resources=draw_resources,
+                texture_refs=draw_textures,
             ))
 
     section_map = {section.name: section for section in sections}
-    external_draw_seen: set[tuple[int, int, int, tuple[str, ...]]] = set()
+    external_draw_seen: set[tuple] = set()
 
-    def append_external_draws(section_name: str, prefix_conditions: list[str]) -> None:
+    def append_external_draws(
+        section_name: str,
+        prefix_conditions: list[str],
+        caller_component: int,
+        inherited_resources: dict[str, str],
+        inherited_textures: dict[str, str],
+    ) -> None:
         target = section_map.get(section_name)
         if target is None or re.fullmatch(r'CommandList_Draw_Component\d+', target.name):
             return
-        target_resources: dict[str, str] = {}
-        target_component: int | None = None
+        has_draw = any(
+            draw_re.search(raw.strip()) or ttl_run_re.match(raw.strip())
+            for raw in target.lines
+        )
+        if not has_draw:
+            return
+
+        target_component = caller_component
+        target_comp = components.setdefault(target_component, ComponentDef(target_component))
+        target_resources = dict(inherited_resources)
+        target_texture_refs = dict(inherited_textures)
+        for key, value in target_resources.items():
+            target_comp.resources.setdefault(key, value)
+
         pending_name = target.name
+        pending_vertex_count: int | None = None
         local_conditions: list[str] = []
-        has_draw = False
+        pending_ttl_first: int | None = None
+        pending_ttl_count: int | None = None
+
         for raw in target.lines:
             stripped = raw.strip()
             if not stripped:
@@ -429,12 +519,20 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             mm = mesh_comment_re.search(stripped)
             if mm:
                 pending_name = mm.group(1)
+                pending_vertex_count = int(mm.group(2))
                 continue
-            bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_Component(\d+)_\S+)', stripped)
+            bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
             if bind:
-                target_resources[bind.group(1)] = bind.group(2)
-                if target_component is None:
-                    target_component = int(bind.group(3))
+                key, resource_name = bind.group(1), bind.group(2)
+                target_comp.resources.setdefault(key, resource_name)
+                in_lod_branch = any('lod_level' in condition for condition in local_conditions)
+                if key not in target_resources or not in_lod_branch:
+                    target_resources[key] = resource_name
+                continue
+            tex = texture_bind_re.search(stripped)
+            if tex:
+                kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
+                target_texture_refs[kind] = tex.group(2)
                 continue
             if stripped.startswith('if '):
                 local_conditions.append(stripped[3:].strip())
@@ -447,35 +545,45 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 if local_conditions:
                     local_conditions.pop()
                 continue
-            if draw_re.search(stripped):
-                has_draw = True
-        if target_component is None or not has_draw:
-            return
-        target_comp = components.setdefault(target_component, ComponentDef(target_component))
-        for key, value in target_resources.items():
-            target_comp.resources.setdefault(key, value)
-        local_conditions.clear()
-        for raw in target.lines:
-            stripped = raw.strip()
-            if not stripped:
+
+            ttl_value = ttl_value_re.match(stripped)
+            if ttl_value:
+                if ttl_value.group(1).lower() == 'first':
+                    pending_ttl_first = int(ttl_value.group(2))
+                else:
+                    pending_ttl_count = int(ttl_value.group(2))
                 continue
-            if stripped.startswith('if '):
-                local_conditions.append(stripped[3:].strip())
+
+            is_ttl_draw = stripped.startswith(';') and 'EFMI TTL:' in stripped
+            if ttl_run_re.match(stripped):
+                if pending_ttl_first is None or pending_ttl_count is None:
+                    continue
+                count, first = pending_ttl_count, pending_ttl_first
+                pending_ttl_count = None
+                pending_ttl_first = None
+                is_ttl_draw = True
+            else:
+                if stripped.startswith(';') and not is_ttl_draw:
+                    continue
+                dm = draw_re.search(stripped)
+                if not dm:
+                    continue
+                count, first = int(dm.group(1)), int(dm.group(2))
+            if count <= 3:
                 continue
-            if stripped.startswith('elif '):
-                if local_conditions:
-                    local_conditions[-1] = stripped[5:].strip()
-                continue
-            if stripped.startswith('endif'):
-                if local_conditions:
-                    local_conditions.pop()
-                continue
-            dm = draw_re.search(stripped)
-            if not dm:
-                continue
-            count, first = int(dm.group(1)), int(dm.group(2))
+
             conditions = prefix_conditions + local_conditions
-            key = (target_component, count, first, tuple(conditions))
+            draw_resources = dict(target_resources)
+            draw_textures = dict(target_texture_refs)
+            key = (
+                target_component,
+                count,
+                first,
+                tuple(conditions),
+                is_ttl_draw,
+                tuple(sorted(draw_resources.items())),
+                tuple(sorted(draw_textures.items())),
+            )
             if key in external_draw_seen:
                 continue
             external_draw_seen.add(key)
@@ -485,34 +593,16 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 first=first,
                 conditions=conditions,
                 mesh_name=pending_name,
-                commented_vertex_count=None,
+                commented_vertex_count=pending_vertex_count,
+                ttl=is_ttl_draw,
+                resources=draw_resources,
+                texture_refs=draw_textures,
             ))
 
-    for section in sections:
-        if not re.fullmatch(r'CommandList_Draw_Component\d+', section.name):
-            continue
-        condition_stack: list[str] = []
-        for raw in section.lines:
-            stripped = raw.strip()
-            if stripped.startswith('if '):
-                condition_stack.append(stripped[3:].strip())
-                continue
-            if stripped.startswith('elif '):
-                if condition_stack:
-                    condition_stack[-1] = stripped[5:].strip()
-                continue
-            if stripped.startswith('endif'):
-                if condition_stack:
-                    condition_stack.pop()
-                continue
-            run = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
-            if run:
-                append_external_draws(run.group(1), list(condition_stack))
+    for section_name, cid, conditions, inherited_resources, inherited_textures in external_invocations:
+        append_external_draws(section_name, conditions, cid, inherited_resources, inherited_textures)
 
     texture_begin_re = re.compile(r'^CommandList.*TexturesBeginC(\d+)$')
-    texture_bind_re = re.compile(
-        r'Resource\\(?:EFMITTL|RabbitFx)\\(Diffuse|LightMap|NormalMap|Mask|FXMap)\s*=\s*ref\s*(\S+)'
-    )
     for section in sections:
         match = texture_begin_re.fullmatch(section.name)
         if not match:
@@ -521,7 +611,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         for raw in section.lines:
             tex = texture_bind_re.search(raw.strip())
             if tex:
-                comp.texture_refs.setdefault(tex.group(1), tex.group(2))
+                kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
+                comp.texture_refs.setdefault(kind, tex.group(2))
 
     return ParsedMod(root=root, ini_path=ini_path, pre_kv=pre_kv, sections=sections,
                      resources=resources, components=components, defaults=defaults,

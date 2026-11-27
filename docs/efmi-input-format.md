@@ -60,6 +60,22 @@ Component 由 EFMI command list 定义，常见字段：
 
 当前重建会为每个 draw range 生成一个独立 mesh。暂时按 `np.unique(ib[first:first+count])` 提取 compact vertex set；这意味着共享顶点或异常 draw range 必须单独审计。
 
+EFMI 1.45/1.46 样例中已确认 command list 是状态式的：同一个 `CommandList_Draw_Component<N>` 内可以在两条 draw 之间重新绑定 `ib/vb0/vb1/vb2`，也可以重新绑定 RabbitFx/EFMITTL 贴图。解析器现在按 draw 保存 resource/texture snapshot；不能只保存每个 Component 的第一组绑定。LOD 分支里的后续绑定不会覆盖 LOD0 snapshot。
+
+`drawindexed = 0, 0, 0` 是空绘制；`count <= 3` 的三角形在角色样例中是隐藏原组件的退化占位，不作为可见几何重建。匹配了官方 mesh 但没有重建 draw 的 Component 仍会在导出时隐藏对应官方 mesh。
+
+已支持两种 TTL 半透明 draw 记述：旧的 `; EFMI TTL: drawindexed...` 注释形式，以及 EFMI 1.46 的：
+
+```ini
+$\EFMITTL\first = <first>
+$\EFMITTL\count = <count>
+run = CommandList\EFMITTL\Draw
+```
+
+TTL alpha、mask channel、lit/unlit 分支和精确 render queue 仍不是完整复刻；当前导出是透明材质近似，并在报告中记录 warning。
+
+`run = CustomShader...` / `run = CommandList...Draw` 这类外部 command list 会继承调用点的 Component、buffer 和 texture 状态。转换器可以提取其中的几何和贴图绑定，但不会复刻自定义 HLSL、blend factor、compute shader 或 XXMI 菜单/UI。
+
 ## Index buffer
 
 已验证格式：
@@ -109,7 +125,9 @@ $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 - 一个 Component 的顶点可能引用另一个 Component 范围内的骨骼 slot，例如衣服 mesh 借身体骨；
 - 因此不能只用“当前 Component 的 offset/count”解释所有 vertex group。
 
-`tools/build_bone_slot_map.py` 负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path。
+`tools/build_bone_slot_map.py` 负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path。官方 mesh 匹配必须包含 `*_lod0*.mesh`，不能只匹配严格的 `*_lod0.mesh`；Ardelia 的高质量 fur mesh 文件名是 `S_actor_ardelia_fur_01_lod0_20.mesh`，component12/13 分别对应它内部两个 submesh。
+
+同一骨骼 path 可能重复出现在多个 Component palette。`apply_bone_names.py` 会在同一个 mesh object 内合并这些完全同 path 的重复 vertex group；否则 Blender 会自动生成 `<bone>.001` 名称，导出器会把它误当成不存在的骨骼。不同 path 但 leaf 相同的骨骼仍保留确定性后缀。
 
 ## EFF bone_sources 约束
 
@@ -139,7 +157,7 @@ $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 当前第一版 EFF 材质映射：
 
 - `Diffuse → _BaseMap`
-- `NormalMap → _BumpMap`；没有 `_BumpMap` 的 hair 类材质才尝试 `_SplitNormalMap`
+- `NormalMap → _BumpMap`；donor material 没有 `_BumpMap` 但有 `_SplitNormalMap` 时使用 `_SplitNormalMap`；两者都不存在时跳过并记录 warning，不能强行创建一个上游 exporter 无法证明的 normal slot
 - `LightMap → _MetallicGlossMap`（语义近似，需要实机验证）
 - `Mask`、`FXMap` 暂未证明对应槽位，跳过并记录 warning
 

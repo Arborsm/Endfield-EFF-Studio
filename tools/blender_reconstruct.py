@@ -233,13 +233,15 @@ def main():
             continue
         comp_col = new_collection(f'Component{cid}_{comp.hash or "unknown"}', root_col)
 
-        try:
-            buffers = load_mesh_buffers(mod_root, parsed, comp.resources)
-        except Exception as exc:
-            warning = f'Component{cid}: failed to load mesh buffers: {exc}'
-            print('WARNING', warning)
-            manifest['warnings'].append(warning)
-            continue
+        buffer_cache = {}
+
+        def buffers_for_draw(draw):
+            resource_names = dict(comp.resources)
+            resource_names.update(draw.resources or {})
+            cache_key = tuple((key, resource_names.get(key, '')) for key in ('ib', 'vb0', 'vb1', 'vb2'))
+            if cache_key not in buffer_cache:
+                buffer_cache[cache_key] = load_mesh_buffers(mod_root, parsed, resource_names)
+            return buffer_cache[cache_key]
 
         diffuse_res = comp.texture_refs.get('Diffuse')
         diffuse_file = None
@@ -252,8 +254,15 @@ def main():
         for draw_index, draw in enumerate(comp.draws):
             try:
                 obj, unique_vertices, triangle_count = build_mesh_object(
-                    draw, comp, buffers, comp_col, material, parsed.defaults,
+                    draw, comp, buffers_for_draw(draw), comp_col, material, parsed.defaults,
                 )
+                texture_meta = {}
+                for kind, resource_name in (draw.texture_refs or comp.texture_refs).items():
+                    resource = parsed.resources.get(resource_name)
+                    if resource and resource.normalized_filename:
+                        texture_meta[kind] = {'resource': resource_name, 'path': resource.normalized_filename}
+                if texture_meta:
+                    obj['efmi_texture_overrides_json'] = json.dumps(texture_meta, ensure_ascii=False, separators=(',', ':'))
                 entry = {
                     'object': obj.name,
                     'component': cid,
@@ -277,7 +286,6 @@ def main():
             except Exception as exc:
                 warning = f'Component{cid} draw {draw_index} {draw.mesh_name}: {exc}'
                 print('WARNING', warning)
-                print(traceback.format_exc())
                 manifest['warnings'].append(warning)
 
     scene['efmi_reconstruction_source'] = str(mod_root)

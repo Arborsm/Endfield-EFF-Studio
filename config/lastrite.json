@@ -1,0 +1,11 @@
+{
+  "character": "lastrite",
+  "display_name": "别礼",
+  "official_package": "inputs/eff-character-sources/chr_0026_lastrite_postmodel.eff",
+  "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0026_lastrite_postmodel.prefab",
+  "efmi_materials": true,
+  "switches": true,
+  "color_switches": true,
+  "lods": "0,1,2,3",
+  "physics": "off"
+}

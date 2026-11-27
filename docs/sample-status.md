@@ -81,6 +81,80 @@ plugin\mods\zhuangfangyi-efmi-static-test
 - 新衣服布料链的碰撞体和复杂布料 authoring 仍是高级手工调优项；默认 `physics` 关闭。
 - full-feature 包的实机按键/颜色/LOD/物理表现尚未由用户逐项确认。
 
+## Last Rite Curtain Bikini v2
+
+### 当前离线验证包
+
+```text
+outputs/exports/lastrite-curtain-bikini-test
+```
+
+### 已验证
+
+- 角色：`chr_0026_lastrite`；官方 source 可由 AnimeStudio 生成；
+- 几何重建 22 个 draw object / 64054 triangles，无 warning；
+- component4 借用 component0 body buffer 的跨组件 draw 已支持；
+- `CustomShaderTransparency*` 外部 command list 的几何已提取；
+- EFF 导出 22 个 mesh，约 60.3MB；
+- `$part_*` 生成 4 组 key switch；原符号键不被 EFF key 词表接受，映射为 F4–F7；
+- 官方 importer roundtrip 通过；bone_sources 491 个 checked group 0 mismatch；几何/权重审计 0 异常。
+
+### 限制
+
+- `CustomShaderTransparency` 的 blend factor/半透明 render 语义未完整复刻；当前几何保留，但材质仍接近普通 donor 材质；
+- component4 迁移 body draw 的 LightMap 因 donor material 没有 `_MetallicGlossMap` 被跳过一次；
+- 未做实机目视确认；physics 关闭。
+
+## Xaihi Snowflower Bikini EFMITTL
+
+### 当前离线验证包
+
+```text
+outputs/exports/xaihi-snowflower-bikini-test
+```
+
+### 已验证
+
+- 角色：`chr_0011_seraph`；官方 source 可由 AnimeStudio 生成；
+- EFMI 1.46 `$\EFMITTL\first/count + run CommandList\EFMITTL\Draw` 已支持；
+- 几何重建 23 个 draw object / 86107 triangles；
+- EFF 导出 23 个 mesh，约 59.7MB；
+- `$part_0`/`$part_11` 生成 2 组 key switch；原符号键映射为 F4/F5；
+- 3 个 TTL draw 使用透明材质近似导出；
+- 官方 importer roundtrip 通过；bone_sources 340 个 checked group 0 mismatch；几何/权重审计 0 异常。
+
+### 限制
+
+- TTL alpha、mask channel、lit/unlit 双 pass 和精确 render queue 未完整复刻；报告保留 `TTL transparent material approximation applied`；
+- 1 个 Mask 没有已证明的 EFF 槽位，跳过；
+- 未做实机目视确认；physics 关闭。
+
+## Ardelia 小羊-校园 JK
+
+### 当前离线验证包
+
+```text
+outputs/exports/ardelia-campus-jk-test
+```
+
+### 已验证
+
+- 角色：`chr_0025_ardelia`；官方 source 可由 AnimeStudio 生成；
+- 高质量 fur official mesh `S_actor_ardelia_fur_01_lod0_20.mesh` 已纳入 slot 匹配，component12/13 正确识别为其两个 submesh；
+- `count=3` 退化 draw 按隐藏原组件处理，不作为可见几何导出；
+- 几何重建 26 个 draw object / 266906 triangles；
+- EFF 静态导出 25 个 mesh，约 336.9MB；
+- `$swapkey2`–`$swapkey15` 生成 14 组部件 key switch；
+- 官方 importer roundtrip 通过；bone_sources 520 个 checked group 0 mismatch；几何/权重审计 0 异常。
+
+### 限制
+
+- 这是静态转换：XXMI `res/*.hlsl`、compute colorize/lightmap、取色器菜单和动态换色 UI 不会进入 EFF；
+- silk/whitebase 自定义 shader 差异不复刻；默认使用 whitebase 静态外观；
+- FXMap 没有已证明的 EFF 槽位，16 处跳过；1 个 face NormalMap 因 donor 无 normal slot 跳过；
+- `$swapkey1` 带 `ps == 1718.1` 复合条件，未作为 key switch 导出；`$swapkey16/17` 属于颜色/ shader 状态，不是当前 mesh-part switch；
+- 未做实机目视确认；physics 关闭。
+
 ## 当前优先级
 
 1. 完成 CLI 自动依赖、source 自动生成和发行包验证；

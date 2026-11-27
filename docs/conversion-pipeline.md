@@ -22,9 +22,11 @@
 - Component 可有多条 `drawindexed count,first,instance`；
 - `match_index_count` 是官方 mesh 匹配特征，不是该 Component 全部 draw 的总 index 数；
 - `global $draw_* = 1` 只是初值，默认可见性必须由 `CommandListProcessToggles` 等命令重新计算；
-- 嵌套 CommandList 也要展开，否则会漏 draw；
+- 嵌套/外部 CommandList 也要展开，否则会漏 draw；外部 draw 继承调用点的 Component、buffer 和 texture state；
+- 同一 Component 内可以在两条 draw 之间重新绑定 buffer/texture，解析和重建必须按 draw 使用 snapshot；
+- `drawindexed=0` 是空绘制，`count<=3` 在角色样例中是隐藏原组件的退化占位；
 - 被 EFMI 拦截但没有重绘的 Component 应输出 `handling=skip`，不能凭空保留官方 mesh；
-- `$swapkey*` 替代变体可通过 `--efmi-switches` 导出为 EFF key switch；三状态 key 的空状态表示隐藏部件。
+- `[Key*]` section 中 simple `$var == N` 替代变体可通过 `--efmi-switches` 导出为 EFF key switch；不再只支持变量名 `$swapkey*`，三状态 key 的空状态表示隐藏部件。
 
 ## 3. Buffer 和几何重建
 
@@ -56,7 +58,7 @@
 
 - 每个 draw 的 polygon `material_index` 使用命中的官方 submesh/material slot，不能统一写 0；
 - `Diffuse → _BaseMap`；
-- `NormalMap → _BumpMap`；无 `_BumpMap` 的 hair 类材质才尝试 `_SplitNormalMap`；
+- `NormalMap → _BumpMap`；donor 无 `_BumpMap` 但有 `_SplitNormalMap` 时使用后者；两者都没有则跳过 normal override 并写 warning；
 - `LightMap → _MetallicGlossMap`，这是当前近似；
 - EFMI DDS 直接传给上游 exporter，干净 DDS 会字节级 passthrough；
 - 没有自定义贴图的 Component 不强行克隆材质，继续继承官方 target material。
@@ -152,6 +154,8 @@ CLI 依赖解析规则：
 
 `--work` 保留中间 `.blend`、贴图预览和阶段日志；`--reports` 控制 JSON 报告目录。结束输出 `DONE/WORK/LOGS/REPORTS`。自动化可用 `--yes --non-interactive`；禁止下载用 `--no-download`。
 
+命令行显式传入的相对路径按启动 CLI 时的当前目录解析；角色 config 里的 `official_package` 等内置相对路径仍按程序目录解析。未显式传入 `--out/--work/--reports` 时，默认输出仍放在程序目录下。
+
 ## 9. 导出和安装
 
 底层通用导出脚本仍是：
@@ -201,3 +205,5 @@ tools/audit_eff_import_geometry.py
 - `--physics inherit` 可导出原生 physics resource；庄方宜 `.007` 布料权重转移已作为实验性配置接入，但碰撞体和更复杂衣服布料链仍是高级手工调优项，默认不启用。
 - `bpy-module` backend 已在项目 `.venv` 中验证可完整导出；发行 CLI 默认仍使用外部 Blender 5.2 `blender.exe`，因为 PyInstaller 内嵌 `bpy` 体积和复杂度过高。
 - `tools/convert_gui.py` 只是简单 orchestrator 外壳，当前产品化重点是 CLI。
+- `CustomShader*`/`RabbitFx` 的自定义 HLSL、blend factor、compute shader、取色器菜单和动态换色 UI 不会转换为 EFF；转换器只提取其中的几何、buffer/texture state 和可表达的 key switch。
+- EFMITTL 透明导出仍是材质近似：alpha 常数、mask channel、lit/unlit 双 pass 和严格排序语义未完整复刻。

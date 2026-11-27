@@ -118,7 +118,13 @@ def material_texture_overrides(entry,source_mat,mod_root):
         if kind=='Diffuse':
             prop='_BaseMap'
         elif kind=='NormalMap':
-            prop='_BumpMap' if 'eiem_texture._BumpMap' in source_mat else '_SplitNormalMap'
+            if 'eiem_texture._BumpMap' in source_mat:
+                prop='_BumpMap'
+            elif 'eiem_texture._SplitNormalMap' in source_mat:
+                prop='_SplitNormalMap'
+            else:
+                warnings.append(f'{kind}: source material has no normal texture slot; skipped {path.name}')
+                continue
         elif kind=='LightMap':
             if 'eiem_texture._MetallicGlossMap' not in source_mat:
                 warnings.append(f'{kind}: source material has no _MetallicGlossMap; skipped {path.name}')
@@ -249,7 +255,17 @@ for ef in reconstructed:
     ttl_transparent=use_ttl_transparent and bool(ef.get('efmi_ttl_draw'))
     base_mat=ttl_source_mat if ttl_transparent and ttl_source_mat is not None else source_mat
     if use_efmi_materials and base_mat is not None:
-        material_spec,material_warnings=material_texture_overrides(entry,base_mat,mod_root)
+        material_entry=entry
+        draw_textures_json=ef.get('efmi_texture_overrides_json')
+        if draw_textures_json:
+            try:
+                draw_textures=json.loads(draw_textures_json)
+            except Exception:
+                draw_textures=None
+            if isinstance(draw_textures,dict):
+                material_entry=dict(entry)
+                material_entry['textures']=draw_textures
+        material_spec,material_warnings=material_texture_overrides(material_entry,base_mat,mod_root)
         if material_spec or ttl_transparent:
             clone=base_mat.copy()
             clone.name=base_mat.name+'_EFMI_C'+str(cid)+'_'+re.sub(r'[^A-Za-z0-9_]+','_',ef.name)[:28]
@@ -390,8 +406,7 @@ def create_efmi_switch_collections(objects):
         condition=switchable.get(obj.name)
         if condition:
             variable,value=condition
-            if re.fullmatch(r'\$swapkey\d+',variable):
-                by_variable.setdefault(variable,{}).setdefault(value,[]).append(obj)
+            by_variable.setdefault(variable,{}).setdefault(value,[]).append(obj)
         if use_efmi_color_switches and obj.get('efmi_colour_variable'):
             try:
                 variable=str(obj['efmi_colour_variable']); value=int(obj.get('efmi_colour_option',0))

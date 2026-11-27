@@ -35,6 +35,7 @@ for obj in bpy.data.objects:
         for global_slot in ce['slots']:
             slot_component[str(global_slot)]=component_id
     group_slots={}; group_components={}
+    entries=[]
     for group in list(obj.vertex_groups):
         if not group.name.startswith('vg_'): continue
         try: slot=int(group.name[3:])
@@ -42,19 +43,70 @@ for obj in bpy.data.objects:
         info=global_slots.get(str(slot))
         if not info:
             bad.append(group.name); continue
-        leaf=info['leaf']
-        # Blender group names are shared per object. If a leaf collision ever occurs,
-        # keep the first plain name and suffix later ones deterministically.
-        name=leaf
-        if name in group_paths and group_paths[name]!=info['path']:
-            n=2
-            while f'{leaf}.{n:03d}' in group_paths: n+=1
-            name=f'{leaf}.{n:03d}'
-        group.name=name
-        group_paths[name]=info['path']
-        group_slots[name]=slot
-        group_components[name]=slot_component.get(str(slot),cid)
-        used_paths.add(info['path'])
+        entries.append({
+            'group':group,
+            'slot':slot,
+            'info':info,
+            'component':slot_component.get(str(slot),cid),
+        })
+
+    # Several component palettes can contain the exact same skeleton bone.  A
+    # draw may reference more than one of those duplicate merged-skeleton slots.
+    # Blender cannot represent them as two groups with the same name, and EFF
+    # skinning does not benefit from duplicate bone entries, so merge weights by
+    # exact bone path.  Distinct paths that merely share a leaf still receive a
+    # deterministic suffix.
+    path_names={}; assigned_names=set()
+    for entry in entries:
+        path=entry['info']['path']
+        if path in path_names:
+            entry['target_name']=path_names[path]
+            continue
+        leaf=entry['info']['leaf']
+        name=leaf; n=2
+        while name in assigned_names:
+            name=f'{leaf}.{n:03d}'; n+=1
+        path_names[path]=name
+        assigned_names.add(name)
+        entry['target_name']=name
+
+    entries_by_name={}
+    for entry in entries:
+        entries_by_name.setdefault(entry['target_name'],[]).append(entry)
+
+    for target_name,group_entries in entries_by_name.items():
+        ordered=sorted(group_entries,key=lambda entry: 0 if entry['component']==cid else 1)
+        canonical=ordered[0]
+        if len(group_entries)==1:
+            group=group_entries[0]['group']
+            group.name=target_name
+        else:
+            group_indices={entry['group'].index for entry in group_entries}
+            weights_by_vertex={}
+            for vertex in obj.data.vertices:
+                total=0.0
+                for element in vertex.groups:
+                    if element.group in group_indices:
+                        total += element.weight
+                if total>0.0:
+                    weights_by_vertex[vertex.index]=min(total,1.0)
+            for entry in group_entries:
+                obj.vertex_groups.remove(entry['group'])
+            group=obj.vertex_groups.new(name=target_name)
+            batches={}
+            for vertex_index,weight in weights_by_vertex.items():
+                weight_u16=max(0,min(65535,int(round(weight*65535.0))))
+                if weight_u16:
+                    batches.setdefault(weight_u16,[]).append(vertex_index)
+            for weight_u16,vertex_ids in sorted(batches.items()):
+                group.add(vertex_ids,weight_u16/65535.0,'REPLACE')
+
+        actual_name=group.name
+        path=canonical['info']['path']
+        group_paths[actual_name]=path
+        group_slots[actual_name]=canonical['slot']
+        group_components[actual_name]=canonical['component']
+        used_paths.add(path)
         renamed_groups+=1
     if bad:
         warnings.append(f'{obj.name}: slots outside component range: {bad}')

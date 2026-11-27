@@ -21,9 +21,15 @@ ROOT = app_root()
 DEFAULT_BLENDER = Path('C:/Program Files/Blender Foundation/Blender 5.2/blender.exe')
 
 
-def rel_or_abs(value):
-    p = Path(str(value))
-    return p if p.is_absolute() else (ROOT / p).resolve()
+def rel_or_abs(value, base=None):
+    p = Path(str(value)).expanduser()
+    if p.is_absolute():
+        return p
+    return ((base or Path.cwd()) / p).resolve()
+
+
+def app_rel_or_abs(value):
+    return rel_or_abs(value, ROOT)
 
 
 def load_config(name_or_path):
@@ -33,7 +39,7 @@ def load_config(name_or_path):
     if not p.suffix:
         p = ROOT / 'config' / (name_or_path + '.json')
     elif not p.is_absolute():
-        p = ROOT / p
+        p = rel_or_abs(p)
     return json.loads(p.read_text(encoding='utf-8'))
 
 
@@ -305,9 +311,13 @@ def main():
         allow_download=not args.no_download,
     )
 
-    eff_value = args.eff or cfg.get('official_package', '')
     prefab = args.prefab or cfg.get('prefab')
-    eff = rel_or_abs(eff_value).resolve() if eff_value else None
+    if args.eff:
+        eff = rel_or_abs(args.eff).resolve()
+    elif cfg.get('official_package'):
+        eff = app_rel_or_abs(cfg['official_package']).resolve()
+    else:
+        eff = None
     if eff is None:
         if not prefab:
             raise SystemExit('official .eff package is required (--eff, character config official_package, or --prefab for generation)')

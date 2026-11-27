@@ -41,7 +41,7 @@ def parse_merged_skeleton_ranges(parsed):
 
 ranges=parse_merged_skeleton_ranges(parsed)
 meshes=[]
-for p in sorted((PKG/'meshes').glob('*_lod0.mesh')):
+for p in sorted((PKG/'meshes').glob('*_lod0*.mesh')):
     m=eiem_format.read_mesh(p)
     meshes.append({'file':p.name,'path':p,'name':m['name'],'index_count':m['index_count'],
                    'vertex_count':m['vertex_count'],'submeshes':m['submeshes'],
