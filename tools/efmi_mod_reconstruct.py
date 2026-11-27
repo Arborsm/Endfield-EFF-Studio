@@ -1281,9 +1281,15 @@ def decode_indices(path: Path, resource: ResourceDef | None = None) -> np.ndarra
     than being hardcoded.
     """
     if resource is not None:
-        if resource.format == 'DXGI_FORMAT_R16_UINT' or resource.stride == 6:
+        # Format may be written with or without the DXGI_FORMAT_ prefix
+        # (newer XXMI/EFMI tools emit the short form, e.g. "R32_UINT").
+        fmt = (resource.format or '').upper()
+        fmt_short = fmt.removeprefix('DXGI_FORMAT_')
+        # Stride is declared either per-index (2/4 bytes) or per-triangle
+        # (6/12 bytes) depending on the exporting tool generation.
+        if fmt_short == 'R16_UINT' or resource.stride in (2, 6):
             return np.fromfile(path, dtype='<u2')
-        if resource.format == 'DXGI_FORMAT_R32_UINT' or resource.stride == 12:
+        if fmt_short == 'R32_UINT' or resource.stride in (4, 12):
             return np.fromfile(path, dtype='<u4')
     size = path.stat().st_size
     if size % 4 == 0 and size % 6 != 0:
