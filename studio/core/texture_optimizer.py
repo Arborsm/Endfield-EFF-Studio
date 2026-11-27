@@ -18,6 +18,8 @@ import struct
 import subprocess
 import tempfile
 from pathlib import Path
+
+from studio.i18n import tr
 from typing import Any, Callable
 
 from studio.deps.resolver import DependencyResolver
@@ -212,7 +214,7 @@ def optimize_eff_packages(
     """Optimize oversized/uncompressed DDS textures across one or more EFF packages."""
     texconv = find_texconv(root)
     if texconv is None:
-        raise RuntimeError('未找到 texconv.exe（请先在「依赖与下载」页准备 EFF Shared Native Tools）')
+        raise RuntimeError(tr('texture_optimizer.errors.texconv_missing'))
 
     tasks: list[tuple[Path, Path, dict[str, Any], int, int, str]] = []
     for md in mod_dirs:

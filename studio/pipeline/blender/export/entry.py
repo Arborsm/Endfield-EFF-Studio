@@ -9,6 +9,7 @@ import bpy, sys, shutil, json, re, struct, hashlib, subprocess
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 from studio.pipeline.blender.runtime import ensure_eff_addon
+from studio.i18n import tr
 from studio.deps.resolver import DependencyResolver
 from studio.pipeline.blender.export.conditions import _is_static_component_wrapper, simple_swapkey_condition
 from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT, ensure_eff_supported_texture, material_texture_overrides
@@ -713,7 +714,7 @@ original_inherited_material_slot=getattr(addon.native_export,'inherited_source_m
 def reconstructed_material_slot(author_slot):
     """EFMI draw objects deliberately use official submesh indices as material slots."""
     if not isinstance(author_slot,int) or isinstance(author_slot,bool) or author_slot<0:
-        raise ValueError('作者材质槽编号无效')
+        raise ValueError(tr('export.errors.invalid_author_material_slot'))
     return author_slot
 
 def scoped_shared_candidates(armature):

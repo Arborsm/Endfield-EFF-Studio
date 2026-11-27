@@ -19,6 +19,8 @@ Layer 3 (Per-Mod Profile):
 from __future__ import annotations
 
 import json
+
+from studio.i18n import tr
 import re
 import struct
 from pathlib import Path
@@ -349,7 +351,7 @@ def auto_detect_character(root: Path, mod_dir: Path, parsed: Any = None) -> tupl
                 best_hits = hits
                 best_id = entry['id']
         if best_id and best_hits >= 2:
-            return best_id, f'网格索引指纹命中 {best_hits} 个官方组件'
+            return best_id, tr('characters.detect.mesh_fingerprint', count=best_hits)
 
     # 2. Keyword match against folder name + INI filenames
     haystack = mod_dir.name.lower()
@@ -366,5 +368,5 @@ def auto_detect_character(root: Path, mod_dir: Path, parsed: Any = None) -> tupl
                 if best_alias is None or score > best_alias[0]:
                     best_alias = (score, entry['id'], alias)
     if best_alias:
-        return best_alias[1], f'目录/INI 名称匹配 “{best_alias[2]}”'
+        return best_alias[1], tr('characters.detect.name_match', alias=best_alias[2])
     return None, ''
