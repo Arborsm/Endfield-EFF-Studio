@@ -579,22 +579,78 @@ def save_eff_mod_switches(
 
 
 def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
-    """Auto-detect common EFMI / XXMI Launcher Mods directories on Windows."""
+    """Auto-detect common EFMI / XXMI Launcher Mods directories via XXMI config, registry, and standard paths."""
+    import json
     cands: list[Path] = []
     env_dir = os.environ.get('EFMI_MODS_DIR')
     if env_dir:
         cands.append(Path(env_dir).expanduser())
+
+    # 1. Inspect XXMI Launcher Config.json (reads user's custom EFMI importer_folder directly)
+    xxmi_roots: list[Path] = []
     for env_base in ('APPDATA', 'LOCALAPPDATA', 'USERPROFILE'):
         val = os.environ.get(env_base)
-        if not val:
-            continue
-        base = Path(val)
+        if val:
+            xxmi_roots.extend([
+                Path(val) / 'XXMI Launcher',
+                Path(val) / 'XXMI',
+            ])
+    if os.name == 'nt':
+        try:
+            import winreg
+            for hive, sub in (
+                (winreg.HKEY_CURRENT_USER, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+                (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+                (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'),
+            ):
+                try:
+                    with winreg.OpenKey(hive, sub) as ukey:
+                        idx = 0
+                        while True:
+                            try:
+                                cn = winreg.EnumKey(ukey, idx)
+                                idx += 1
+                            except OSError:
+                                break
+                            try:
+                                with winreg.OpenKey(ukey, cn) as ckey:
+                                    disp = str(winreg.QueryValueEx(ckey, 'DisplayName')[0])
+                                    if 'xxmi' in disp.lower() or 'efmi' in disp.lower():
+                                        loc = str(winreg.QueryValueEx(ckey, 'InstallLocation')[0]).strip().strip('"')
+                                        if loc:
+                                            xxmi_roots.append(Path(loc))
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
+    for xr in xxmi_roots:
+        cfg_file = xr / 'XXMI Launcher Config.json'
+        if cfg_file.is_file():
+            try:
+                cfg = json.loads(cfg_file.read_text(encoding='utf-8-sig', errors='ignore'))
+                efmi_imp = ((cfg.get('Importers') or {}).get('EFMI') or {}).get('Importer') or {}
+                imp_folder = str(efmi_imp.get('importer_folder') or '').strip()
+                if imp_folder:
+                    p = Path(imp_folder)
+                    cands.append(p / 'Mods' if p.is_absolute() else (xr / p / 'Mods'))
+            except Exception:
+                pass
         cands.extend([
-            base / 'XXMI Launcher' / 'EFMI' / 'Mods',
-            base / 'XXMI' / 'EFMI' / 'Mods',
-            base / 'EFMI' / 'Mods',
+            xr / 'EFMI' / 'Mods',
+            xr / 'Resources' / 'Packages' / 'EFMI' / 'Mods',
         ])
+
+    for env_base in ('APPDATA', 'LOCALAPPDATA', 'USERPROFILE'):
+        val = os.environ.get(env_base)
+        if val:
+            cands.append(Path(val) / 'EFMI' / 'Mods')
+
     for drv in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
+        if not Path(f'{drv}:/').exists():
+            continue
         for rel in (
             'XXMI Launcher/EFMI/Mods',
             'Games/XXMI Launcher/EFMI/Mods',

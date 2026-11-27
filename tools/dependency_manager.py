@@ -475,7 +475,196 @@ class DependencyResolver:
 
     @staticmethod
     def valid_game_dir(path):
-        return bool(path and (Path(path) / 'Endfield.exe').is_file() and (Path(path) / 'Endfield_Data').is_dir())
+        try:
+            return bool(path and (Path(path) / 'Endfield.exe').is_file() and (Path(path) / 'Endfield_Data').is_dir())
+        except OSError:
+            return False
+
+    @classmethod
+    def detect_endfield_game_dirs(cls) -> list[tuple[str, Path]]:
+        """Auto-detect Arknights: Endfield (both CN Hypergryph & Global GRYPHLINK/Epic) via
+        Unity Player.log, Windows Registry, Epic manifests, and standard launcher paths.
+        Returns deduplicated list of (source_label, resolved_game_dir).
+        """
+        found: list[tuple[str, Path]] = []
+        seen: set[str] = set()
+
+        def _add(label: str, cand: Path | str | None) -> None:
+            if not cand:
+                return
+            try:
+                p = Path(str(cand).strip().strip('"')).expanduser()
+                if cls.valid_game_dir(p):
+                    rp = p.resolve()
+                    key = str(rp).lower()
+                    if key not in seen:
+                        seen.add(key)
+                        found.append((label, rp))
+            except OSError:
+                pass
+
+        def _expand_launcher_root(label: str, root_path: Path | str | None) -> None:
+            if not root_path:
+                return
+            try:
+                base = Path(str(root_path).strip().strip('"')).expanduser()
+            except OSError:
+                return
+            if base.is_file():
+                base = base.parent
+            _add(label, base)
+            games_dir = base / 'games'
+            if games_dir.is_dir():
+                for sub_name in ('Arknights Endfield', 'EndField Game', 'Endfield Game'):
+                    _add(label, games_dir / sub_name)
+                try:
+                    for child in games_dir.iterdir():
+                        if child.is_dir():
+                            _add(label, child)
+                except OSError:
+                    pass
+
+        # 1. Unity Player.log / Player-prev.log (most accurate: works for ANY custom drive/folder,
+        #    sorted by modification time so the most recently played server comes first)
+        userprofile = os.environ.get('USERPROFILE')
+        if userprofile:
+            locallow = Path(userprofile) / 'AppData' / 'LocalLow'
+            log_entries: list[tuple[float, str, Path]] = []
+            for vendor, region in (('Gryphline', '国际服'), ('Hypergryph', '国服')):
+                for fname in ('Player.log', 'Player-prev.log'):
+                    lf = locallow / vendor / 'Endfield' / fname
+                    if lf.is_file():
+                        try:
+                            log_entries.append((lf.stat().st_mtime, f'{region} Player.log', lf))
+                        except OSError:
+                            pass
+            log_entries.sort(key=lambda x: x[0], reverse=True)
+            data_re = re.compile(r'([A-Za-z]:[/\\][^:\"\'\r\n<>|]+?)[/\\]Endfield_Data', re.IGNORECASE)
+            for _mtime, label, lf in log_entries:
+                try:
+                    head = lf.read_text(encoding='utf-8', errors='ignore')[:16384]
+                    for m in data_re.finditer(head):
+                        _add(label, m.group(1))
+                except OSError:
+                    pass
+
+        # 2. Windows Registry (both Global GRYPHLINK & CN Hypergryph Launcher + Uninstall entries)
+        if os.name == 'nt':
+            try:
+                import winreg
+
+                def _read_reg_str(hkey, val_name: str) -> str:
+                    try:
+                        val, _ = winreg.QueryValueEx(hkey, val_name)
+                        return str(val).strip() if val else ''
+                    except OSError:
+                        return ''
+
+                # 2a. HKCU\Software\{GRYPHLINK,Hypergryph}\Launcher\<hash>\install_path
+                for vendor, label in (('GRYPHLINK', '注册表 国际服 GRYPHLINK'), ('Hypergryph', '注册表 国服 鹰角启动器')):
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'Software\{vendor}\Launcher') as lkey:
+                            idx = 0
+                            while True:
+                                try:
+                                    sub_name = winreg.EnumKey(lkey, idx)
+                                    idx += 1
+                                except OSError:
+                                    break
+                                try:
+                                    with winreg.OpenKey(lkey, sub_name) as skey:
+                                        for vn in ('install_path', 'InstallPath', 'game_install_path'):
+                                            v = _read_reg_str(skey, vn)
+                                            if v:
+                                                _expand_launcher_root(label, v)
+                                except OSError:
+                                    pass
+                    except OSError:
+                        pass
+
+                # 2b. HKCU\Software\{Hypergryph,Gryphline}\Endfield direct keys
+                for vendor, label in (('Hypergryph', '注册表 国服 Endfield'), ('Gryphline', '注册表 国际服 Endfield')):
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'Software\{vendor}\Endfield') as ekey:
+                            for vn in ('install_path', 'game_install_path', 'InstallPath', 'GamePath'):
+                                v = _read_reg_str(ekey, vn)
+                                if v:
+                                    _expand_launcher_root(label, v)
+                    except OSError:
+                        pass
+
+                # 2c. Standard Windows Uninstall registry entries (HKLM/HKCU, 64-bit & WOW6432Node)
+                uninst_roots = [
+                    (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+                    (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'),
+                    (winreg.HKEY_CURRENT_USER, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+                ]
+                name_re = re.compile(r'gryphlink|hypergryph|endfield|终末地|鹰角', re.IGNORECASE)
+                for hive, sub in uninst_roots:
+                    try:
+                        with winreg.OpenKey(hive, sub) as ukey:
+                            idx = 0
+                            while True:
+                                try:
+                                    child_name = winreg.EnumKey(ukey, idx)
+                                    idx += 1
+                                except OSError:
+                                    break
+                                try:
+                                    with winreg.OpenKey(ukey, child_name) as ckey:
+                                        disp = _read_reg_str(ckey, 'DisplayName')
+                                        loc = _read_reg_str(ckey, 'InstallLocation')
+                                        if not (name_re.search(disp) or name_re.search(loc)):
+                                            continue
+                                        lbl = f'注册表卸载项 ({disp or child_name})'
+                                        if loc:
+                                            _expand_launcher_root(lbl, loc)
+                                        icon = _read_reg_str(ckey, 'DisplayIcon').split(',')[0].strip()
+                                        if icon:
+                                            _expand_launcher_root(lbl, icon)
+                                except OSError:
+                                    pass
+                    except OSError:
+                        pass
+            except Exception:
+                pass
+
+        # 3. Epic Games Store manifests
+        prog_data = os.environ.get('PROGRAMDATA')
+        if prog_data:
+            manifests = Path(prog_data) / 'Epic' / 'EpicGamesLauncher' / 'Data' / 'Manifests'
+            if manifests.is_dir():
+                for item in manifests.glob('*.item'):
+                    try:
+                        mdata = json.loads(item.read_text(encoding='utf-8-sig', errors='ignore'))
+                        iloc = mdata.get('InstallLocation')
+                        if iloc:
+                            _add('Epic Games', iloc)
+                    except Exception:
+                        pass
+
+        # 4. Standard default installation folders across drives
+        rel_templates = (
+            'Program Files/GRYPHLINK/games/Arknights Endfield',
+            'Program Files/GRYPHLINK/games/EndField Game',
+            'Program Files/Hypergryph Launcher/games/EndField Game',
+            'Program Files/Hypergryph Launcher/games/Endfield Game',
+            'GRYPHLINK/games/Arknights Endfield',
+            'GRYPHLINK/games/EndField Game',
+            'Hypergryph Launcher/games/EndField Game',
+            'Hypergryph Launcher/games/Endfield Game',
+            'Games/GRYPHLINK/games/Arknights Endfield',
+            'Games/GRYPHLINK/games/EndField Game',
+            'Games/Hypergryph Launcher/games/EndField Game',
+            'Games/Hypergryph Launcher/games/Endfield Game',
+        )
+        for drive in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
+            if not Path(f'{drive}:/').exists():
+                continue
+            for rel in rel_templates:
+                _add('常见默认路径', Path(f'{drive}:/{rel}'))
+
+        return found
 
     def resolve_game_dir(self, explicit=None, configured=None):
         candidates = []
@@ -486,14 +675,15 @@ class DependencyResolver:
             candidates.append(('EFMI_GAME', Path(env).expanduser()))
         if configured:
             candidates.append(('character config', Path(configured).expanduser()))
-        for drive in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
-            candidates.append(('common install', Path(f'{drive}:/Games/GRYPHLINK/games/Arknights Endfield')))
         for source, candidate in candidates:
             if self.valid_game_dir(candidate):
                 self.log(f'game directory ({source}): {candidate}')
                 return Path(candidate).resolve()
         if explicit:
             raise RuntimeError(f'--game is not a valid Arknights Endfield directory: {explicit}')
+        for source, candidate in self.detect_endfield_game_dirs():
+            self.log(f'game directory ({source}): {candidate}')
+            return candidate
         typed = self.ask_path('未找到游戏目录。请输入包含 Endfield.exe 的游戏目录:')
         if typed and self.valid_game_dir(typed):
             return typed.resolve()
@@ -617,17 +807,27 @@ class DependencyResolver:
             'installable': True,
         }
 
-        # Game directory
+        # Game directory (explicit -> EFMI_GAME -> Player.log / Registry / Epic / default paths)
         g_found = None
+        g_source = ''
         env_g = os.environ.get('EFMI_GAME')
-        g_cands = [
-            Path(explicit_game).expanduser() if explicit_game else None,
-            Path(env_g).expanduser() if env_g else None,
-        ] + [Path(f'{d}:/Games/GRYPHLINK/games/Arknights Endfield') for d in 'CDEFGHIJKLMNOPQRSTUVWXYZ']
-        for cand in g_cands:
+        for lbl, cand in (
+            ('手动指定', Path(explicit_game).expanduser() if explicit_game else None),
+            ('EFMI_GAME', Path(env_g).expanduser() if env_g else None),
+        ):
             if self.valid_game_dir(cand):
                 g_found = str(cand.resolve())
+                g_source = lbl
                 break
+        detected_games = self.detect_endfield_game_dirs()
+        if not g_found and detected_games:
+            g_source, g_path = detected_games[0]
+            g_found = str(g_path)
+        extra_cnt = sum(1 for _, p in detected_games if str(p).lower() != (g_found or '').lower())
+        if g_found:
+            g_hint = f'来源：{g_source}' + (f'（另检测到 {extra_cnt} 个其他区服安装，可点“指定路径”切换）' if extra_cnt else '')
+        else:
+            g_hint = '未在注册表、Player.log 或默认安装路径找到，请手动指定 Endfield.exe 所在目录'
         out['game_dir'] = {
             'name': '终末地游戏目录 (Endfield.exe)',
             'ok': bool(g_found),
@@ -635,7 +835,8 @@ class DependencyResolver:
             'path': g_found or '',
             'mods_dir': str((Path(g_found) / 'plugin' / 'mods').resolve()) if g_found else '',
             'library_dir': str((Path(g_found) / 'plugin' / 'mod_library').resolve()) if g_found else '',
-            'hint': g_found or '未在常见 GRYPHLINK 路径找到，请手动指定',
+            'detected_games': [{'source': s, 'path': str(p)} for s, p in detected_games],
+            'hint': g_hint,
             'installable': False,
         }
 
