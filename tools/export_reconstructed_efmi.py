@@ -7,6 +7,10 @@ Component -> official Mesh binding targets.
 """
 import bpy, sys, shutil, json, re
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from eff_addon_runtime import ensure_eff_addon
+
+ensure_eff_addon()
 
 ROOT=Path(__file__).resolve().parents[1]
 argv=sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else []

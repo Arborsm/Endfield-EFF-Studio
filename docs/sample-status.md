@@ -18,75 +18,71 @@ plugin\mods\梨诺-efmi-static-test
 - face 主 draw 导出顶点数与 EFMI compact 顶点数一致；
 - 材质贴图链路已恢复到可接受状态，用户实机确认“另外一个已经好了”。
 
-### 尚未实现
+### 尚未接入/未验证
 
-- OutfitMenu / key toggle 换装；
-- 颜色变体；
+- `$swapkey*` / 颜色变体；
 - physics；
-- 全部 LOD 替换；远处切回官方模型仍是已知 LOD0-only 行为。
+- LOD0 强制发布到全部 LOD；通用导出器已支持，但梨诺配置尚未接入。
 
 ## 庄方宜 Summer Collection 1.1
 
 ### 当前包
 
 ```text
-outputs/exports/zhuangfangyi-efmi-switch-test-v8b-colours  # 当前实机实验包，含 swapkey/颜色切换
-outputs/exports/zhuangfangyi-efmi-static-test-v6e-cloth02queue  # 已验证视觉基线
-plugin\mods\zhuangfangyi-efmi-static-test  # 当前安装为 full-lod 实验包：swapkey/颜色/LOD0-for-all-LOD
+outputs/exports/zhuangfangyi-efmi-lod-debug2
+plugin\mods\zhuangfangyi-efmi-static-test
 ```
+
+当前安装包是 full-feature 实验包：静态材质、`$swapkey*` 部件切换、`$clothcolor`/`$underwearcolor` 颜色切换，以及 LOD0 几何发布到 lod0/1/2/3。
 
 ### 当前导出内容
 
-- 17 个默认可见 draw Part；
-- 16 个 Material；
-- 9 个 EFMI DDS Texture section；
+- 21 个基础/部件替换 mesh Part；
+- 26 个颜色变体 mesh Part，总计 47 个 authored mesh；
+- 14 个 Texture resource，包括 clothcolor 3 档和 underwearcolor 6 档 diffuse；
 - C2 hairshadow、C8 cloth_02 输出隐藏替换；
-- `$swapkey*` 和颜色变体已导出到 v8b，实机按键验证待确认。
+- `.005/.013` 透明上衣共享 `render_queue=3001`、`_characterRenderQueue=2001`；
+- `.007` 纱裙使用 `render_queue=3002`、`_characterRenderQueue=2002`；
+- Format 3 lod0 replacement 内写入 `lod.1/2/3` target。
 
 ### 已验证
 
 - 坐标手性修复后，严重变形消失；
 - custom normals 修复后，硬边低模感消失；
-- face 导出顶点数从约 11538 降至 2263；
 - 透明泳衣外套 v6e 实机效果已被用户确认可用；
-- v7 已离线验证能写出 `[ResourcePhysics]`，target 覆盖 `cloth_01` 和 `hair_01`；v7b 进一步把 `.007` 纱裙部分权重转移到官方 `clothes_base_*` 链，roundtrip 已能实例化 `MC_ClothL/R`，实机表现待确认。
+- v8b 离线导出验证：颜色 Part 同时受原 `$swapkey*` 与颜色 switch 控制，例如 `($switch_7 == 0) && ($switch_11 == 1)`；
+- full-lod 导出离线验证：`lod.1/2/3.path/asset/bundle` 已写入；
+- `bpy-module` backend 已能完整导出同结构包；
+- `--physics inherit` 离线链路已跑通，能写出 `[ResourcePhysics]`；`.007` 纱裙部分权重可转移到官方 `clothes_base_*` 链，roundtrip 能实例化 `MC_ClothL/R`。该 physics 实验不在当前 full-lod 安装包内。
 
-### 透明布料最终路线
+### 按键映射
 
-`.005` 是上半身薄纱上衣，`.007` 是腰臀处纱裙/围纱。两者使用 diffuse alpha 作为 opacity mask。
+| 功能 | 键 |
+|---|---|
+| swapkey0 | Ctrl+5 |
+| swapkey1 | Ctrl+6 |
+| swapkey2 | Ctrl+7 |
+| swapkey3，3 状态 | Alt+7 |
+| swapkey4 | Ctrl+8 |
+| swapkey5，3 状态 | Alt+5 |
+| swapkey6，3 状态 | Alt+6 |
+| swapkey7，3 状态 | Alt+8 |
+| swapkey8 | Ctrl+9 |
+| swapkey9，原 Ctrl+] | F4 |
+| swapkey10，原 Ctrl+[ | F5 |
+| clothcolor | Ctrl+I |
+| underwearcolor | Ctrl+L |
 
-v6e 正确做法：
+`Ctrl+[` / `Ctrl+]` 不在当前 EFF key 词表中，因此落到 F4/F5。
 
-- 克隆官方透明材质 `M_actor_zhuangfy_cloth_02`；
-- 不拿不透明 `cloth_01` 手改透明；
-- 覆盖 EFMI diffuse/normal/lightmap；
-- `.005`：`render_queue=3001`、`_characterRenderQueue=2001`；
-- `.007`：`render_queue=3002`、`_characterRenderQueue=2002`。
+### 尚未完成/限制
 
-### 尚未实现
-
-原 mod 说明中的切换仍未转换：
-
-- Alt+5 bra variant；
-- Alt+6 panties variant；
-- Alt+7 cloth variant；
-- Alt+8 shoes variant；
-- Ctrl+5 tail；
-- Ctrl+6 headwear；
-- Ctrl+7 horn；
-- Ctrl+8 skirt；
-- Ctrl+9 strap；
-- Ctrl+] necklet；
-- Ctrl+[ handwear；
-- Ctrl+I clothcolor；
-- Ctrl+L underwearcolor。
-
-同时未实现：OutfitMenu、颜色变体、新衣服布料链 authoring/重新绑骨、全部 LOD 替换。Format 3 physics resource 导出本身已有 v7 实验实现，但泳装布料是否明显受物理影响取决于骨链绑定。
+- Format 3 没有独立 OutfitMenu section；当前只能提供 key switch label，不能做 EFMI 那种完整菜单分组/文案结构。
+- 新衣服布料链的碰撞体和复杂布料 authoring 仍是高级手工调优项；默认 `physics` 关闭。
+- full-feature 包的实机按键/颜色/LOD/物理表现尚未由用户逐项确认。
 
 ## 当前优先级
 
-1. 实机确认 v7 physics 实验包是否有 positive/negative 变化；
-2. 实机确认 v8b 的 `$swapkey*` / 颜色 key toggle；
-3. 再评估 clothcolor/underwearcolor 材质变体；
-4. 如需要明显布料飘动，再评估新衣服布料链 authoring/重新绑骨；
-5. LOD 仍按用户要求暂缓。
+1. 完成 CLI 自动依赖、source 自动生成和发行包验证；
+2. 需要新角色时先补角色 config，再用 `tools/convert_mod.py` 一键转换；
+3. physics 只在明确需要时用 `--physics inherit` 并针对角色配置 `cloth_weight_transfer`。

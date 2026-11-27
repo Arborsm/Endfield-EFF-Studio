@@ -23,5 +23,12 @@ reference/AnimeStudio_v1.9.7_net10.0-windows/*
 reference/efmittl-0.5.7/*
 !reference/efmittl-0.5.7/.gitkeep
 
-# Mutable work area
+# Mutable work area and auto-downloaded dependencies
 work/
+dependencies/
+
+# PyInstaller and local release builds
+build/
+dist/
+release/
+*.spec

@@ -1,17 +1,42 @@
 param(
-  [string]$Output = "dist/efmi-to-eff-converter"
+  [string]$Output = "release/efmi-to-eff-converter",
+  [switch]$Zip,
+  [string]$AddonSource = "$env:APPDATA\Blender Foundation\Blender\5.2\scripts\addons\EFF_Blender"
 )
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot/.."
 Push-Location $root
 try {
-  python -m PyInstaller --noconfirm --clean --windowed --name efmi-to-eff-converter tools/convert_gui.py
+  python -m PyInstaller --noconfirm --clean --onefile --console --name efmi-converter-cli `
+    --hidden-import=configparser --hidden-import=dataclasses --hidden-import=ast `
+    --hidden-import=numpy tools/convert_mod.py
+  python -m PyInstaller --noconfirm --clean --onefile --windowed --name efmi-to-eff-converter tools/convert_gui.py
   if (Test-Path $Output) { Remove-Item -Recurse -Force $Output }
   New-Item -ItemType Directory -Force $Output | Out-Null
-  Copy-Item -Recurse dist/efmi-to-eff-converter/* $Output
-  Copy-Item -Recurse tools "$Output/tools"
+  Copy-Item dist/efmi-converter-cli.exe $Output/
+  Copy-Item dist/efmi-to-eff-converter.exe $Output/
+  robocopy tools "$Output/tools" /E /XD __pycache__ /XF *.pyc | Out-Host
+  if ($LASTEXITCODE -ge 8) { throw "robocopy tools failed with exit code $LASTEXITCODE" }
+  $global:LASTEXITCODE = 0
   Copy-Item -Recurse config "$Output/config"
+  New-Item -ItemType Directory -Force "$Output/reference/upstream" | Out-Null
+  Copy-Item -Recurse reference/upstream/EFF-blender "$Output/reference/upstream/EFF-blender"
+
+  if (-not (Test-Path $AddonSource)) {
+    throw "EFF_Blender addon source not found: $AddonSource"
+  }
+  New-Item -ItemType Directory -Force "$Output/addon-scripts/addons" | Out-Null
+  robocopy $AddonSource "$Output/addon-scripts/addons/EFF_Blender" /E /XD __pycache__ /XF *.pyc | Out-Host
+  if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
+  $global:LASTEXITCODE = 0
+
   Copy-Item README.md "$Output/README.txt" -ErrorAction SilentlyContinue
+  if ($Zip) {
+    $zipPath = "$Output.zip"
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    Compress-Archive -Path "$Output/*" -DestinationPath $zipPath -CompressionLevel Optimal
+    Write-Host "Zip written to $zipPath"
+  }
   Write-Host "Release written to $Output"
-  Write-Host "Note: this build still requires Blender 5.2 at the configured path. bpy-module backend is experimental."
+  Write-Host "Blender 5.2 and AnimeStudio are resolved by the CLI; missing dependencies can be downloaded after confirmation."
 } finally { Pop-Location }

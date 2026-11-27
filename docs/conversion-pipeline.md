@@ -121,9 +121,40 @@ targets=ReplaceS_actor_zhuangfy_cloth_01_lod0,ReplaceS_actor_zhuangfy_hair_01_lo
 
 限制：physics 只会驱动已经绑到对应物理骨链的顶点。当前泳装上衣/纱裙主要绑在躯干、骨盆、大腿和胸部骨骼上，没有绑 `clothes_base_*` 布料链；因此显式导出 physics 不等于纱裙会自动飘动。要让新衣服有真正布料物理，还需要把服装顶点重新绑到已有物理链，或用 EFF physics authoring 新建/移植布料链。
 
-## 8. 导出和安装
+## 8. 一键转换、依赖和 source 生成
 
-通用导出脚本：
+当前推荐入口是：
+
+```powershell
+python tools/convert_mod.py `
+  --mod inputs/efmi-mods/zhuangfangyi-summer-1.1 `
+  --character zhuangfangyi
+```
+
+orchestrator 按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出。角色默认参数放在 `config/<character>.json`；庄方宜配置已包含 prefab、TTL donor、LOD、switch、颜色变体和实验性布料权重规则。
+
+CLI 依赖解析规则：
+
+- Blender 5.2：`--blender` → `EFMI_BLENDER` → `dependencies/blender/blender.exe` → 本机安装；缺失时先提示，确认后下载 Blender 5.2.5 portable 并校验 SHA256。
+- EFF_Blender addon：`--eff-addon`/`EFMI_EFF_ADDON`、依赖目录或本机 addon；缺失时确认后下载 v0.50.38。
+- EFF shared native tools：使用 addon 自带 `ensure_native_tools()`；缺少时先提示再下载准备。
+- AnimeStudio：只在需要生成官方 source 时解析；缺失时确认后下载 v1.9.7。
+- 游戏目录：`--game`/`EFMI_GAME`，再扫描常见 GRYPHLINK 安装路径；仍找不到则交互输入。
+
+如果官方 `.eff` source 不存在，CLI 使用 AnimeStudio：
+
+1. `--update-eff-index` 前，先尝试下载最近发布的预建 Endfield index；
+2. 预建索引与当前游戏内容不匹配时丢弃该包；
+3. 回退到本地增量索引构建；
+4. 再用 `--export-eff-prefab` 生成 source。
+
+首次本地索引构建很慢且会产生数百 MB 缓存；缓存固定在 `dependencies/animestudio-workspace`，后续角色/重复生成会复用。`--animestudio-workspace` 可覆盖。
+
+`--work` 保留中间 `.blend`、贴图预览和阶段日志；`--reports` 控制 JSON 报告目录。结束输出 `DONE/WORK/LOGS/REPORTS`。自动化可用 `--yes --non-interactive`；禁止下载用 `--no-download`。
+
+## 9. 导出和安装
+
+底层通用导出脚本仍是：
 
 ```powershell
 blender -b <conversion.blend> -noaudio --python tools/export_reconstructed_efmi.py -- `
@@ -136,6 +167,8 @@ blender -b <conversion.blend> -noaudio --python tools/export_reconstructed_efmi.
 --ttl-transparent --ttl-material-token S_actor_zhuangfy_cloth_02_lod0
 ```
 
+`--lods 0,1,2,3` 会使用上游 LOD view，把同一份 LOD0 几何发布到所有官方 LOD target。Format 3 不写多个 `Replace...lodN` section，而是在 lod0 section 内写 `lod.N.path/asset/bundle`。
+
 游戏安装固定名：
 
 ```text
@@ -145,7 +178,7 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 旧包应移到 `plugin\disabled_mods\`；不要放 `plugin\mods\_disabled`，EFF 仍会扫描。
 
-## 9. 验证策略
+## 10. 验证策略
 
 当前几何/骨骼/材质主线已稳定。按用户要求，普通迭代默认不再强制三项审计。只有以下情况再按需运行：
 
@@ -162,23 +195,9 @@ tools/verify_eff_import.py
 tools/audit_eff_import_geometry.py
 ```
 
-## 10. 当前未实现
+## 11. 当前限制
 
-- EFMI key toggle / OutfitMenu 完整换装；
-- OutfitMenu 文案/分组的进一步本地化；当前 Format 3 只有 key switch label，没有独立 OutfitMenu section；
-- 新衣服布料链 authoring/重新绑骨；
-- 新衣服布料链的 authoring/重新绑骨；Format 3 physics resource 导出本身已有 v7 实验实现；
-- 全部 LOD 强制替换为 LOD0；当前只替换 LOD0，远处切回官方模型是已知行为。
-
-## 9. 一键转换和 GUI
-
-	ools/convert_mod.py 是当前一键入口，按顺序执行 slot map、几何重建、骨骼命名、官方包挂接和导出。角色默认参数放在 config/<character>.json。
-
-`powershell
-python tools/convert_mod.py --mod inputs/efmi-mods/zhuangfangyi-summer-1.1 --character zhuangfangyi
-python tools/convert_gui.py
-`
-
---lods 0,1,2,3 会使用上游 LOD view，把同一份 LOD0 几何发布到所有官方 LOD target。Format 3 不写多个 Replace section，而是在 lod0 section 内写 lod.N.path/asset/bundle。
-
-GUI 只是 orchestrator 外壳；packaging/build_release.ps1 可打 PyInstaller 分发目录。当前分发仍要求本机存在 Blender 5.2；py-module backend 尚未完成验证，不能宣称已去除 Blender 技术依赖。
+- OutfitMenu 文案/分组的进一步本地化仍未实现；当前 Format 3 只有 key switch label，没有独立 OutfitMenu section。
+- `--physics inherit` 可导出原生 physics resource；庄方宜 `.007` 布料权重转移已作为实验性配置接入，但碰撞体和更复杂衣服布料链仍是高级手工调优项，默认不启用。
+- `bpy-module` backend 已在项目 `.venv` 中验证可完整导出；发行 CLI 默认仍使用外部 Blender 5.2 `blender.exe`，因为 PyInstaller 内嵌 `bpy` 体积和复杂度过高。
+- `tools/convert_gui.py` 只是简单 orchestrator 外壳，当前产品化重点是 CLI。

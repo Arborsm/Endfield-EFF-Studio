@@ -5,6 +5,10 @@ blender -b -noaudio input.blend --python attach_native_physics.py -- <components
 """
 import bpy, sys, json
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from eff_addon_runtime import ensure_eff_addon
+
+ensure_eff_addon()
 
 argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 if len(argv) < 2:

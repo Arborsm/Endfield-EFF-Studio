@@ -33,6 +33,44 @@
 
 大型输入、贴图、`.blend`、导出包和缓存默认不进入 git；`.gitignore` 已覆盖。
 
+## 一键转换 CLI
+
+当前推荐入口是 `tools/convert_mod.py`：
+
+```powershell
+python tools/convert_mod.py `
+  --mod inputs/efmi-mods/zhuangfangyi-summer-1.1 `
+  --character zhuangfangyi
+```
+
+CLI 会按顺序自动解析依赖：
+
+1. Blender 5.2：优先使用 `--blender`、`EFMI_BLENDER`、`dependencies/blender/blender.exe`，再查本机安装；找不到时会先提示，确认后下载 Blender 5.2.5 portable zip 并校验 SHA256。
+2. EFF_Blender addon：优先使用 `--eff-addon`、`EFMI_EFF_ADDON`、发行目录/依赖目录和本机 Blender addon；找不到时确认后下载 v0.50.38。
+3. EFF shared native tools：复用 addon 自己的 `ensure_native_tools()` 和共享缓存；缺少时先提示再准备。
+4. AnimeStudio：仅在需要生成官方 `.eff` source 时解析；找不到时确认后下载 v1.9.7。
+5. 游戏目录：优先 `--game`/`EFMI_GAME`，然后扫描常见 `Games/GRYPHLINK/games/Arknights Endfield` 路径；仍找不到会提示输入。
+
+如果角色配置里的官方 source 不存在，CLI 会用 AnimeStudio 自动生成。它先尝试下载最近的预建 Endfield index；若与当前游戏内容不匹配就丢弃并回退本地增量索引构建。首次本地构建可能很慢并产生数百 MB 缓存，之后会在 `dependencies/animestudio-workspace` 复用。
+
+常用参数：
+
+```powershell
+# 非交互自动确认下载
+python tools/convert_mod.py --mod <mod> --character zhuangfangyi --yes --non-interactive
+
+# 指定便携 Blender、游戏目录和中间文件目录
+python tools/convert_mod.py --mod <mod> --character zhuangfangyi `
+  --blender D:/tools/blender-5.2.5-windows-x64/blender.exe `
+  --game "E:/Games/GRYPHLINK/games/Arknights Endfield" `
+  --work work/my-conversion --reports outputs/my-reports
+
+# 强制重新生成官方 source
+python tools/convert_mod.py --mod <mod> --character zhuangfangyi --regenerate-source
+```
+
+`--work` 目录会保留各阶段 `.blend`、贴图预览和日志；`--reports` 保存 slot map、attach、cloth weight 和导出 JSON。结束时会打印 `DONE/WORK/LOGS/REPORTS`。
+
 ## 转换管线入口
 
 静态 LOD0 管线的当前顺序：

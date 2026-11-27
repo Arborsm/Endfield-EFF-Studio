@@ -3,7 +3,17 @@ from pathlib import Path
 import subprocess, sys, threading, tkinter as tk
 from tkinter import filedialog, messagebox
 
-ROOT = Path(__file__).resolve().parents[1]
+def app_root():
+    if getattr(sys, 'frozen', False):
+        exe_dir = Path(sys.executable).resolve().parent
+        for candidate in (exe_dir, exe_dir / '_internal'):
+            if (candidate / 'tools' / 'convert_mod.py').is_file():
+                return candidate
+        return exe_dir
+    return Path(__file__).resolve().parents[1]
+
+
+ROOT = app_root()
 
 
 def browse_dir(var):
@@ -60,7 +70,12 @@ def main():
         if not mod.get().strip():
             messagebox.showerror('缺少输入', '请选择 EFMI/XXMI Mod 目录')
             return
-        cmd = [sys.executable, str(ROOT/'tools/convert_mod.py'), '--mod', mod.get(), '--character', character.get(), '--lods', lods.get()]
+        if getattr(sys, 'frozen', False):
+            cli = Path(sys.executable).resolve().parent / 'efmi-converter-cli.exe'
+            cmd = [str(cli)]
+        else:
+            cmd = [sys.executable, str(ROOT/'tools/convert_mod.py')]
+        cmd += ['--mod', mod.get(), '--character', character.get(), '--lods', lods.get()]
         if eff.get().strip():
             cmd += ['--eff', eff.get()]
         if out.get().strip():

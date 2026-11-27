@@ -2,11 +2,27 @@
   "character": "zhuangfangyi",
   "display_name": "庄方宜",
   "official_package": "inputs/eff-character-sources/chr_0030_zhuangfy_postmodel.eff",
+  "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0030_zhuangfy_postmodel.prefab",
   "ttl_material_token": "S_actor_zhuangfy_cloth_02_lod0",
   "ttl_transparent": true,
   "efmi_materials": true,
   "switches": true,
   "color_switches": true,
   "lods": "0,1,2,3",
-  "physics": "off"
+  "physics": "off",
+  "cloth_weight_transfer": [
+    {
+      "object_pattern": ".007_copy",
+      "bone_prefixes": [
+        "clothes_base_L_a",
+        "clothes_base_R_a",
+        "clothes_base_L_b",
+        "clothes_base_R_b"
+      ],
+      "axis": "z",
+      "high": 1.06,
+      "low": 0.86,
+      "max_transfer": 0.9
+    }
+  ]
 }

@@ -5,8 +5,12 @@ blender -b input.blend -noaudio --python import_official_and_attach.py -- <eff_p
 """
 import bpy, json, sys, time, re
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 from mathutils import kdtree
+from eff_addon_runtime import ensure_eff_addon
+
+ensure_eff_addon()
 
 argv=sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else []
 if len(argv)<3: raise SystemExit('usage: import_official_and_attach.py -- <eff_package> <bone_slot_map_json> <out_report> [out_blend]')

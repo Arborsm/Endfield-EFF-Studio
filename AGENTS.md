@@ -12,7 +12,9 @@
 - 首选 Blender：`C:/Program Files/Blender Foundation/Blender 5.2/blender.exe`（5.2.5 LTS）。
 - 备选 Blender：`E:/Software/Blender/blender.exe`（3.6.20），不作为当前验证基准。
 - 上游 EFF Blender addon 参考源码：`reference/upstream/EFF-blender/eiem_blender_addon.py`；实际运行/验证使用 Blender 已安装的 `C:\Users\26537\AppData\Roaming\Blender Foundation\Blender\5.2\scripts\addons\EFF_Blender\`，二者版本可能不同，行为以安装版实测为准。
-- AnimeStudio：`reference/AnimeStudio_v1.9.7_net10.0-windows/bin/`。
+- AnimeStudio：`reference/AnimeStudio_v1.9.7_net10.0-windows/AnimeStudio.GUI.exe`。
+- CLI 现在可自动解析/下载 Blender 5.2.5 portable、EFF_Blender addon、AnimeStudio 和 EFF shared native tools；下载缓存和索引在 `dependencies/`，不提交。
+- `bpy-module` backend 已在项目 `.venv` 中验证可完整导出；发行 CLI 默认仍用外部 `blender.exe`。
 
 ## Git 和内容边界
 
@@ -30,13 +32,13 @@
 
 ## 样例状态
 
-- 梨诺：当前测试包 `plugin\mods\梨诺-efmi-static-test` 已从 `outputs/exports/梨诺-efmi-static-test-v6-normals` 安装。离线 bone_sources/importer/geometry/INI 审计通过，实机材质验证待确认。
-- 庄方宜：当前测试包 `plugin\mods\zhuangfangyi-efmi-static-test` 已从 `outputs/exports/zhuangfangyi-efmi-static-test-v6d-tangtangblend` 安装。离线 bone_sources/importer/geometry 审计通过；透明布料 tangtang cloth_03 参数实验待实机确认。
+- 梨诺：当前测试包 `plugin\mods\梨诺-efmi-static-test` 已从 `outputs/exports/梨诺-efmi-static-test-v6-normals` 安装。离线 bone_sources/importer/geometry/INI 审计通过，材质实机已被用户确认可用。
+- 庄方宜：当前测试包 `plugin\mods\zhuangfangyi-efmi-static-test` 已从 `outputs/exports/zhuangfangyi-efmi-lod-debug2` 安装，包含静态材质、`$swapkey*`、颜色变体和 LOD0-for-all-LOD。详细状态以 `docs/sample-status.md` 为准。
 - `tools/export_reconstructed_zhuangfy.py` 是庄方宜旧 prototype，包含 switch/material 实验；新工作优先用通用链路，不要把它当成格式事实来源。
 
 ## 验证要求
 
-每次导出包至少跑：
+普通参数/编排迭代不强制每次跑完整三件套；但修改骨骼、vertex group、buffer 解码、坐标转换、mesh/bone_sources 结构，或新角色首次接入时，应按需运行：
 
 ```powershell
 blender -b -noaudio --python tools/audit_exported_bone_sources.py -- <slot_map> <package_dir> <report_json>
