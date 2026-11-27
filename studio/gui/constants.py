@@ -23,12 +23,12 @@ AVATAR_PALETTES = [
 
 
 PIPELINE_STAGES = [
-    ('source', '官方源'),
-    ('slotmap', '槽位'),
-    ('reconstruct', '重建'),
-    ('bones', '骨骼'),
-    ('attach', '挂接'),
-    ('physics', '物理'),
-    ('export', '导出'),
-    ('install', '安装'),
+    ('source', 'pipeline.stage.source'),
+    ('slotmap', 'pipeline.stage.slotmap'),
+    ('reconstruct', 'pipeline.stage.reconstruct'),
+    ('bones', 'pipeline.stage.bones'),
+    ('attach', 'pipeline.stage.attach'),
+    ('physics', 'pipeline.stage.physics'),
+    ('export', 'pipeline.stage.export'),
+    ('install', 'pipeline.stage.install'),
 ]
