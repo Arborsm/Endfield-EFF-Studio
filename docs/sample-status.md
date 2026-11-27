@@ -181,3 +181,29 @@ outputs/exports/ardelia-campus-jk-test
 - 残余已知问题 2 包贴图 0 导出：`mod-48EDE2`（移植版，贴图经 `ResourceNativePS*` 快照+条件替换的复杂绑定）、`Typhoeus OG GUI`——绑定语义未覆盖，mesh/骨骼正常
 
 待用户实机逐包验证四类症状（拉丝/贴图错位/静止炸模/原皮穿透）是否消除。
+
+## 2026-11-27 晚间批量回归（第二轮根因修复）
+
+### 已修复并实机确认
+- **眼睛/眉毛消失**（全测试集影响）：EFMIv1 刚性部件 stride=4 blend（u32index-rigid）
+  不支持导致 iris mesh 丢弃 + cpu_posed 部件（`draw = from_caller`）被误当隐藏处理。
+  实机确认：1548EA 弹弓比基尼眼睛眉毛已回归（用户截图验证）。
+- **炸模揉团**（前一轮已修）：R32_UINT 简写 IB 宽度误读，实机确认 mesh 几何正常。
+
+### 已修复待实机验证
+- **洛茜 Rossi writing 只剩头**：shape key 池化缓冲 `Pool_ShapeKeyedPositionsRW`
+  bind 解析缺失导致 body 组件全部 draw 重建失败被误隐藏，叠加衣服 mesh 挂 hood=1
+  开关。vb0/vb3 键缺失或 Pool 引用时回退 `Resource_ComponentN_VB0`（bind pose 正确，
+  writing 变形效果属 EFF blendshape 后续增强）。离线验证：C3 全系列 14 个条件变体
+  重建成功、body 回归、warnings 归零、安装包 27 mesh 含 body+hood=0 衣服。
+
+### 调查中
+- **Twin Flames 2DD045 姿态扭曲**：静态证据链全部排除（IB/blend stride12 解码验证
+  权重和精确 1.0 索引界内/slotmap 匹配/groups 无重分配/0 mismatch）。核心结构差异
+  =唯一 gpu_posed=1 包。需离线姿势模拟分离"转换数据 vs EFF 运行时驱动"责任层。
+  注意其名为"EFMI修复测试版"，mod 本身或为半成品。
+- **贴图错乱**：mod-E662E9 裤面粉色方块、1548EA 嘴部黑色横条（后者可能为 mod
+  自带 KeyPart 可切换部件，待用户确认）。疑似 emission/mask 槽绑定错位，未查。
+- **mod-48EDE2/Typhoeus OG GUI 0 贴图**：ResourceNativePS 快照绑定语义未覆盖。
+- **Emerald Wonderland 408C9F 转换失败**：材质槽 `_BaseMap` 在官方原生材质不存在。
+
