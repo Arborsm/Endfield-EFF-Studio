@@ -1,226 +1,116 @@
-﻿# EFMI/XXMI → EFF 转换器使用说明
+﻿# Endfield EFF Studio v1.0.0
 
-本仓库把 EFMI/XXMI 角色 mod 转换为《明日方舟：终末地》EFF Format 3 mod。当前支持两条输入路线：
+《明日方舟：终末地》一站式 **EFMI/XXMI → EFF Format 3 转换工作台、EFF Mod 库管理器、EFF 运行时依赖中心与游戏内角色换装插件套件**。
 
-1. **EFMI object-framework**：带 `TextureOverride_EntryPoint_Component<N>`、`CommandList_Draw_Component<N>`、`CommandListInitializeMergedSkeleton` 的包；
-2. **raw XXMI**：直接写 `TextureOverride_<hash>_<indexcount>_0`、`drawindexedinstanced`、本地骨骼 palette 的包，例如 Ember KnitNoise。
+---
 
-转换结果始终是“静态几何 + 骨骼 + 可证明材质/贴图 + 可表达 switch”。自定义 HLSL、XXMI 菜单、动态取色器和 compute shader 不会自动复刻。
+## 功能总览
+
+### 1. 桌面工作台（`Endfield-EFF-Studio.exe` / `tools/convert_gui.py`）
+- **转换工作台**：单 Mod 拖入自动识别角色（网格索引指纹 + 目录/INI 匹配）、配置 LOD / 材质 / 透明布料 / 开关 / 物理、默认自动运行 Blender 三件套离线审查，并默认直接收录到 `<游戏目录>\plugin\mod_library\`。
+- **批量队列**：支持批量拖入多个 EFMI/XXMI Mod 顺序转换，实时展示阶段与进度。
+- **Mod 库管理**：
+  - 统一管理 `<游戏目录>\plugin\mods\`（生效中）与 `<游戏目录>\plugin\mod_library\`（待命库），带预览缩略图、角色分组、搜索、一键启用（同角色互斥）/停用/删除；
+  - **直接拖入 EFF 压缩包（`.zip` / `.7z` / `.rar`）或文件夹**自动校验并收录到 `mod_library`；
+  - **启动自动巡检 `plugin\mods\`**：发现已有 EFF 文件夹或同角色冲突时自动提示，一键归纳到 `mod_library`；
+  - **EFMI Mods 目录自动探测 & 一键批量转库**：自动扫描 XXMI Launcher / EFMI 的 `Mods` 路径，过滤非角色辅助包与已收录项，一键送入批量队列转化并收录到 `mod_library`；
+  - **原地按键与显示名编辑**：直接在 Mod 库中点击任意带开关 Mod 的「**按键**」按钮，支持快捷键录制与自定义中文显示名，直接写回 `mod.ini` / `mod.ini.off`（无需重新转换）。
+- **依赖与下载中心**：
+  - 一键检测与安装/更新 **Blender 5.2.5 Portable**、**EFF_Blender 插件**、**EFF Shared Native Tools**、**AnimeStudio**、**Endfield 资产索引（云端预建 / 本地增量 / 本地包导入）**；
+  - 一键从 GitHub `ssice-a/EFF` 安装/更新/卸载 **EFF 运行时框架 (`eff.dll` + 代理加载器)**（更新自动备份原版 `d3dcompiler_47.dll` 并保留用户 `eff.ini` 与 Mod）；
+  - 一键安装/更新/卸载内置的 **EFF Mod Switcher 游戏内角色切换器 (`eff_mod_switcher.dll` + 43 位角色头像)**。
+- **任务日志**：实时彩色控制台输出与产物目录直达。
+
+### 2. 转换管线核心能力（CLI：`efmi2eff-cli.exe` / `tools/convert_mod.py`）
+- **双输入路线**：完整支持 EFMI object-framework（含 Alpha-7/8、MergedSkeleton LOD0、VELO CrossIB、ShapeKeys）以及 raw XXMI / SSMT CrossIB 直写包。
+- **单会话高速管线**：内置官方角色 `.blend` 缓存，重建、骨骼命名、挂接、导出与三件套审查在单次 Blender 会话内完成。
+- **自动预览图提取**：导出时自动将源 Mod 的 `preview.*` / `1.*` / `cover.*` 缩放为 `preview.jpg` 写入导出包。
+- **传统按键 + UI 驱动开关统一解析**：
+  - 支持 `[Key*]` 与无 `[Key*]` 的屏幕菜单/轮盘 UI 变量（如 `$\ns\ui_show_*`、`$zfgui_show_*`、`$draw_component_*` 及 `[CommandListProcessToggles]` 单变量/复合 `&&`/`||`/`!=` 别名折叠）；
+  - 自动清理开关名称，按 Mod 哈希偏移分配安全组合键，避开所有 EFF 全局保留键。
+- **材质与渲染修复**：自动区分 `_BaseMap` / 纯黑 `_EmissionMap` / 透明表情叠加层（`9750205d`）、自动经 `texconv` 转码 BC1/BC3 为 BC7、自动处理头发 `_DrawUnderBrow`、自动检测 EFMITTL 半透明布料 donor 并分渲染队列。
+
+### 3. 游戏内角色切换器插件（`plugins/eff-mod-switcher/`）
+- 游戏内按 **`F9`** 呼出 3 列大图卡片面板，支持点击放大预览、同角色互斥换皮热重载、生效卡片内联部件开关以及默认开启的全局热键冲突屏蔽。
+- 完整说明见 **[EFF Mod Switcher 插件文档](plugins/eff-mod-switcher/README.md)**。
+
+---
 
 ## 快速开始
 
-### CLI
+### 方式一：下载 Release 发行包（推荐）
+
+从 GitHub Releases 下载 `Endfield-EFF-Studio-v1.0.0-win64.zip`，解压后直接双击 **`Endfield-EFF-Studio.exe`**，在「**依赖与下载**」页一键补全依赖并安装 EFF 框架与游戏内切换器即可使用。
+
+### 方式二：从源码运行
 
 ```powershell
+# 1. 安装 Python 依赖（Python 3.12 / 3.13）
+pip install -r requirements.txt
+
+# 2. 启动桌面 Studio
+python tools/convert_gui.py
+
+# 3. 或使用 CLI 单包转换并开启三件套审查
 python tools/convert_mod.py `
   --mod inputs/efmi-mods/<mod目录> `
-  --character <角色配置名> `
-  --yes --non-interactive
+  --install "E:\Games\GRYPHLINK\games\Arknights Endfield\plugin\mod_library" `
+  --audit --yes --non-interactive
 ```
 
-发行版：
-
-```powershell
-.\efmi-converter-cli.exe `
-  --mod <mod目录> `
-  --character <角色配置名> `
-  --yes --non-interactive
-```
-
-命令行显式传入的相对路径按启动命令时的当前目录解析；角色 config 内的相对路径按程序目录解析。未指定输出时，默认写到程序目录的 `outputs/exports/`。
-
-结束后查看：
+### CLI 常用参数
 
 ```text
-DONE    输出 EFF 包
-WORK    中间 .blend 和阶段日志
-LOGS    每阶段日志
-REPORTS slot map / conversion report
-```
-
-### GUI
-
-```powershell
-python tools/convert_gui.py
-```
-
-或运行发行目录中的 `efmi-to-eff-converter.exe`。
-
-GUI 功能：
-
-- 选择 EFMI/XXMI mod、输出目录、安装目录；
-- 角色下拉框显示角色配置、内部编号，例如 `chr_0009_azrila`；
-- 头像放在 `config/avatars/<角色id>.png` 后会自动显示；没有头像时显示角色首字和内部编号；
-- 可填写 switch 自定义表，每行格式：
-
-```text
-$swapkey0 | Ctrl 5 | 外套
-$color   | Ctrl i | 配色
-```
-
-留空则使用 EFMI INI 里的原始按键；原按键不被 EFF 支持时自动落到 F4 起的可用按键。
-
-## 角色配置
-
-`config/<角色>.json` 决定官方 prefab、LOD、材质、switch 和 physics 默认行为。当前已有：
-
-- `zhuangfangyi`：庄方宜，`chr_0030_zhuangfy`
-- `liino`：梨诺
-- `ember`：余烬，`chr_0009_azrila`
-- `lastrite`：`chr_0026_lastrite`
-- `xaihi`：赛希，`chr_0011_seraph`
-- `ardelia`：艾尔黛拉，`chr_0025_ardelia`
-
-新角色最小配置：
-
-```json
-{
-  "character": "example",
-  "display_name": "角色名",
-  "official_package": "inputs/eff-character-sources/chr_0000_example_postmodel.eff",
-  "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0000_example_postmodel.prefab",
-  "efmi_materials": true,
-  "switches": true,
-  "color_switches": true,
-  "lods": "0,1,2,3",
-  "physics": "off"
-}
-```
-
-如果官方 `.eff` source 不存在，CLI 会用 AnimeStudio 生成。首次本地索引构建很慢并会产生数百 MB 缓存，之后复用 `dependencies/animestudio-workspace`。
-
-## Switch 和颜色变体
-
-### 默认行为
-
-- INI 中 simple `$var == N` 的部件变体会自动生成 EFF switch；
-- 不再只支持 `$swapkey*`，`$part_*` 等变量也会处理；
-- 颜色变体不需要单独开关：只要解析到 `$color`/`$clothcolor` 等变量与 Diffuse 贴图的绑定，就自动并入 switch 系统；
-- `--no-colors` 只是禁用自动颜色变体的逃生口，正常不需要使用；
-- 复合条件如 `$a == 0 && $b == 1`、`ps == ...` 目前不会完整表达为单个 switch。
-
-### CLI 自定义 key/动作名
-
-可重复传入：
-
-```powershell
-python tools/convert_mod.py --mod <mod> --character ember `
-  --switch-key '$swapkey0=F4' `
-  --switch-label '$swapkey0=外套' `
-  --switch-key '$color=F5' `
-  --switch-label '$color=配色'
-```
-
-或使用 JSON：
-
-```json
-{
-  "$swapkey0": {"key": "F4", "label": "外套"},
-  "$color": {"key": "F5", "label": "配色"}
-}
-```
-
-然后：
-
-```powershell
---switch-overrides path\to\switch-overrides.json
-```
-
-也可以在角色 config 中加入 `switch_overrides` 作为默认值。
-
-## 常用参数
-
-```text
---eff <path>                 官方 .eff source；缺省时按 config 生成
---out <path>                 输出包目录
---work <path>                中间文件目录
---reports <path>             报告目录
---install <mods目录>          转换后复制到游戏 plugin/mods
+--mod <path>                 EFMI/XXMI 源 Mod 目录（必填）
+--character <id>             目标角色 ID（缺省时自动按网格指纹/目录识别）
+--eff <path>                 官方 .eff 源包；缺省时由 AnimeStudio 自动生成
+--out <path>                 输出包目录（默认 outputs/exports/<name>）
+--install <path>             转换后复制到指定目录；目标名为 mod_library 时自动置为 mod.ini.off
 --lods 0,1,2,3               发布到哪些官方 LOD target
---blender <path>             指定 Blender 5.2
---game <path>                指定游戏目录，用于生成官方 source
---animestudio <path>         指定 AnimeStudio
---regenerate-source          强制重新生成官方 source
---physics inherit            实验性继承官方 physics
---no-switches                禁用全部 key switch
---no-colors                  禁用自动颜色变体
---dry-run                    只打印将执行的命令
---no-download                禁止自动下载依赖
---yes --non-interactive      自动确认并不再询问
+--audit                      导出后运行 Blender 三件套审查 + mod.ini 热键与贴图门禁
+--physics off|inherit        实验性官方物理继承
+--no-switches / --no-colors  禁用按键开关 / 颜色变体
+--no-ttl                     禁用自动 TTL 半透明材质检测
+--switch-key '$var=KEY'      覆盖指定变量热键（可重复）
+--switch-label '$var=名称'   覆盖指定变量显示名（可重复）
+--yes --non-interactive      自动确认依赖下载并不再交互询问
 ```
 
-## 当常规转换不够用：高级处理指南
+---
 
-这部分写给继续迭代工具或让 agent 做特殊处理的人。
+## 本地构建与 CI 发布
 
-### 1. 先判断输入路线
-
-运行解析摘要：
+### 编译游戏内插件（需 Visual Studio 2022/2026 C++ 工具链）
 
 ```powershell
-python -c "import sys;sys.path.insert(0,'tools');import efmi_mod_reconstruct as e;p=e.parse_mod(__import__('pathlib').Path(r'<mod>'));print(len(p.components),p.key_swaps)"
+cmd /c plugins\eff-mod-switcher\build.bat
 ```
 
-- 有 `CommandListInitializeMergedSkeleton`：object-framework；骨骼 index 是全局 merged slot；
-- 没有它但有 `TextureOverride_<hash>_<count>_0`：raw XXMI；骨骼 index 是官方 mesh 本地 palette index；
-- raw 路线会为每个 component 分配固定 slot base（4096 间隔），后续仍复用同一 bone_sources/audit 管线。
-
-### 2. 不要凭文件名猜材质槽
-
-贴图必须来自 INI 里的实际绑定：
-
-- object-framework：`Resource\EFMITTL\...` / `Resource\RabbitFx\...`；
-- raw XXMI：`ps-t<N> = Resource-...`，再根据资源名后缀判断 Diffuse/NormalMap/LightMap；
-- `TextureOverride_Texture*` 的 `Components-*` 文件通常只是 hash 替换，不直接证明材质槽；
-- donor material 没有对应 slot 时不能强行发明 slot，跳过并保留 warning。
-
-### 3. 骨骼问题按层排查
-
-顺序必须是：
-
-1. draw 使用的 buffer snapshot 是否正确；
-2. blend index 是 merged global slot 还是 raw local palette；
-3. slot map 是否匹配正确 official mesh/submesh；
-4. duplicate bone path 是否被合并；
-5. `bone_sources` donor 是否限定到该 component 的官方 mesh；
-6. 最后再怀疑坐标/权重。
-
-审计命令见 `docs/conversion-pipeline.md`。修改骨骼、buffer、slot 或 exporter 后必须跑：
+### 打包完整 Windows 发行版 ZIP
 
 ```powershell
-tools/audit_exported_bone_sources.py
-tools/verify_eff_import.py
-tools/audit_eff_import_geometry.py
+powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip
 ```
 
-### 4. 透明和自定义 shader
+产物输出至 `release/Endfield-EFF-Studio-v1.0.0-win64.zip`。
 
-- TTL draw 可以提取几何并做透明材质近似，但 alpha、mask channel、双 pass 排序不是完整复刻；
-- `CustomShader*` 只能提取几何和 texture state，不能自动转换 HLSL、blend factor、compute shader或菜单；
-- 如果要手工特殊处理，应在 exporter 后修改 `.mat`/材质元数据，并把规则写回 conversion report，不要静默覆盖。
+### GitHub Actions CI
 
-### 5. 新格式接入顺序
+工作流位于 [`.github/workflows/ci-release.yml`](.github/workflows/ci-release.yml)：
+- 每次推送到 `main` 或 PR 自动执行：MSVC 编译 `eff_mod_switcher.dll` + 40 项 C++ 单元测试 → Python 语法检查 + Mod 库单元测试 + Qt 无头 GUI 冒烟测试 → PyInstaller 打包发行 ZIP 并上传构建产物；
+- 推送 `v*` 标签（如 `v1.0.0`）时自动发布 GitHub Release 并附带 Studio 完整包与独立插件包。
 
-1. 解包并保存 INI/资源结构摘要；
-2. 先跑 `parse_mod()`，确认 component/draw/texture/key 是否非空；
-3. 跑几何重建，不要求一次成功；
-4. 生成官方 source；
-5. 跑 slot map，确认每个 component 匹配 official mesh/submesh；
-6. 再跑完整 CLI；
-7. 最后做 importer/bone/geometry 三项审计。
+---
 
-不要先写 exporter 特例。大多数问题应在 parser 或 slot map 层解决。
+## 文档导航
 
-## 项目文档
+- [EFF Mod Switcher 游戏内插件使用与开发文档](plugins/eff-mod-switcher/README.md)
+- [EFMI/XXMI → EFF 转换管线技术说明](docs/conversion-pipeline.md)
+- [EFMI/XXMI 输入格式解析事实表](docs/efmi-input-format.md)
+- [样例实机验证与批次审查状态](docs/sample-status.md)
 
-- `docs/efmi-input-format.md`：输入格式事实和未知边界；
-- `docs/conversion-pipeline.md`：完整管线、验证策略和限制；
-- `docs/sample-status.md`：样例实测状态；
-- `AGENTS.md`：仓库操作约束。
+---
 
-## 当前硬限制
+## 致谢
 
-- physics 默认关闭；`inherit` 只是实验特性；
-- XXMI 菜单/动态换色 UI 不会转换；
-- LOD 策略是把高质量重建几何发布到多个官方 LOD target，不是逐 LOD 复刻原 mod；
-- 实机视觉效果仍需进游戏确认，离线 importer 通过不等于渲染完全一致。
+本项目依赖并参考了上游开源工具生态：[EFF](https://github.com/ssice-a/EFF)、[EFF-blender](https://github.com/ssice-a/EFF-blender)、[AnimeStudio](https://github.com/ssice-a/AnimeStudio)、[EFMI-Package](https://github.com/SpectrumQT/EFMI-Package)、[XXMITools](https://github.com/leotorrez/XXMITools)。游戏资产版权归鹰角网络所有，本仓库不包含任何游戏本体资产。

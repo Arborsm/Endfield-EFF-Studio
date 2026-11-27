@@ -634,18 +634,311 @@ class DependencyResolver:
             'version': '',
             'path': g_found or '',
             'mods_dir': str((Path(g_found) / 'plugin' / 'mods').resolve()) if g_found else '',
+            'library_dir': str((Path(g_found) / 'plugin' / 'mod_library').resolve()) if g_found else '',
             'hint': g_found or '未在常见 GRYPHLINK 路径找到，请手动指定',
             'installable': False,
         }
+
+        # EFF Runtime framework (eff.dll + proxy loader inside game dir)
+        eff_installed = False
+        eff_ver = ''
+        eff_path = ''
+        eff_hint = ''
+        if g_found:
+            gpath = Path(g_found)
+            eff_dll = gpath / 'plugin' / 'eff.dll'
+            proxy_d3d = gpath / 'd3dcompiler_47.dll'
+            ver_file = gpath / 'plugin' / '.eff-runtime-version.json'
+            if eff_dll.is_file():
+                eff_installed = True
+                eff_path = str(eff_dll.resolve())
+                if ver_file.is_file():
+                    try:
+                        eff_ver = str(json.loads(ver_file.read_text(encoding='utf-8-sig')).get('tag') or '')
+                    except Exception:
+                        pass
+                if not eff_ver:
+                    log_f = gpath / 'plugin' / 'eff_log.txt'
+                    if log_f.is_file():
+                        try:
+                            head = log_f.read_text(encoding='utf-8', errors='ignore')[:4096]
+                            m = re.search(r'\b(v?\d+\.\d+\.\d+)\b', head)
+                            if m:
+                                eff_ver = m.group(1) if m.group(1).startswith('v') else 'v' + m.group(1)
+                        except Exception:
+                            pass
+                has_proxy = proxy_d3d.is_file() and proxy_d3d.stat().st_size < 1024 * 1024
+                ver_txt = f' {eff_ver}' if eff_ver else ''
+                proxy_txt = '加载代理正常' if has_proxy else '注意：d3dcompiler_47.dll 似非 EFF 代理，建议点击更新修复'
+                eff_hint = f'已安装{ver_txt}（{proxy_txt} · 可随时检查并更新到 GitHub 最新版）'
+            else:
+                eff_path = str((gpath / 'plugin').resolve())
+                eff_hint = '未安装（点击“安装 / 更新”自动从 GitHub ssice-a/EFF 拉取最新版，保留 eff.ini 与 mods）'
+        else:
+            eff_hint = '请先指定终末地游戏目录（Endfield.exe），随后即可一键安装/更新 EFF 框架'
+        out['eff_runtime'] = {
+            'name': 'EFF 运行时框架 (eff.dll)',
+            'ok': eff_installed,
+            'installed': eff_installed,
+            'version': eff_ver,
+            'path': eff_path,
+            'hint': eff_hint,
+            'installable': bool(g_found),
+        }
+
+        # Bundled in-game EFF Mod Switcher plugin
+        bundled_dll = self.find_bundled_switcher_dll()
+        bundled_icons = self.find_bundled_character_icons()
+        sw_installed = False
+        sw_up_to_date = False
+        sw_path = ''
+        sw_hint = ''
+        if g_found:
+            plugin_dir = Path(g_found) / 'plugin'
+            dst_dll = plugin_dir / 'eff_mod_switcher.dll'
+            dst_icons = plugin_dir / 'eff_mod_switcher_icons'
+            icon_cnt = len(list(dst_icons.glob('*.png'))) if dst_icons.is_dir() else 0
+            if dst_dll.is_file():
+                sw_installed = True
+                sw_path = str(dst_dll.resolve())
+                if bundled_dll and self._file_sha256(dst_dll) == self._file_sha256(bundled_dll):
+                    sw_up_to_date = True
+                    sw_hint = f'已安装最新版（{icon_cnt} 个角色头像 · 游戏内按 F9 呼出）'
+                elif bundled_dll:
+                    sw_hint = f'检测到已安装旧版（点击“安装 / 更新”升级至 Studio 内置最新版，头像 {icon_cnt} 个）'
+                else:
+                    sw_hint = f'已安装（{icon_cnt} 个角色头像 · 游戏内按 F9 呼出）'
+            else:
+                sw_path = str(plugin_dir.resolve())
+                if bundled_dll:
+                    bundled_cnt = len(list(bundled_icons.glob('*.png'))) if bundled_icons else 0
+                    sw_hint = f'未安装（内置 DLL + {bundled_cnt} 个角色头像，点击一键安装到游戏 plugin 目录）'
+                else:
+                    sw_hint = '未找到内置 eff_mod_switcher.dll（请先运行 plugins/eff-mod-switcher/build.bat 编译）'
+        else:
+            sw_hint = '请先指定终末地游戏目录（Endfield.exe），随后即可一键安装'
+        out['eff_switcher'] = {
+            'name': 'EFF Mod Switcher 游戏内角色切换器',
+            'ok': sw_installed and (sw_up_to_date or not bundled_dll),
+            'installed': sw_installed,
+            'needs_update': sw_installed and bool(bundled_dll) and not sw_up_to_date,
+            'version': '1.0.0' if sw_up_to_date else ('旧版' if sw_installed else ''),
+            'path': sw_path,
+            'bundled_dll': str(bundled_dll) if bundled_dll else '',
+            'hint': sw_hint,
+            'installable': bool(bundled_dll and g_found),
+        }
         return out
 
+    @staticmethod
+    def _file_sha256(path: Path) -> str:
+        h = hashlib.sha256()
+        with Path(path).open('rb') as fh:
+            for chunk in iter(lambda: fh.read(256 * 1024), b''):
+                h.update(chunk)
+        return h.hexdigest()
 
-def _cli_main():
+    def find_bundled_switcher_dll(self) -> Path | None:
+        for cand in (
+            self.root / 'plugins' / 'eff-mod-switcher' / 'bin' / 'eff_mod_switcher.dll',
+            self.root / 'plugins' / 'eff-mod-switcher' / 'eff_mod_switcher.dll',
+            self.root / 'plugins' / 'eff_mod_switcher.dll',
+        ):
+            if cand.is_file():
+                return cand.resolve()
+        return None
+
+    def find_bundled_character_icons(self) -> Path | None:
+        for cand in (
+            self.root / 'assets' / 'character_icons',
+            self.root / 'plugins' / 'eff-mod-switcher' / 'icons',
+        ):
+            if cand.is_dir() and any(cand.glob('*.png')):
+                return cand.resolve()
+        return None
+
+    def fetch_latest_eff_release(self) -> tuple[str, str, str]:
+        """Return (tag_name, asset_name, download_url) for latest ssice-a/EFF DLL zip."""
+        api_url = 'https://api.github.com/repos/ssice-a/EFF/releases/latest'
+        req = urllib.request.Request(
+            api_url,
+            headers={'User-Agent': 'Endfield-EFF-Studio/1.0.0', 'Accept': 'application/vnd.github+json'},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode('utf-8', errors='replace'))
+        tag = str(data.get('tag_name') or '').strip()
+        for asset in data.get('assets') or []:
+            name = str(asset.get('name') or '')
+            url = str(asset.get('browser_download_url') or '')
+            if name.lower().endswith('_dll.zip') and url:
+                return tag or 'latest', name, url
+        raise RuntimeError('GitHub ssice-a/EFF 最新 Release 中未找到 EFF_*_dll.zip 资产')
+
+    def install_eff_runtime(self, explicit_game=None) -> tuple[Path, str]:
+        game_dir = self.resolve_game_dir(explicit_game)
+        emit_progress(stage='eff_runtime', name='正在查询 ssice-a/EFF 最新版本', percent=5)
+        tag, asset_name, url = self.fetch_latest_eff_release()
+        self.log(f'latest EFF release: {tag} ({asset_name})')
+        archive = self.download(f'EFF {tag}', url, sha256=None)
+
+        staging = (self.downloads / f'eff_runtime_{tag}.extracting').resolve()
+        if staging.exists():
+            shutil.rmtree(staging)
+        staging.mkdir(parents=True, exist_ok=True)
+        try:
+            self.safe_extract(archive, staging, name=f'EFF {tag}')
+            eff_dll_hits = [p for p in staging.rglob('eff.dll') if p.is_file()]
+            if not eff_dll_hits:
+                raise RuntimeError(f'{asset_name} 中未找到 eff.dll')
+            eff_dll_src = eff_dll_hits[0]
+            # Locate package root (parent of plugin/ when structured as plugin/eff.dll)
+            pkg_root = eff_dll_src.parent.parent if eff_dll_src.parent.name.lower() == 'plugin' else eff_dll_src.parent
+
+            # Backup original Microsoft d3dcompiler_47.dll (>1 MB) once before replacing with proxy
+            orig_d3d = game_dir / 'd3dcompiler_47.dll'
+            bak_d3d = game_dir / 'd3dcompiler_47.dll.bak'
+            if orig_d3d.is_file() and not bak_d3d.is_file() and orig_d3d.stat().st_size > 1024 * 1024:
+                shutil.copy2(orig_d3d, bak_d3d)
+                self.log(f'backed up original d3dcompiler_47.dll -> {bak_d3d}')
+
+            emit_progress(stage='eff_runtime', name=f'正在部署 EFF {tag} 到游戏目录', percent=85)
+            plugin_dir = game_dir / 'plugin'
+            plugin_dir.mkdir(parents=True, exist_ok=True)
+            (plugin_dir / 'mods').mkdir(parents=True, exist_ok=True)
+            (plugin_dir / 'mod_library').mkdir(parents=True, exist_ok=True)
+
+            copied = []
+            for src in pkg_root.rglob('*'):
+                if not src.is_file():
+                    continue
+                rel = src.relative_to(pkg_root)
+                dst = game_dir / rel
+                # Preserve user's existing eff.ini and mods/state.ini on update
+                if rel.as_posix().lower() == 'plugin/eff.ini' and dst.is_file():
+                    self.log('preserving existing plugin/eff.ini')
+                    continue
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copy2(src, dst)
+                    copied.append(rel.as_posix())
+                except PermissionError as exc:
+                    raise RuntimeError(f'无法写入 {rel.as_posix()}（文件被占用）。请先关闭终末地游戏后再安装或更新 EFF。') from exc
+
+            ver_meta = plugin_dir / '.eff-runtime-version.json'
+            ver_meta.write_text(json.dumps({
+                'tag': tag,
+                'asset': asset_name,
+                'installed_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+                'files': copied,
+            }, ensure_ascii=False, indent=2), encoding='utf-8')
+            emit_progress(stage='eff_runtime', name=f'EFF {tag} 安装/更新完成', percent=100)
+            self.log(f'installed EFF {tag} -> {game_dir} ({len(copied)} files)')
+            return plugin_dir / 'eff.dll', tag
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+
+    def uninstall_eff_runtime(self, explicit_game=None) -> bool:
+        game_dir = self.resolve_game_dir(explicit_game)
+        plugin_dir = game_dir / 'plugin'
+        emit_progress(stage='eff_runtime', name='正在卸载 EFF 运行时框架（保留 mods 与配置）', percent=50)
+        removed = False
+        for rel in ('plugin/eff.dll', 'plugin/package-protocol.json', 'plugin/.eff-runtime-version.json'):
+            p = game_dir / rel
+            if p.is_file():
+                try:
+                    p.unlink()
+                    removed = True
+                except PermissionError as exc:
+                    raise RuntimeError(f'无法删除 {rel}（文件被占用）。请先关闭终末地游戏后再卸载。') from exc
+        # Restore original d3dcompiler_47.dll if backup exists
+        orig_d3d = game_dir / 'd3dcompiler_47.dll'
+        bak_d3d = game_dir / 'd3dcompiler_47.dll.bak'
+        if bak_d3d.is_file():
+            try:
+                if orig_d3d.is_file():
+                    orig_d3d.unlink()
+                shutil.move(str(bak_d3d), str(orig_d3d))
+                removed = True
+            except PermissionError as exc:
+                raise RuntimeError('无法恢复 d3dcompiler_47.dll（文件被占用）。请先关闭终末地游戏。') from exc
+        # Remove small proxy vulkan-1.dll if present
+        vk = game_dir / 'vulkan-1.dll'
+        if vk.is_file() and vk.stat().st_size < 1024 * 1024:
+            try:
+                vk.unlink()
+            except PermissionError:
+                pass
+        emit_progress(stage='eff_runtime', name='已卸载 EFF 框架（plugin/mods 与 mod_library 已保留）', percent=100)
+        return removed
+
+    def install_eff_switcher(self, explicit_game=None) -> Path:
+        bundled_dll = self.find_bundled_switcher_dll()
+        if not bundled_dll:
+            raise RuntimeError('未找到内置 eff_mod_switcher.dll，请先编译插件或使用完整发行包')
+        game_dir = self.resolve_game_dir(explicit_game)
+        plugin_dir = (game_dir / 'plugin').resolve()
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        (plugin_dir / 'mods').mkdir(parents=True, exist_ok=True)
+        (plugin_dir / 'mod_library').mkdir(parents=True, exist_ok=True)
+
+        emit_progress(stage='switcher', name='正在安装 eff_mod_switcher.dll', percent=25)
+        dst_dll = plugin_dir / 'eff_mod_switcher.dll'
+        try:
+            shutil.copy2(bundled_dll, dst_dll)
+        except PermissionError as exc:
+            raise RuntimeError('无法覆盖 eff_mod_switcher.dll（文件被占用）。请先关闭正在运行的终末地游戏后再安装或更新。') from exc
+
+        icons_src = self.find_bundled_character_icons()
+        copied_icons = 0
+        if icons_src:
+            emit_progress(stage='switcher', name='正在同步角色头像图标', percent=65)
+            icons_dst = plugin_dir / 'eff_mod_switcher_icons'
+            icons_dst.mkdir(parents=True, exist_ok=True)
+            for png in icons_src.glob('*.png'):
+                shutil.copy2(png, icons_dst / png.name)
+                copied_icons += 1
+
+        ini_dst = plugin_dir / 'eff_mod_switcher.ini'
+        if not ini_dst.is_file():
+            ini_dst.write_text(
+                '; EFF Mod 角色切换器配置\r\n'
+                '; 同角色互斥：每个角色最多一个生效 Mod。生效 Mod 在 plugin\\mods\\，备用库在 plugin\\mod_library\\\r\n'
+                '[gui]\r\n'
+                '; 游戏内呼出/收起面板热键（默认 F9，支持 F1-F24 / HOME / END / PAGEUP / PAGEDOWN）\r\n'
+                'toggle_key=F9\r\n',
+                encoding='utf-8',
+            )
+
+        emit_progress(stage='switcher', name=f'EFF Mod Switcher 安装完成（含 {copied_icons} 个角色头像）', percent=100)
+        self.log(f'installed eff_mod_switcher.dll -> {dst_dll} (icons={copied_icons})')
+        return dst_dll
+
+    def uninstall_eff_switcher(self, explicit_game=None) -> bool:
+        game_dir = self.resolve_game_dir(explicit_game)
+        plugin_dir = (game_dir / 'plugin').resolve()
+        dst_dll = plugin_dir / 'eff_mod_switcher.dll'
+        emit_progress(stage='switcher', name='正在卸载 eff_mod_switcher.dll', percent=50)
+        if dst_dll.is_file():
+            try:
+                dst_dll.unlink()
+            except PermissionError as exc:
+                raise RuntimeError('无法删除 eff_mod_switcher.dll（文件被占用）。请先关闭正在运行的终末地游戏后再卸载。') from exc
+            self.log(f'uninstalled {dst_dll} (mods/ and mod_library/ preserved)')
+            emit_progress(stage='switcher', name='已卸载 eff_mod_switcher.dll（Mod 库已保留）', percent=100)
+            return True
+        emit_progress(stage='switcher', name='未检测到已安装的 eff_mod_switcher.dll', percent=100)
+        return False
+
+
+def _cli_main(argv=None):
     _ensure_utf8_stdio()
     ap = argparse.ArgumentParser(description='Probe or install converter dependencies with structured progress')
     ap.add_argument('--action', required=True, choices=[
         'probe', 'install-blender', 'install-addon', 'install-animestudio',
         'install-shared-tools', 'download-index', 'update-index', 'import-index',
+        'install-eff-runtime', 'uninstall-eff-runtime',
+        'install-switcher', 'uninstall-switcher',
     ])
     ap.add_argument('--game', help='Arknights Endfield game directory')
     ap.add_argument('--blender', help='Explicit Blender 5.2 path')
@@ -653,9 +946,13 @@ def _cli_main():
     ap.add_argument('--animestudio', help='Explicit AnimeStudio path')
     ap.add_argument('--index-file', help='Local .effindex.gz archive path for import-index')
     ap.add_argument('--yes', action='store_true')
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
-    root = Path(__file__).resolve().parents[1]
+    if getattr(sys, 'frozen', False):
+        exe_dir = Path(sys.executable).resolve().parent
+        root = exe_dir if (exe_dir / 'tools').is_dir() else Path(__file__).resolve().parents[1]
+    else:
+        root = Path(__file__).resolve().parents[1]
     resolver = DependencyResolver(root, interactive=not args.yes, assume_yes=args.yes, allow_download=True)
 
     if args.action == 'probe':
@@ -744,6 +1041,22 @@ def _cli_main():
             raise SystemExit(rc)
         emit_progress(stage='index', name='Endfield 资产索引更新完成', percent=100)
         print('READY eff_index', idx_file, flush=True)
+        return 0
+    if args.action == 'install-eff-runtime':
+        dst, tag = resolver.install_eff_runtime(args.game)
+        print('READY eff_runtime', tag, dst, flush=True)
+        return 0
+    if args.action == 'uninstall-eff-runtime':
+        resolver.uninstall_eff_runtime(args.game)
+        print('UNINSTALLED eff_runtime', flush=True)
+        return 0
+    if args.action == 'install-switcher':
+        dst = resolver.install_eff_switcher(args.game)
+        print('READY eff_switcher', dst, flush=True)
+        return 0
+    if args.action == 'uninstall-switcher':
+        resolver.uninstall_eff_switcher(args.game)
+        print('UNINSTALLED eff_switcher', flush=True)
         return 0
     return 0
 

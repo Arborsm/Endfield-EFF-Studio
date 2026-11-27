@@ -116,6 +116,8 @@ from character_registry import (  # noqa: E402
     save_mod_profile,
 )
 from dependency_manager import DependencyResolver  # noqa: E402
+from mod_library_page import ModLibraryPage  # noqa: E402
+from version import APP_NAME, APP_VERSION, SWITCHER_VERSION  # noqa: E402
 
 SETTINGS_PATH = ROOT / 'work' / 'gui-settings.json'
 
@@ -1364,10 +1366,10 @@ class WorkspacePage(QWidget):
 
         prof_row = QHBoxLayout()
         prof_row.setSpacing(8)
-        self.profile_lbl = CaptionLabel('游戏内按键：加载 Mod 后可自定义快捷键与显示名', opt_card)
+        self.profile_lbl = CaptionLabel('转换后可在「Mod 库管理」中直接编辑各 Mod 的开关按键与显示名', opt_card)
         self.profile_lbl.setTextColor(QColor('#525866'), QColor('#8E96A4'))
         prof_row.addWidget(self.profile_lbl, 1)
-        btn_prof = PrimaryPushButton(FIF.GAME, '配置按键与显示名', opt_card)
+        btn_prof = PushButton(FIF.TILES, '打开 Mod 库管理', opt_card)
         btn_prof.setFixedHeight(32)
         btn_prof.clicked.connect(self.open_profile_requested.emit)
         prof_row.addWidget(btn_prof)
@@ -2441,6 +2443,7 @@ class DependencyCard(StudioCard):
         self.dep_key = key
         self._path = ''
         self.action_buttons: list[PushButton] = []
+        self._action_btn_map: dict[str, PushButton] = {}
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 12, 16, 12)
@@ -2468,11 +2471,16 @@ class DependencyCard(StudioCard):
         top.addWidget(self.btn_open)
 
         for action_name, act_label, is_primary in actions:
-            btn = PrimaryPushButton(FIF.UPDATE if is_primary else FIF.DOWNLOAD, act_label, self) if is_primary else PushButton(FIF.FOLDER if action_name == 'import-index' else FIF.DOWNLOAD, act_label, self)
+            if is_primary:
+                btn = PrimaryPushButton(FIF.UPDATE, act_label, self)
+            else:
+                icon = FIF.DELETE if 'uninstall' in action_name else (FIF.FOLDER if action_name == 'import-index' else FIF.DOWNLOAD)
+                btn = PushButton(icon, act_label, self)
             btn.setFixedHeight(30)
             btn.clicked.connect(lambda _=False, a=action_name: self.action_requested.emit(self.dep_key, a))
             top.addWidget(btn)
             self.action_buttons.append(btn)
+            self._action_btn_map[action_name] = btn
         lay.addLayout(top)
 
         self.path_lbl = CaptionLabel('正在检测…', self)
@@ -2503,12 +2511,31 @@ class DependencyCard(StudioCard):
 
     def update_status(self, data: dict[str, Any]) -> None:
         ok = bool(data.get('ok'))
+        needs_update = bool(data.get('needs_update'))
+        installed = bool(data.get('installed', ok))
         self._path = data.get('path', '')
-        self.badge.set_tone('success' if ok else 'warning', '已就绪' if ok else '未就绪')
+        if ok:
+            self.badge.set_tone('success', '已就绪')
+        elif needs_update:
+            self.badge.set_tone('info', '可更新')
+        else:
+            self.badge.set_tone('warning', '未安装' if self.dep_key in ('eff_switcher', 'eff_runtime') else '未就绪')
         hint = data.get('hint', '')
         txt = f'{self._path}  ({hint})' if self._path and hint and hint not in self._path else (self._path or hint)
         self.path_lbl.setText(txt or '-')
         self.btn_open.setEnabled(bool(self._path and Path(self._path).exists()))
+        for uninst_key in ('uninstall-switcher', 'uninstall-eff-runtime'):
+            uninst_btn = self._action_btn_map.get(uninst_key)
+            if uninst_btn is not None:
+                uninst_btn.setVisible(installed)
+        inst_sw = self._action_btn_map.get('install-switcher')
+        if inst_sw is not None:
+            inst_sw.setText('更新插件' if needs_update else ('重新安装' if ok else '一键安装'))
+            inst_sw.setEnabled(bool(data.get('installable', False)))
+        inst_rt = self._action_btn_map.get('install-eff-runtime')
+        if inst_rt is not None:
+            inst_rt.setText('检查并更新' if installed else '一键安装')
+            inst_rt.setEnabled(bool(data.get('installable', False)))
 
     def set_progress(self, visible: bool, text: str = '', pct: int = 0) -> None:
         self.prog_wrap.setVisible(visible)
@@ -2591,6 +2618,24 @@ class DepsPage(QScrollArea):
                 False,
             ),
             ('game_dir', '明日方舟：终末地 游戏目录 (Endfield.exe)', [], True),
+            (
+                'eff_runtime',
+                'EFF 运行时框架（eff.dll + 代理加载器 · GitHub ssice-a/EFF）',
+                [
+                    ('uninstall-eff-runtime', '卸载', False),
+                    ('install-eff-runtime', '一键安装', True),
+                ],
+                False,
+            ),
+            (
+                'eff_switcher',
+                f'EFF Mod Switcher 游戏内角色切换器 v{SWITCHER_VERSION}（F9 卡片切皮 · 预览放大 · 部件开关 · 热键屏蔽）',
+                [
+                    ('uninstall-switcher', '卸载', False),
+                    ('install-switcher', '一键安装', True),
+                ],
+                False,
+            ),
         ]
         for key, title, actions, can_browse in specs:
             card = DependencyCard(key, title, actions, can_browse, container)
@@ -2690,7 +2735,7 @@ class DepsPage(QScrollArea):
             card.set_progress(True, f'📦 正在解压 {name}：{pct}% ({payload.get("done_files", 0):,} / {payload.get("total_files", 0):,} 文件)', pct)
         elif stage == 'index':
             card.set_progress(True, format_index_progress_text(payload), pct)
-        elif stage in ('shared_tools', 'download_done'):
+        elif stage in ('shared_tools', 'download_done', 'switcher', 'eff_runtime'):
             card.set_progress(True, f'⚙ {name}', pct)
 
     def _on_install_all_or_cancel(self) -> None:
@@ -2843,20 +2888,21 @@ class ConverterStudioWindow(FluentWindow):
 
         self.setMicaEffectEnabled(False)
         self.setCustomBackgroundColor(LIGHT_BG, DARK_BG)
-        self.setWindowTitle('EFMI → EFF Studio')
+        self.setWindowTitle(f'{APP_NAME} v{APP_VERSION}')
         self.resize(1160, 780)
         self.setMinimumSize(980, 680)
         self.setAcceptDrops(True)
 
         self.workspace_page = WorkspacePage(self.characters, self.settings, self)
         self.queue_page = QueuePage(self.characters, self)
-        self.profile_page = ModProfilePage(self)
+        self.library_page = ModLibraryPage(ROOT, self.settings, self)
         self.deps_page = DepsPage(self.settings, self)
         self.log_page = LogPage(self)
+        self._startup_mods_prompted = False
 
         self.addSubInterface(self.workspace_page, FIF.SYNC, '转换工作台')
         self.addSubInterface(self.queue_page, FIF.ALIGNMENT, '批量队列')
-        self.addSubInterface(self.profile_page, FIF.GAME, '按键与显示名')
+        self.addSubInterface(self.library_page, FIF.TILES, 'Mod 库管理')
         self.addSubInterface(self.deps_page, FIF.UPDATE, '依赖与下载')
         self.addSubInterface(self.log_page, FIF.CODE, '任务日志')
 
@@ -2872,7 +2918,7 @@ class ConverterStudioWindow(FluentWindow):
         # Wire Workspace
         self.workspace_page.mod_selected.connect(self._start_mod_inspect)
         self.workspace_page.add_to_queue_requested.connect(self._on_add_to_queue)
-        self.workspace_page.open_profile_requested.connect(lambda: self.switchTo(self.profile_page))
+        self.workspace_page.open_profile_requested.connect(lambda: self.switchTo(self.library_page))
         self.workspace_page.open_log_requested.connect(lambda: self.switchTo(self.log_page))
         self.workspace_page.open_deps_requested.connect(lambda: self.switchTo(self.deps_page))
         self.workspace_page.detect_install_requested.connect(self._detect_install_async)
@@ -2883,9 +2929,9 @@ class ConverterStudioWindow(FluentWindow):
         self.queue_page.batch_start_requested.connect(self._start_batch_convert)
         self.queue_page.batch_cancel_requested.connect(self._cancel_batch)
 
-        # Wire Profile
-        self.profile_page.profile_changed.connect(self.workspace_page.update_profile_summary)
-        self.profile_page.rescan_requested.connect(self._rescan_current_mod)
+        # Wire Mod Library
+        self.library_page.convert_efmi_mods_requested.connect(self._on_convert_efmi_to_library)
+        self.library_page.efmi_dir_changed.connect(self._on_efmi_dir_changed)
 
         # Wire Deps
         self.deps_page.reprobe_requested.connect(self._start_env_probe)
@@ -2936,7 +2982,7 @@ class ConverterStudioWindow(FluentWindow):
         self.setBackgroundColor(DARK_BG if isDarkTheme() else LIGHT_BG)
         self.workspace_page.refresh_theme()
         self.queue_page.refresh_theme()
-        self.profile_page.refresh_theme()
+        self.library_page.refresh_theme()
         self.deps_page.refresh_theme()
         self.log_page.refresh_theme()
         self.repaint()
@@ -2949,12 +2995,21 @@ class ConverterStudioWindow(FluentWindow):
         self._apply_theme(next_mode)
 
     # ---- Env Probe & Dependency Downloads ----
+    def _preferred_install_dir(self, info: dict[str, dict[str, Any]]) -> str:
+        """Default to plugin/mod_library so converted mods integrate seamlessly with F9 switcher."""
+        ginfo = info.get('game_dir') or {}
+        lib_dir = str(ginfo.get('library_dir') or '')
+        mods_dir = str(ginfo.get('mods_dir') or '')
+        if lib_dir:
+            return lib_dir
+        return mods_dir
+
     def _detect_install_async(self) -> None:
-        mods_dir = self._last_env_info.get('game_dir', {}).get('mods_dir', '')
-        if mods_dir and Path(mods_dir).parent.is_dir():
-            set_path_text(self.workspace_page.install_edit, mods_dir)
+        target_dir = self._preferred_install_dir(self._last_env_info)
+        if target_dir and Path(target_dir).parent.is_dir():
+            set_path_text(self.workspace_page.install_edit, target_dir)
             self.workspace_page.btn_open_install.setEnabled(True)
-            InfoBar.success('已探测到终末地目录', mods_dir, duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.success('已设置收录目录 (mod_library)', target_dir, duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self)
             return
         self._start_env_probe()
         InfoBar.info('正在后台探测游戏目录', '请稍候…', duration=2000, position=InfoBarPosition.TOP_RIGHT, parent=self)
@@ -2974,15 +3029,56 @@ class ConverterStudioWindow(FluentWindow):
         self._last_env_info = info
         self.deps_page.update_all(info)
         self.workspace_page.update_env_summary(info)
+        game_dir = str((info.get('game_dir') or {}).get('path') or '')
+        # Default install dir to plugin/mod_library when empty
+        if game_dir and not self.workspace_page.install_edit.text().strip():
+            pref = self._preferred_install_dir(info)
+            if pref:
+                set_path_text(self.workspace_page.install_edit, pref)
+                self.workspace_page.btn_open_install.setEnabled(True)
+        scan = self.library_page.set_game_dir(game_dir)
+        # Startup prompt when plugin/mods/ already contains EFF folders that can be organized into mod_library
+        if not self._startup_mods_prompted and scan and int(scan.get('in_mods_count') or 0) > 0:
+            self._startup_mods_prompted = True
+            cnt = int(scan['in_mods_count'])
+            conflicts = int(scan.get('conflict_count') or 0)
+            bar = InfoBar.warning(
+                title=f'发现 plugin\\mods 中有 {cnt} 个已有 EFF Mod',
+                content=(f'含 {conflicts} 项同角色冲突，建议点击前往「Mod 库管理」一键归纳到 mod_library。'
+                         if conflicts else '可前往「Mod 库管理」一键归纳到 mod_library，由游戏内 F9 切换器统一管理。'),
+                duration=9000,
+                position=InfoBarPosition.TOP_RIGHT,
+                parent=self,
+            )
+            btn_go = PushButton('去归纳', bar)
+            btn_go.clicked.connect(lambda: (self.switchTo(self.library_page), bar.close()))
+            bar.addWidget(btn_go)
+
+    def _on_efmi_dir_changed(self, path: str) -> None:
+        self.settings['efmi_mods_dir'] = path
+        save_settings(self.settings)
+
+    def _on_convert_efmi_to_library(self, mod_dirs: list[str], library_dir: str) -> None:
+        if not mod_dirs:
+            return
+        set_path_text(self.workspace_page.install_edit, library_dir)
+        self.workspace_page.btn_open_install.setEnabled(True)
+        self._persist_settings()
+        self.switchTo(self.queue_page)
+        self.queue_page._clear_all()
+        for d in mod_dirs:
+            self.queue_page.add_mod(d, '')
+        InfoBar.info('开始批量转化收录', f'共 {len(mod_dirs)} 个 EFMI Mod 将转化并自动收录到 mod_library', duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self)
+        self.queue_page._on_run_clicked()
 
     def _on_dep_custom_path(self, key: str, path: str) -> None:
         if key == 'blender':
             self.settings['blender_path'] = path
         elif key == 'game_dir':
             self.settings['game_dir'] = path
-            mods = Path(path) / 'plugin' / 'mods'
-            if mods.parent.is_dir():
-                set_path_text(self.workspace_page.install_edit, str(mods))
+            lib = Path(path) / 'plugin' / 'mod_library'
+            if lib.parent.is_dir():
+                set_path_text(self.workspace_page.install_edit, str(lib))
         save_settings(self.settings)
         self._start_env_probe()
 
@@ -2993,6 +3089,8 @@ class ConverterStudioWindow(FluentWindow):
             'shared_tools': 'install-shared-tools',
             'animestudio': 'install-animestudio',
             'eff_index': 'update-index',
+            'eff_runtime': 'install-eff-runtime',
+            'eff_switcher': 'install-switcher',
         }.get(key)
 
     def _start_install_all_missing(self) -> None:
@@ -3011,7 +3109,14 @@ class ConverterStudioWindow(FluentWindow):
         action = action_override or self._dep_action_for(dep_key)
         if not action:
             return
-        cmd = [sys.executable, str(ROOT / 'tools' / 'dependency_manager.py'), '--action', action, '--yes']
+        if getattr(sys, 'frozen', False):
+            cli_dir = Path(sys.executable).resolve().parent
+            cli = cli_dir / 'efmi2eff-cli.exe'
+            if not cli.is_file():
+                cli = cli_dir / 'efmi-converter-cli.exe'
+            cmd = [str(cli), '--deps-action', action, '--yes']
+        else:
+            cmd = [sys.executable, str(ROOT / 'tools' / 'dependency_manager.py'), '--action', action, '--yes']
         if extra_arg and action == 'import-index':
             cmd += ['--index-file', extra_arg]
         if self.settings.get('game_dir'):
@@ -3062,7 +3167,8 @@ class ConverterStudioWindow(FluentWindow):
             return
         self.workspace_page.update_mod_inspect(result)
         if result.get('ok'):
-            self.profile_page.load_for_mod(mod_dir, result.get('switches') or [], result.get('profile') or {})
+            sw_cnt = len(result.get('switches') or [])
+            self.workspace_page.update_profile_summary(sw_cnt, 0, False, 0)
 
     def _on_add_to_queue(self, mod_dir: str, char_id: str) -> None:
         self.queue_page.add_mod(mod_dir, char_id)
@@ -3071,7 +3177,10 @@ class ConverterStudioWindow(FluentWindow):
     # ---- Conversion Command Builder ----
     def _build_convert_cmd(self, mod_dir: str, char_id: str, custom_out: str = '', custom_eff: str = '', profile_path: Path | None = None) -> list[str]:
         if getattr(sys, 'frozen', False):
-            cli = Path(sys.executable).resolve().parent / 'efmi-converter-cli.exe'
+            cli_dir = Path(sys.executable).resolve().parent
+            cli = cli_dir / 'efmi2eff-cli.exe'
+            if not cli.is_file():
+                cli = cli_dir / 'efmi-converter-cli.exe'
             cmd = [str(cli)]
         else:
             cmd = [sys.executable, str(ROOT / 'tools' / 'convert_mod.py')]
@@ -3131,13 +3240,12 @@ class ConverterStudioWindow(FluentWindow):
             InfoBar.error('缺少源 Mod 目录', '请先选择或拖入有效的 EFMI/XXMI Mod 目录。', duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self)
             return
         self._persist_settings()
-        profile_path = self.profile_page.persist_if_loaded()
         cmd = self._build_convert_cmd(
             mod_dir=mod_dir,
             char_id=self.workspace_page.selected_char_id,
             custom_out=self.workspace_page.out_edit.text().strip(),
             custom_eff=self.workspace_page.eff_edit.text().strip(),
-            profile_path=profile_path,
+            profile_path=None,
         )
         self._batch_jobs = []
         self._batch_index = -1
@@ -3169,6 +3277,7 @@ class ConverterStudioWindow(FluentWindow):
         self.workspace_page.mark_finished(code, elapsed)
         self.log_page.append_line(f'\n[退出码: {code} | 耗时: {elapsed:.1f}s]\n')
         if code == 0:
+            self.library_page.refresh_library()
             target = self.workspace_page.last_paths.get('installed') or self.workspace_page.last_paths.get('out') or ''
             InfoBar.success('转换完成', f'耗时 {elapsed:.1f}s · {target}', duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self)
         elif code == -1:
@@ -3194,6 +3303,7 @@ class ConverterStudioWindow(FluentWindow):
         self._batch_index += 1
         if self._batch_index >= len(self._batch_jobs):
             self.queue_page.set_running(False)
+            self.library_page.refresh_library()
             InfoBar.success(
                 '批量转换完成',
                 f'共 {len(self._batch_jobs)} 项 · 成功 {self._batch_ok} · 失败 {self._batch_fail}',
@@ -3248,9 +3358,24 @@ class ConverterStudioWindow(FluentWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        dirs = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile() and Path(u.toLocalFile()).is_dir()]
+        paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
+        if not paths:
+            return
+        archives = [p for p in paths if p.is_file() and p.suffix.lower() in ('.zip', '.7z', '.rar')]
+        if archives or self.stackedWidget.currentWidget() is self.library_page:
+            self.switchTo(self.library_page)
+            self.library_page.import_paths(paths)
+            return
+        dirs = [str(p) for p in paths if p.is_dir()]
         if not dirs:
             return
+        # If dropped folder is an EFF package (contains mod.ini with [Mod]/target.path), route to Mod Library
+        if len(dirs) == 1:
+            ini = Path(dirs[0]) / 'mod.ini'
+            if ini.is_file() and '[Mod]' in ini.read_text(encoding='utf-8', errors='ignore')[:2048]:
+                self.switchTo(self.library_page)
+                self.library_page.import_paths([Path(dirs[0])])
+                return
         if len(dirs) > 1:
             self.switchTo(self.queue_page)
             for d in dirs:

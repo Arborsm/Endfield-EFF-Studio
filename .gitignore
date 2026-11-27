@@ -32,3 +32,10 @@ build/
 dist/
 release/
 *.spec
+
+# C++ plugin build intermediates (keep eff_mod_switcher.dll bundled for out-of-the-box Studio install)
+plugins/eff-mod-switcher/bin/*.obj
+plugins/eff-mod-switcher/bin/*.exp
+plugins/eff-mod-switcher/bin/*.lib
+plugins/eff-mod-switcher/bin/*.pdb
+plugins/eff-mod-switcher/bin/*.exe

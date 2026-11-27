@@ -1,49 +1,101 @@
 param(
-  [string]$Output = "release/efmi-to-eff-converter",
+  [string]$Version = "",
+  [string]$Output = "",
   [switch]$Zip,
+  [switch]$SkipPluginBuild,
   [string]$AddonSource = "$env:APPDATA\Blender Foundation\Blender\5.2\scripts\addons\EFF_Blender"
 )
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot/.."
 Push-Location $root
 try {
-  python -m PyInstaller --noconfirm --clean --onefile --console --name efmi-converter-cli `
+  $py = "python"
+  if (Test-Path ".venv/Scripts/python.exe") {
+    $venvPy = (Resolve-Path ".venv/Scripts/python.exe").Path
+    & $venvPy -c "import PySide6, PyInstaller" 2>$null
+    if ($LASTEXITCODE -eq 0) { $py = $venvPy }
+  }
+  if (-not $Version) {
+    $Version = (& $py -c "import sys; sys.path.insert(0, 'tools'); import version; print(version.APP_VERSION)").Trim()
+  }
+  $pkgName = (& $py -c "import sys; sys.path.insert(0, 'tools'); import version; print(version.PACKAGE_NAME)").Trim()
+  if (-not $Output) {
+    $Output = "release/$pkgName-v$Version-win64"
+  }
+
+  if (-not $SkipPluginBuild) {
+    Write-Host "=== Building eff_mod_switcher.dll + running C++ unit tests ==="
+    cmd /c "plugins\eff-mod-switcher\build.bat"
+    if ($LASTEXITCODE -ne 0) { throw "plugins/eff-mod-switcher/build.bat failed ($LASTEXITCODE)" }
+  }
+  $switcherDll = "plugins/eff-mod-switcher/bin/eff_mod_switcher.dll"
+  if (-not (Test-Path $switcherDll)) {
+    throw "Bundled plugin DLL not found: $switcherDll"
+  }
+
+  Write-Host "=== Packaging $pkgName v$Version ==="
+  & $py -m PyInstaller --noconfirm --clean --onefile --console --name efmi2eff-cli `
     --hidden-import=configparser --hidden-import=dataclasses --hidden-import=ast `
-    --hidden-import=numpy tools/convert_mod.py
-  python -m PyInstaller --noconfirm --clean --onefile --windowed --name efmi-to-eff-converter `
+    --hidden-import=numpy --hidden-import=PIL --hidden-import=PIL.Image `
+    --paths=tools tools/convert_mod.py
+  if ($LASTEXITCODE -ne 0) { throw "PyInstaller CLI build failed" }
+
+  & $py -m PyInstaller --noconfirm --clean --onefile --windowed --name $pkgName `
     --exclude-module PySide6.QtWebEngine --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets `
     --exclude-module PySide6.QtPdf --exclude-module PySide6.QtPdfWidgets `
     --exclude-module PySide6.Qt3DCore --exclude-module PySide6.Qt3DRender --exclude-module PySide6.Qt3DInput `
     --exclude-module PySide6.QtMultimedia --exclude-module PySide6.QtMultimediaWidgets `
     --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQuickWidgets `
     --exclude-module PySide6.QtCharts --exclude-module PySide6.QtDataVisualization `
-    tools/convert_gui.py
+    --paths=tools tools/convert_gui.py
+  if ($LASTEXITCODE -ne 0) { throw "PyInstaller GUI build failed" }
+
   if (Test-Path $Output) { Remove-Item -Recurse -Force $Output }
   New-Item -ItemType Directory -Force $Output | Out-Null
-  Copy-Item dist/efmi-converter-cli.exe $Output/
-  Copy-Item dist/efmi-to-eff-converter.exe $Output/
+  Copy-Item "dist/efmi2eff-cli.exe" "$Output/"
+  Copy-Item "dist/$pkgName.exe" "$Output/"
+
   robocopy tools "$Output/tools" /E /XD __pycache__ /XF *.pyc | Out-Host
   if ($LASTEXITCODE -ge 8) { throw "robocopy tools failed with exit code $LASTEXITCODE" }
   $global:LASTEXITCODE = 0
+
   Copy-Item -Recurse config "$Output/config"
-  New-Item -ItemType Directory -Force "$Output/reference/upstream" | Out-Null
-  Copy-Item -Recurse reference/upstream/EFF-blender "$Output/reference/upstream/EFF-blender"
-
-  if (-not (Test-Path $AddonSource)) {
-    throw "EFF_Blender addon source not found: $AddonSource"
+  if (Test-Path "assets/character_icons") {
+    New-Item -ItemType Directory -Force "$Output/assets" | Out-Null
+    Copy-Item -Recurse "assets/character_icons" "$Output/assets/character_icons"
   }
-  New-Item -ItemType Directory -Force "$Output/addon-scripts/addons" | Out-Null
-  robocopy $AddonSource "$Output/addon-scripts/addons/EFF_Blender" /E /XD __pycache__ /XF *.pyc | Out-Host
-  if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
-  $global:LASTEXITCODE = 0
 
-  Copy-Item README.md "$Output/README.txt" -ErrorAction SilentlyContinue
+  # Bundle EFF Mod Switcher plugin (installable directly from Studio's Dependencies page)
+  New-Item -ItemType Directory -Force "$Output/plugins/eff-mod-switcher/bin" | Out-Null
+  Copy-Item $switcherDll "$Output/plugins/eff-mod-switcher/bin/eff_mod_switcher.dll"
+  if (Test-Path "plugins/eff-mod-switcher/README.md") {
+    Copy-Item "plugins/eff-mod-switcher/README.md" "$Output/plugins/eff-mod-switcher/README.md"
+  }
+
+  if (Test-Path "reference/upstream/EFF-blender") {
+    New-Item -ItemType Directory -Force "$Output/reference/upstream" | Out-Null
+    Copy-Item -Recurse reference/upstream/EFF-blender "$Output/reference/upstream/EFF-blender"
+  }
+
+  if (Test-Path $AddonSource) {
+    New-Item -ItemType Directory -Force "$Output/addon-scripts/addons" | Out-Null
+    robocopy $AddonSource "$Output/addon-scripts/addons/EFF_Blender" /E /XD __pycache__ /XF *.pyc | Out-Host
+    if ($LASTEXITCODE -ge 8) { throw "robocopy addon failed with exit code $LASTEXITCODE" }
+    $global:LASTEXITCODE = 0
+  } else {
+    Write-Host "Note: EFF_Blender addon not bundled from $AddonSource (Studio Dependencies page will auto-download it)."
+  }
+
+  Copy-Item README.md "$Output/README.md" -ErrorAction SilentlyContinue
+  if (Test-Path docs) {
+    Copy-Item -Recurse docs "$Output/docs"
+  }
+
   if ($Zip) {
     $zipPath = "$Output.zip"
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
     Compress-Archive -Path "$Output/*" -DestinationPath $zipPath -CompressionLevel Optimal
-    Write-Host "Zip written to $zipPath"
+    Write-Host "ZIP_WRITTEN $zipPath"
   }
-  Write-Host "Release written to $Output"
-  Write-Host "Blender 5.2 and AnimeStudio are resolved by the CLI; missing dependencies can be downloaded after confirmation."
+  Write-Host "RELEASE_WRITTEN $Output"
 } finally { Pop-Location }

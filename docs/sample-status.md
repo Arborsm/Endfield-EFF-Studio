@@ -219,4 +219,13 @@ outputs/exports/ardelia-campus-jk-test
 3. **`BC7-sRGB` 纯黑 `_EmissiveTex` 抢占 `_BaseMap` + 分支局部贴图污染（`akekuri` 衣服纯黑、`E662E9` 裤面粉红块、`1548EA` C0 发黑）**：并非 RabbitFX 着色器上色导致；实测源包内存在真正的全彩 `_BaseMap`（如 `akekuri` `6ce62a4b` 37.7MB、`E662E9` `a265ced0` 16MB 与 `f32baaa7` 8MB、`1548EA` `9742a9bb` 16MB），仅因同为 `BC7-sRGB` 的纯黑 `_EmissiveTex` 排序在前抢占了 `Diffuse`。现通过 32×32 缩略采样把极暗稀疏 sRGB 自动分流至 `Emissive → _EmissiveTex`，多候选按分辨率与非零覆盖率优选，并隔离分支内局部 `ps-t*` 不污染组件默认贴图。
 4. **`_BaseMap` 槽缺失保护（`408C9F` Emerald Wonderland 1.2）**：`material_texture_overrides` 补齐 `'eiem_texture._BaseMap' in source_mat` 保护，重转通过（28 mesh / 18 tex / 12 switches / 554 bones 0 mismatch）。
 
+## 2026-11-27 v1.0.0 里程碑（预览图、UI 部件开关全量补齐与 Endfield EFF Studio 发布）
+
+- **全库预览图补齐**：`tools/convert_mod.py` 导出自动保存 `preview.jpg`，并已为游戏库 `plugin\mod_library\` 内 46 个含源预览图的 Mod 包补齐 `preview.jpg`。
+- **UI 驱动部件开关批量重转（15/15 三件套 `--audit` 全通过）**：针对无 `[Key*]` 的屏幕菜单/轮盘 UI Mod（`akekuri`、`E662E9`、`CB2057`、`DFF454`、`0C3086`、`B2EA00`、`2DC3AE`、`DC88CA`、`A6DC56`、`21336E`、`657741`、`8D59DF`、`FCAE10`、`3D8037`、`D477A2`），新增命名空间全局变量解析、`[CommandListProcessToggles]` 单变量与复合 `&&`/`||`/`!=` 别名默认求值及互斥折叠，15/15 全部 0 error / 0 bone mismatch 通过并更新至 `plugin\mod_library\`（其中 14 个成功提取 1–44 个部件开关）。
+- **`Endfield EFF Studio v1.0.0` & `eff_mod_switcher.dll v1.0.0`**：
+  - 游戏内切换器升级为 3 列大图卡片网格、无锁内存流图片缓存、修复放大浮层互斥锁死锁、生效卡片下方内联部件开关抽屉与默认开启的全局热键冲突屏蔽（`test_core.exe` 40/40 PASS + `LIGHTBOX_OK`）。
+  - Studio 集成「Mod 库管理」（EFF 压缩包/文件夹拖入收录、启动自动巡检 `plugin\mods` 提示归纳、EFMI Mods 目录自动探测与一键批量转库、原地 `[KeySwitchN]` 快捷键/显示名编辑）与「依赖与下载」（新增 EFF 运行时框架 GitHub 安装/更新/卸载 + 内置 `eff_mod_switcher` 一键安装/更新/卸载）。
+
+
 

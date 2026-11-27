@@ -300,7 +300,12 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
 
 def main():
     _ensure_utf8_stdio()
-    ap = argparse.ArgumentParser(description='Convert one EFMI/XXMI mod to an EFF Format 3 package')
+    if len(sys.argv) >= 2 and sys.argv[1] == '--deps-action':
+        from dependency_manager import _cli_main as deps_cli_main
+        return deps_cli_main(['--action', *sys.argv[2:]])
+    from version import APP_NAME, APP_VERSION
+    ap = argparse.ArgumentParser(description=f'{APP_NAME} v{APP_VERSION} - Convert one EFMI/XXMI mod to an EFF Format 3 package')
+    ap.add_argument('--version', action='version', version=f'{APP_NAME} {APP_VERSION}')
     ap.add_argument('--mod', required=True, help='EFMI/XXMI mod directory')
     ap.add_argument('--eff', help='official unpacked .eff source package; generated with AnimeStudio when missing')
     ap.add_argument('--character', help='character id/alias/internal code in config/characters.json (auto-detected if omitted)')
@@ -615,14 +620,21 @@ def main():
             raise SystemExit('Post-export Blender audit failed: ' + '; '.join(audit_errors))
 
     if args.install:
-        emit_progress(stage='pipeline', step='install', name='复制到游戏 plugin/mods', percent=95)
         target_root = rel_or_abs(args.install).resolve()
+        is_library = target_root.name.lower() == 'mod_library'
+        emit_progress(stage='pipeline', step='install',
+                      name='收录到游戏 plugin/mod_library' if is_library else '复制到游戏 plugin/mods',
+                      percent=95)
         target = target_root / out.name
         if not args.dry_run:
             target_root.mkdir(parents=True, exist_ok=True)
             if target.exists():
                 shutil.rmtree(target)
             shutil.copytree(out, target)
+            if is_library:
+                for ini_file in target.rglob('mod.ini'):
+                    if ini_file.is_file():
+                        ini_file.rename(ini_file.with_name('mod.ini.off'))
         print('INSTALLED', target, flush=True)
     emit_progress(stage='pipeline', step='done', name='转换完成', percent=100)
     print('DONE', out)
