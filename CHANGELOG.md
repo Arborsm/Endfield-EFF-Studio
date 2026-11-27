@@ -2,12 +2,15 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
-## [Unreleased]
+## [1.0.2] - 2026-11-28
 
 ### 新增
 - 新增集中式版本更新日志，正式 Release 发布页复用对应版本章节。
 - 更新提醒对话框以 Markdown 形式展示发布说明；版本变更后的首次启动会显示本地更新日志。
 - 发行包附带 `CHANGELOG.md`，CI 会校验当前版本必须存在对应更新日志章节。
+
+### 修复
+- 临时修复 KeySwitch 串键：EFF 运行时通过 MinHook 拦截包实例更新提交，合成按键脉冲期间仅放行目标包与目标绑定，抑制其他包相同按键的误触发；包实例 ID 按安装路径 SHA256 计算。
 
 ### 变更
 - 统一任务日志的 warning/error 识别逻辑，减少日志导出与问题过滤中的误判。
