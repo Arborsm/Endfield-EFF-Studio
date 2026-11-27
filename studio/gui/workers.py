@@ -2,7 +2,7 @@
 from studio.gui.common import *  # noqa: F401,F403
 from studio.gui.keymap import resolve_default_eff_keys
 from studio.gui.progress import kill_process_tree, parse_progress_line
-from studio.i18n import current_language
+from studio.i18n import current_language, tr
 
 class ModInspectWorker(QThread):
     finished_inspect = Signal(str, dict)
@@ -20,7 +20,7 @@ class ModInspectWorker(QThread):
         name = re.sub(r'^_+copy$|_copy$', '', name, flags=re.IGNORECASE)
         name = re.sub(r'\.\d+$', '', name).strip('_- ')
         if not name or name.lower() in ('copy', 'mesh', 'draw'):
-            return f'组件 C{cid}'
+            return tr('workers.inspect.component_fallback', cid=cid)
         return name[:22]
 
     def run(self) -> None:
@@ -79,13 +79,13 @@ class ModInspectWorker(QThread):
                 parts = var_parts.get(var, [])
                 hint_bits = []
                 if is_color:
-                    hint_bits.append(f'配色 · {len(vals)} 档')
+                    hint_bits.append(tr('workers.inspect.color_levels', count=len(vals)))
                 else:
-                    hint_bits.append(f'开关 · {len(vals)} 档')
+                    hint_bits.append(tr('workers.inspect.switch_levels', count=len(vals)))
                 if var_has_ttl.get(var):
-                    hint_bits.append('TTL透明')
+                    hint_bits.append(tr('workers.inspect.ttl_transparent'))
                 if parts:
-                    shown = ' / '.join(parts[:2]) + (f' 等{len(parts)}项' if len(parts) > 2 else '')
+                    shown = ' / '.join(parts[:2]) + (tr('workers.inspect.parts_more', count=len(parts)) if len(parts) > 2 else '')
                     hint_bits.append(shown)
                 switches.append({
                     'variable': var,
@@ -107,7 +107,7 @@ class ModInspectWorker(QThread):
                         'values': vals,
                         'default_val': int(parsed.defaults.get(var, 0)),
                         'is_color': True,
-                        'hint': f'配色 · {len(vals)} 档' + (f' · {shown}' if shown else ''),
+                        'hint': tr('workers.inspect.color_levels', count=len(vals)) + (f' · {shown}' if shown else ''),
                     })
 
             resolve_default_eff_keys(switches)

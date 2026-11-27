@@ -7,7 +7,7 @@ from studio.gui.widgets.cards import StudioCard
 from studio.gui.widgets.hotkey import HotkeyRecorderButton
 
 class SwitchRowWidget(QFrame):
-    """One intuitive row representing a single in-game EFF Mod 按键控制 button."""
+    """One intuitive row representing a single in-game EFF mod key-control button."""
     changed = Signal()
 
     def __init__(
@@ -143,7 +143,7 @@ class SwitchRowWidget(QFrame):
             }}
         """)
         self.recorder._refresh_ui()
-        # Authentic in-game EFF Mod 按键控制 dark slate-blue button styling
+        # Authentic in-game EFF mod key-control dark slate-blue button styling
         self.preview_lbl.setStyleSheet("""
             QLabel {
                 background-color: #1D3554;
