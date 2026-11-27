@@ -1,11 +1,26 @@
-"""Resource path and structured binary readers."""
+"""Resource section collection and structured binary readers."""
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
 
-from studio.pipeline.efmi.model import ResourceDef
+from studio.pipeline.efmi.model import IniSection, ResourceDef
+
+
+def collect_resources(sections: list[IniSection]) -> dict[str, ResourceDef]:
+    resources: dict[str, ResourceDef] = {}
+    for section in sections:
+        if not section.name.startswith('Resource'):
+            continue
+        resources[section.name] = ResourceDef(
+            name=section.name,
+            filename=section.kv.get('filename'),
+            stride=int(section.kv['stride']) if section.kv.get('stride', '').isdigit() else None,
+            format=section.kv.get('format'),
+            type=section.kv.get('type'),
+        )
+    return resources
 
 
 def resource_path(root: Path, resource: ResourceDef) -> Path:

@@ -30,7 +30,7 @@ from studio.pipeline.efmi.expressions import (  # noqa: E402,F401
     apply_command_defaults,
     eval_default_expression,
 )
-from studio.pipeline.efmi.resources import read_structured, resource_path  # noqa: E402,F401
+from studio.pipeline.efmi.resources import collect_resources, read_structured, resource_path  # noqa: E402,F401
 from studio.pipeline.efmi.buffers import (  # noqa: E402,F401
     compact_range,
     decode_blend,
@@ -43,6 +43,9 @@ from studio.pipeline.efmi.buffers import (  # noqa: E402,F401
 from studio.pipeline.efmi.visibility import default_condition_visible  # noqa: E402,F401
 from studio.pipeline.efmi.summary import parsed_mod_summary, write_summary  # noqa: E402,F401
 from studio.pipeline.efmi.texture_heuristics import TextureKindInference  # noqa: E402,F401
+from studio.pipeline.efmi.key_swaps import collect_key_swaps  # noqa: E402,F401
+from studio.pipeline.efmi.toggles import collect_defaults_and_toggle_aliases  # noqa: E402,F401
+from studio.pipeline.efmi.component_scan import discover_component_entrypoints  # noqa: E402,F401
 from studio.pipeline.efmi.postprocess import (  # noqa: E402,F401
     apply_ib_skip_components,
     filter_non_color_pass_draws,
@@ -77,196 +80,13 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         except ValueError:
             return ttl_alpha_globals.get(value)
 
-    resources: dict[str, ResourceDef] = {}
-    for section in sections:
-        if not section.name.startswith('Resource'):
-            continue
-        resources[section.name] = ResourceDef(
-            name=section.name,
-            filename=section.kv.get('filename'),
-            stride=int(section.kv['stride']) if section.kv.get('stride', '').isdigit() else None,
-            format=section.kv.get('format'),
-            type=section.kv.get('type'),
-        )
+    resources = collect_resources(sections)
 
-    key_swaps: dict[str, dict] = {}
-    for section in sections:
-        if not section.name.startswith('Key'):
-            continue
-        variables = [key for key in section.kv if key.startswith('$')]
-        for variable in variables:
-            raw_values = section.kv.get(variable, '')
-            values = []
-            for item in raw_values.split(','):
-                item = item.strip()
-                if not item:
-                    continue
-                try:
-                    values.append(int(float(item)))
-                except ValueError:
-                    pass
-            key_swaps[variable] = {
-                'section': section.name,
-                'key': section.kv.get('key', ''),
-                'type': section.kv.get('type', ''),
-                'condition': section.kv.get('condition', ''),
-                'values': values,
-            }
+    key_swaps = collect_key_swaps(sections)
 
-    defaults: dict[str, int] = {}
-    global_re = re.compile(r'global\s+(?:persist\s+)?(\$[\\\w]+)\s*=\s*(-?\d+)')
-    for key, value in pre_kv.items():
-        if key.startswith('global persist $') or key.startswith('global $'):
-            name = key.rsplit(' ', 1)[-1]
-            try:
-                defaults[name] = int(float(value))
-            except ValueError:
-                pass
-    for section in sections:
-        if section.name != 'Constants':
-            continue
-        for raw in section.lines:
-            pm = global_re.search(raw.strip())
-            if pm:
-                defaults[pm.group(1)] = int(pm.group(2))
-    apply_command_defaults(sections, 'CommandListProcessToggles', defaults)
+    defaults, toggle_aliases = collect_defaults_and_toggle_aliases(pre_kv, sections)
 
-    # Extract boolean toggle aliases (single-var AND compound &&/||/!=) from [CommandListProcessToggles]
-    # e.g. `$FlJxMa0DgA = ($swapvar_toggle_5 == 0)` -> {'$FlJxMa0DgA': ['$swapvar_toggle_5', 0]}
-    # and compound `$gHf6Z9x5AQ = ($swapvar_toggle_0 == -1) && ($swapvar_toggle_7 == -1)`
-    # collapses all random-hash aliases sharing the same source vars into one clean switch variable.
-    toggle_aliases: dict[str, list] = {}
-    pt_sec = next((s for s in sections if s.name == 'CommandListProcessToggles'), None)
-    if pt_sec is not None:
-        alias_eq_re = re.compile(r'^(\$[\\\w]+)\s*=\s*\(?\s*(\$[\\\w]+)\s*==\s*(-?\d+)\s*\)?$')
-        assign_re = re.compile(r'^(\$[\\\w]+)\s*=\s*(.+)$')
-        cmp_re = re.compile(r'(\$[\\\w]+)\s*(==|!=)\s*(-?\d+)')
-
-        def _eval_toggle_rhs(expr: str) -> bool | None:
-            # Evaluate simple && / || combinations of ($var == N) and ($var != N) against defaults
-            or_terms = [t.strip() for t in expr.split('||')]
-            any_true = False
-            for ot in or_terms:
-                and_terms = [a.strip() for a in ot.split('&&')]
-                all_true = True
-                for at in and_terms:
-                    at = at.strip('() ')
-                    cm = cmp_re.fullmatch(at)
-                    if not cm:
-                        return None
-                    vname, op, rhs_v = cm.group(1), cm.group(2), int(cm.group(3))
-                    cur_v = int(defaults.get(vname, 0))
-                    ok = (cur_v == rhs_v) if op == '==' else (cur_v != rhs_v)
-                    if not ok:
-                        all_true = False
-                        break
-                if all_true:
-                    any_true = True
-                    break
-            return any_true
-
-        compound_entries: list[tuple[str, tuple[str, ...], str, bool]] = []
-        for raw in pt_sec.lines:
-            s = raw.strip()
-            if not s or s.startswith(';'):
-                continue
-            am = alias_eq_re.fullmatch(s)
-            if am:
-                alias_var, src_var, target_val = am.group(1), am.group(2), int(am.group(3))
-                toggle_aliases[alias_var] = [src_var, target_val]
-                defaults[alias_var] = 1 if int(defaults.get(src_var, 0)) == target_val else 0
-                continue
-            gm = assign_re.fullmatch(s)
-            if gm:
-                alias_var, rhs = gm.group(1), gm.group(2).strip()
-                if ('&&' in rhs or '||' in rhs or '!=' in rhs) and '$' in rhs:
-                    ev = _eval_toggle_rhs(rhs)
-                    if ev is not None:
-                        defaults[alias_var] = 1 if ev else 0
-                        vars_used = tuple(sorted(set(re.findall(r'\$[\\\w]+', rhs))))
-                        rhs_norm = re.sub(r'\s+', '', rhs)
-                        compound_entries.append((alias_var, vars_used, rhs_norm, ev))
-
-        # Group compound aliases by their involved source variables
-        by_var_group: dict[tuple[str, ...], dict[str, tuple[list[str], bool]]] = {}
-        for alias_var, vars_used, rhs_norm, ev in compound_entries:
-            grp = by_var_group.setdefault(vars_used, {})
-            entry = grp.setdefault(rhs_norm, ([], ev))
-            entry[0].append(alias_var)
-
-        for vars_used, expr_map in by_var_group.items():
-            clean_parts = [re.sub(r'^swapvar_', '', v.lstrip('$').rsplit('\\', 1)[-1], flags=re.IGNORECASE) for v in vars_used]
-            if len(vars_used) == 1:
-                synth_var = f'$swapvar_{clean_parts[0]}_alt'
-            else:
-                synth_var = '$swapvar_' + '_x_'.join(clean_parts)
-            if len(expr_map) >= 2:
-                # Multiple mutually exclusive combinations -> single multi-state switch (0..K-1)
-                default_state = 0
-                for state_idx, (rhs_norm, (aliases, ev)) in enumerate(expr_map.items()):
-                    if ev:
-                        default_state = state_idx
-                    for a in aliases:
-                        toggle_aliases[a] = [synth_var, state_idx]
-                defaults[synth_var] = default_state
-            else:
-                # Single compound condition -> single on/off switch (0/1)
-                rhs_norm, (aliases, ev) = next(iter(expr_map.items()))
-                for a in aliases:
-                    toggle_aliases[a] = [synth_var, 1]
-                defaults[synth_var] = 1 if ev else 0
-
-    components: dict[int, ComponentDef] = {}
-    draw_section_to_cids: dict[str, list[int]] = {}
-    comp_id_assign_re = re.compile(r'^\$\\EFMIv1\\component_id\s*=\s*(\d+)', re.IGNORECASE)
-    callback_draw_re = re.compile(r'^CommandList\\EFMIv1\\Callback_Component_DrawCustom\s*=\s*(?:ref\s+)?(\S+)', re.IGNORECASE)
-
-    for section in sections:
-        cid: int | None = None
-        m = re.fullmatch(r'TextureOverride_(?:EntryPoint_)?Component(\d+)(?:_LOD0)?', section.name)
-        if m:
-            cid = int(m.group(1))
-            # Honor explicit $\EFMIv1\component_id = N when it differs from the section number
-            # (e.g. EntryPoint_Component12 setting component_id = 11 for merged skeleton range 11).
-            for raw in section.lines:
-                cm = comp_id_assign_re.match(raw.strip())
-                if cm:
-                    cid = int(cm.group(1))
-                    break
-        else:
-            m_lod0 = re.fullmatch(r'TextureOverride_EntryPoint_LOD0\.([0-9A-Fa-f]{8})_(\d+)_(\d+)', section.name)
-            if m_lod0:
-                for raw in section.lines:
-                    cm = comp_id_assign_re.match(raw.strip())
-                    if cm:
-                        cid = int(cm.group(1))
-                        break
-        if cid is None:
-            continue
-        comp = components.setdefault(cid, ComponentDef(cid))
-        comp.hash = section.kv.get('hash') or comp.hash
-        for attr, key in [
-            ('match_index_count', 'match_index_count'),
-            ('match_first_index', 'match_first_index'),
-            ('match_first_vertex', 'match_first_vertex'),
-        ]:
-            if key in section.kv:
-                try:
-                    setattr(comp, attr, int(section.kv[key]))
-                except ValueError:
-                    pass
-        for raw in section.lines:
-            cbm = callback_draw_re.match(raw.strip())
-            if cbm:
-                lst = draw_section_to_cids.setdefault(cbm.group(1), [])
-                if cid not in lst:
-                    lst.append(cid)
-            else:
-                rm = re.match(r'^run\s*=\s*(CommandList_Draw_\S+)', raw.strip(), re.IGNORECASE)
-                if rm:
-                    lst = draw_section_to_cids.setdefault(rm.group(1), [])
-                    if cid not in lst:
-                        lst.append(cid)
+    components, draw_section_to_cids = discover_component_entrypoints(sections)
 
     mesh_comment_re = re.compile(r';\s*\[mesh:([^\]]+)\]\s*\[vertex_count:(\d+)\]')
     alpha_draw_comment_re = re.compile(r';\s*Draw\s+Component\s+\d+\s+(.+)', re.IGNORECASE)
