@@ -47,7 +47,11 @@ from studio.pipeline.efmi.key_swaps import collect_key_swaps  # noqa: E402,F401
 from studio.pipeline.efmi.toggles import collect_defaults_and_toggle_aliases  # noqa: E402,F401
 from studio.pipeline.efmi.component_scan import discover_component_entrypoints  # noqa: E402,F401
 from studio.pipeline.efmi.raw_crossib import parse_raw_crossib_components  # noqa: E402,F401
-from studio.pipeline.efmi.command_parser import TextureHelperTracer, harvest_variable_dispatch_textures  # noqa: E402,F401
+from studio.pipeline.efmi.command_parser import (  # noqa: E402,F401
+    TextureHelperTracer,
+    harvest_variable_dispatch_textures,
+    replay_external_draws,
+)
 from studio.pipeline.efmi.postprocess import (  # noqa: E402,F401
     apply_ib_skip_components,
     filter_non_color_pass_draws,
@@ -407,164 +411,11 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 texture_refs=draw_textures,
             ))
 
-    external_draw_seen: set[tuple] = set()
-
-    def append_external_draws(
-        section_name: str,
-        prefix_conditions: list[str],
-        caller_component: int,
-        inherited_resources: dict[str, str],
-        inherited_textures: dict[str, str],
-    ) -> None:
-        target = section_map.get(section_name)
-        if target is None or re.fullmatch(r'CommandList_Draw_Component\d+', target.name):
-            return
-        has_draw = any(
-            draw_re.search(raw.strip()) or ttl_run_re.match(raw.strip())
-            for raw in target.lines
-        )
-        if not has_draw:
-            return
-
-        target_component = caller_component
-        target_comp = components.setdefault(target_component, ComponentDef(target_component))
-        target_resources = dict(inherited_resources)
-        target_texture_refs = dict(inherited_textures)
-        for key, value in target_resources.items():
-            target_comp.resources.setdefault(key, value)
-
-        pending_name = target.name
-        pending_vertex_count: int | None = None
-        local_conditions: list[str] = []
-        pending_ttl_first: int | None = None
-        pending_ttl_count: int | None = None
-        pending_ttl_alpha: float | None = None
-        pending_ttl_mask_channel: int | None = None
-
-        for raw in target.lines:
-            stripped = raw.strip()
-            if not stripped:
-                continue
-            mm = mesh_comment_re.search(stripped)
-            if mm:
-                pending_name = mm.group(1)
-                pending_vertex_count = int(mm.group(2))
-                continue
-            bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
-            if bind:
-                key, resource_name = bind.group(1), bind.group(2)
-                target_comp.resources.setdefault(key, resource_name)
-                if key not in target_resources or not _is_non_lod0_branch(local_conditions):
-                    target_resources[key] = resource_name
-                continue
-            tex = texture_bind_re.search(stripped)
-            if tex:
-                kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
-                target_texture_refs[kind] = tex.group(2)
-                continue
-            ps_tex = ps_tex_bind_re.match(stripped)
-            if ps_tex:
-                slot_m = re.match(r'^(ps-t(?:\d+|\[[^\]]+\]))', stripped, re.IGNORECASE)
-                slot_tok = slot_m.group(1).lower() if slot_m else ''
-                is_high_slot = slot_tok.startswith('ps-t') and slot_tok[4:].isdigit() and int(slot_tok[4:]) >= 60
-                if not is_high_slot:
-                    hints = _extract_slot_format_hints(local_conditions)
-                    kind = infer_texture_kind(ps_tex.group(1), format_hint=hints.get(slot_tok))
-                    if kind is None and '[' in slot_tok:
-                        kind = infer_texture_kind(slot_tok)
-                    if kind and ps_tex.group(1) in resources and resources[ps_tex.group(1)].normalized_filename:
-                        target_texture_refs[kind] = ps_tex.group(1)
-                continue
-            if stripped.startswith('if '):
-                local_conditions.append(stripped[3:].strip())
-                continue
-            if stripped.startswith('elif '):
-                if local_conditions:
-                    local_conditions[-1] = stripped[5:].strip()
-                continue
-            if stripped.startswith('else if '):
-                if local_conditions:
-                    local_conditions[-1] = stripped[8:].strip()
-                continue
-            if stripped == 'else':
-                if local_conditions:
-                    local_conditions[-1] = f'!({local_conditions[-1]})'
-                continue
-            if stripped.startswith('endif'):
-                if local_conditions:
-                    local_conditions.pop()
-                continue
-
-            ttl_value = ttl_value_re.match(stripped)
-            if ttl_value:
-                if ttl_value.group(1).lower() == 'first':
-                    pending_ttl_first = int(ttl_value.group(2))
-                else:
-                    pending_ttl_count = int(ttl_value.group(2))
-                continue
-
-            if stripped.startswith(r'$\EFMITTL\alpha') and '=' in stripped:
-                pending_ttl_alpha = resolve_ttl_alpha(stripped.split('=', 1)[1])
-                continue
-            if stripped.startswith(r'$\EFMITTL\mask_channel') and '=' in stripped:
-                try:
-                    pending_ttl_mask_channel = int(stripped.split('=', 1)[1].strip())
-                except ValueError:
-                    pass
-                continue
-
-            is_ttl_draw = stripped.startswith(';') and 'EFMI TTL:' in stripped
-            if ttl_run_re.match(stripped):
-                if pending_ttl_first is None or pending_ttl_count is None:
-                    continue
-                count, first = pending_ttl_count, pending_ttl_first
-                ttl_alpha = pending_ttl_alpha
-                ttl_mask_channel = pending_ttl_mask_channel
-                pending_ttl_count = None
-                pending_ttl_first = None
-                pending_ttl_alpha = None
-                pending_ttl_mask_channel = None
-                is_ttl_draw = True
-            else:
-                if stripped.startswith(';') and not is_ttl_draw:
-                    continue
-                dm = draw_re.search(stripped)
-                if not dm:
-                    continue
-                count = int(dm.group(1) or dm.group(3))
-                first = int(dm.group(2) or dm.group(4))
-            if count <= 3:
-                continue
-
-            conditions = prefix_conditions + local_conditions
-            draw_resources = dict(target_resources)
-            draw_textures = dict(target_texture_refs)
-            key = (
-                target_component,
-                count,
-                first,
-                tuple(conditions),
-                is_ttl_draw,
-                tuple(sorted(draw_resources.items())),
-                tuple(sorted(draw_textures.items())),
-            )
-            if key in external_draw_seen:
-                continue
-            external_draw_seen.add(key)
-            target_comp.draws.append(DrawRange(
-                component_id=target_component,
-                count=count,
-                first=first,
-                conditions=conditions,
-                mesh_name=pending_name,
-                commented_vertex_count=pending_vertex_count,
-                ttl=is_ttl_draw,
-                resources=draw_resources,
-                texture_refs=draw_textures,
-            ))
-
-    for section_name, cid, conditions, inherited_resources, inherited_textures in external_invocations:
-        append_external_draws(section_name, conditions, cid, inherited_resources, inherited_textures)
+    replay_external_draws(
+        external_invocations, section_map, draw_re, ttl_run_re, ttl_value_re,
+        mesh_comment_re, texture_bind_re, ps_tex_bind_re, texture_kind_names,
+        resources, components, infer_texture_kind, resolve_ttl_alpha,
+    )
 
     # Raw XXMI / CrossIB texture overrides do not have EFMI's generated
     # component command lists or merged skeleton. Parsing lives in raw_crossib.py.
