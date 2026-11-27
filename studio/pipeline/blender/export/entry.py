@@ -16,6 +16,12 @@ from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT, ensure_e
 from studio.pipeline.blender.export.materials import material_slot_for_object, transfer_author_channels
 from studio.pipeline.blender.export.bones import json_prop, object_bone_source_catalog, official_slot_donor
 from studio.pipeline.blender.export.switches import create_efmi_switch_collections
+from studio.pipeline.blender.export.transfer import (
+    collect_hidden_targets,
+    filter_unmodified_targets,
+    restore_vanilla_hairt_passes,
+    sanitize_vertex_groups,
+)
 
 ensure_eff_addon()
 
@@ -382,63 +388,17 @@ for obj in bpy.data.objects:
 # such as hair_01 + hairt_01 translucent bangs.
 coverage_by_obj={r['object']:float(r.get('coverage',0.0)) for r in channel_transfer_reports if isinstance(r,dict) and 'object' in r}
 overrides_by_obj={r['object']:bool(r.get('texture_overrides')) for r in material_reports if isinstance(r,dict) and 'object' in r}
-bound_by_target={}
-for obj in bound:
-    bound_by_target.setdefault(target_token(obj),[]).append(obj)
-skipped_unmodified_targets=[]
-filtered_bound=[]
-for token,objs in bound_by_target.items():
-    if len(objs)==1:
-        obj=objs[0]
-        off=find_official(token)
-        if (not obj.hide_render
-            and obj.name not in switchable
-            and not obj.get('efmi_colour_variable')
-            and not obj.get('efmi_ttl_draw')
-            and not overrides_by_obj.get(obj.name,False)
-            and len(obj.data.polygons)==len(off.data.polygons)
-            and coverage_by_obj.get(obj.name,0.0)>=0.90):
-            skipped_unmodified_targets.append({'target_token':token,'object':obj.name,'official_object':off.name,'coverage':coverage_by_obj.get(obj.name,0.0)})
-            continue
-    filtered_bound.extend(objs)
-bound=filtered_bound
-if skipped_unmodified_targets:
-    print('SKIPPED_UNMODIFIED_TARGETS',len(skipped_unmodified_targets),[x['target_token'] for x in skipped_unmodified_targets])
+bound,skipped_unmodified_targets=filter_unmodified_targets(
+    bound, target_token, find_official, switchable, coverage_by_obj, overrides_by_obj,
+)
 
 # When a hair-toggle mod replaces a dual-material official hair_01 + hairt_01 target
 # with BOTH an unmodified vanilla hair state (no texture override, coverage >= 0.90) and
 # a custom hair state, duplicate the unmodified vanilla hair state onto material_slot=1
 # (official hairt_01) in the same switch state so vanilla translucent bangs are preserved!
-hairt_pair_additions=[]
-for obj in list(bound):
-    if obj.get('efmi_colour_variable') or obj.get('efmi_ttl_draw'):
-        continue
-    if overrides_by_obj.get(obj.name,False):
-        continue
-    off=find_official(target_token(obj))
-    if len(off.material_slots)<2:
-        continue
-    slot1_mat=off.material_slots[1].material
-    if slot1_mat is None or 'hairt' not in slot1_mat.name.lower():
-        continue
-    if len(obj.data.polygons)!=len(off.data.polygons) or coverage_by_obj.get(obj.name,0.0)<0.90:
-        continue
-    if len(obj.data.materials)<2:
-        continue
-    dup=obj.copy()
-    dup.data=obj.data.copy()
-    dup.name=(obj.name[:52]+'__hairt')[:60]
-    link_collection=obj.users_collection[0] if obj.users_collection else bpy.context.scene.collection
-    link_collection.objects.link(dup)
-    for poly in dup.data.polygons:
-        poly.material_index=1
-    if obj.name in switchable:
-        switchable[dup.name]=switchable[obj.name]
-    dup.hide_render=obj.hide_render
-    try: dup.hide_set(False)
-    except Exception: pass
-    hairt_pair_additions.append(dup)
-    print('RESTORED_VANILLA_HAIRT_PASS',obj.name,'->',dup.name,slot1_mat.name)
+hairt_pair_additions=restore_vanilla_hairt_passes(
+    bound, target_token, find_official, overrides_by_obj, coverage_by_obj, switchable,
+)
 bound.extend(hairt_pair_additions)
 
 switch_info=create_efmi_switch_collections(
@@ -449,32 +409,7 @@ switch_info=create_efmi_switch_collections(
 # Sanitize any unmapped vertex groups (groups not present in the shared armature,
 # e.g. out-of-palette LOD1 or legacy slot indices) so EFF export_skin_binding
 # never fails on stray unmapped groups.
-arm_bone_names={b.name for b in arm.data.bones}
-skin_sanitized_reports=[]
-for obj in bound:
-    bad_groups=[g for g in list(obj.vertex_groups) if g.name not in arm_bone_names]
-    if not bad_groups:
-        continue
-    valid_groups=[g for g in obj.vertex_groups if g.name in arm_bone_names]
-    fallback_group=valid_groups[0] if valid_groups else None
-    if fallback_group is None:
-        cid=int(obj['efmi_component'])
-        off_obj=official_by_component.get(cid)
-        off_bone=next((g.name for g in (off_obj.vertex_groups if off_obj else []) if g.name in arm_bone_names),None)
-        if off_bone:
-            fallback_group=obj.vertex_groups.new(name=off_bone)
-    bad_indices={g.index for g in bad_groups}
-    reassigned=0
-    for v in obj.data.vertices:
-        has_valid=any(gr.group not in bad_indices and gr.weight>0.0 for gr in v.groups)
-        if not has_valid and fallback_group is not None:
-            fallback_group.add([v.index],1.0,'REPLACE')
-            reassigned+=1
-    bad_names=[g.name for g in bad_groups]
-    for g in bad_groups:
-        obj.vertex_groups.remove(g)
-    skin_sanitized_reports.append({'object':obj.name,'removed_groups':bad_names,'reassigned_vertices':reassigned})
-    print('SKIN_SANITIZED',obj.name,'removed',bad_names,'reassigned',reassigned)
+skin_sanitized_reports=sanitize_vertex_groups(bound, arm, official_by_component)
 
 # Components intercepted by EFMI but never redrawn are hidden replacements,
 # EXCEPT CPU-posed pass-through components: those redraw the vanilla mesh
@@ -482,18 +417,7 @@ for obj in bound:
 # would incorrectly erase body parts (e.g. eyebrows) the author never meant
 # to remove.
 failed_cids=set(int(x) for x in json_prop(bpy.context.scene,'efmi_failed_components_json',[]) if isinstance(x,(int,float)))
-hidden_targets=[]
-for cid in sorted(mapped_cids-recon_cids):
-    if components[cid].get('cpu_posed'):
-        print('CPU_POSED_PASSTHROUGH', cid, Path(components[cid]['mesh']).stem, '(kept visible, texture overrides not yet applied)')
-        continue
-    if cid in failed_cids:
-        print('FAILED_RECON_PASSTHROUGH', cid, Path(components[cid]['mesh']).stem, '(kept visible because reconstruction failed)')
-        continue
-    token=Path(components[cid]['mesh']).stem
-    obj=find_official(token)
-    obj.hide_render=True
-    hidden_targets.append(obj)
+hidden_targets=collect_hidden_targets(mapped_cids, recon_cids, components, failed_cids, find_official)
 export_objects=bound+hidden_targets
 print('EXPORT_START objects=%d visible=%d hidden=%d hidden_targets=%d lods=%s'%(len(export_objects),sum(not o.hide_render for o in export_objects),sum(o.hide_render for o in export_objects),len(hidden_targets),lod_levels))
 # LOD expansion is handled by the upstream exporter after metadata binding.
