@@ -12,13 +12,16 @@ Architecture highlights:
 """
 from __future__ import annotations
 
+import datetime
 import html
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -2864,35 +2867,65 @@ class LogPage(QWidget):
         super().__init__(parent)
         self.setObjectName('LogPage')
         self.last_paths: dict[str, str] = {}
+        self.env_info: dict[str, dict[str, Any]] = {}
         self._raw_lines: list[str] = []
+        self._only_issues = False
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 16, 24, 18)
         lay.setSpacing(10)
 
-        lay.addWidget(TitleLabel('任务运行日志', self))
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        hdr.addWidget(TitleLabel('任务日志', self))
+        hdr.addStretch(1)
+
+        btn_export_log = PushButton(FIF.SAVE, '导出日志', self)
+        btn_export_log.setToolTip('将当前控制台日志保存为 .log 文件')
+        btn_export_log.clicked.connect(self._export_log_file)
+        hdr.addWidget(btn_export_log)
+
+        btn_export_zip = PrimaryPushButton(FIF.ZIP_FOLDER if hasattr(FIF, 'ZIP_FOLDER') else FIF.SHARE, '导出诊断包', self)
+        btn_export_zip.setToolTip('一键打包控制台日志、转换日志、审查报告与游戏插件日志 (.zip)')
+        btn_export_zip.clicked.connect(self._export_diagnostic_zip)
+        hdr.addWidget(btn_export_zip)
+        lay.addLayout(hdr)
 
         bar = QHBoxLayout()
-        bar.setSpacing(8)
+        bar.setSpacing(6)
         self.filter_edit = SearchLineEdit(self)
-        self.filter_edit.setPlaceholderText('过滤日志关键字（如 ERROR / AUTO_TTL / INSTALLED）…')
+        self.filter_edit.setPlaceholderText('过滤日志关键字（如 WARNING / ERROR / INSTALLED）…')
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._rerender)
         bar.addWidget(self.filter_edit, 1)
 
-        btn_copy = PushButton(FIF.COPY, '复制全部', self)
+        self.btn_only_issues = PillPushButton('仅警告/错误', self)
+        self.btn_only_issues.setCheckable(True)
+        self.btn_only_issues.setFixedHeight(32)
+        self.btn_only_issues.clicked.connect(self._toggle_only_issues)
+        bar.addWidget(self.btn_only_issues)
+
+        btn_copy = ToolButton(FIF.COPY, self)
+        btn_copy.setFixedSize(32, 32)
+        btn_copy.setToolTip('复制全部日志')
         btn_copy.clicked.connect(self._copy_all)
         bar.addWidget(btn_copy)
 
-        btn_clr = PushButton(FIF.BROOM, '清空', self)
+        btn_clr = ToolButton(FIF.BROOM, self)
+        btn_clr.setFixedSize(32, 32)
+        btn_clr.setToolTip('清空日志')
         btn_clr.clicked.connect(self._clear)
         bar.addWidget(btn_clr)
 
-        btn_logs = PushButton(FIF.FOLDER, '阶段日志目录', self)
+        btn_logs = ToolButton(FIF.FOLDER, self)
+        btn_logs.setFixedSize(32, 32)
+        btn_logs.setToolTip('打开阶段日志目录')
         btn_logs.clicked.connect(lambda: self._open_dir(self.last_paths.get('logs') or str(ROOT / 'work' / 'convert')))
         bar.addWidget(btn_logs)
 
-        btn_rep = PushButton(FIF.DOCUMENT, '报告目录', self)
+        btn_rep = ToolButton(FIF.DOCUMENT, self)
+        btn_rep.setFixedSize(32, 32)
+        btn_rep.setToolTip('打开审查报告目录')
         btn_rep.clicked.connect(lambda: self._open_dir(self.last_paths.get('reports') or str(ROOT / 'outputs' / 'reports')))
         bar.addWidget(btn_rep)
         lay.addLayout(bar)
@@ -2907,39 +2940,126 @@ class LogPage(QWidget):
         c_lay.addWidget(self.console)
         lay.addWidget(self.card, 1)
 
-    def _color_for(self, line: str) -> str:
+    @staticmethod
+    def _is_issue_line(line: str) -> bool:
+        up = line.upper()
+        return any(tok in up for tok in ('WARNING', 'WARN:', '[WARN]', 'ERROR', 'TRACEBACK', 'EXCEPTION', 'FAILED', 'AUDIT_FAIL'))
+
+    def _toggle_only_issues(self) -> None:
+        self._only_issues = self.btn_only_issues.isChecked()
+        self._rerender()
+
+    def _color_for(self, line: str) -> tuple[str, str]:
         dark = isDarkTheme()
-        low = line.lower()
-        if 'error' in low or 'traceback' in low or 'failed' in low:
-            return '#F87171' if dark else '#DC2626'
+        up = line.upper()
+        if any(tok in up for tok in ('ERROR', 'TRACEBACK', 'EXCEPTION', 'FAILED', 'AUDIT_FAIL')):
+            return ('#F87171' if dark else '#DC2626', '')
+        if 'WARNING' in up or 'WARN:' in up or '[WARN]' in up:
+            return ('#FBBF24' if dark else '#B45309', '#3A2B11' if dark else '#FEF3C7')
         if line.startswith(('INSTALLED ', 'DONE ', 'READY ')):
-            return '#4ADE80' if dark else '#15803D'
+            return ('#4ADE80' if dark else '#15803D', '')
         if line.startswith(('[deps]', '[source]', '[character]', '[profile]', 'AUTO_TTL_DONOR')):
-            return '#FBBF24' if dark else '#B45309'
+            return ('#FBBF24' if dark else '#B45309', '')
         if line.startswith(('+ ', '$ ')):
-            return '#60A5FA' if dark else '#2563EB'
-        return '#D1D5DB' if dark else '#1F2937'
+            return ('#60A5FA' if dark else '#2563EB', '')
+        return ('#D1D5DB' if dark else '#1F2937', '')
 
     def append_line(self, text: str) -> None:
         self._raw_lines.append(text)
+        if self._only_issues and not self._is_issue_line(text):
+            return
         flt = self.filter_edit.text().strip().lower()
         if flt and flt not in text.lower():
             return
         self._append_html(text)
 
     def _append_html(self, text: str) -> None:
-        color = self._color_for(text)
+        color, bg = self._color_for(text)
         escaped = html.escape(text.rstrip('\r\n'))
+        extra = f' background-color:{bg}; font-weight:600;' if bg else ''
         self.console.moveCursor(QTextCursor.MoveOperation.End)
-        self.console.insertHtml(f'<span style="color:{color}; white-space:pre-wrap;">{escaped}</span><br>')
+        self.console.insertHtml(f'<span style="color:{color};{extra} white-space:pre-wrap;">{escaped}</span><br>')
         self.console.moveCursor(QTextCursor.MoveOperation.End)
 
     def _rerender(self) -> None:
         self.console.clear()
         flt = self.filter_edit.text().strip().lower()
         for line in self._raw_lines:
+            if self._only_issues and not self._is_issue_line(line):
+                continue
             if not flt or flt in line.lower():
                 self._append_html(line)
+
+    def write_diagnostic_zip(self, dest_path: Path) -> int:
+        file_count = 0
+        with zipfile.ZipFile(dest_path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr('studio_console.log', ''.join(self._raw_lines) or '(empty)\n')
+            file_count += 1
+
+            env_snap = {
+                'app_name': APP_NAME,
+                'app_version': APP_VERSION,
+                'switcher_version': SWITCHER_VERSION,
+                'exported_at': datetime.datetime.now().isoformat(timespec='seconds'),
+                'platform': platform.platform(),
+                'python': sys.version,
+                'frozen': bool(getattr(sys, 'frozen', False)),
+                'last_paths': self.last_paths,
+                'env_info': self.env_info,
+            }
+            zf.writestr('env_summary.json', json.dumps(env_snap, ensure_ascii=False, indent=2))
+            file_count += 1
+
+            logs_dir = Path(self.last_paths.get('logs') or '')
+            if logs_dir.is_dir():
+                for lp in sorted(logs_dir.glob('*.log')):
+                    zf.write(lp, f'convert_logs/{lp.name}')
+                    file_count += 1
+
+            rep_dir = Path(self.last_paths.get('reports') or (ROOT / 'outputs' / 'reports'))
+            if rep_dir.is_dir():
+                recent_reps = sorted(rep_dir.glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)[:6]
+                for rp in recent_reps:
+                    zf.write(rp, f'reports/{rp.name}')
+                    file_count += 1
+
+            game_dir = Path(str((self.env_info.get('game_dir') or {}).get('path') or ''))
+            if game_dir.is_dir():
+                for glog in (
+                    game_dir / 'plugin' / 'eff_mod_switcher.log',
+                    game_dir / 'plugin' / 'eff.log',
+                    game_dir / 'eff.log',
+                ):
+                    if glog.is_file():
+                        zf.write(glog, f'game_logs/{glog.name}')
+                        file_count += 1
+        return file_count
+
+    def _export_log_file(self) -> None:
+        ts = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+        base_dir = Path.home() / 'Desktop' if (Path.home() / 'Desktop').is_dir() else ROOT
+        default_path = str(base_dir / f'eff-studio-{ts}.log')
+        picked, _ = QFileDialog.getSaveFileName(self, '导出运行日志', default_path, 'Log Files (*.log *.txt);;All Files (*.*)')
+        if not picked:
+            return
+        try:
+            Path(picked).write_text(''.join(self._raw_lines), encoding='utf-8')
+            InfoBar.success('日志已导出', Path(picked).name, duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+        except Exception as exc:
+            InfoBar.error('导出失败', str(exc), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+
+    def _export_diagnostic_zip(self) -> None:
+        ts = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+        base_dir = Path.home() / 'Desktop' if (Path.home() / 'Desktop').is_dir() else ROOT
+        default_path = str(base_dir / f'eff-studio-diag-{ts}.zip')
+        picked, _ = QFileDialog.getSaveFileName(self, '导出诊断日志包', default_path, 'ZIP Archive (*.zip)')
+        if not picked:
+            return
+        try:
+            cnt = self.write_diagnostic_zip(Path(picked))
+            InfoBar.success('诊断包已导出', f'{Path(picked).name}（共 {cnt} 个文件）', duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+        except Exception as exc:
+            InfoBar.error('导出诊断包失败', str(exc), duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _clear(self) -> None:
         self._raw_lines.clear()
@@ -3152,6 +3272,7 @@ class ConverterStudioWindow(FluentWindow):
 
     def _on_env_probed(self, info: dict[str, dict[str, Any]]) -> None:
         self._last_env_info = info
+        self.log_page.env_info = dict(info)
         self.deps_page.update_all(info)
         self.workspace_page.update_env_summary(info)
         game_dir = str((info.get('game_dir') or {}).get('path') or '')
