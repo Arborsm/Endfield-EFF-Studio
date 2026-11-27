@@ -25,6 +25,24 @@ class I18nTests(unittest.TestCase):
         with patch.dict(os.environ, {'EFMI2EFF_LANG': 'en-US'}):
             self.assertEqual(resolve_language('zh-CN'), 'en-US')
 
+    def test_structured_index_progress_uses_name_key(self):
+        from studio.gui.progress import format_index_progress_text
+        from studio.i18n import set_language
+
+        payload = {
+            'name_key': 'deps.index.update', 'params': {}, 'name': '本地增量更新索引',
+            'done': 12, 'total': 20, 'percent': 60, 'parsed': 3, 'reused': 9,
+            'rate': 4.0, 'eta_sec': 8,
+        }
+        old = set_language('en-US')
+        try:
+            text = format_index_progress_text(payload)
+            self.assertIn('Updating local incremental index', text)
+            self.assertIn('New 3', text)
+            self.assertIn('About 8s left', text)
+        finally:
+            set_language(old)
+
 
 if __name__ == '__main__':
     unittest.main()

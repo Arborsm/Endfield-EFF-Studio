@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
 from studio.deps.progress import emit_progress
+from studio.i18n import tr
 
 
 INDEX_PROGRESS_RE = re.compile(
@@ -15,7 +16,18 @@ def run_index_update_streamed(animestudio, game, ws, cwd, log_file=None):
     cmd = [str(animestudio), '--update-eff-index', str(game), str(ws)]
     started = time.perf_counter()
     last_emit = 0.0
-    emit_progress(stage='index', name='正在扫描游戏资产清单', percent=0, done=0, total=0, parsed=0, reused=0, removed=0)
+    emit_progress(
+        stage='index',
+        name=tr('deps.index.scanning'),
+        name_key='deps.index.scanning',
+        params={},
+        percent=0,
+        done=0,
+        total=0,
+        parsed=0,
+        reused=0,
+        removed=0,
+    )
     log_fh = None
     if log_file is not None:
         Path(log_file).parent.mkdir(parents=True, exist_ok=True)
@@ -50,7 +62,9 @@ def run_index_update_streamed(animestudio, game, ws, cwd, log_file=None):
                     pct = int(done * 100 / total) if total > 0 else 0
                     emit_progress(
                         stage='index',
-                        name='本地增量更新索引',
+                        name=tr('deps.index.update'),
+                        name_key='deps.index.update',
+                        params={},
                         percent=pct,
                         done=done,
                         total=total,
