@@ -252,7 +252,7 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
             import_log = Path(log).with_name('source-index-import.log')
             try:
                 print('[source] trying prebuilt index', version, flush=True)
-                emit_progress(stage='index', name=f'导入预建索引 {version}', percent=30)
+                emit_progress(stage='index', name=tr('cli.progress.import_prebuilt_index', version=version), percent=30)
                 run(import_cmd, import_log, dry)
                 print('[source] prebuilt index imported', flush=True)
             except RuntimeError:
@@ -279,7 +279,7 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
 
     cmd = [animestudio, '--export-eff-prefab', game, workspace, prefab, staging]
     print('[source] generating', target, 'from', prefab, flush=True)
-    emit_progress(stage='source', name=f'导出官方角色源 {stem}', percent=85)
+    emit_progress(stage='source', name=tr('cli.progress.export_official_source', stem=stem), percent=85)
     run(cmd, log, dry)
     if dry:
         return target
@@ -291,7 +291,7 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
         shutil.move(str(target), str(backup))
         print('[source] previous source moved to', backup, flush=True)
     shutil.move(str(expected), str(target))
-    emit_progress(stage='source', name=f'官方角色源 {stem} 已就绪', percent=100)
+    emit_progress(stage='source', name=tr('cli.progress.official_source_ready', stem=stem), percent=100)
     print('[source] generated', target, flush=True)
     return target
 
@@ -330,9 +330,9 @@ def main():
     ap.add_argument('--no-switches', action='store_true')
     ap.add_argument('--no-colors', action='store_true', help='disable automatic colour-variant switches detected from EFMI bindings')
     ap.add_argument('--audit', action='store_true', help='run full 3-script Blender audits (bone_sources, verify_eff_import, geometry) + mod.ini key/texture checks after export')
-    ap.add_argument('--switch-overrides', help='JSON object: {"$swapkey0":{"key":"F4","label":"动作名称"}}')
+    ap.add_argument('--switch-overrides', help=tr('cli.help.switch_overrides'))
     ap.add_argument('--switch-key', action='append', help='override one switch key, for example $swapkey0=F4; repeatable')
-    ap.add_argument('--switch-label', action='append', help='override one switch label, for example $swapkey0=上衣; repeatable')
+    ap.add_argument('--switch-label', action='append', help=tr('cli.help.switch_label'))
     ap.add_argument('--physics', choices=['off', 'inherit'], help='experimental physics conversion')
     ap.add_argument('--max-texture-size', type=int, default=0, help='optional VRAM optimization: cap exported DDS textures (e.g. 4096, 2048, 1024; -1 = smart half-step 8K->4K/4K->2K; 0 = keep original)')
     ap.add_argument('--keep-blends', action='store_true', help='save intermediate .blend files (uses multi-process legacy mode or saves conversion blend)')
@@ -441,14 +441,14 @@ def main():
     elif args.dry_run:
         print('[dry-run] would prepare EFF shared native tools in', resource_root)
     else:
-        if not resolver.confirm('未找到 EFF shared native tools。是否由 EFF addon 自动下载并准备？', default=False):
+        if not resolver.confirm(tr('cli.prompt.shared_tools'), default=False):
             raise SystemExit('EFF shared native tools are required; download declined')
-        emit_progress(stage='shared_tools', name='准备 EFF Shared Native Tools', percent=-1)
+        emit_progress(stage='shared_tools', name=tr('cli.progress.prepare_shared_tools'), percent=-1)
         run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'prepare_shared_tools.py', [],
                            logs / '00b_shared_tools.log', args.backend, blender, args.dry_run,
                            factory=True, addon_path=addon_path)
 
-    emit_progress(stage='pipeline', step='slotmap', name='构建骨骼槽位映射', percent=12)
+    emit_progress(stage='pipeline', step='slotmap', name=tr('cli.progress.build_bone_slot_map'), percent=12)
     run_python_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'bone_slots.py', [mod, eff, slot_map], logs / '00_slotmap.log', args.dry_run)
 
     physics_mode = args.physics or opts.get('physics', 'off')
@@ -483,7 +483,7 @@ def main():
     )
 
     if use_fast_single_session:
-        emit_progress(stage='pipeline', step='export', name='单会话高速重建、导出与审查', percent=45)
+        emit_progress(stage='pipeline', step='export', name=tr('cli.progress.fast_single_session'), percent=45)
         fast_cfg = {
             'mod': str(mod),
             'eff': str(eff),
@@ -517,21 +517,21 @@ def main():
         run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'fast_pipeline.py', [fast_cfg_path],
                            logs / '01_fast_pipeline.log', args.backend, blender, args.dry_run, addon_path=addon_path)
     else:
-        emit_progress(stage='pipeline', step='reconstruct', name='重建 EFMI 几何与法线', percent=28)
+        emit_progress(stage='pipeline', step='reconstruct', name=tr('cli.progress.reconstruct_geometry'), percent=28)
         run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'reconstruct.py', [mod, recon_blend, work / 'texture-previews', reports / f'{stem}-reconstruct.json'],
                            logs / '01_reconstruct.log', args.backend, blender, args.dry_run, factory=True, addon_path=addon_path)
 
-        emit_progress(stage='pipeline', step='bones', name='写入骨骼命名与元数据', percent=44)
+        emit_progress(stage='pipeline', step='bones', name=tr('cli.progress.write_bone_metadata'), percent=44)
         run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'bone_names.py', [slot_map, named_blend],
                            logs / '02_bones.log', args.backend, blender, args.dry_run, blend=recon_blend, addon_path=addon_path)
 
-        emit_progress(stage='pipeline', step='attach', name='导入官方包并挂接骨架', percent=60)
+        emit_progress(stage='pipeline', step='attach', name=tr('cli.progress.attach_official_skeleton'), percent=60)
         run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'official_attach.py', [eff, slot_map, reports / f'{stem}-attach.json', conversion_blend],
                            logs / '03_attach.log', args.backend, blender, args.dry_run, blend=named_blend, addon_path=addon_path)
 
         export_blend = conversion_blend
         if physics_mode == 'inherit':
-            emit_progress(stage='pipeline', step='physics', name='继承官方物理并转移布料权重', percent=72)
+            emit_progress(stage='pipeline', step='physics', name=tr('cli.progress.inherit_physics'), percent=72)
             components_json = eff / 'physics' / 'components.json'
             run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'physics.py', [components_json, physics_blend],
                                logs / '04_physics.log', args.backend, blender, args.dry_run, blend=conversion_blend, addon_path=addon_path)
@@ -562,12 +562,12 @@ def main():
         if switch_overrides_path is not None:
             export_args.extend(['--switch-overrides', switch_overrides_path])
 
-        emit_progress(stage='pipeline', step='export', name='导出 EFF Format 3 资源包', percent=84)
+        emit_progress(stage='pipeline', step='export', name=tr('cli.progress.export_eff_package'), percent=84)
         run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'export' / 'entry.py', export_args,
                            logs / '05_export.log', args.backend, blender, args.dry_run, blend=export_blend, addon_path=addon_path)
 
         if args.audit and not args.dry_run:
-            emit_progress(stage='pipeline', step='audit', name='运行 Blender 三件套审查', percent=90)
+            emit_progress(stage='pipeline', step='audit', name=tr('cli.progress.run_blender_audits'), percent=90)
             run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'audits' / 'exported_bone_sources.py', [slot_map, out, bone_rep],
                                logs / '06a_audit_bones.log', args.backend, blender, args.dry_run, blend=export_blend, addon_path=addon_path)
             run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'audits' / 'verify_import.py', [out, import_rep],
@@ -580,14 +580,14 @@ def main():
         tex_cap = int(getattr(args, 'max_texture_size', 0) or 0)
         if tex_cap != 0:
             half_step = tex_cap < 0
-            label = '智能半降 (8K→4K/4K→2K)' if half_step else f'≤{tex_cap}px BC7'
-            emit_progress(stage='pipeline', step='export', name=f'优化导出贴图显存 ({label})', percent=91)
+            label = tr('cli.progress.smart_half_step') if half_step else f'≤{tex_cap}px BC7'
+            emit_progress(stage='pipeline', step='export', name=tr('cli.progress.optimize_textures', label=label), percent=91)
             from studio.core.texture_optimizer import optimize_eff_packages
             opt_res = optimize_eff_packages(ROOT, [out], max_dim=0 if half_step else tex_cap, compress_rgba=True, half_step=half_step, backup=False)
             print(f"[texopt] optimized={opt_res['optimized']} saved={opt_res['saved_mb']}MB ({opt_res['before_mb']}MB -> {opt_res['after_mb']}MB)", flush=True)
 
     if args.audit and not args.dry_run:
-        emit_progress(stage='pipeline', step='audit_check', name='校验审查报告与热键门禁', percent=93)
+        emit_progress(stage='pipeline', step='audit_check', name=tr('cli.progress.validate_audits'), percent=93)
 
         audit_errors = []
         audit_warnings = []
@@ -636,7 +636,7 @@ def main():
         target_root = rel_or_abs(args.install).resolve()
         is_library = target_root.name.lower() == 'mod_library'
         emit_progress(stage='pipeline', step='install',
-                      name='收录到游戏 plugin/mod_library' if is_library else '复制到游戏 plugin/mods',
+                      name=tr('cli.progress.install_to_library') if is_library else tr('cli.progress.install_to_mods'),
                       percent=95)
         target = target_root / out.name
         if not args.dry_run:
@@ -649,7 +649,7 @@ def main():
                     if ini_file.is_file():
                         ini_file.rename(ini_file.with_name('mod.ini.off'))
         print('INSTALLED', target, flush=True)
-    emit_progress(stage='pipeline', step='done', name='转换完成', percent=100)
+    emit_progress(stage='pipeline', step='done', name=tr('cli.progress.conversion_complete'), percent=100)
     print('DONE', out)
     print('WORK', work)
     print('LOGS', logs)
