@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
 from studio.paths import app_root
+from studio.i18n import tr
 from studio.deps.constants import (
     ANIMESTUDIO_SHA256,
     ANIMESTUDIO_URL,
@@ -155,7 +156,7 @@ class DetectionMixin:
         if userprofile:
             locallow = Path(userprofile) / 'AppData' / 'LocalLow'
             log_entries: list[tuple[float, str, Path]] = []
-            for vendor, region in (('Gryphline', '国际服'), ('Hypergryph', '国服')):
+            for vendor, region in (('Gryphline', tr('deps.detect.region_global')), ('Hypergryph', tr('deps.detect.region_cn'))):
                 for fname in ('Player.log', 'Player-prev.log'):
                     lf = locallow / vendor / 'Endfield' / fname
                     if lf.is_file():
@@ -186,7 +187,7 @@ class DetectionMixin:
                         return ''
 
                 # 2a. HKCU\Software\{GRYPHLINK,Hypergryph}\Launcher\<hash>\install_path
-                for vendor, label in (('GRYPHLINK', '注册表 国际服 GRYPHLINK'), ('Hypergryph', '注册表 国服 鹰角启动器')):
+                for vendor, label in (('GRYPHLINK', tr('deps.detect.registry_global_gryphlink')), ('Hypergryph', tr('deps.detect.registry_cn_launcher'))):
                     try:
                         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'Software\{vendor}\Launcher') as lkey:
                             idx = 0
@@ -208,7 +209,7 @@ class DetectionMixin:
                         pass
 
                 # 2b. HKCU\Software\{Hypergryph,Gryphline}\Endfield direct keys
-                for vendor, label in (('Hypergryph', '注册表 国服 Endfield'), ('Gryphline', '注册表 国际服 Endfield')):
+                for vendor, label in (('Hypergryph', tr('deps.detect.registry_cn_endfield')), ('Gryphline', tr('deps.detect.registry_global_endfield'))):
                     try:
                         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'Software\{vendor}\Endfield') as ekey:
                             for vn in ('install_path', 'game_install_path', 'InstallPath', 'GamePath'):
@@ -241,7 +242,7 @@ class DetectionMixin:
                                         loc = _read_reg_str(ckey, 'InstallLocation')
                                         if not (name_re.search(disp) or name_re.search(loc)):
                                             continue
-                                        lbl = f'注册表卸载项 ({disp or child_name})'
+                                        lbl = tr('deps.detect.registry_uninstall_entry', name=(disp or child_name))
                                         if loc:
                                             _expand_launcher_root(lbl, loc)
                                         icon = _read_reg_str(ckey, 'DisplayIcon').split(',')[0].strip()
@@ -287,7 +288,7 @@ class DetectionMixin:
             if not Path(f'{drive}:/').exists():
                 continue
             for rel in rel_templates:
-                _add('常见默认路径', Path(f'{drive}:/{rel}'))
+                _add(tr('deps.detect.common_default_path'), Path(f'{drive}:/{rel}'))
 
         return found
     def resolve_game_dir(self, explicit=None, configured=None):
@@ -308,7 +309,7 @@ class DetectionMixin:
         for source, candidate in self.detect_endfield_game_dirs():
             self.log(f'game directory ({source}): {candidate}')
             return candidate
-        typed = self.ask_path('未找到游戏目录。请输入包含 Endfield.exe 的游戏目录:')
+        typed = self.ask_path(tr('deps.prompt.game_dir'))
         if typed and self.valid_game_dir(typed):
             return typed.resolve()
         raise RuntimeError('game directory not found; pass --game or set EFMI_GAME')
@@ -340,7 +341,7 @@ class DetectionMixin:
             'ok': bool(b_found),
             'version': b_ver or '',
             'path': b_found or '',
-            'hint': f'v{b_ver}' if b_ver else f'未安装（可一键下载 {BLENDER_VERSION} 便携版，约 310 MB）',
+            'hint': f'v{b_ver}' if b_ver else tr('deps.hint.blender_missing', version=BLENDER_VERSION),
             'installable': True,
         }
 
@@ -377,11 +378,11 @@ class DetectionMixin:
                     a_ver = EFF_ADDON_VERSION
                 break
         out['eff_addon'] = {
-            'name': f'EFF_Blender 插件 v{a_ver or EFF_ADDON_VERSION}',
+            'name': tr('deps.name.eff_addon_version', version=(a_ver or EFF_ADDON_VERSION)),
             'ok': bool(a_found),
             'version': a_ver if a_found else '',
             'path': a_found or '',
-            'hint': f'已就绪 (v{a_ver})' if a_found else f'未安装（可一键下载最新版）',
+            'hint': tr('deps.hint.ready_version', version=a_ver) if a_found else tr('deps.hint.addon_missing'),
             'installable': True,
         }
 
@@ -392,7 +393,7 @@ class DetectionMixin:
             'ok': bool(native),
             'version': '',
             'path': str(native) if native else '',
-            'hint': '已就绪（eff_author_core / texconv）' if native else '未准备（依赖 Blender + EFF_Blender，可一键准备）',
+            'hint': tr('deps.hint.shared_tools_ready') if native else tr('deps.hint.shared_tools_missing'),
             'installable': True,
         }
 
@@ -424,7 +425,7 @@ class DetectionMixin:
             'ok': bool(as_found),
             'version': as_ver if as_found else '',
             'path': as_found or '',
-            'hint': f'已就绪 (v{as_ver} · 用于生成缺失的官方 .eff 源包)' if as_found else '未安装（生成新角色官方源时需要，可一键下载最新版）',
+            'hint': tr('deps.hint.animestudio_ready', version=as_ver) if as_found else tr('deps.hint.animestudio_missing'),
             'installable': True,
         }
 
@@ -445,18 +446,18 @@ class DetectionMixin:
                 if bundles:
                     bits.append(f'{bundles:,} Bundles')
                 if assets:
-                    bits.append(f'{assets:,} 资产')
+                    bits.append(tr('deps.hint.index_assets', count=f'{assets:,}'))
                 if created:
-                    bits.append(f'更新于 {created}')
+                    bits.append(tr('deps.hint.index_updated_on', date=created))
                 idx_detail = ' · '.join(bits)
             except Exception:
                 idx_detail = f'{idx_mb} MB'
         out['eff_index'] = {
-            'name': 'Endfield 资产索引 (eidx)',
+            'name': tr('deps.name.eff_index'),
             'ok': idx_ok,
             'version': '',
             'path': str(idx_file) if idx_ok else str(ws),
-            'hint': f'已缓存（{idx_detail}）' if idx_ok else '尚未构建（可下载云端预建索引，或直接本地增量构建）',
+            'hint': tr('deps.hint.index_cached', detail=idx_detail) if idx_ok else tr('deps.hint.index_missing'),
             'installable': True,
         }
 
@@ -465,7 +466,7 @@ class DetectionMixin:
         g_source = ''
         env_g = os.environ.get('EFMI_GAME')
         for lbl, cand in (
-            ('手动指定', Path(explicit_game).expanduser() if explicit_game else None),
+            (tr('deps.detect.manual_selection'), Path(explicit_game).expanduser() if explicit_game else None),
             ('EFMI_GAME', Path(env_g).expanduser() if env_g else None),
         ):
             if self.valid_game_dir(cand):
@@ -478,11 +479,11 @@ class DetectionMixin:
             g_found = str(g_path)
         extra_cnt = sum(1 for _, p in detected_games if str(p).lower() != (g_found or '').lower())
         if g_found:
-            g_hint = f'来源：{g_source}' + (f'（另检测到 {extra_cnt} 个其他区服安装，可点“指定路径”切换）' if extra_cnt else '')
+            g_hint = tr('deps.hint.game_source', source=g_source) + (tr('deps.hint.game_extra_regions', count=extra_cnt) if extra_cnt else '')
         else:
-            g_hint = '未在注册表、Player.log 或默认安装路径找到，请手动指定 Endfield.exe 所在目录'
+            g_hint = tr('deps.hint.game_not_found')
         out['game_dir'] = {
-            'name': '终末地游戏目录 (Endfield.exe)',
+            'name': tr('deps.detect.game_dir_name'),
             'ok': bool(g_found),
             'version': '',
             'path': g_found or '',
@@ -523,15 +524,15 @@ class DetectionMixin:
                             pass
                 has_proxy = proxy_d3d.is_file() and proxy_d3d.stat().st_size < 1024 * 1024
                 ver_txt = f' {eff_ver}' if eff_ver else ''
-                proxy_txt = '加载代理正常' if has_proxy else '注意：d3dcompiler_47.dll 似非 EFF 代理，建议点击更新修复'
-                eff_hint = f'已安装{ver_txt}（{proxy_txt} · 可随时检查并更新到 GitHub 最新版）'
+                proxy_txt = tr('deps.hint.proxy_ok') if has_proxy else tr('deps.hint.proxy_warning')
+                eff_hint = tr('deps.hint.eff_installed', version_text=ver_txt, proxy=proxy_txt)
             else:
                 eff_path = str((gpath / 'plugin').resolve())
-                eff_hint = '未安装（点击“安装 / 更新”自动从 GitHub ssice-a/EFF 拉取最新版，保留 eff.ini 与 mods）'
+                eff_hint = tr('deps.hint.eff_missing')
         else:
-            eff_hint = '请先指定终末地游戏目录（Endfield.exe），随后即可一键安装/更新 EFF 框架'
+            eff_hint = tr('deps.hint.eff_need_game_dir')
         out['eff_runtime'] = {
-            'name': 'EFF 运行时框架 (eff.dll)',
+            'name': tr('deps.name.eff_runtime'),
             'ok': eff_installed,
             'installed': eff_installed,
             'version': eff_ver,
@@ -557,26 +558,26 @@ class DetectionMixin:
                 sw_path = str(dst_dll.resolve())
                 if bundled_dll and self._file_sha256(dst_dll) == self._file_sha256(bundled_dll):
                     sw_up_to_date = True
-                    sw_hint = f'已安装最新版（{icon_cnt} 个角色头像 · 游戏内按 F9 呼出）'
+                    sw_hint = tr('deps.hint.switcher_latest', count=icon_cnt)
                 elif bundled_dll:
-                    sw_hint = f'检测到已安装旧版（点击“安装 / 更新”升级至 Studio 内置最新版，头像 {icon_cnt} 个）'
+                    sw_hint = tr('deps.hint.switcher_old', count=icon_cnt)
                 else:
-                    sw_hint = f'已安装（{icon_cnt} 个角色头像 · 游戏内按 F9 呼出）'
+                    sw_hint = tr('deps.hint.switcher_installed', count=icon_cnt)
             else:
                 sw_path = str(plugin_dir.resolve())
                 if bundled_dll:
                     bundled_cnt = len(list(bundled_icons.glob('*.png'))) if bundled_icons else 0
-                    sw_hint = f'未安装（内置 DLL + {bundled_cnt} 个角色头像，点击一键安装到游戏 plugin 目录）'
+                    sw_hint = tr('deps.hint.switcher_missing', count=bundled_cnt)
                 else:
-                    sw_hint = '未找到内置 eff_mod_switcher.dll（请先运行 plugins/eff-mod-switcher/build.bat 编译）'
+                    sw_hint = tr('deps.hint.switcher_bundled_missing')
         else:
-            sw_hint = '请先指定终末地游戏目录（Endfield.exe），随后即可一键安装'
+            sw_hint = tr('deps.hint.switcher_need_game_dir')
         out['eff_switcher'] = {
-            'name': 'EFF Mod Switcher 游戏内角色切换器',
+            'name': tr('deps.name.eff_switcher'),
             'ok': sw_installed and (sw_up_to_date or not bundled_dll),
             'installed': sw_installed,
             'needs_update': sw_installed and bool(bundled_dll) and not sw_up_to_date,
-            'version': '1.0.0' if sw_up_to_date else ('旧版' if sw_installed else ''),
+            'version': '1.0.0' if sw_up_to_date else (tr('updates.status.old_version') if sw_installed else ''),
             'path': sw_path,
             'bundled_dll': str(bundled_dll) if bundled_dll else '',
             'hint': sw_hint,
