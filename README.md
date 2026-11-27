@@ -15,7 +15,8 @@
   - **直接拖入 EFF 压缩包（`.zip` / `.7z` / `.rar`）或文件夹**自动校验并收录到 `mod_library`；
   - **启动自动巡检 `plugin\mods\`**：发现已有 EFF 文件夹或同角色冲突时自动提示，一键归纳到 `mod_library`；
   - **EFMI Mods 目录自动探测 & 一键批量转库**：自动扫描 XXMI Launcher / EFMI 的 `Mods` 路径，过滤非角色辅助包与已收录项，一键送入批量队列转化并收录到 `mod_library`；
-  - **原地按键与显示名编辑**：直接在 Mod 库中点击任意带开关 Mod 的「**按键**」按钮，支持快捷键录制与自定义中文显示名，直接写回 `mod.ini` / `mod.ini.off`（无需重新转换）。
+  - **原地按键与显示名编辑**：直接在 Mod 库中点击任意带开关 Mod 的「**按键**」按钮，支持快捷键录制与自定义中文显示名，直接写回 `mod.ini` / `mod.ini.off`（无需重新转换）；
+  - **可选贴图显存优化（VRAM 降压）**：支持在 Mod 库对单套或全库 Mod（以及在转换工作台/CLI 导出时通过 `--max-texture-size 2048|1024`）将 8K/4K 或未压缩 RGBA8 DDS 按 `mod.ini` 的 `linear` 标记安全缩放到 2K/1K BC7/BC5，大幅降低多 Mod 同屏显存占用（防止 Unity 显存超限把其他角色压成低模 LOD），并支持可选备份与一键还原原图。
 - **依赖与下载中心**：
   - 一键检测与安装/更新 **Blender 5.2.5 Portable**、**EFF_Blender 插件**、**EFF Shared Native Tools**、**AnimeStudio**、**Endfield 资产索引（云端预建 / 本地增量 / 本地包导入）**；
   - 一键从 GitHub `ssice-a/EFF` 安装/更新/卸载 **EFF 运行时框架 (`eff.dll` + 代理加载器)**（更新自动备份原版 `d3dcompiler_47.dll` 并保留用户 `eff.ini` 与 Mod）；

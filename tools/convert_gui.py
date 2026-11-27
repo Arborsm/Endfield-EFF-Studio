@@ -1374,6 +1374,20 @@ class WorkspacePage(QWidget):
         self.sw_ttl = make_sw(1, 0, '自动 TTL 透明布料', settings.get('ttl', True))
         self.sw_physics = make_sw(1, 1, '实验性官方物理', settings.get('physics', False))
         self.sw_audit = make_sw(2, 0, 'Blender 三件套审查', settings.get('audit', True))
+
+        tex_box = QHBoxLayout()
+        tex_box.setSpacing(6)
+        tex_box.addWidget(BodyLabel('贴图显存优化', opt_card))
+        tex_box.addStretch(1)
+        self.tex_cap_combo = ComboBox(opt_card)
+        self.tex_cap_combo.addItems(['原图不压缩', '≤2048px BC7 (推荐)', '≤1024px BC7 (省显存)'])
+        self.tex_cap_combo.setFixedHeight(28)
+        saved_cap = int(settings.get('max_texture_size', 0) or 0)
+        cap_idx = {0: 0, 2048: 1, 1024: 2}.get(saved_cap, 0)
+        self.tex_cap_combo.setCurrentIndex(cap_idx)
+        self.tex_cap_combo.setToolTip('导出时自动把 8K/4K 或未压缩贴图降维压为 BC7，防止多 Mod 爆显存导致人物变 LOD 糊模')
+        tex_box.addWidget(self.tex_cap_combo)
+        sw_grid.addLayout(tex_box, 2, 1)
         opt_lay.addLayout(sw_grid)
 
         self.sep2 = QFrame(opt_card)
@@ -3306,6 +3320,9 @@ class ConverterStudioWindow(FluentWindow):
             cmd += ['--physics', 'inherit']
         if self.workspace_page.sw_audit.isChecked():
             cmd.append('--audit')
+        max_tex = (0, 2048, 1024)[self.workspace_page.tex_cap_combo.currentIndex()]
+        if max_tex > 0:
+            cmd += ['--max-texture-size', str(max_tex)]
         if not self.deps_page.sw_auto_dl.isChecked():
             cmd.append('--no-download')
         if profile_path:
@@ -3324,6 +3341,7 @@ class ConverterStudioWindow(FluentWindow):
             'ttl': self.workspace_page.sw_ttl.isChecked(),
             'physics': self.workspace_page.sw_physics.isChecked(),
             'audit': self.workspace_page.sw_audit.isChecked(),
+            'max_texture_size': (0, 2048, 1024)[self.workspace_page.tex_cap_combo.currentIndex()],
             'allow_download': self.deps_page.sw_auto_dl.isChecked(),
         })
         save_settings(self.settings)

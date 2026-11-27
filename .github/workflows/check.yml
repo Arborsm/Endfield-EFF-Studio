@@ -34,7 +34,7 @@ jobs:
       - name: Verify Python syntax, unit tests & headless Qt smoke test
         shell: pwsh
         run: |
-          python -m py_compile tools/version.py tools/character_registry.py tools/dependency_manager.py tools/mod_library_manager.py tools/mod_library_page.py tools/update_checker.py tools/home_page.py tools/efmi_mod_reconstruct.py tools/build_bone_slot_map.py tools/convert_mod.py tools/convert_gui.py
+          python -m py_compile tools/version.py tools/character_registry.py tools/dependency_manager.py tools/mod_library_manager.py tools/mod_library_page.py tools/texture_optimizer.py tools/update_checker.py tools/home_page.py tools/efmi_mod_reconstruct.py tools/build_bone_slot_map.py tools/convert_mod.py tools/convert_gui.py
           python -c @"
           import os, sys, tempfile, zipfile
           from pathlib import Path

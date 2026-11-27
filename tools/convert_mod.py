@@ -335,6 +335,7 @@ def main():
     ap.add_argument('--switch-key', action='append', help='override one switch key, for example $swapkey0=F4; repeatable')
     ap.add_argument('--switch-label', action='append', help='override one switch label, for example $swapkey0=上衣; repeatable')
     ap.add_argument('--physics', choices=['off', 'inherit'], help='experimental physics conversion')
+    ap.add_argument('--max-texture-size', type=int, default=0, help='optional VRAM optimization: cap exported DDS textures to this max dimension (e.g. 2048 or 1024; 0 = keep original)')
     ap.add_argument('--keep-blends', action='store_true', help='save intermediate .blend files (uses multi-process legacy mode or saves conversion blend)')
     ap.add_argument('--legacy-multiprocess', action='store_true', help='force legacy 7-process Blender execution instead of fast single-session pipeline')
     ap.add_argument('--official-blend-cache', help='directory for per-character cached official .blend files (default work/official-blend-cache)')
@@ -572,6 +573,11 @@ def main():
 
     if not args.dry_run:
         copy_mod_preview(mod, out, dry=False)
+        if int(getattr(args, 'max_texture_size', 0) or 0) > 0:
+            emit_progress(stage='pipeline', step='export', name=f'优化导出贴图显存 (≤{args.max_texture_size}px BC7)', percent=91)
+            from texture_optimizer import optimize_eff_packages
+            opt_res = optimize_eff_packages(ROOT, [out], max_dim=int(args.max_texture_size), compress_rgba=True, backup=False)
+            print(f"[texopt] optimized={opt_res['optimized']} saved={opt_res['saved_mb']}MB ({opt_res['before_mb']}MB -> {opt_res['after_mb']}MB)", flush=True)
 
     if args.audit and not args.dry_run:
         emit_progress(stage='pipeline', step='audit_check', name='校验审查报告与热键门禁', percent=93)
