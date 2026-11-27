@@ -107,6 +107,11 @@ DWORD WINAPI UiThreadProc(LPVOID) {
         }
         if (g_stopping.load()) break;
 
+        // Fire due hot-reload retries and refresh status feedback from eff_log.
+        if (g_manager.PollReloadScheduler() && g_ui.visible) {
+            g_ui.Render();
+        }
+
         int vk = g_toggleVK.load();
         if (g_enabled.load() && vk > 0 && IsCurrentProcessForeground()) {
             bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;

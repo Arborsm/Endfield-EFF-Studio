@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -201,6 +203,89 @@ public:
         return ok;
     }
 
+    // ---- Hot-reload retry scheduler -------------------------------------------------
+    // EFF reloads are generation-based and asynchronous. When the game still owns a
+    // character prefab (e.g. it is open in the inspection screen), the path either
+    // defers with automatic retry OR fails permanently after a 30s owner-release
+    // timeout with NO automatic retry. AP_ReloadConfig is a cheap idempotent flag
+    // set (verified in upstream eiem_resource_entry.cpp), so re-triggering is safe
+    // and is the only cure for the permanent-failure case.
+    // Call ScheduleReloadRetries() after every user-facing switch operation;
+    // PollReloadScheduler() from the UI thread message loop.
+
+    std::vector<ULONGLONG> pendingReloadTicks;
+
+    void ScheduleReloadRetriesLocked() {
+        ULONGLONG now = GetTickCount64();
+        pendingReloadTicks = { now + 6000, now + 16000, now + 32000 };
+    }
+
+    // Parse the tail of eff_log.txt for the most recent DEMAND-F10-SETTLED outcome.
+    // Returns empty string when there is no opinion (log missing/unparseable).
+    std::wstring ReadReloadFeedback() const {
+        fs::path logPath = pluginDir / L"eff_log.txt";
+        std::error_code ec;
+        if (!fs::is_regular_file(logPath, ec)) return {};
+        HANDLE h = CreateFileW(logPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return {};
+        LARGE_INTEGER size{};
+        GetFileSizeEx(h, &size);
+        const LONGLONG kTail = 96 * 1024;
+        LONGLONG toRead = (size.QuadPart > kTail) ? kTail : size.QuadPart;
+        LARGE_INTEGER off{};
+        off.QuadPart = size.QuadPart - toRead;
+        SetFilePointerEx(h, off, nullptr, FILE_BEGIN);
+        std::string buf(static_cast<size_t>(toRead), '\0');
+        DWORD got = 0;
+        BOOL okRead = ReadFile(h, buf.data(), static_cast<DWORD>(toRead), &got, nullptr);
+        CloseHandle(h);
+        if (!okRead || got == 0) return {};
+        buf.resize(got);
+
+        size_t pos = buf.rfind("[DEMAND-F10-SETTLED]");
+        if (pos == std::string::npos) return {};
+        std::string line = buf.substr(pos, 400);
+        auto parseField = [&](const char* key, long& out) -> bool {
+            size_t k = line.find(key);
+            if (k == std::string::npos) return false;
+            out = std::atol(line.c_str() + k + strlen(key));
+            return true;
+        };
+        long failed = -1, failedPaths = -1, paths = -1, refreshed = -1;
+        parseField("failed=", failed);
+        parseField("failedPaths=", failedPaths);
+        parseField("paths=", paths);
+        parseField("refreshed=", refreshed);
+        if (failed < 0) return {};
+        // Careful: "failed=" also matches the prefix position of nothing else here -
+        // but "failedPaths=" does not contain "failed=" since 'P' follows 'failed'.
+        if (failed == 0 && failedPaths == 0) {
+            return L"热重载已全部生效";
+        }
+        return L"部分角色重载未完成（通常因该角色界面正打开），稍后自动重试或离开界面后点热重载";
+    }
+
+    // Called from the UI thread loop. Fires due retry triggers and refreshes feedback.
+    // Returns true when a reload actually fired (caller may want to re-render).
+    bool PollReloadScheduler() {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (pendingReloadTicks.empty()) return false;
+        ULONGLONG now = GetTickCount64();
+        if (now < pendingReloadTicks.front()) return false;
+        pendingReloadTicks.erase(pendingReloadTicks.begin());
+
+        std::wstring note;
+        TriggerEffReload(note);
+        std::wstring feedback = ReadReloadFeedback();
+        if (!feedback.empty()) {
+            lastStatus = feedback + (pendingReloadTicks.empty() ? L"" : L"（自动重试中）");
+        }
+        Log("PollReloadScheduler: retry fired, remaining=" + std::to_string(pendingReloadTicks.size()) +
+            " feedback=" + WideToUtf8(feedback));
+        return true;
+    }
+
     // Activate one mod for its character (mutex: disabling every other active mod of that character).
     bool SelectMod(const std::string& charKey, const std::wstring& folderName) {
         std::lock_guard<std::mutex> lk(mtx);
@@ -270,6 +355,7 @@ public:
         ScanLocked();
         std::wstring reloadNote;
         TriggerEffReload(reloadNote);
+        ScheduleReloadRetriesLocked();
 
         // 6. Best-effort organization: move disabled folders out to mod_library/.
         //    Failure is cosmetic only - an ini-off folder is invisible to EFF wherever it sits.
@@ -317,6 +403,7 @@ public:
         std::wstring reloadNote;
         if (disabled > 0) {
             TriggerEffReload(reloadNote);
+            ScheduleReloadRetriesLocked();
             for (const auto& fn : disabledFolders) {
                 MoveFolderLocked(modsDir / fn, libraryDir / fn, false);
             }
@@ -371,6 +458,7 @@ public:
             ScanLocked();
             std::wstring reloadNote;
             TriggerEffReload(reloadNote);
+            ScheduleReloadRetriesLocked();
             // Post-reload organizational move (best effort).
             for (const auto& fn : suspendedFolders) {
                 MoveFolderLocked(modsDir / fn, libraryDir / fn, false);
@@ -420,6 +508,7 @@ public:
             ScanLocked();
             std::wstring reloadNote;
             TriggerEffReload(reloadNote);
+            ScheduleReloadRetriesLocked();
             lastStatus = L"已恢复 " + std::to_wstring(restored) + L" 个 Mod" +
                          (failedRestore > 0 ? (L"（" + std::to_wstring(failedRestore) + L" 个恢复失败，详情见日志）") : L"") +
                          L" · " + reloadNote;
@@ -667,6 +756,7 @@ private:
             if (reloadIfActed) {
                 std::wstring reloadNote;
                 TriggerEffReload(reloadNote);
+                ScheduleReloadRetriesLocked();
             }
             lastStatus = L"互斥整理：同角色仅保留一个生效 Mod，已停用 " + std::to_wstring(totalDisabled) + L" 个冲突项";
         }
