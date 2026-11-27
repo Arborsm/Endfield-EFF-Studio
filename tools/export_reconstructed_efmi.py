@@ -19,12 +19,18 @@ map_path=Path(argv[0]).resolve(); out=Path(argv[1]).resolve()
 report_path=None; lod_levels=[0]; use_efmi_materials='--efmi-materials' in argv
 use_ttl_transparent='--ttl-transparent' in argv
 use_efmi_switches='--efmi-switches' in argv
-use_efmi_color_switches='--efmi-color-switches' in argv
+use_efmi_color_switches=use_efmi_switches and '--no-color-switches' not in argv
 ttl_material_token=None
+switch_overrides={}
 for i,a in enumerate(argv):
     if a=='--report' and i+1<len(argv): report_path=Path(argv[i+1]).resolve()
     if a=='--lods' and i+1<len(argv): lod_levels=[int(x) for x in argv[i+1].split(',') if x.strip()]
     if a=='--ttl-material-token' and i+1<len(argv): ttl_material_token=argv[i+1]
+    if a=='--switch-overrides' and i+1<len(argv):
+        try:
+            switch_overrides=json.loads(Path(argv[i+1]).read_text(encoding='utf-8'))
+        except Exception as exc:
+            print('WARNING failed to read switch overrides:',exc)
 slot_map=json.loads(map_path.read_text(encoding='utf-8'))
 components={int(k):v for k,v in slot_map['components'].items()}
 
@@ -438,11 +444,13 @@ def create_efmi_switch_collections(objects):
             values.append(max(values)+1)
         default=int(efmi_defaults.get(variable,values[0] if values else 0))
         if default not in values: default=values[0]
-        key=efmi_key_to_eff(info.get('key',''),used_keys)
+        override=switch_overrides.get(variable,{}) if isinstance(switch_overrides,dict) else {}
+        key=efmi_key_to_eff(override.get('key') or info.get('key',''),used_keys)
+        label=str(override.get('label') or override.get('name') or ('EFMI '+variable))
         group=bpy.data.collections.new('EFMI_'+variable.lstrip('$'))
         group['eiem_switch_group']=True
         group['eiem_key']=key
-        group['eiem_label']='EFMI '+variable
+        group['eiem_label']=label
         root.children.link(group)
         states={}
         for value in values:
@@ -459,7 +467,7 @@ def create_efmi_switch_collections(objects):
                 if obj.name not in group.objects: group.objects.link(obj)
                 if obj.name not in states[value].objects: states[value].objects.link(obj)
         switch_info.append({
-            'variable':variable,'group':group.name,'key':key,'source_key':info.get('key',''),
+            'variable':variable,'group':group.name,'key':key,'label':label,'source_key':info.get('key',''),
             'values':values,'default':default,
             'states':{str(value):[o.name for o in states[value].objects] for value in values},
         })

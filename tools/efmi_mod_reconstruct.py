@@ -60,6 +60,7 @@ class ComponentDef:
     match_index_count: int | None = None
     match_first_index: int | None = None
     match_first_vertex: int | None = None
+    bone_index_offset: int = 0
     resources: dict[str, str] = field(default_factory=dict)
     texture_refs: dict[str, str] = field(default_factory=dict)
     draws: list[DrawRange] = field(default_factory=list)
@@ -602,6 +603,119 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     for section_name, cid, conditions, inherited_resources, inherited_textures in external_invocations:
         append_external_draws(section_name, conditions, cid, inherited_resources, inherited_textures)
 
+    if not components:
+        # Raw XXMI texture overrides do not have EFMI's generated component
+        # command lists or merged skeleton.  Each override owns one replacement
+        # object; blend indices are local to the matched official mesh palette.
+        # Give each object a large deterministic slot base so the rest of the
+        # pipeline can keep treating vertex groups as global numeric slots.
+        raw_section_re = re.compile(r'TextureOverride_([0-9A-Fa-f]{8})_(\d+)(?:_\d+)?')
+        raw_draw_re = re.compile(r'drawindexedinstanced\s*=\s*(\d+)\s*,\s*INSTANCE_COUNT\s*,\s*(\d+)\s*,', re.IGNORECASE)
+        raw_tex_re = re.compile(r'^ps-t\d+\s*=\s*(Resource\S+)', re.IGNORECASE)
+
+        def raw_texture_kind(resource_name: str) -> str | None:
+            lowered = resource_name.lower()
+            if 'diffusemap' in lowered:
+                return 'Diffuse'
+            if 'lightmap' in lowered:
+                return 'LightMap'
+            if 'normalmap' in lowered:
+                return 'NormalMap'
+            if 'mask' in lowered:
+                return 'Mask'
+            if 'fxmap' in lowered:
+                return 'FXMap'
+            return None
+
+        for section in sections:
+            raw_match = raw_section_re.fullmatch(section.name)
+            if not raw_match:
+                continue
+            cid = len(components)
+            comp = ComponentDef(
+                cid,
+                hash=raw_match.group(1),
+                match_index_count=int(raw_match.group(2)),
+                bone_index_offset=cid * 4096,
+            )
+            components[cid] = comp
+            try:
+                comp.match_first_index = int(section.kv.get('match_first_index', '0'))
+                comp.match_first_vertex = int(section.kv.get('match_first_vertex', '0'))
+            except ValueError:
+                pass
+
+            condition_stack: list[str] = []
+            pending_mesh_name = section.name
+            pending_vertex_count: int | None = None
+            color_bindings: list[dict] = []
+            seen_raw_draws: set[tuple] = set()
+            for raw in section.lines:
+                stripped = raw.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith('if '):
+                    condition_stack.append(stripped[3:].strip())
+                    continue
+                if stripped.startswith('elif '):
+                    if condition_stack:
+                        condition_stack[-1] = stripped[5:].strip()
+                    continue
+                if stripped.startswith('endif'):
+                    if condition_stack:
+                        condition_stack.pop()
+                    continue
+
+                bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
+                if bind:
+                    comp.resources.setdefault(bind.group(1), bind.group(2))
+                    continue
+
+                tex = raw_tex_re.match(stripped)
+                if tex:
+                    resource_name = tex.group(1)
+                    kind = raw_texture_kind(resource_name)
+                    if kind:
+                        comp.texture_refs.setdefault(kind, resource_name)
+                        if kind == 'Diffuse':
+                            for condition in reversed(condition_stack):
+                                cm = re.fullmatch(r'\$(\w*color\w*)\s*==\s*(-?\d+)', condition.strip(), re.IGNORECASE)
+                                if cm:
+                                    binding = {'variable': '$' + cm.group(1), 'value': int(cm.group(2)), 'resource': resource_name}
+                                    if binding not in color_bindings:
+                                        color_bindings.append(binding)
+                    continue
+
+                mm = mesh_comment_re.search(stripped)
+                if mm:
+                    pending_mesh_name = mm.group(1)
+                    pending_vertex_count = int(mm.group(2))
+                    continue
+                if stripped.startswith(';'):
+                    continue
+                dm = raw_draw_re.search(stripped)
+                if not dm:
+                    continue
+                count, first = int(dm.group(1)), int(dm.group(2))
+                if count <= 3:
+                    continue
+                conditions = list(condition_stack)
+                key = (count, first, tuple(conditions))
+                if key in seen_raw_draws:
+                    continue
+                seen_raw_draws.add(key)
+                comp.draws.append(DrawRange(
+                    component_id=cid,
+                    count=count,
+                    first=first,
+                    conditions=conditions,
+                    mesh_name=pending_mesh_name,
+                    commented_vertex_count=pending_vertex_count,
+                    color_bindings=list(color_bindings),
+                    resources=dict(comp.resources),
+                    texture_refs=dict(comp.texture_refs),
+                ))
+
     texture_begin_re = re.compile(r'^CommandList.*TexturesBeginC(\d+)$')
     for section in sections:
         match = texture_begin_re.fullmatch(section.name)
@@ -697,6 +811,12 @@ def decode_blend(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray, str]:
         weights = rows[:, :8].copy().view('<u2').reshape((-1, 4)).astype(np.float32) / 65535.0
         indices = rows[:, 8:].copy().view('<u2').reshape((-1, 4)).astype(np.uint16)
         return weights, indices, 'u16norm4+u16index4'
+    if stride == 12:
+        # Raw XXMI captures commonly use four normalized u16 weights followed
+        # by four u8 local bone-palette indices.
+        weights = rows[:, :8].copy().view('<u2').reshape((-1, 4)).astype(np.float32) / 65535.0
+        indices = rows[:, 8:12].astype(np.uint16)
+        return weights, indices, 'u16norm4+u8index4'
     if stride == 8:
         # This compact buffer occurs only on the tiny rigid accessory in this mod.
         # Its first u16 values are exactly inside that component's merged-skeleton

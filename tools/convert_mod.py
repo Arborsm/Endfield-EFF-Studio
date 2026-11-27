@@ -32,6 +32,22 @@ def app_rel_or_abs(value):
     return rel_or_abs(value, ROOT)
 
 
+def normalize_switch_variable(value):
+    value = str(value).strip()
+    return value if value.startswith('$') else '$' + value
+
+
+def parse_switch_assignments(values, field):
+    result = {}
+    for item in values or []:
+        if '=' not in item:
+            raise SystemExit(f'invalid switch override {item!r}; expected $variable=value')
+        variable, value = item.split('=', 1)
+        variable = normalize_switch_variable(variable)
+        result.setdefault(variable, {})[field] = value.strip()
+    return result
+
+
 def load_config(name_or_path):
     if not name_or_path:
         return {}
@@ -40,7 +56,7 @@ def load_config(name_or_path):
         p = ROOT / 'config' / (name_or_path + '.json')
     elif not p.is_absolute():
         p = rel_or_abs(p)
-    return json.loads(p.read_text(encoding='utf-8'))
+    return json.loads(p.read_text(encoding='utf-8-sig'))
 
 
 def run(cmd, log, dry=False):
@@ -203,7 +219,7 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
     rejected_file = workspace / 'index' / 'rejected-prebuilt-indexes.txt'
     if resolver is not None and not dry and not current_index.is_file():
         try:
-            rejected = set(rejected_file.read_text(encoding='utf-8').split())
+            rejected = set(rejected_file.read_text(encoding='utf-8-sig').split())
         except Exception:
             rejected = set()
         downloaded = None
@@ -278,7 +294,10 @@ def main():
     ap.add_argument('--lods', help='comma separated LOD targets, default from config or 0')
     ap.add_argument('--ttl-material-token', help='official transparent mesh token')
     ap.add_argument('--no-switches', action='store_true')
-    ap.add_argument('--no-colors', action='store_true')
+    ap.add_argument('--no-colors', action='store_true', help='disable automatic colour-variant switches detected from EFMI bindings')
+    ap.add_argument('--switch-overrides', help='JSON object: {"$swapkey0":{"key":"F4","label":"动作名称"}}')
+    ap.add_argument('--switch-key', action='append', help='override one switch key, for example $swapkey0=F4; repeatable')
+    ap.add_argument('--switch-label', action='append', help='override one switch label, for example $swapkey0=上衣; repeatable')
     ap.add_argument('--physics', choices=['off', 'inherit'], help='experimental physics conversion')
     ap.add_argument('--dry-run', action='store_true')
     args = ap.parse_args()
@@ -388,6 +407,23 @@ def main():
                                blend=physics_blend, addon_path=addon_path)
             export_blend = cloth_blend
 
+    switch_overrides = dict(cfg.get('switch_overrides') or {})
+    if args.switch_overrides:
+        try:
+            file_overrides = json.loads(rel_or_abs(args.switch_overrides).read_text(encoding='utf-8-sig'))
+            for variable, value in file_overrides.items():
+                switch_overrides.setdefault(normalize_switch_variable(variable), {}).update(value or {})
+        except Exception as exc:
+            raise SystemExit(f'failed to read --switch-overrides: {exc}')
+    for source in (parse_switch_assignments(args.switch_key, 'key'), parse_switch_assignments(args.switch_label, 'label')):
+        for variable, value in source.items():
+            switch_overrides.setdefault(variable, {}).update(value)
+    switch_overrides_path = None
+    if switch_overrides:
+        switch_overrides_path = work / 'switch-overrides.json'
+        if not args.dry_run:
+            switch_overrides_path.write_text(json.dumps(switch_overrides, ensure_ascii=False, indent=2), encoding='utf-8')
+
     export_args = [slot_map, out, '--report', report, '--lods', args.lods or cfg.get('lods', '0')]
     if cfg.get('efmi_materials', True):
         export_args.append('--efmi-materials')
@@ -398,8 +434,10 @@ def main():
         export_args.extend(['--ttl-material-token', token])
     if cfg.get('switches', True) and not args.no_switches:
         export_args.append('--efmi-switches')
-    if cfg.get('color_switches', True) and not args.no_colors:
-        export_args.append('--efmi-color-switches')
+    if args.no_colors or cfg.get('color_switches', True) is False:
+        export_args.append('--no-color-switches')
+    if switch_overrides_path is not None:
+        export_args.extend(['--switch-overrides', switch_overrides_path])
     run_blender_script(ROOT/'tools/export_reconstructed_efmi.py', export_args,
                        logs/'05_export.log', args.backend, blender, args.dry_run, blend=export_blend, addon_path=addon_path)
 

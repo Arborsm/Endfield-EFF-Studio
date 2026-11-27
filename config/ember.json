@@ -1,0 +1,11 @@
+{
+  "character": "ember",
+  "display_name": "余烬",
+  "official_package": "inputs/eff-character-sources/chr_0009_azrila_postmodel.eff",
+  "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0009_azrila_postmodel.prefab",
+  "efmi_materials": true,
+  "switches": true,
+  "color_switches": true,
+  "lods": "0,1,2,3",
+  "physics": "off"
+}

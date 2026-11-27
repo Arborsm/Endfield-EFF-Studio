@@ -197,7 +197,10 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults):
     if material:
         obj.data.materials.append(material)
 
-    add_vertex_groups(obj, compact['weights'], compact['blend_indices'])
+    blend_indices = compact['blend_indices']
+    if comp.bone_index_offset:
+        blend_indices = blend_indices.astype(np.uint32) + int(comp.bone_index_offset)
+    add_vertex_groups(obj, compact['weights'], blend_indices)
     set_custom_props(obj, draw, comp, str(buffers['blend_mode']), len(src_ids))
     collection.objects.link(obj)
     if not default_condition_visible(draw.conditions, defaults):

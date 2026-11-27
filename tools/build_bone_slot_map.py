@@ -62,8 +62,11 @@ def match_mesh(comp):
     return None,None,None
 
 result={'mod_root':str(MOD),'source_package':str(PKG),'components':{},'total_slots':0,'warnings':[]}
-for cid in sorted(ranges):
-    off,count=ranges[cid]
+if ranges:
+    range_items=[(cid,ranges[cid][0],ranges[cid][1]) for cid in sorted(ranges)]
+else:
+    range_items=[(cid,comp.bone_index_offset,None) for cid,comp in sorted(parsed.components.items()) ]
+for cid,off,count in range_items:
     comp=parsed.components.get(cid)
     if comp is None:
         result['warnings'].append(f'component {cid}: merged skeleton range has no entry point')
@@ -76,6 +79,8 @@ for cid in sorted(ranges):
         result['warnings'].append(f'component {cid}: official mesh has multiple submeshes but no exact submesh match')
         material_slot=0
     paths=mesh['bone_paths'] or mesh['bone_index_paths'] or []
+    if count is None:
+        count=len(paths)
     if len(paths)<count:
         result['warnings'].append(f'component {cid}: official palette {len(paths)} shorter than merged range {count}')
     palette=paths[:count]
@@ -96,7 +101,10 @@ for cid in sorted(ranges):
     for local,path in enumerate(palette):
         entry['slots'][str(off+local)]={'local_index':local,'path':path,'leaf':path.rsplit('/',1)[-1] or 'root'}
     result['components'][str(cid)]=entry
-result['total_slots']=max((off+count for off,count in ranges.values()),default=0)
+result['total_slots']=max(
+    (int(slot) + 1 for entry in result['components'].values() for slot in entry['slots']),
+    default=0,
+)
 OUT.parent.mkdir(parents=True,exist_ok=True)
 OUT.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
 print('wrote',OUT)
