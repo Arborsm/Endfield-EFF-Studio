@@ -169,3 +169,15 @@ outputs/exports/ardelia-campus-jk-test
 - **`ZhuangFangyi_RadialGUI`（`2DC3AE`）及其他 7 个 0 贴图包**：根因是未追踪辅助贴图 CommandList（`ps-t*->Format`、资源别名、`[TextureOverride_Texture*]` 组件映射）及 DDS 头格式探测。修复后 `2DC3AE` 恢复 11 张贴图、`87BDBB` 恢复 11 张贴图、`223095` 恢复 15 张贴图、`E662E9` 恢复 16 张贴图等，全部通过三件套审查。
 - **`last_rite_siris_hair&tail_toggle-1E3CE7-eff`（自定义发型刘海透明穿透 + 漏隐藏原皮部件）**：修复自定义头发克隆材质关闭 `_DrawUnderBrow=0`（避免官方 `_HairBrowMask` 在自定义 UV 上令眉毛/额头穿透刘海）、修复 Raw XXMI `if` 分支贴图作用域防止泄漏到原皮头发、为同开关原皮头发补回配对 `material_slot=1`（`hairt_01`），并吸收同目录 `IBSkip.ini` 隐藏 `cloth_02`/`cloth_05`。复验 `meshes=13, tex=7, bones_checked=273, mismatches=0`。
 - **`Ardelia-Summer Flower`（`87BDBB`）与 `mod-A537D9-eff`（EFF 整包拒载）**：`eff_log.txt` 实锤 `[DEMAND-F10-MOD-SKIP] reason=Mod shortcut overlaps a global shortcut: KeySwitch12`，因回退键池顺序分配了 `F9`/`F10` 与 EFF 全局重载键冲突。已禁止全局保留键并改用安全回退键池，全库 0 热键冲突。
+
+## 2026-11-27 全量重转验证
+
+**根因修复**：新版 XXMI/EFMI 工具导出的 mod.ini 使用简写 `format = R32_UINT`（无 `DXGI_FORMAT_` 前缀）+ `stride = 4`（单索引字节宽），`decode_indices` 的硬编码比较全部落空后尺寸启发式撞车，IB 按 uint16 误读——索引与 0 交替排列，一半三角形退化被过滤、剩余乱连接形成跨越包围盒的超长边。这是测试集批量炸模/拉丝的核心根因（莱万汀 2DD045 实证：源数据最大边 0.063m 完全健康，导出却 1491 条 >0.85m 边）。
+
+**全量重转结果**：mod_library 41/41 包用修复后管线重转并覆盖安装（`tools/batch_reconvert.py`，hash 后缀映射 d3dx-Endfield 压缩包自动解压）。
+
+- 39/41 审计完全干净（bone_sources 全对、导入 FINISHED、几何 0 异常）
+- `mod-21336E`（洁尔佩塔）贴图恢复导出（10 张），黑脸问题待实机确认
+- 残余已知问题 2 包贴图 0 导出：`mod-48EDE2`（移植版，贴图经 `ResourceNativePS*` 快照+条件替换的复杂绑定）、`Typhoeus OG GUI`——绑定语义未覆盖，mesh/骨骼正常
+
+待用户实机逐包验证四类症状（拉丝/贴图错位/静止炸模/原皮穿透）是否消除。

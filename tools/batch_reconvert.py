@@ -45,13 +45,28 @@ LOOSE_SOURCES = {
 
 
 def find_ini_dir(base: Path) -> Path | None:
-    """Locate the shallowest directory containing mod.ini."""
-    best = None
-    for ini in sorted(base.rglob('mod.ini')):
-        depth = len(ini.relative_to(base).parts)
-        if best is None or depth < best[0]:
-            best = (depth, ini.parent)
-    return best[1] if best else None
+    """Locate the shallowest directory containing a primary INI.
+
+    XXMI/EFMI mods do not standardise on ``mod.ini`` — primary files are often
+    named after the character (``ember.ini``, ``chengqianyu.ini``, ``0.ini``).
+    The pipeline's own ``_choose_primary_ini`` scores helper INIs away, so here
+    we only need the shallowest directory holding any non-backup ``*.ini``,
+    preferring an exact ``mod.ini`` when present.
+    """
+    if not base.is_dir():
+        return None
+    exact = sorted(base.rglob('mod.ini'))
+    if exact:
+        best = min(exact, key=lambda p: len(p.relative_to(base).parts))
+        return best.parent
+    candidates = [
+        p for p in base.rglob('*.ini')
+        if 'backup' not in p.name.lower() and not p.name.lower().startswith('disabled')
+    ]
+    if not candidates:
+        return None
+    best = min(candidates, key=lambda p: len(p.relative_to(base).parts))
+    return best.parent
 
 
 def resolve_source(pkg_name: str, dl_index: dict[str, str]) -> dict:
@@ -106,10 +121,22 @@ def convert_one(pkg_name: str, mod_dir: str, do_install: bool) -> dict:
     if do_install:
         cmd += ['--install', str(MOD_LIBRARY)]
     log_file.write_text('', encoding='utf-8')
-    with log_file.open('w', encoding='utf-8', errors='replace') as stream:
-        cp = subprocess.run(cmd, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT,
-                            encoding='utf-8', errors='replace')
-    text = log_file.read_text(encoding='utf-8', errors='replace') if log_file.exists() else ''
+    cp = None
+    text = ''
+    # The official unpacked .eff source has an exclusive read lock inside
+    # EFF_Blender; parallel conversions of two mods for the SAME character
+    # collide with "解包来源正被其他导出或 AnimeStudio 更新占用". That failure
+    # is transient — retry with backoff so same-character siblings can finish.
+    max_attempts = 3
+    for attempt in range(1, max_attempts + 1):
+        with log_file.open('w', encoding='utf-8', errors='replace') as stream:
+            cp = subprocess.run(cmd, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT,
+                                encoding='utf-8', errors='replace')
+        text = log_file.read_text(encoding='utf-8', errors='replace') if log_file.exists() else ''
+        if cp.returncode == 0 or '解包来源正被其他导出' not in text:
+            break
+        print(f'[batch] source-lock contention on {pkg_name}, retry {attempt}/{max_attempts} after backoff', flush=True)
+        time.sleep(20 * attempt)
     installed = 'INSTALLED' in text
     audit_fail = 'Post-export Blender audit failed' in text
     audit_warns = len(re.findall(r'\[audit\] WARNING', text))

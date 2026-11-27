@@ -86,8 +86,10 @@ TTL alpha、mask channel、lit/unlit 分支和精确 render queue 仍不是完�
 
 已验证格式：
 
-- `DXGI_FORMAT_R32_UINT`
-- `DXGI_FORMAT_R16_UINT`
+- `DXGI_FORMAT_R32_UINT` / 简写 `R32_UINT`（新版 XXMI/EFMI 工具）
+- `DXGI_FORMAT_R16_UINT` / 简写 `R16_UINT`
+
+stride 声明有两种语义：`2`/`4` 为单索引字节宽（新版工具），`6`/`12` 为三角形字节宽（旧版）。`format` 可能省略 `DXGI_FORMAT_` 前缀；解码必须做后缀归一化并同时接受两种 stride 语义（2026-11-27 修复前严格匹配完整前缀+三角形 stride，导致简写声明的 R32 IB 按 uint16 误读——索引与 0 交替排列，一半三角形退化、剩余乱连接形成跨越包围盒的超长边，是测试集批量炸模的根因）。
 
 注意：`tools/efmi_mod_reconstruct.py` 早期版本固定按 `uint32` 解码。梨诺 样例的 IB 是 `R16_UINT`，旧解码会把两个 index 拼错，造成严重网格错乱。当前代码按 resource `format`/stride 分派。
 
