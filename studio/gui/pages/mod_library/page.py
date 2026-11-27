@@ -1,4 +1,5 @@
 """EFF Mod Library & EFMI Auto-Import Page for Endfield EFF Studio."""
+from studio.i18n import tr
 from studio.gui.pages.mod_library.common import *  # noqa: F401,F403
 from studio.gui.pages.mod_library.cards import _ImageLightboxDialog, _ModGridCard, _load_cropped_preview  # noqa: F401,E402
 from studio.gui.pages.mod_library.keybind_dialog import ModKeybindDialog  # noqa: F401,E402
@@ -63,43 +64,43 @@ class ModLibraryPage(QWidget):
         # ---- Clean Header: Title + Count Pill + Compact Icon Toolbar ----
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
-        hdr.addWidget(TitleLabel('Mod 库', self))
-        self.summary_lbl = CaptionLabel('等待探测游戏目录', self)
+        hdr.addWidget(TitleLabel(tr('mod_library.page.init.text'), self))
+        self.summary_lbl = CaptionLabel(tr('mod_library.page.summary_lbl.text'), self)
         self.summary_lbl.setTextColor(QColor('#525866'), QColor('#8E96A4'))
         hdr.addWidget(self.summary_lbl)
         hdr.addStretch(1)
 
-        btn_texopt = PushButton(FIF.SPEED_HIGH, '贴图优化', self)
+        btn_texopt = PushButton(FIF.SPEED_HIGH, tr('mod_library.page.btn_texopt.text'), self)
         btn_texopt.setFixedHeight(34)
-        btn_texopt.setToolTip('贴图显存优化 (VRAM)')
+        btn_texopt.setToolTip(tr('mod_library.page.btn_texopt.tooltip'))
         btn_texopt.clicked.connect(self._open_texture_optimizer)
         hdr.addWidget(btn_texopt)
 
-        self.btn_efmi_toggle = TogglePushButton(FIF.DOWNLOAD, 'EFMI 转库', self)
+        self.btn_efmi_toggle = TogglePushButton(FIF.DOWNLOAD, tr('mod_library.page.efmi_import_toggle'), self)
         self.btn_efmi_toggle.setFixedHeight(34)
-        self.btn_efmi_toggle.setToolTip('从 EFMI Mods 目录批量转库')
+        self.btn_efmi_toggle.setToolTip(tr('mod_library.page.btn_efmi_toggle.tooltip'))
         self.btn_efmi_toggle.clicked.connect(self._toggle_efmi_bar)
         hdr.addWidget(self.btn_efmi_toggle)
 
         btn_open_lib = ToolButton(FIF.FOLDER, self)
         btn_open_lib.setFixedSize(34, 34)
-        btn_open_lib.setToolTip('打开 mod_library 目录')
+        btn_open_lib.setToolTip(tr('mod_library.page.btn_open_lib.tooltip'))
         btn_open_lib.clicked.connect(self._open_library_dir)
         hdr.addWidget(btn_open_lib)
 
         btn_refresh = ToolButton(FIF.SYNC, self)
         btn_refresh.setFixedSize(34, 34)
-        btn_refresh.setToolTip('刷新 Mod 库')
+        btn_refresh.setToolTip(tr('mod_library.page.btn_refresh.tooltip'))
         btn_refresh.clicked.connect(self.refresh_library)
         hdr.addWidget(btn_refresh)
 
-        self.btn_import = PrimaryDropDownPushButton(FIF.ADD, '导入', self)
+        self.btn_import = PrimaryDropDownPushButton(FIF.ADD, tr('mod_library.page.import'), self)
         self.btn_import.setFixedHeight(34)
         imp_menu = RoundMenu(parent=self)
-        imp_menu.addAction(Action(FIF.ZIP_FOLDER if hasattr(FIF, 'ZIP_FOLDER') else FIF.ADD, '导入压缩包 (.zip / .7z / .rar)', triggered=self._pick_and_import_archive))
-        imp_menu.addAction(Action(FIF.FOLDER_ADD, '导入 Mod 文件夹', triggered=self._pick_and_import_folder))
+        imp_menu.addAction(Action(FIF.ZIP_FOLDER if hasattr(FIF, 'ZIP_FOLDER') else FIF.ADD, tr('mod_library.page.import_archive'), triggered=self._pick_and_import_archive))
+        imp_menu.addAction(Action(FIF.FOLDER_ADD, tr('mod_library.page.import_folder'), triggered=self._pick_and_import_folder))
         imp_menu.addSeparator()
-        imp_menu.addAction(Action(FIF.DOWNLOAD, '从 EFMI 目录批量转入…', triggered=self._show_efmi_bar))
+        imp_menu.addAction(Action(FIF.DOWNLOAD, tr('mod_library.page.import_efmi_batch'), triggered=self._show_efmi_bar))
         self.btn_import.setMenu(imp_menu)
         hdr.addWidget(self.btn_import)
         lay.addLayout(hdr)
@@ -112,17 +113,17 @@ class ModLibraryPage(QWidget):
         self.notice_lbl = BodyLabel('', self.notice_card)
         self.notice_lbl.setWordWrap(True)
         n_lay.addWidget(self.notice_lbl, 1)
-        self.btn_archive_conflicts = PushButton('收纳冲突项', self.notice_card)
+        self.btn_archive_conflicts = PushButton(tr('mod_library.page.btn_archive_conflicts.text'), self.notice_card)
         self.btn_archive_conflicts.setFixedHeight(28)
         self.btn_archive_conflicts.clicked.connect(lambda: self._archive_from_mods(keep_one_per_char=True))
         n_lay.addWidget(self.btn_archive_conflicts)
-        self.btn_archive_all = PrimaryPushButton('全部收纳', self.notice_card)
+        self.btn_archive_all = PrimaryPushButton(tr('mod_library.page.btn_archive_all.text'), self.notice_card)
         self.btn_archive_all.setFixedHeight(28)
         self.btn_archive_all.clicked.connect(lambda: self._archive_from_mods(keep_one_per_char=False))
         n_lay.addWidget(self.btn_archive_all)
         btn_dismiss = ToolButton(FIF.CLOSE, self.notice_card)
         btn_dismiss.setFixedSize(28, 28)
-        btn_dismiss.setToolTip('忽略')
+        btn_dismiss.setToolTip(tr('mod_library.page.btn_dismiss.tooltip'))
         btn_dismiss.clicked.connect(self._dismiss_notice)
         n_lay.addWidget(btn_dismiss)
         self.notice_card.hide()
@@ -134,9 +135,9 @@ class ModLibraryPage(QWidget):
         e_lay.setContentsMargins(12, 8, 12, 8)
         e_lay.setSpacing(6)
 
-        e_lay.addWidget(StrongBodyLabel('EFMI 批量转库', self.efmi_card))
+        e_lay.addWidget(StrongBodyLabel(tr('mod_library.page.init.text_63677a'), self.efmi_card))
         self.efmi_edit = LineEdit(self.efmi_card)
-        self.efmi_edit.setPlaceholderText('EFMI / XXMI Mods 目录…')
+        self.efmi_edit.setPlaceholderText(tr('mod_library.page.efmi_edit.placeholder'))
         saved_efmi = str(settings.get('efmi_mods_dir') or '')
         if saved_efmi:
             self.efmi_edit.setText(saved_efmi)
@@ -149,30 +150,30 @@ class ModLibraryPage(QWidget):
 
         btn_auto_efmi = ToolButton(FIF.SEARCH, self.efmi_card)
         btn_auto_efmi.setFixedSize(30, 30)
-        btn_auto_efmi.setToolTip('自动探测 EFMI Mods 目录')
+        btn_auto_efmi.setToolTip(tr('mod_library.page.btn_auto_efmi.tooltip'))
         btn_auto_efmi.clicked.connect(self._auto_detect_efmi_dir)
         e_lay.addWidget(btn_auto_efmi)
 
         btn_browse_efmi = ToolButton(FIF.FOLDER, self.efmi_card)
         btn_browse_efmi.setFixedSize(30, 30)
-        btn_browse_efmi.setToolTip('浏览目录')
+        btn_browse_efmi.setToolTip(tr('mod_library.page.btn_browse_efmi.tooltip'))
         btn_browse_efmi.clicked.connect(self._browse_efmi_dir)
         e_lay.addWidget(btn_browse_efmi)
 
         btn_scan_efmi = ToolButton(FIF.SYNC, self.efmi_card)
         btn_scan_efmi.setFixedSize(30, 30)
-        btn_scan_efmi.setToolTip('重新扫描')
+        btn_scan_efmi.setToolTip(tr('mod_library.page.btn_scan_efmi.tooltip'))
         btn_scan_efmi.clicked.connect(self.scan_efmi_sources)
         e_lay.addWidget(btn_scan_efmi)
 
-        self.btn_convert_efmi = PrimaryPushButton(FIF.PLAY, '转库', self.efmi_card)
+        self.btn_convert_efmi = PrimaryPushButton(FIF.PLAY, tr('mod_library.page.btn_convert_efmi.text'), self.efmi_card)
         self.btn_convert_efmi.setFixedHeight(30)
         self.btn_convert_efmi.clicked.connect(self._trigger_convert_efmi_mods)
         e_lay.addWidget(self.btn_convert_efmi)
 
         btn_close_efmi = ToolButton(FIF.CLOSE, self.efmi_card)
         btn_close_efmi.setFixedSize(28, 28)
-        btn_close_efmi.setToolTip('收起')
+        btn_close_efmi.setToolTip(tr('mod_library.page.btn_close_efmi.tooltip'))
         btn_close_efmi.clicked.connect(self._hide_efmi_bar)
         e_lay.addWidget(btn_close_efmi)
         self.efmi_card.hide()
@@ -182,25 +183,25 @@ class ModLibraryPage(QWidget):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self.search_edit = SearchLineEdit(self)
-        self.search_edit.setPlaceholderText('搜索角色或 Mod（支持拖入 EFF / EFMI 文件夹或压缩包）')
+        self.search_edit.setPlaceholderText(tr('mod_library.page.search_edit.placeholder'))
         self.search_edit.textChanged.connect(self._render_views)
         bar.addWidget(self.search_edit, 1)
 
         self.char_filter = ComboBox(self)
         self.char_filter.setMinimumWidth(140)
-        self.char_filter.addItem('全部角色', userData='')
+        self.char_filter.addItem(tr('mod_library.page.char_filter.item'), userData='')
         self.char_filter.currentIndexChanged.connect(self._render_views)
         bar.addWidget(self.char_filter)
 
         self.btn_view_grid = ToggleToolButton(FIF.TILES, self)
         self.btn_view_grid.setFixedSize(32, 32)
-        self.btn_view_grid.setToolTip('卡片网格视图')
+        self.btn_view_grid.setToolTip(tr('mod_library.page.btn_view_grid.tooltip'))
         self.btn_view_grid.clicked.connect(lambda: self._set_view_mode('grid'))
         bar.addWidget(self.btn_view_grid)
 
         self.btn_view_list = ToggleToolButton(FIF.MENU, self)
         self.btn_view_list.setFixedSize(32, 32)
-        self.btn_view_list.setToolTip('紧凑列表视图')
+        self.btn_view_list.setToolTip(tr('mod_library.page.btn_view_list.tooltip'))
         self.btn_view_list.clicked.connect(lambda: self._set_view_mode('list'))
         bar.addWidget(self.btn_view_list)
         lay.addLayout(bar)
@@ -224,7 +225,7 @@ class ModLibraryPage(QWidget):
         # View 1: Compact List Table
         self.table = TableWidget(self.view_stack)
         self.table.setColumnCount(7)
-        self.table.setHorizontalHeaderLabels(['预览', '角色', 'Mod 名称', '状态', '开关', '大小', '操作'])
+        self.table.setHorizontalHeaderLabels([tr('mod_library.page.table.header'), tr('mod_library.page.table.header_6b2669'), tr('mod_library.page.table.header_72b492'), tr('mod_library.page.table.header_62e951'), tr('mod_library.page.table.header_d7716c'), tr('mod_library.page.table.header_fd2070'), tr('mod_library.page.table.header_f3ea6d')])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(52)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -303,7 +304,7 @@ class ModLibraryPage(QWidget):
     def set_game_dir(self, game_dir: str) -> dict[str, Any]:
         if not game_dir or not Path(game_dir).is_dir():
             self.plugin_dir = None
-            self.summary_lbl.setText('未定位游戏目录')
+            self.summary_lbl.setText(tr('mod_library.page.summary_lbl.text_aed343'))
             self.notice_card.hide()
             return {}
         self.plugin_dir = (Path(game_dir) / 'plugin').resolve()
@@ -324,7 +325,7 @@ class ModLibraryPage(QWidget):
             seen[c] = seen.get(c, 0) + 1
         self.char_filter.blockSignals(True)
         self.char_filter.clear()
-        self.char_filter.addItem(f'全部角色 ({len(entries)})', userData='')
+        self.char_filter.addItem(tr('mod_library.page.char_filter.item_62d56f', p0=(len(entries))), userData='')
         for c_name in sorted(seen.keys()):
             self.char_filter.addItem(f'{c_name} ({seen[c_name]})', userData=c_name)
         idx = 0
@@ -344,15 +345,15 @@ class ModLibraryPage(QWidget):
         conflicts = int(self._last_scan.get('conflict_count') or 0)
         act_cnt = int(self._last_scan.get('active_count') or 0)
         entries = list(self._last_scan.get('entries') or [])
-        self.summary_lbl.setText(f'{len(entries)} 套 · {act_cnt} 生效')
+        self.summary_lbl.setText(tr('mod_library.page.summary_lbl.text_d29290', p0=(len(entries)), p1=(act_cnt)))
         self._refresh_char_filter(entries)
 
         if (unmanaged > 0 or conflicts > 0) and not self._notice_dismissed:
             if conflicts > 0:
-                self.notice_lbl.setText(f'plugin\\mods 存在 {conflicts} 项同角色冲突，建议收纳到 mod_library')
+                self.notice_lbl.setText(tr('mod_library.page.notice_lbl.text', p0=(conflicts)))
                 self.btn_archive_conflicts.show()
             else:
-                self.notice_lbl.setText(f'plugin\\mods 中有 {unmanaged} 个未纳管 Mod，可收纳到 mod_library 交由 F9 切换器管理')
+                self.notice_lbl.setText(tr('mod_library.page.notice_lbl.text_98f91a', p0=(unmanaged)))
                 self.btn_archive_conflicts.hide()
             self.notice_card.show()
         else:
@@ -457,7 +458,7 @@ class ModLibraryPage(QWidget):
             self.table.setItem(r, 1, QTableWidgetItem(e['char_display']))
             self.table.setItem(r, 2, QTableWidgetItem(e['folder_name']))
 
-            st_txt = '● 生效中' if e['active'] else ('停用残留' if e['in_mods'] else '○ 待命')
+            st_txt = tr('mod_library.page.status.active') if e['active'] else (tr('mod_library.page.status.disabled_residue') if e['in_mods'] else tr('mod_library.page.status.standby'))
             st_item = QTableWidgetItem(st_txt)
             if e['active']:
                 st_item.setForeground(QColor('#22C55E'))
@@ -472,11 +473,11 @@ class ModLibraryPage(QWidget):
             cl.setContentsMargins(4, 4, 4, 4)
             cl.setSpacing(5)
             if e['active']:
-                btn_tog = PushButton('停用', cell)
+                btn_tog = PushButton(tr('mod_library.page.btn_tog.text'), cell)
                 btn_tog.setFixedHeight(28)
                 btn_tog.clicked.connect(lambda _=False, fn=e['folder_name']: self._deactivate_one(fn))
             else:
-                btn_tog = PrimaryPushButton('启用', cell)
+                btn_tog = PrimaryPushButton(tr('mod_library.page.btn_tog.text_d4e9ca'), cell)
                 btn_tog.setFixedHeight(28)
                 btn_tog.clicked.connect(lambda _=False, fn=e['folder_name']: self._activate_one(fn))
             cl.addWidget(btn_tog)
@@ -484,19 +485,19 @@ class ModLibraryPage(QWidget):
             btn_keys = ToolButton(FIF.SETTING, cell)
             btn_keys.setFixedSize(28, 28)
             btn_keys.setEnabled(sw_cnt > 0)
-            btn_keys.setToolTip('按键设置' if sw_cnt > 0 else '无部件开关')
+            btn_keys.setToolTip(tr('mod_library.cards.keys_tooltip.enabled') if sw_cnt > 0 else tr('mod_library.cards.keys_tooltip.disabled'))
             btn_keys.clicked.connect(lambda _=False, fn=e['folder_name'], p=e['path']: self._edit_mod_keys(fn, p))
             cl.addWidget(btn_keys)
 
             btn_open = ToolButton(FIF.FOLDER, cell)
             btn_open.setFixedSize(28, 28)
-            btn_open.setToolTip('打开文件夹')
+            btn_open.setToolTip(tr('mod_library.page.btn_open.tooltip'))
             btn_open.clicked.connect(lambda _=False, p=e['path']: QDesktopServices.openUrl(QUrl.fromLocalFile(p)))
             cl.addWidget(btn_open)
 
             btn_del = ToolButton(FIF.DELETE, cell)
             btn_del.setFixedSize(28, 28)
-            btn_del.setToolTip('删除')
+            btn_del.setToolTip(tr('mod_library.page.btn_del.tooltip'))
             btn_del.clicked.connect(lambda _=False, fn=e['folder_name'], im=bool(e['in_mods']): self._delete_one(fn, im))
             cl.addWidget(btn_del)
             self.table.setCellWidget(r, 6, cell)
@@ -504,7 +505,7 @@ class ModLibraryPage(QWidget):
     def _open_texture_optimizer(self) -> None:
         entries = list(self._last_scan.get('entries') or [])
         if not entries:
-            InfoBar.warning('暂无可优化的 Mod', '请先收录 EFF Mod 到 mod_library 或指定游戏目录。', duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.warning(tr('mod_library.page.open_texture_optimizer.title'), tr('mod_library.page.open_texture_optimizer.content'), duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
         all_dirs = [Path(e['path']) for e in entries]
         sel_dir = None
@@ -515,7 +516,7 @@ class ModLibraryPage(QWidget):
         dlg = TextureOptimizeDialog(self.root, all_dirs, sel_dir, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.refresh_library()
-            InfoBar.success('贴图优化完成', '已刷新 Mod 库体积统计。', duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.success(tr('mod_library.page.open_texture_optimizer.title_5a3d43'), tr('mod_library.page.open_texture_optimizer.content_56ce60'), duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _open_library_dir(self) -> None:
         if not self.plugin_dir:
@@ -526,7 +527,7 @@ class ModLibraryPage(QWidget):
 
     def import_paths(self, paths: list[Path]) -> None:
         if not self.plugin_dir:
-            InfoBar.warning('未指定游戏目录', '请先在「依赖与下载」页指定终末地游戏目录。', duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.warning(tr('mod_library.page.import_paths.title'), tr('mod_library.page.import_paths.content'), duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
         total_imp: list[Path] = []
         errors: list[str] = []
@@ -537,14 +538,14 @@ class ModLibraryPage(QWidget):
                 errors.append(f'{p.name}: {exc}')
         self.refresh_library()
         if total_imp:
-            InfoBar.success('已收录到 mod_library', f'成功导入 {len(total_imp)} 套 EFF Mod（可在游戏内按 F9 启用）', duration=3600, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.success(tr('mod_library.page.import_paths.title_ecd174'), tr('mod_library.page.import_paths.content_b4f4f6', p0=(len(total_imp))), duration=3600, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
         if errors:
-            InfoBar.error('部分导入失败', '；'.join(errors[:2]), duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.error(tr('mod_library.page.import_paths.title_98e026'), '；'.join(errors[:2]), duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _pick_and_import_archive(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
             self,
-            '选择 EFF Mod 压缩包',
+            tr('mod_library.page.qfile_dialog.title'),
             str(Path.home() / 'Downloads'),
             'Archives (*.zip *.7z *.rar);;All Files (*.*)',
         )
@@ -552,7 +553,7 @@ class ModLibraryPage(QWidget):
             self.import_paths([Path(f) for f in files])
 
     def _pick_and_import_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, '选择 EFF Mod 文件夹', str(self.root))
+        folder = QFileDialog.getExistingDirectory(self, tr('mod_library.page.qfile_dialog.title_3a8544'), str(self.root))
         if folder:
             self.import_paths([Path(folder)])
 
@@ -564,9 +565,9 @@ class ModLibraryPage(QWidget):
         failed = res.get('failed') or []
         self.refresh_library()
         if moved:
-            InfoBar.success('已归纳到 mod_library', f'已归档 {len(moved)} 个 Mod（mod.ini 已设为待命，游戏内按 F9 随时启用）', duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.success(tr('mod_library.page.archive_from_mods.title'), tr('mod_library.page.archive_from_mods.content', p0=(len(moved))), duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
         if failed:
-            InfoBar.warning('部分文件夹被占用', f'{len(failed)} 个文件夹移动失败（请先关闭游戏后重试）', duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.warning(tr('mod_library.page.archive_from_mods.title_66f78e'), tr('mod_library.page.archive_from_mods.content_adddee', p0=(len(failed))), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _activate_one(self, folder_name: str) -> None:
         if not self.plugin_dir:
@@ -574,10 +575,10 @@ class ModLibraryPage(QWidget):
         try:
             res = mlm.activate_mod_in_library(self.root, self.plugin_dir, folder_name)
             self.refresh_library()
-            extra = f"（已自动停用同角色旧 Mod {len(res['disabled'])} 套）" if res.get('disabled') else ''
-            InfoBar.success('已启用 Mod', f"{res['activated']}{extra}", duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            extra = tr('mod_library.page.activation_disabled_extra', count=len(res['disabled'])) if res.get('disabled') else ''
+            InfoBar.success(tr('mod_library.page.activate_one.title'), f"{res['activated']}{extra}", duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
         except Exception as exc:
-            InfoBar.error('启用失败', str(exc), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.error(tr('mod_library.page.activate_one.title_b8a2f0'), str(exc), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _deactivate_one(self, folder_name: str) -> None:
         if not self.plugin_dir:
@@ -585,34 +586,34 @@ class ModLibraryPage(QWidget):
         try:
             moved = mlm.deactivate_mod_to_library(self.plugin_dir, folder_name)
             self.refresh_library()
-            InfoBar.success('已停用并移回 mod_library', moved, duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.success(tr('mod_library.page.deactivate_one.title'), moved, duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
         except Exception as exc:
-            InfoBar.error('停用失败', str(exc), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.error(tr('mod_library.page.deactivate_one.title_fe3a1a'), str(exc), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _edit_mod_keys(self, folder_name: str, mod_path: str) -> None:
         dlg = ModKeybindDialog(folder_name, Path(mod_path), self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.refresh_library()
-            InfoBar.success('按键设置已保存', f'{folder_name} 的开关名称与热键已写入 INI', duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.success(tr('mod_library.page.edit_mod_keys.title'), tr('mod_library.page.edit_mod_keys.content', p0=(folder_name)), duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _delete_one(self, folder_name: str, in_mods: bool) -> None:
         if not self.plugin_dir:
             return
-        ans = QMessageBox.question(self, '确认删除 Mod', f'确定永久删除 “{folder_name}” 吗？此操作不可撤销。')
+        ans = QMessageBox.question(self, tr('mod_library.page.ans.title'), tr('mod_library.page.ans.text', p0=(folder_name)))
         if ans != QMessageBox.StandardButton.Yes:
             return
         try:
             mlm.delete_eff_mod(self.plugin_dir, folder_name, in_mods)
             self.refresh_library()
-            InfoBar.success('已删除', folder_name, duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.success(tr('mod_library.page.delete_one.title'), folder_name, duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
         except Exception as exc:
-            InfoBar.error('删除失败', str(exc), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.error(tr('mod_library.page.delete_one.title_72250c'), str(exc), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     # ---- EFMI Mods Auto-Detect & One-Click Convert ----
     def _auto_detect_efmi_dir(self) -> None:
         found = mlm.detect_efmi_mods_dirs(self.root)
         if not found:
-            InfoBar.warning('未自动找到 EFMI Mods 目录', '请点击“浏览”手动选择 XXMI Launcher\\EFMI\\Mods 目录。', duration=3600, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.warning(tr('mod_library.page.auto_detect_efmi_dir.title'), tr('mod_library.page.auto_detect_efmi_dir.content'), duration=3600, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
         self.efmi_edit.setText(found[0])
         self.efmi_edit.setCursorPosition(0)
@@ -620,7 +621,7 @@ class ModLibraryPage(QWidget):
         self.scan_efmi_sources()
 
     def _browse_efmi_dir(self) -> None:
-        picked = QFileDialog.getExistingDirectory(self, '选择 EFMI / XXMI Mods 目录', self.efmi_edit.text().strip() or str(self.root))
+        picked = QFileDialog.getExistingDirectory(self, tr('mod_library.page.qfile_dialog.title_1bc79d'), self.efmi_edit.text().strip() or str(self.root))
         if picked:
             self.efmi_edit.setText(picked)
             self.efmi_edit.setCursorPosition(0)
@@ -631,37 +632,37 @@ class ModLibraryPage(QWidget):
         path_str = self.efmi_edit.text().strip()
         if not path_str or not Path(path_str).is_dir():
             if not silent:
-                InfoBar.warning('路径无效', '请先选择有效的 EFMI Mods 目录。', duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+                InfoBar.warning(tr('mod_library.page.scan_efmi_sources.title_226a29'), tr('mod_library.page.scan_efmi_sources.content_d5ec32'), duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return []
         existing = {e['folder_name'] for e in (self._last_scan.get('entries') or [])}
         self._efmi_candidates = mlm.scan_efmi_mods_dir(Path(path_str), existing)
         total = len(self._efmi_candidates)
         pending = [c for c in self._efmi_candidates if not c['already_in_library']]
-        self.efmi_stat_lbl.setText(f'{len(pending)} 待转 / {total} 总计')
+        self.efmi_stat_lbl.setText(tr('mod_library.page.efmi_stat_lbl.text', p0=(len(pending)), p1=(total)))
         self.efmi_pending_changed.emit(len(pending), total)
         if self._efmi_user_toggled is None and len(pending) > 0:
             self.efmi_card.show()
             self.btn_efmi_toggle.setChecked(True)
         if not silent:
-            InfoBar.info('EFMI 扫描完成', f'共 {total} 个，{len(pending)} 个未收录。', duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.info(tr('mod_library.page.scan_efmi_sources.title'), tr('mod_library.page.scan_efmi_sources.content', p0=(total), p1=(len(pending))), duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
         return self._efmi_candidates
 
     def _trigger_convert_efmi_mods(self) -> None:
         if not self.plugin_dir:
-            InfoBar.warning('未指定游戏目录', '请先在「依赖与下载」页指定终末地游戏目录。', duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.warning(tr('mod_library.page.trigger_convert_efmi_mods.title'), tr('mod_library.page.trigger_convert_efmi_mods.content'), duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
         if not self.efmi_edit.text().strip():
             self._auto_detect_efmi_dir()
         cands = self.scan_efmi_sources(silent=True)
         if not cands:
-            InfoBar.warning('未发现可转换的 EFMI Mod', '请确认 EFMI Mods 目录下包含含 INI 的角色 Mod 文件夹。', duration=3600, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            InfoBar.warning(tr('mod_library.page.trigger_convert_efmi_mods.title_f74fe0'), tr('mod_library.page.trigger_convert_efmi_mods.content_d2234e'), duration=3600, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
         pending = [c for c in cands if not c['already_in_library']]
         if not pending:
             ans = QMessageBox.question(
                 self,
-                '全部已在库中',
-                f'扫描到的 {len(cands)} 个 EFMI Mod 均已收录在 mod_library 中，是否全部重新转化覆盖？',
+                tr('mod_library.page.ans.title_749ab8'),
+                tr('mod_library.page.ans.text_782646', p0=(len(cands))),
             )
             if ans != QMessageBox.StandardButton.Yes:
                 return
