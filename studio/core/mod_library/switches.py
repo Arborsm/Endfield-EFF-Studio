@@ -1,0 +1,174 @@
+"""EFF KeySwitch parsing, validation, and persistence."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from studio.core.characters import list_characters
+from studio.core.mod_library.scanner import _find_mod_inis
+
+EFF_RESERVED_KEYS = {'F9', 'F10', 'F11', 'F12', 'INSERT', 'INS', 'HOME', 'END', 'ESCAPE', 'ESC', 'ALT+F4'}
+
+
+EFF_SPECIAL_KEYS = {
+    'INSERT', 'DELETE', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN',
+    'LEFT', 'RIGHT', 'UP', 'DOWN', 'SPACE', 'ENTER', 'ESC',
+    'TAB', 'BACKSPACE', 'CAPSLOCK', 'TILDE',
+    'NUMPADPLUS', 'NUMPADMINUS', 'NUMPADMULTIPLY',
+    'NUMPADDIVIDE', 'NUMPADDECIMAL',
+}
+
+
+def validate_eff_key_expr(raw: str) -> str | None:
+    parts = [p.strip().upper() for p in re.split(r'[\s+]+', str(raw or '').strip()) if p.strip()]
+    if not parts:
+        return None
+    mods = parts[:-1]
+    if any(m not in {'CTRL', 'SHIFT', 'ALT'} for m in mods) or len(set(mods)) != len(mods):
+        return None
+    key = parts[-1]
+    if not (
+        re.fullmatch(r'[A-Z0-9]', key)
+        or re.fullmatch(r'NUMPAD[0-9]', key)
+        or key in EFF_SPECIAL_KEYS
+        or re.fullmatch(r'F(?:[1-9]|1[0-9]|2[0-4])', key)
+    ):
+        return None
+    ordered = [m for m in ('CTRL', 'SHIFT', 'ALT') if m in mods]
+    return '+'.join(ordered + [key])
+
+
+def load_eff_mod_switches(mod_dir: Path) -> dict[str, Any]:
+    """Read [KeySwitchN] entries and key_switch_enabled directly from an EFF mod's mod.ini / mod.ini.off."""
+    live, off = _find_mod_inis(Path(mod_dir))
+    ini_path = live[0] if live else (off[0] if off else None)
+    if ini_path is None:
+        return {'ini_path': '', 'key_switch_enabled': True, 'switches': []}
+
+    text = ini_path.read_text(encoding='utf-8', errors='replace')
+    switches: list[dict[str, Any]] = []
+    key_switch_enabled = True
+    cur_sec = ''
+    cur: dict[str, Any] | None = None
+
+    def flush() -> None:
+        nonlocal cur
+        if cur is not None:
+            switches.append(cur)
+            cur = None
+
+    for raw in text.splitlines():
+        s = raw.strip()
+        if s.startswith('[') and s.endswith(']'):
+            flush()
+            cur_sec = s[1:-1].strip()
+            if cur_sec.startswith('KeySwitch'):
+                cur = {'section': cur_sec, 'key': '', 'label': cur_sec, 'type': 'cycle', 'variable': '', 'values': ''}
+            continue
+        if '=' not in s or s.startswith(';'):
+            continue
+        k, v = s.split('=', 1)
+        k = k.strip()
+        v = v.strip()
+        if cur_sec == 'Mod' and k.lower() == 'key_switch_enabled':
+            key_switch_enabled = v.lower() not in ('0', 'false')
+        elif cur is not None:
+            kl = k.lower()
+            if kl == 'key':
+                cur['key'] = v
+            elif kl == 'label':
+                cur['label'] = v
+            elif kl == 'type':
+                cur['type'] = v
+            elif k.startswith('$'):
+                cur['variable'] = k
+                cur['values'] = v
+    flush()
+    return {
+        'ini_path': str(ini_path),
+        'key_switch_enabled': key_switch_enabled,
+        'switches': switches,
+    }
+
+
+def save_eff_mod_switches(
+    ini_path: Path,
+    edits: dict[str, dict[str, str]],
+    key_switch_enabled: bool | None = None,
+) -> Path:
+    """Safely update key= and label= inside [KeySwitchN] sections (and optional key_switch_enabled) in-place."""
+    ini = Path(ini_path)
+    if not ini.is_file():
+        raise RuntimeError(f'INI 文件不存在: {ini}')
+    raw_text = ini.read_text(encoding='utf-8', errors='replace')
+    newline = '\r\n' if '\r\n' in raw_text else '\n'
+    lines = raw_text.splitlines()
+
+    # Validate keys before writing
+    used_keys: set[str] = set()
+    for sec, cfg in edits.items():
+        k_raw = str(cfg.get('key') or '').strip()
+        if k_raw:
+            norm = validate_eff_key_expr(k_raw)
+            if not norm:
+                raise RuntimeError(f'{sec} 的按键无效: {k_raw}')
+            if norm in EFF_RESERVED_KEYS:
+                raise RuntimeError(f'{sec} 的按键 {norm} 与全局保留热键冲突，请换用其他组合键')
+            if norm in used_keys:
+                raise RuntimeError(f'热键 {norm} 在当前 Mod 中重复，请避免同 Mod 键位重复')
+            used_keys.add(norm)
+            cfg['key'] = norm
+
+    out_lines: list[str] = []
+    cur_sec = ''
+    sec_has_label = False
+    sec_has_key = False
+    mod_has_kse = False
+
+    def finalize_section() -> None:
+        nonlocal sec_has_label, sec_has_key, mod_has_kse
+        if cur_sec == 'Mod' and key_switch_enabled is not None and not mod_has_kse:
+            out_lines.append(f'key_switch_enabled={1 if key_switch_enabled else 0}')
+        elif cur_sec in edits:
+            cfg = edits[cur_sec]
+            if not sec_has_key and cfg.get('key'):
+                out_lines.append(f"key={cfg['key']}")
+            if not sec_has_label and cfg.get('label'):
+                out_lines.append(f"label={cfg['label']}")
+        sec_has_label = False
+        sec_has_key = False
+        mod_has_kse = False
+
+    for line in lines:
+        s = line.strip()
+        if s.startswith('[') and s.endswith(']'):
+            finalize_section()
+            cur_sec = s[1:-1].strip()
+            out_lines.append(line)
+            continue
+        if cur_sec == 'Mod' and key_switch_enabled is not None and s.lower().startswith('key_switch_enabled='):
+            mod_has_kse = True
+            out_lines.append(f'key_switch_enabled={1 if key_switch_enabled else 0}')
+            continue
+        if cur_sec in edits and '=' in s and not s.startswith(';'):
+            k = s.split('=', 1)[0].strip().lower()
+            cfg = edits[cur_sec]
+            if k == 'key' and cfg.get('key'):
+                sec_has_key = True
+                out_lines.append(f"key={cfg['key']}")
+                continue
+            if k == 'label' and cfg.get('label') is not None:
+                sec_has_label = True
+                out_lines.append(f"label={cfg['label']}")
+                continue
+        out_lines.append(line)
+    finalize_section()
+
+    ini.write_text(newline.join(out_lines) + newline, encoding='utf-8')
+    return ini

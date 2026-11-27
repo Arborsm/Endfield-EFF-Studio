@@ -1,0 +1,218 @@
+"""EFF mod/library scanning and mod.ini live-state helpers."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from studio.core.characters import list_characters
+
+SKIP_EFMI_DIR_TOKENS = (
+    'disabled', 'rabbitfx', 'efmittl', 'orfix', 'texfx', 'shaderfixes',
+    'buffervalues', 'crossib', 'hairlineskip', 'ibskip', 'core', 'libs',
+    'lib', 'utils', 'tools', 'backups', 'backup', 'gui', 'textures', 'buffers',
+)
+
+
+SKIP_INI_TOKENS = (
+    'disabled', 'rabbitfx', 'efmittl', 'orfix', 'texfx', 'ibskip',
+    'hairoutlineskip', 'crossibclassifier', 'chestdrag', 'lenstransparency',
+    'colorpanel', 'gui', 'detecthover', 'drawpublic', 'mouse', 'velo',
+)
+
+
+def _build_char_token_map(root: Path) -> list[tuple[str, str, str]]:
+    """Return list of (lowercase_token, char_id, display_name) sorted longest-first."""
+    chars = list_characters(root)
+    tokens: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for ch in chars:
+        cid = str(ch.get('id') or '')
+        disp = str(ch.get('display_name') or cid)
+        internal = str(ch.get('internal') or '').lower()
+        prefab = str(ch.get('prefab') or '').lower()
+        cands = [internal] if internal else []
+        if internal:
+            m = re.match(r'^chr_\d+_([a-z0-9_]+)$', internal)
+            if m:
+                cands.append(f'actor_{m.group(1)}')
+                cands.append(m.group(1))
+        if prefab:
+            stem = Path(prefab).stem
+            cands.append(stem)
+        for tok in cands:
+            tok = tok.strip().lower()
+            if len(tok) >= 3 and tok not in seen:
+                seen.add(tok)
+                tokens.append((tok, cid, disp))
+    tokens.sort(key=lambda x: len(x[0]), reverse=True)
+    return tokens
+
+
+def _match_char_from_ini(ini_path: Path, token_map: list[tuple[str, str, str]]) -> tuple[str, str, int]:
+    """Return (char_id, display_name, switch_count) parsed from a mod.ini / mod.ini.off."""
+    try:
+        txt = ini_path.read_text(encoding='utf-8', errors='ignore')
+    except Exception:
+        return 'other', '其他 / 未分组', 0
+
+    switch_count = len(re.findall(r'^\[KeySwitch\d+\]', txt, re.M))
+    target_votes: dict[str, int] = {}
+    source_votes: dict[str, int] = {}
+    disp_map: dict[str, str] = {}
+
+    for raw in txt.splitlines():
+        low = raw.strip().lower()
+        if low.startswith(('target.path=', 'target.asset=')):
+            bucket = target_votes
+        elif low.startswith(('source.path=', 'source.asset=')):
+            bucket = source_votes
+        else:
+            continue
+        for tok, cid, disp in token_map:
+            if tok in low:
+                bucket[cid] = bucket.get(cid, 0) + 1
+                disp_map[cid] = disp
+                break
+
+    chosen = target_votes or source_votes
+    if chosen:
+        best_cid = max(chosen.items(), key=lambda kv: kv[1])[0]
+        return best_cid, disp_map.get(best_cid, best_cid), switch_count
+    return 'other', '其他 / 未分组', switch_count
+
+
+def _find_preview_in_dir(folder: Path) -> Path | None:
+    for name in ('preview.jpg', 'preview.jpeg', 'preview.png', '1.jpg', '1.png', 'cover.jpg', 'cover.png'):
+        p = folder / name
+        if p.is_file():
+            return p
+    return None
+
+
+def _dir_size_mb(folder: Path) -> float:
+    total = 0
+    for p in folder.rglob('*'):
+        if p.is_file():
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+    return round(total / (1024 * 1024), 1)
+
+
+def _find_mod_inis(folder: Path) -> tuple[list[Path], list[Path]]:
+    live: list[Path] = []
+    off: list[Path] = []
+    for p in folder.rglob('*'):
+        if p.is_file():
+            low = p.name.lower()
+            if low == 'mod.ini':
+                live.append(p)
+            elif low == 'mod.ini.off':
+                off.append(p)
+    live.sort(key=lambda x: (len(x.parts), str(x)))
+    off.sort(key=lambda x: (len(x.parts), str(x)))
+    return live, off
+
+
+def set_folder_inis_live(folder: Path, make_live: bool) -> int:
+    """Rename all mod.ini <-> mod.ini.off inside folder. Returns count renamed."""
+    live, off = _find_mod_inis(folder)
+    targets = off if make_live else live
+    changed = 0
+    for src in targets:
+        dst = src.with_name('mod.ini' if make_live else 'mod.ini.off')
+        if dst.exists() and dst != src:
+            dst.unlink(missing_ok=True)
+        src.rename(dst)
+        changed += 1
+    return changed
+
+
+MANAGED_MARKER = '.eff_managed'
+
+
+def _load_switcher_selected_folders(plugin_dir: Path) -> set[str]:
+    """Read active folder names tracked by eff_mod_switcher_state.json (if present)."""
+    out: set[str] = set()
+    for name in ('eff_mod_switcher_state.json', 'eff_mod_switcher.json'):
+        p = plugin_dir / name
+        if not p.is_file():
+            continue
+        try:
+            data = json.loads(p.read_text(encoding='utf-8-sig', errors='ignore'))
+            sel = data.get('selected') or data.get('selectedByChar') or {}
+            if isinstance(sel, dict):
+                for v in sel.values():
+                    if isinstance(v, str) and v.strip():
+                        out.add(v.strip())
+        except Exception:
+            pass
+    return out
+
+
+def scan_eff_library(root: Path, plugin_dir: Path) -> dict[str, Any]:
+    """Scan `<plugin_dir>/mods` and `<plugin_dir>/mod_library` for EFF packages."""
+    plugin_dir = Path(plugin_dir).resolve()
+    mods_dir = plugin_dir / 'mods'
+    lib_dir = plugin_dir / 'mod_library'
+    token_map = _build_char_token_map(root)
+    switcher_selected = _load_switcher_selected_folders(plugin_dir)
+
+    entries: list[dict[str, Any]] = []
+    for sub_dir, in_mods in ((mods_dir, True), (lib_dir, False)):
+        if not sub_dir.is_dir():
+            continue
+        for ent in sorted(sub_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not ent.is_dir() or ent.name.startswith('.'):
+                continue
+            live, off = _find_mod_inis(ent)
+            if not live and not off:
+                continue
+            ini_for_parse = live[0] if live else off[0]
+            char_id, char_disp, sw_cnt = _match_char_from_ini(ini_for_parse, token_map)
+            prev = _find_preview_in_dir(ent)
+            is_managed = bool(in_mods and ((ent / MANAGED_MARKER).is_file() or (bool(live) and ent.name in switcher_selected)))
+            entries.append({
+                'folder_name': ent.name,
+                'path': str(ent.resolve()),
+                'in_mods': in_mods,
+                'managed': is_managed,
+                'live': bool(live),
+                'active': bool(in_mods and live),
+                'char_id': char_id,
+                'char_display': char_disp,
+                'switch_count': sw_cnt,
+                'size_mb': _dir_size_mb(ent),
+                'preview_path': str(prev.resolve()) if prev else '',
+            })
+
+    # Detect unmanaged folders sitting in plugin/mods/ and same-character conflicts
+    in_mods_list = [e for e in entries if e['in_mods']]
+    unmanaged_in_mods = [e for e in in_mods_list if not e['managed']]
+    active_by_char: dict[str, list[dict[str, Any]]] = {}
+    for e in entries:
+        if e['active'] and e['char_id'] != 'other':
+            active_by_char.setdefault(e['char_id'], []).append(e)
+    conflicts = {cid: lst for cid, lst in active_by_char.items() if len(lst) > 1}
+
+    entries.sort(key=lambda e: (not e['active'], e['char_display'], e['folder_name'].lower()))
+    return {
+        'plugin_dir': str(plugin_dir),
+        'mods_dir': str(mods_dir),
+        'library_dir': str(lib_dir),
+        'entries': entries,
+        'in_mods_count': len(in_mods_list),
+        'unmanaged_in_mods_count': len(unmanaged_in_mods),
+        'active_count': sum(1 for e in entries if e['active']),
+        'library_count': sum(1 for e in entries if not e['in_mods']),
+        'conflict_chars': list(conflicts.keys()),
+        'conflict_count': sum(len(v) - 1 for v in conflicts.values()),
+    }

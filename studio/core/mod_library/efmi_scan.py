@@ -1,0 +1,189 @@
+"""EFMI/XXMI source-mod directory discovery and scanning."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from studio.core.characters import list_characters
+from studio.core.mod_library.scanner import SKIP_EFMI_DIR_TOKENS, SKIP_INI_TOKENS
+
+def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
+    """Auto-detect common EFMI / XXMI Launcher Mods directories via XXMI config, registry, and standard paths."""
+    import json
+    cands: list[Path] = []
+    env_dir = os.environ.get('EFMI_MODS_DIR')
+    if env_dir:
+        cands.append(Path(env_dir).expanduser())
+
+    # 1. Inspect XXMI Launcher Config.json (reads user's custom EFMI importer_folder directly)
+    xxmi_roots: list[Path] = []
+    for env_base in ('APPDATA', 'LOCALAPPDATA', 'USERPROFILE'):
+        val = os.environ.get(env_base)
+        if val:
+            xxmi_roots.extend([
+                Path(val) / 'XXMI Launcher',
+                Path(val) / 'XXMI',
+            ])
+    if os.name == 'nt':
+        try:
+            import winreg
+            for hive, sub in (
+                (winreg.HKEY_CURRENT_USER, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+                (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+                (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'),
+            ):
+                try:
+                    with winreg.OpenKey(hive, sub) as ukey:
+                        idx = 0
+                        while True:
+                            try:
+                                cn = winreg.EnumKey(ukey, idx)
+                                idx += 1
+                            except OSError:
+                                break
+                            try:
+                                with winreg.OpenKey(ukey, cn) as ckey:
+                                    disp = str(winreg.QueryValueEx(ckey, 'DisplayName')[0])
+                                    if 'xxmi' in disp.lower() or 'efmi' in disp.lower():
+                                        loc = str(winreg.QueryValueEx(ckey, 'InstallLocation')[0]).strip().strip('"')
+                                        if loc:
+                                            xxmi_roots.append(Path(loc))
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+        except Exception:
+            pass
+
+    for xr in xxmi_roots:
+        cfg_file = xr / 'XXMI Launcher Config.json'
+        if cfg_file.is_file():
+            try:
+                cfg = json.loads(cfg_file.read_text(encoding='utf-8-sig', errors='ignore'))
+                efmi_imp = ((cfg.get('Importers') or {}).get('EFMI') or {}).get('Importer') or {}
+                imp_folder = str(efmi_imp.get('importer_folder') or '').strip()
+                if imp_folder:
+                    p = Path(imp_folder)
+                    cands.append(p / 'Mods' if p.is_absolute() else (xr / p / 'Mods'))
+            except Exception:
+                pass
+        cands.extend([
+            xr / 'EFMI' / 'Mods',
+            xr / 'Resources' / 'Packages' / 'EFMI' / 'Mods',
+        ])
+
+    for env_base in ('APPDATA', 'LOCALAPPDATA', 'USERPROFILE'):
+        val = os.environ.get(env_base)
+        if val:
+            cands.append(Path(val) / 'EFMI' / 'Mods')
+
+    for drv in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
+        if not Path(f'{drv}:/').exists():
+            continue
+        for rel in (
+            'XXMI Launcher/EFMI/Mods',
+            'Games/XXMI Launcher/EFMI/Mods',
+            'Games/EFMI/Mods',
+            'EFMI/Mods',
+            'Software/XXMI Launcher/EFMI/Mods',
+            'Tools/XXMI Launcher/EFMI/Mods',
+        ):
+            cands.append(Path(f'{drv}:/{rel}'))
+    if root is not None:
+        cands.append(Path(root) / 'inputs' / 'efmi-mods')
+
+    found: list[str] = []
+    seen: set[str] = set()
+    for c in cands:
+        try:
+            if c.is_dir():
+                rc = str(c.resolve())
+                if rc.lower() not in seen:
+                    seen.add(rc.lower())
+                    found.append(rc)
+        except OSError:
+            pass
+    return found
+
+
+def _looks_like_efmi_character_mod(folder: Path) -> Path | None:
+    """Return main INI path if folder looks like an EFMI/XXMI character mod root."""
+    inis = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.ini']
+    if not inis:
+        return None
+    best_ini = None
+    best_score = -1
+    for ini in inis:
+        low_name = ini.name.lower()
+        if any(tok in low_name for tok in SKIP_INI_TOKENS):
+            continue
+        try:
+            txt = ini.read_text(encoding='utf-8', errors='ignore')[:16384]
+        except Exception:
+            continue
+        low = txt.lower()
+        # Exclude EFF Format 3 packages
+        if '[mod]' in low and 'target.path=' in low:
+            continue
+        score = 0
+        if 'textureoverride' in low:
+            score += 4
+        if 'drawindexed' in low:
+            score += 4
+        if 'commandlist_draw_' in low or 'efmiv1' in low:
+            score += 3
+        if 'vb0' in low or 'ib =' in low or 'ib=' in low:
+            score += 2
+        if score >= 6 and score > best_score:
+            best_score = score
+            best_ini = ini
+    return best_ini
+
+
+def scan_efmi_mods_dir(efmi_mods_dir: Path, existing_library_folders: set[str] | None = None) -> list[dict[str, Any]]:
+    """Recursively discover convertible EFMI/XXMI character mods inside an EFMI Mods directory."""
+    base = Path(efmi_mods_dir).resolve()
+    if not base.is_dir():
+        return []
+    existing_norm = {re.sub(r'[^a-z0-9\u4e00-\u9fff]+', '', n.lower().removesuffix('-eff')) for n in (existing_library_folders or set())}
+
+    results: list[dict[str, Any]] = []
+    visited_roots: list[Path] = []
+
+    def walk(cur: Path, depth: int) -> None:
+        if depth > 4:
+            return
+        name_low = cur.name.lower()
+        if depth > 0 and (name_low.startswith('.') or any(tok in name_low for tok in SKIP_EFMI_DIR_TOKENS)):
+            return
+        if depth > 0:
+            main_ini = _looks_like_efmi_character_mod(cur)
+            if main_ini is not None:
+                if not any(r == cur or r in cur.parents for r in visited_roots):
+                    visited_roots.append(cur)
+                    norm_name = re.sub(r'[^a-z0-9\u4e00-\u9fff]+', '', cur.name.lower())
+                    already = norm_name in existing_norm or any(
+                        norm_name and (norm_name in ex or ex in norm_name) for ex in existing_norm if len(ex) >= 5
+                    )
+                    results.append({
+                        'name': cur.name,
+                        'path': str(cur),
+                        'ini': main_ini.name,
+                        'already_in_library': already,
+                    })
+                return
+        try:
+            children = sorted((p for p in cur.iterdir() if p.is_dir()), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for child in children:
+            walk(child, depth + 1)
+
+    walk(base, 0)
+    return results
