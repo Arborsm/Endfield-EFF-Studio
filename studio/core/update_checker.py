@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from studio.deps.resolver import ANIMESTUDIO_VERSION, EFF_ADDON_VERSION
+from studio.i18n import tr
 from studio.version import APP_NAME, APP_VERSION, GITHUB_REPO, SWITCHER_VERSION
 
 CACHE_TTL_SECONDS = 900  # 15 minutes disk cache for automatic checks
@@ -143,16 +144,16 @@ def check_all_updates(
     st_has = bool(st_rem.get('ok') and is_newer_version(APP_VERSION, st_tag))
     modules.append({
         'key': 'studio',
-        'name': f'{APP_NAME}（启动器自身）',
+        'name': tr('updates.name.studio', app_name=APP_NAME),
         'local_version': f'v{APP_VERSION}',
-        'remote_version': st_tag or '检查失败',
+        'remote_version': st_tag or tr('updates.status.check_failed'),
         'has_update': st_has,
         'can_in_app_update': False,
         'action': '',
         'url': st_rem.get('url') or f'https://github.com/{GITHUB_REPO}/releases',
         'notes': st_rem.get('notes') or '',
         'published_at': st_rem.get('published_at') or '',
-        'status_text': f'发现新版本 {st_tag}' if st_has else ('已是最新版本' if st_rem.get('ok') else '网络检查失败'),
+        'status_text': tr('updates.status.update_available', version=st_tag) if st_has else (tr('updates.status.latest') if st_rem.get('ok') else tr('updates.status.network_failed')),
         'error': st_rem.get('error') or '',
     })
 
@@ -164,17 +165,17 @@ def check_all_updates(
     rt_tag = rt_rem.get('tag') or ''
     rt_has = bool(rt_installed and rt_rem.get('ok') and rt_local and is_newer_version(rt_local, rt_tag))
     if not rt_installed:
-        rt_status = f'未安装（最新 {rt_tag}）' if rt_tag else '未安装'
+        rt_status = tr('updates.status.not_installed_latest', version=rt_tag) if rt_tag else tr('updates.status.not_installed')
     elif rt_has:
-        rt_status = f'发现新版本 {rt_tag}'
+        rt_status = tr('updates.status.update_available', version=rt_tag)
     elif not rt_local and rt_tag:
-        rt_status = f'已安装（远程最新 {rt_tag}，可一键同步）'
+        rt_status = tr('updates.status.installed_remote_latest', version=rt_tag)
     else:
-        rt_status = '已是最新版本' if rt_rem.get('ok') else '网络检查失败'
+        rt_status = tr('updates.status.latest') if rt_rem.get('ok') else tr('updates.status.network_failed')
     modules.append({
         'key': 'eff_runtime',
-        'name': 'EFF 运行时框架 (eff.dll)',
-        'local_version': rt_local or ('已安装' if rt_installed else '未安装'),
+        'name': tr('updates.name.eff_runtime'),
+        'local_version': rt_local or (tr('updates.status.installed') if rt_installed else tr('updates.status.not_installed')),
         'remote_version': rt_tag or '-',
         'has_update': rt_has,
         'can_in_app_update': bool(env.get('game_dir', {}).get('ok')),
@@ -192,16 +193,16 @@ def check_all_updates(
     sw_installed = bool(sw_info.get('installed'))
     modules.append({
         'key': 'eff_switcher',
-        'name': 'EFF Mod Switcher（F9 游戏内插件）',
-        'local_version': f'v{SWITCHER_VERSION}' if (sw_installed and not sw_needs) else ('旧版' if sw_installed else '未安装'),
-        'remote_version': f'v{SWITCHER_VERSION} (内置)',
+        'name': tr('updates.name.eff_switcher'),
+        'local_version': f'v{SWITCHER_VERSION}' if (sw_installed and not sw_needs) else (tr('updates.status.old_version') if sw_installed else tr('updates.status.not_installed')),
+        'remote_version': tr('updates.version.bundled', version=SWITCHER_VERSION),
         'has_update': sw_needs,
         'can_in_app_update': bool(sw_info.get('installable')),
         'action': 'install-switcher',
         'url': f'https://github.com/{GITHUB_REPO}/releases',
-        'notes': '游戏内插件有内置新版本，可一键覆盖更新（请先关闭游戏）。' if sw_needs else '',
+        'notes': tr('updates.notes.switcher_update') if sw_needs else '',
         'published_at': '',
-        'status_text': '内置有更新可部署' if sw_needs else ('已是内置最新版' if sw_installed else '未安装到游戏目录'),
+        'status_text': tr('updates.status.bundled_update_available') if sw_needs else (tr('updates.status.bundled_latest') if sw_installed else tr('updates.status.not_installed_game')),
         'error': '',
     })
 
@@ -213,8 +214,8 @@ def check_all_updates(
     ad_has = bool(ad_local and ad_rem.get('ok') and is_newer_version(ad_local, ad_tag))
     modules.append({
         'key': 'eff_addon',
-        'name': 'EFF_Blender 导出插件',
-        'local_version': f'v{ad_local}' if ad_local else '未安装',
+        'name': tr('updates.name.eff_addon'),
+        'local_version': f'v{ad_local}' if ad_local else tr('updates.status.not_installed'),
         'remote_version': ad_tag or '-',
         'has_update': ad_has,
         'can_in_app_update': True,
@@ -222,7 +223,7 @@ def check_all_updates(
         'url': ad_rem.get('url') or 'https://github.com/ssice-a/EFF-blender/releases',
         'notes': ad_rem.get('notes') or '',
         'published_at': ad_rem.get('published_at') or '',
-        'status_text': f'上游有新版 {ad_tag}' if ad_has else ('已是最新' if ad_rem.get('ok') else '网络检查失败'),
+        'status_text': tr('updates.status.upstream_update_available', version=ad_tag) if ad_has else (tr('updates.status.latest_short') if ad_rem.get('ok') else tr('updates.status.network_failed')),
         'error': ad_rem.get('error') or '',
     })
 
@@ -234,8 +235,8 @@ def check_all_updates(
     as_has = bool(as_local and as_rem.get('ok') and is_newer_version(as_local, as_tag))
     modules.append({
         'key': 'animestudio',
-        'name': 'AnimeStudio 官方源生成器',
-        'local_version': f'v{as_local}' if as_local else '未安装',
+        'name': tr('updates.name.animestudio'),
+        'local_version': f'v{as_local}' if as_local else tr('updates.status.not_installed'),
         'remote_version': as_tag or '-',
         'has_update': as_has,
         'can_in_app_update': True,
@@ -243,7 +244,7 @@ def check_all_updates(
         'url': as_rem.get('url') or 'https://github.com/ssice-a/AnimeStudio/releases',
         'notes': as_rem.get('notes') or '',
         'published_at': as_rem.get('published_at') or '',
-        'status_text': f'上游有新版 {as_tag}' if as_has else ('已是最新' if as_rem.get('ok') else '网络检查失败'),
+        'status_text': tr('updates.status.upstream_update_available', version=as_tag) if as_has else (tr('updates.status.latest_short') if as_rem.get('ok') else tr('updates.status.network_failed')),
         'error': as_rem.get('error') or '',
     })
 
