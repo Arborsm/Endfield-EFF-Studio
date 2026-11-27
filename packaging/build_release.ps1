@@ -40,7 +40,11 @@ try {
     --paths=tools tools/convert_mod.py
   if ($LASTEXITCODE -ne 0) { throw "PyInstaller CLI build failed" }
 
-  & $py -m PyInstaller --noconfirm --clean --onefile --windowed --name $pkgName `
+  $iconArgs = @()
+  if (Test-Path "assets/app_icon.ico") {
+    $iconArgs = @("--icon=assets/app_icon.ico")
+  }
+  & $py -m PyInstaller --noconfirm --clean --onefile --windowed --name $pkgName @iconArgs `
     --exclude-module PySide6.QtWebEngine --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets `
     --exclude-module PySide6.QtPdf --exclude-module PySide6.QtPdfWidgets `
     --exclude-module PySide6.Qt3DCore --exclude-module PySide6.Qt3DRender --exclude-module PySide6.Qt3DInput `
@@ -60,8 +64,10 @@ try {
   $global:LASTEXITCODE = 0
 
   Copy-Item -Recurse config "$Output/config"
+  New-Item -ItemType Directory -Force "$Output/assets" | Out-Null
+  if (Test-Path "assets/app_icon.svg") { Copy-Item "assets/app_icon.svg" "$Output/assets/" }
+  if (Test-Path "assets/app_icon.ico") { Copy-Item "assets/app_icon.ico" "$Output/assets/" }
   if (Test-Path "assets/character_icons") {
-    New-Item -ItemType Directory -Force "$Output/assets" | Out-Null
     Copy-Item -Recurse "assets/character_icons" "$Output/assets/character_icons"
   }
 

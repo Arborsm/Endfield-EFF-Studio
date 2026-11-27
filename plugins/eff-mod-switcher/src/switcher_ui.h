@@ -546,8 +546,8 @@ public:
 
             SolidBrush txtLight(Color(255, 241, 245, 249));
             SolidBrush txtMuted(Color(255, 148, 163, 184));
-            g.DrawString(L"EFF Mod 角色切换器", -1, &fTitle, RectF(18, 7, 260, 22), &fmtLeft, &txtLight);
-            g.DrawString(L"F9 呼出/隐藏 · 点击卡片切换并热重载 · 部件开关即时生效", -1, &fSub, RectF(18, 30, 440, 18), &fmtLeft, &txtMuted);
+            g.DrawString(L"EFF Mod 切换器", -1, &fTitle, RectF(18, 7, 260, 22), &fmtLeft, &txtLight);
+            g.DrawString(L"F9 呼出/隐藏", -1, &fSub, RectF(18, 30, 200, 18), &fmtLeft, &txtMuted);
 
             auto addBtn = [&](float x, float y, float w, float h, const wchar_t* label, int kind, Color bg, Color fg, Color bd) {
                 int idx = static_cast<int>(hits.size());
@@ -655,11 +655,9 @@ public:
                 Bitmap* hdrBmp = GetAvatarBitmap(selGroup->charKey);
                 Color hdrRing = selGroup->activeCount > 0 ? Color(255, 74, 222, 128) : Color(255, 242, 194, 0);
                 DrawAvatar(g, hdrBmp, selGroup->charDisplay.c_str(), rx0, bodyTop + 10.0f, 36.0f, 8.0f, hdrRing, selGroup->activeCount > 0);
-                std::wstring rTitle = selGroup->charDisplay + L"  ·  共 " + std::to_wstring(selGroup->mods.size()) +
-                                      L" 套 Mod" + (selGroup->activeCount > 0 ? L"（已启用）" : L"（当前原皮）");
-                g.DrawString(rTitle.c_str(), -1, &fTitle, RectF(rx0 + 44.0f, bodyTop + 10.0f, rw - 220.0f, 20.0f), &fmtLeft, &txtLight);
-                std::wstring rSub = L"同角色互斥 · 点击卡片切换皮肤，生效后下方展开部件开关";
-                g.DrawString(rSub.c_str(), -1, &fSub, RectF(rx0 + 44.0f, bodyTop + 29.0f, rw - 220.0f, 16.0f), &fmtLeft, &txtMuted);
+                std::wstring rTitle = selGroup->charDisplay + L"  ·  " + std::to_wstring(selGroup->mods.size()) +
+                                      L" 套" + (selGroup->activeCount > 0 ? L"（已启用）" : L"（原皮）");
+                g.DrawString(rTitle.c_str(), -1, &fTitle, RectF(rx0 + 44.0f, bodyTop + 14.0f, rw - 220.0f, 26.0f), &fmtLeft, &txtLight);
 
                 // Compact restore-original pill button aligned right in character header
                 bool isOrigNow = (selGroup->activeCount == 0);
@@ -800,7 +798,7 @@ public:
                                 : (cardHov ? Color(255, 59, 130, 246) : Color(255, 37, 99, 235)));
                             FillRoundRect(g, actBg, actBtn.X, actBtn.Y, actBtn.Width, actBtn.Height, 6.0f);
                             SolidBrush actFg(Color(255, 255, 255, 255));
-                            g.DrawString(m.active ? L"生效中（点击重载）" : L"加载此套", -1, &fBtn, actBtn, &fmtCenter, &actFg);
+                            g.DrawString(m.active ? L"生效中" : L"加载此套", -1, &fBtn, actBtn, &fmtCenter, &actFg);
 
                             // Outer card border drawn last so it cleanly wraps cover + footer
                             Pen cPen(cBd, m.active ? 1.8f : (cardHov ? 1.4f : 1.0f));

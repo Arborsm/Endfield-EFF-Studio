@@ -101,19 +101,35 @@ def _choose_target_spec(
     linear_map: dict[str, bool],
     max_dim: int,
     compress_rgba: bool,
+    half_step: bool = False,
 ) -> tuple[int, int, str] | None:
-    """Return (new_w, new_h, texconv_format) if file needs optimization, else None."""
+    """Return (new_w, new_h, texconv_format) if file needs optimization, else None.
+
+    When `half_step=True`, textures >= 4096px are halved by 1 step (8K->4K, 4K->2K, min 2048px)
+    to preserve relative clarity of 2x2 stitched atlases while cutting VRAM by 75%.
+    """
     w, h = info['width'], info['height']
     if w <= 0 or h <= 0:
         return None
 
-    need_resize = (max_dim > 0 and max(w, h) > max_dim)
+    longest = max(w, h)
+    if half_step:
+        if longest >= 4096:
+            target_long = max(2048, longest // 2)
+            need_resize = target_long < longest
+        else:
+            target_long = longest
+            need_resize = False
+    else:
+        target_long = max_dim
+        need_resize = (max_dim > 0 and longest > max_dim)
+
     need_compress = (compress_rgba and info['is_uncompressed'])
     if not need_resize and not need_compress:
         return None
 
     if need_resize:
-        scale = float(max_dim) / float(max(w, h))
+        scale = float(target_long) / float(longest)
         new_w = max(4, (int(round(w * scale)) // 4) * 4)
         new_h = max(4, (int(round(h * scale)) // 4) * 4)
     else:
@@ -144,6 +160,7 @@ def analyze_packages(
     mod_dirs: list[Path],
     max_dim: int = 2048,
     compress_rgba: bool = True,
+    half_step: bool = False,
 ) -> dict[str, Any]:
     """Scan packages and estimate VRAM / disk savings before running texconv."""
     total_dds = 0
@@ -161,12 +178,11 @@ def analyze_packages(
             if not info:
                 continue
             total_dds += 1
-            spec = _choose_target_spec(p, md, info, lmap, max_dim, compress_rgba)
+            spec = _choose_target_spec(p, md, info, lmap, max_dim, compress_rgba, half_step=half_step)
             if spec is not None:
                 nw, nh, fmt = spec
                 candidate_dds += 1
                 before_bytes += info['size']
-                # BC7 & BC5 are 1 byte/pixel (16 bytes per 4x4 block)
                 bpp = 1.0
                 mip_factor = 1.33 if info['mips'] > 1 else 1.0
                 est_after_bytes += int(nw * nh * bpp * mip_factor)
@@ -187,6 +203,7 @@ def optimize_eff_packages(
     mod_dirs: list[Path],
     max_dim: int = 2048,
     compress_rgba: bool = True,
+    half_step: bool = False,
     backup: bool = False,
     progress_cb: Callable[[int, int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
@@ -205,7 +222,7 @@ def optimize_eff_packages(
             info = read_dds_info(p)
             if not info:
                 continue
-            spec = _choose_target_spec(p, md, info, lmap, max_dim, compress_rgba)
+            spec = _choose_target_spec(p, md, info, lmap, max_dim, compress_rgba, half_step=half_step)
             if spec is not None:
                 tasks.append((md, p, info, spec[0], spec[1], spec[2]))
 

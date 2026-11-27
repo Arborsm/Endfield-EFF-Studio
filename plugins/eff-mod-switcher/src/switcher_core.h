@@ -447,7 +447,7 @@ public:
             effectiveFolder = finalDst.filename().wstring();
         }
 
-        // 2. Enable the target: rename any mod.ini.off back to mod.ini.
+        // 2. Enable the target: rename any mod.ini.off back to mod.ini and tag .eff_managed.
         if (!target->live) {
             int failed = 0;
             int turned = SetInisLiveLocked(modsDir / effectiveFolder, true, failed);
@@ -457,6 +457,7 @@ public:
                 return false;
             }
         }
+        SetManagedMarkerLocked(modsDir / effectiveFolder, true);
 
         // 3. Mutex: disable every OTHER active mod of this character by renaming its ini off.
         //    ini rename semantics do not depend on moving asset files, so rendering locks cannot block it.
@@ -488,6 +489,7 @@ public:
         // 6. Best-effort organization: move disabled folders out to mod_library/.
         //    Failure is cosmetic only - an ini-off folder is invisible to EFF wherever it sits.
         for (const auto& fn : disabledFolders) {
+            SetManagedMarkerLocked(modsDir / fn, false);
             MoveFolderLocked(modsDir / fn, libraryDir / fn, false);
         }
         ScanLocked();
@@ -533,6 +535,7 @@ public:
             TriggerEffReload(reloadNote);
             ScheduleReloadRetriesLocked();
             for (const auto& fn : disabledFolders) {
+                SetManagedMarkerLocked(modsDir / fn, false);
                 MoveFolderLocked(modsDir / fn, libraryDir / fn, false);
             }
             ScanLocked();
@@ -729,6 +732,17 @@ private:
         Log("MoveFileExW failed: " + WideToUtf8(src.wstring()) + " -> " + WideToUtf8(finalDst.wstring()) +
             " err=" + std::to_string(err));
         return false;
+    }
+
+    void SetManagedMarkerLocked(const fs::path& folder, bool mark) {
+        std::error_code ec;
+        fs::path marker = folder / L".eff_managed";
+        if (mark) {
+            std::ofstream ofs(marker, std::ios::binary | std::ios::trunc);
+            if (ofs) ofs << "managed=1\n";
+        } else {
+            fs::remove(marker, ec);
+        }
     }
 
     static bool LoadModStateIni(const fs::path& stateIniPath, ModEntry& out) {

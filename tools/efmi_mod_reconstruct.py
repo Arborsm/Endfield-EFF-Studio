@@ -526,7 +526,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         r'Resource\\(?:EFMITTL|RabbitFx)\\(Diffuse|LightMap|NormalMap|Mask|FXMap)\s*=\s*ref\s*(Resource[^\s]+)',
         re.IGNORECASE,
     )
-    ps_tex_bind_re = re.compile(r'^ps-t\d+\s*=\s*(?:ref\s+)?(Resource[^\s]+)', re.IGNORECASE)
+    ps_tex_bind_re = re.compile(r'^ps-t(?:\d+|\[[^\]]+\])\s*=\s*(?:ref\s+)?(Resource[^\s]+)', re.IGNORECASE)
     texture_kind_names = {
         'diffuse': 'Diffuse',
         'lightmap': 'LightMap',
@@ -717,7 +717,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         aliases: dict[str, str] = {}
         alias_colors: dict[str, list[dict]] = {}
         alias_re = re.compile(r'^(Resource\w+)\s*=\s*(?:ref|reference)\s+(Resource[^\s]+)', re.IGNORECASE)
-        ps_assign_re = re.compile(r'^(ps-t\d+)\s*=\s*(?:(?:ref|reference)\s+)?(Resource[^\s]+)', re.IGNORECASE)
+        ps_assign_re = re.compile(r'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*(?:(?:ref|reference)\s+)?(Resource[^\s]+)', re.IGNORECASE)
         for raw in sec.lines:
             st = raw.strip()
             if not st or st.startswith(';'):
@@ -776,8 +776,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             if pm:
                 slot_name = pm.group(1).lower()
                 raw_res = pm.group(2)
-                slot_num = int(slot_name[4:])
-                if slot_num >= 60:
+                if slot_name.startswith('ps-t') and slot_name[4:].isdigit() and int(slot_name[4:]) >= 60:
                     continue
                 resolved = aliases.get(raw_res, raw_res)
                 if resolved not in resources or not resources[resolved].normalized_filename:
@@ -786,6 +785,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 kind = infer_texture_kind(resolved, format_hint=hints.get(slot_name))
                 if kind is None and raw_res != resolved:
                     kind = infer_texture_kind(raw_res, format_hint=hints.get(slot_name))
+                if kind is None and '[' in slot_name:
+                    kind = infer_texture_kind(slot_name)
                 if kind in ('Diffuse', 'NormalMap', 'LightMap'):
                     out_textures.setdefault(kind, resolved)
                     if kind == 'Diffuse' and raw_res in alias_colors:
@@ -984,13 +985,15 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                     resource_name = tex.group(2)
                 else:
                     resource_name = ps_tex.group(1)
-                    slot_m = re.match(r'^(ps-t\d+)', stripped, re.IGNORECASE)
-                    slot_num = int(slot_m.group(1)[4:]) if slot_m else 0
-                    if slot_num >= 60:
+                    slot_m = re.match(r'^(ps-t(?:\d+|\[[^\]]+\]))', stripped, re.IGNORECASE)
+                    slot_tok = slot_m.group(1).lower() if slot_m else ''
+                    if slot_tok.startswith('ps-t') and slot_tok[4:].isdigit() and int(slot_tok[4:]) >= 60:
                         kind = None
                     else:
                         hints = _extract_slot_format_hints(condition_stack)
-                        kind = infer_texture_kind(resource_name, format_hint=hints.get(slot_m.group(1).lower() if slot_m else ''))
+                        kind = infer_texture_kind(resource_name, format_hint=hints.get(slot_tok))
+                        if kind is None and '[' in slot_tok:
+                            kind = infer_texture_kind(slot_tok)
                 if kind and resource_name in resources and resources[resource_name].normalized_filename:
                     color_match = None
                     for condition in reversed(condition_stack):
@@ -1208,11 +1211,14 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 continue
             ps_tex = ps_tex_bind_re.match(stripped)
             if ps_tex:
-                slot_m = re.match(r'^(ps-t\d+)', stripped, re.IGNORECASE)
-                slot_num = int(slot_m.group(1)[4:]) if slot_m else 0
-                if slot_num < 60:
+                slot_m = re.match(r'^(ps-t(?:\d+|\[[^\]]+\]))', stripped, re.IGNORECASE)
+                slot_tok = slot_m.group(1).lower() if slot_m else ''
+                is_high_slot = slot_tok.startswith('ps-t') and slot_tok[4:].isdigit() and int(slot_tok[4:]) >= 60
+                if not is_high_slot:
                     hints = _extract_slot_format_hints(local_conditions)
-                    kind = infer_texture_kind(ps_tex.group(1), format_hint=hints.get(slot_m.group(1).lower() if slot_m else ''))
+                    kind = infer_texture_kind(ps_tex.group(1), format_hint=hints.get(slot_tok))
+                    if kind is None and '[' in slot_tok:
+                        kind = infer_texture_kind(slot_tok)
                     if kind and ps_tex.group(1) in resources and resources[ps_tex.group(1)].normalized_filename:
                         target_texture_refs[kind] = ps_tex.group(1)
                 continue
@@ -1316,21 +1322,32 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         # numeric slots.
         raw_section_re = re.compile(r'TextureOverride_(?:LOD0\.)?([0-9A-Fa-f]{8})_(\d+)(?:_\d+)?')
         raw_draw_re = re.compile(r'(?:drawindexedinstanced\s*=\s*(\d+)\s*,\s*[^,\s]+\s*,\s*(\d+)\s*,|drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0)', re.IGNORECASE)
-        raw_tex_re = re.compile(r'^ps-t\d+\s*=\s*(?:ref\s+)?(Resource\S+)', re.IGNORECASE)
+        raw_tex_re = re.compile(r'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*(?:ref\s+)?(Resource\S+)', re.IGNORECASE)
 
-        def raw_texture_kind(resource_name: str) -> str | None:
-            lowered = resource_name.lower()
-            if 'diffuse' in lowered or lowered.endswith(('_d', '-d')):
-                return 'Diffuse'
-            if 'lightmap' in lowered or lowered.endswith(('_l', '_mor', '-mor')):
-                return 'LightMap'
-            if 'normal' in lowered or lowered.endswith(('_n', '-n')):
-                return 'NormalMap'
-            if 'mask' in lowered:
-                return 'Mask'
-            if 'fxmap' in lowered:
-                return 'FXMap'
+        def raw_texture_kind(resource_name: str, slot_tok: str = '') -> str | None:
+            for candidate in (resource_name, slot_tok):
+                lowered = candidate.lower()
+                if not lowered:
+                    continue
+                if 'diffuse' in lowered or lowered.endswith(('_d', '-d')):
+                    return 'Diffuse'
+                if 'lightmap' in lowered or lowered.endswith(('_l', '_mor', '-mor')):
+                    return 'LightMap'
+                if 'normal' in lowered or lowered.endswith(('_n', '-n')):
+                    return 'NormalMap'
+                if 'mask' in lowered:
+                    return 'Mask'
+                if 'fxmap' in lowered:
+                    return 'FXMap'
             return None
+
+        def _is_raw_skip_helper(name: str) -> bool:
+            low = name.lower()
+            return any(tok in low for tok in (
+                'efmiv1\\', 'rabbitfx\\', 'efmittl\\', 'customshader_',
+                'snapshotinitialtextures', 'restoreinitialtextures',
+                'clearrabbitfx', 'mergedskeleton',
+            ))
 
         for section in sections:
             raw_match = raw_section_re.fullmatch(section.name)
@@ -1350,117 +1367,232 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             except ValueError:
                 pass
 
-            condition_stack: list[str] = []
-            raw_tex_stack: list[dict[str, str]] = []
-            current_raw_tex: dict[str, str] = {}
-            pending_mesh_name = section.name
-            pending_vertex_count: int | None = None
-            color_bindings: list[dict] = []
             seen_raw_draws: set[tuple] = set()
-            for raw in section.lines:
-                stripped = raw.strip()
-                if not stripped:
-                    continue
-                if stripped.startswith('if '):
-                    condition_stack.append(stripped[3:].strip())
-                    raw_tex_stack.append(dict(current_raw_tex))
-                    continue
-                if stripped.startswith('elif '):
-                    if condition_stack:
-                        condition_stack[-1] = stripped[5:].strip()
-                    if raw_tex_stack:
-                        current_raw_tex = dict(raw_tex_stack[-1])
-                    continue
-                if stripped.startswith('else if '):
-                    if condition_stack:
-                        condition_stack[-1] = stripped[8:].strip()
-                    if raw_tex_stack:
-                        current_raw_tex = dict(raw_tex_stack[-1])
-                    continue
-                if stripped == 'else':
-                    if condition_stack:
-                        condition_stack[-1] = f'!({condition_stack[-1]})'
-                    if raw_tex_stack:
-                        current_raw_tex = dict(raw_tex_stack[-1])
-                    continue
-                if stripped.startswith('endif'):
-                    closing = condition_stack.pop() if condition_stack else ''
-                    saved = raw_tex_stack.pop() if raw_tex_stack else {}
-                    # Keep textures bound inside shader-pass guards (if vs == 202 / if ps == 1718.2)
-                    # within the enclosing switch branch, but restore across switch variable blocks
-                    # like `if $hair == 1` so sibling draws (`if $hair == 0`) never inherit them!
-                    if not re.search(r'\b(?:vs|ps)\s*[!=]=', closing, re.IGNORECASE):
-                        current_raw_tex = saved
-                    continue
 
-                bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
-                if bind:
-                    comp.resources.setdefault(bind.group(1), bind.group(2))
-                    continue
+            def _walk_raw_section(
+                sec: IniSection,
+                condition_stack: list[str],
+                current_resources: dict[str, str],
+                current_raw_tex: dict[str, str],
+                color_bindings: list[dict],
+                call_stack: set[str],
+            ) -> None:
+                if sec.name in call_stack or len(call_stack) > 8:
+                    return
+                call_stack.add(sec.name)
+                # Each frame: [saved_tex, saved_res, branch_default_tex, branch_had_draw, branch_lod0_res, branch_is_lod1]
+                frame_stack: list[list] = []
+                pending_mesh_name = sec.name
+                pending_vertex_count: int | None = None
+                try:
+                    for raw in sec.lines:
+                        stripped = raw.strip()
+                        if not stripped:
+                            continue
+                        if stripped.startswith('if '):
+                            condition_stack.append(stripped[3:].strip())
+                            frame_stack.append([dict(current_raw_tex), dict(current_resources), {}, False, {}, False])
+                            continue
+                        if stripped.startswith('elif '):
+                            if condition_stack:
+                                condition_stack[-1] = stripped[5:].strip()
+                            if frame_stack:
+                                current_raw_tex.clear()
+                                current_raw_tex.update(frame_stack[-1][0])
+                                current_resources.clear()
+                                current_resources.update(frame_stack[-1][1])
+                                frame_stack[-1][5] = False
+                            continue
+                        if stripped.startswith('else if '):
+                            if condition_stack:
+                                condition_stack[-1] = stripped[8:].strip()
+                            if frame_stack:
+                                current_raw_tex.clear()
+                                current_raw_tex.update(frame_stack[-1][0])
+                                current_resources.clear()
+                                current_resources.update(frame_stack[-1][1])
+                                frame_stack[-1][5] = False
+                            continue
+                        if stripped == 'else':
+                            if condition_stack:
+                                condition_stack[-1] = f'!({condition_stack[-1]})'
+                            if frame_stack:
+                                current_raw_tex.clear()
+                                current_raw_tex.update(frame_stack[-1][0])
+                                current_resources.clear()
+                                current_resources.update(frame_stack[-1][1])
+                                frame_stack[-1][5] = False
+                            continue
+                        if stripped.startswith('endif'):
+                            closing = condition_stack.pop() if condition_stack else ''
+                            frame = frame_stack.pop() if frame_stack else None
+                            if frame is not None:
+                                saved_tex, saved_res, default_tex, had_draw, lod0_res, _is_lod1 = frame
+                                # Texture-only conditional block (e.g. `if $swapkey10 == 1 ... else ... endif`
+                                # before a draw): preserve the default branch's texture binding!
+                                if default_tex and not had_draw:
+                                    merged = dict(saved_tex)
+                                    merged.update(default_tex)
+                                    current_raw_tex.clear()
+                                    current_raw_tex.update(merged)
+                                elif not re.search(r'\b(?:vs|ps)\s*[!=]=', closing, re.IGNORECASE):
+                                    current_raw_tex.clear()
+                                    current_raw_tex.update(saved_tex)
+                                # Buffer-selection block before a shared draw (e.g. `if $active1 == 1 vb0=LOD0... else vb0=LOD1... endif`):
+                                # keep the LOD0 buffer selection instead of rolling back to outer component's buffers!
+                                if not had_draw and lod0_res:
+                                    merged_res = dict(saved_res)
+                                    merged_res.update(lod0_res)
+                                    current_resources.clear()
+                                    current_resources.update(merged_res)
+                                else:
+                                    current_resources.clear()
+                                    current_resources.update(saved_res)
+                            continue
 
-                run_raw = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
-                if run_raw:
-                    h_tex: dict[str, str] = {}
-                    h_cols: list[dict] = []
-                    _trace_texture_helper(run_raw.group(1), h_tex, h_cols)
-                    if h_tex:
-                        for hk, hv in h_tex.items():
-                            current_raw_tex[hk] = hv
-                            if not any('$' in c for c in condition_stack):
-                                comp.texture_refs.setdefault(hk, hv)
-                    if h_cols:
-                        for hb in h_cols:
-                            if hb not in color_bindings:
-                                color_bindings.append(hb)
-                    continue
+                        bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
+                        if bind:
+                            bkey, bres = bind.group(1), bind.group(2)
+                            comp.resources.setdefault(bkey, bres)
+                            if 'LOD1.' in bres:
+                                if frame_stack:
+                                    frame_stack[-1][5] = True
+                                continue
+                            current_resources[bkey] = bres
+                            if frame_stack and 'LOD0.' in bres:
+                                frame_stack[-1][4][bkey] = bres
+                            continue
 
-                tex = raw_tex_re.match(stripped)
-                if tex:
-                    resource_name = tex.group(1)
-                    kind = raw_texture_kind(resource_name)
-                    if kind and resource_name in resources and resources[resource_name].normalized_filename:
-                        current_raw_tex[kind] = resource_name
-                        if not any('$' in c for c in condition_stack):
-                            comp.texture_refs.setdefault(kind, resource_name)
-                        if kind == 'Diffuse':
-                            for condition in reversed(condition_stack):
-                                cm = re.fullmatch(r'\$(\w*color\w*)\s*==\s*(-?\d+)', condition.strip(), re.IGNORECASE)
-                                if cm:
-                                    binding = {'variable': '$' + cm.group(1), 'value': int(cm.group(2)), 'resource': resource_name}
-                                    if binding not in color_bindings:
-                                        color_bindings.append(binding)
-                    continue
+                        run_raw = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
+                        if run_raw:
+                            target_name = run_raw.group(1)
+                            if 'restoreinitialtextures' in target_name.lower():
+                                current_raw_tex.clear()
+                                color_bindings.clear()
+                                continue
+                            if _is_raw_skip_helper(target_name):
+                                continue
+                            target_sec = section_map.get(target_name)
+                            if target_sec is not None:
+                                has_sub_draws = any(
+                                    raw_draw_re.search(l.strip()) or re.fullmatch(r'run\s*=\s*CommandList\S+', l.strip(), re.IGNORECASE)
+                                    for l in target_sec.lines
+                                )
+                                if has_sub_draws:
+                                    if frame_stack:
+                                        frame_stack[-1][3] = True
+                                    _walk_raw_section(
+                                        target_sec,
+                                        condition_stack,
+                                        current_resources,
+                                        current_raw_tex,
+                                        color_bindings,
+                                        call_stack,
+                                    )
+                                    continue
+                            h_tex: dict[str, str] = {}
+                            h_cols: list[dict] = []
+                            _trace_texture_helper(target_name, h_tex, h_cols)
+                            if h_tex:
+                                for hk, hv in h_tex.items():
+                                    current_raw_tex[hk] = hv
+                                    if not any('$' in c for c in condition_stack):
+                                        comp.texture_refs.setdefault(hk, hv)
+                            if h_cols:
+                                for hb in h_cols:
+                                    if hb not in color_bindings:
+                                        color_bindings.append(hb)
+                            continue
 
-                mm = mesh_comment_re.search(stripped)
-                if mm:
-                    pending_mesh_name = mm.group(1)
-                    pending_vertex_count = int(mm.group(2))
-                    continue
-                if stripped.startswith(';'):
-                    continue
-                dm = raw_draw_re.search(stripped)
-                if not dm:
-                    continue
-                count = int(dm.group(1) or dm.group(3))
-                first = int(dm.group(2) or dm.group(4))
-                if count <= 3:
-                    continue
-                conditions = list(condition_stack)
-                key = (count, first, tuple(conditions))
-                if key in seen_raw_draws:
-                    continue
-                seen_raw_draws.add(key)
-                comp.draws.append(DrawRange(
-                    component_id=cid,
-                    count=count,
-                    first=first,
-                    conditions=conditions,
-                    mesh_name=pending_mesh_name,
-                    commented_vertex_count=pending_vertex_count,
-                    color_bindings=list(color_bindings),
-                    resources=dict(comp.resources),
-                    texture_refs=dict(current_raw_tex),
-                ))
+                        tex = raw_tex_re.match(stripped)
+                        if tex:
+                            slot_tok = tex.group(1)
+                            resource_name = tex.group(2)
+                            if slot_tok.lower().startswith('ps-t') and slot_tok[4:].isdigit() and int(slot_tok[4:]) >= 60:
+                                continue
+                            kind = raw_texture_kind(resource_name, slot_tok)
+                            if kind and resource_name in resources and resources[resource_name].normalized_filename:
+                                # Check if this texture assignment is inside a toggle branch (e.g. `if $swapkey10 == 1` / `else`)
+                                branch_visible = default_condition_visible(condition_stack[-1:], defaults) if condition_stack else True
+                                if branch_visible or kind not in current_raw_tex:
+                                    current_raw_tex[kind] = resource_name
+                                if frame_stack and (branch_visible or kind not in frame_stack[-1][2]):
+                                    frame_stack[-1][2][kind] = resource_name
+                                if not any('$' in c for c in condition_stack):
+                                    comp.texture_refs.setdefault(kind, resource_name)
+                                if kind == 'Diffuse' and condition_stack:
+                                    top_c = condition_stack[-1].strip()
+                                    cm = re.fullmatch(r'\$(\w+)\s*==\s*(-?\d+)', top_c, re.IGNORECASE)
+                                    cm_neg = re.fullmatch(r'!\(\s*\$(\w+)\s*==\s*(-?\d+)\s*\)', top_c, re.IGNORECASE) if not cm else None
+                                    if cm:
+                                        vname = '$' + cm.group(1)
+                                        vval = int(cm.group(2))
+                                        if 'color' in vname.lower() or vname in key_swaps:
+                                            binding = {'variable': vname, 'value': vval, 'resource': resource_name}
+                                            if binding not in color_bindings:
+                                                color_bindings.append(binding)
+                                    elif cm_neg:
+                                        vname = '$' + cm_neg.group(1)
+                                        excluded = int(cm_neg.group(2))
+                                        ks_vals = (key_swaps.get(vname) or {}).get('values') or [0, 1]
+                                        alt_vals = [v for v in ks_vals if v != excluded]
+                                        if alt_vals:
+                                            binding = {'variable': vname, 'value': alt_vals[0], 'resource': resource_name}
+                                            if binding not in color_bindings:
+                                                color_bindings.append(binding)
+                            continue
+
+                        mm = mesh_comment_re.search(stripped)
+                        if mm:
+                            pending_mesh_name = mm.group(1)
+                            pending_vertex_count = int(mm.group(2))
+                            continue
+                        if stripped.startswith(';'):
+                            c_txt = stripped.lstrip(';').strip()
+                            if c_txt and not c_txt.startswith(('---', 'CrossIB', 'MARK:', 'EFMI')):
+                                pending_mesh_name = c_txt[:36]
+                            continue
+                        dm = raw_draw_re.search(stripped)
+                        if not dm:
+                            continue
+                        count = int(dm.group(1) or dm.group(3))
+                        first = int(dm.group(2) or dm.group(4))
+                        if count <= 3:
+                            continue
+                        if frame_stack:
+                            if any(f[5] for f in frame_stack):
+                                continue
+                            frame_stack[-1][3] = True
+                        draw_res = dict(current_resources) if current_resources else dict(comp.resources)
+                        # Skip LOD1 fallback buffers inside LOD0 components
+                        if any('LOD1.' in str(v) for v in draw_res.values()):
+                            continue
+                        conditions = list(condition_stack)
+                        draw_tex = dict(current_raw_tex)
+                        key = (count, first, tuple(conditions), tuple(sorted(draw_res.items())), tuple(sorted(draw_tex.items())))
+                        if key in seen_raw_draws:
+                            continue
+                        seen_raw_draws.add(key)
+                        # Filter color_bindings to only variables that actually bind multiple distinct Diffuse textures
+                        cb_vars: dict[str, set[str]] = {}
+                        for b in color_bindings:
+                            cb_vars.setdefault(b['variable'], set()).add(b['resource'])
+                        valid_cbs = [b for b in color_bindings if len(cb_vars.get(b['variable'], ())) >= 2]
+                        comp.draws.append(DrawRange(
+                            component_id=cid,
+                            count=count,
+                            first=first,
+                            conditions=conditions,
+                            mesh_name=pending_mesh_name,
+                            commented_vertex_count=pending_vertex_count,
+                            color_bindings=valid_cbs,
+                            resources=draw_res,
+                            texture_refs=draw_tex,
+                        ))
+                finally:
+                    call_stack.discard(sec.name)
+
+            _walk_raw_section(section, [], {}, {}, [], set())
 
     texture_begin_re = re.compile(r'^CommandList.*TexturesBeginC(\d+)$')
     for section in sections:

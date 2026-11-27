@@ -37,12 +37,15 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QFont,
+    QIcon,
     QKeyEvent,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
+    QSyntaxHighlighter,
+    QTextCharFormat,
     QTextCursor,
 )
 from PySide6.QtWidgets import (
@@ -1116,6 +1119,30 @@ class DropZoneCard(StudioCard):
 # Page 1: Clean, High-FPS Studio Workbench
 # ---------------------------------------------------------------------------
 
+class _MiniLogHighlighter(QSyntaxHighlighter):
+    """Highlight WARNING / ERROR / DONE lines directly inside WorkspacePage.mini_log."""
+
+    def highlightBlock(self, text: str) -> None:
+        if not text:
+            return
+        dark = isDarkTheme()
+        up = text.upper()
+        fmt = QTextCharFormat()
+        if any(tok in up for tok in ('ERROR', 'TRACEBACK', 'EXCEPTION', 'FAILED', 'AUDIT_FAIL', 'EXIT CODE')):
+            fmt.setForeground(QColor('#F87171' if dark else '#DC2626'))
+            fmt.setFontWeight(QFont.Weight.Bold)
+            self.setFormat(0, len(text), fmt)
+        elif 'WARNING' in up or 'WARN:' in up or '[WARN]' in up:
+            fmt.setForeground(QColor('#FBBF24' if dark else '#B45309'))
+            fmt.setBackground(QColor('#3A2B11' if dark else '#FEF3C7'))
+            fmt.setFontWeight(QFont.Weight.Bold)
+            self.setFormat(0, len(text), fmt)
+        elif text.startswith(('DONE ', 'INSTALLED ')):
+            fmt.setForeground(QColor('#4ADE80' if dark else '#15803D'))
+            fmt.setFontWeight(QFont.Weight.DemiBold)
+            self.setFormat(0, len(text), fmt)
+
+
 class WorkspacePage(QWidget):
     mod_selected = Signal(str)
     add_to_queue_requested = Signal(str, str)
@@ -1155,10 +1182,7 @@ class WorkspacePage(QWidget):
         hdr.setSpacing(12)
         t_box = QVBoxLayout()
         t_box.setSpacing(2)
-        t_box.addWidget(TitleLabel('EFMI / XXMI → EFF 转换工作台', self))
-        sub = CaptionLabel('自动识别 43 位官方角色 · 自动匹配透明布料 · 支持可视化自定义游戏内按键与显示名', self)
-        sub.setTextColor(QColor('#525866'), QColor('#8E96A4'))
-        t_box.addWidget(sub)
+        t_box.addWidget(TitleLabel('转换工作台', self))
         hdr.addLayout(t_box, 1)
 
         self.env_pill = StatusBadge('检测依赖中…', 'neutral', self)
@@ -1167,82 +1191,71 @@ class WorkspacePage(QWidget):
         hdr.addWidget(self.env_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         outer.addLayout(hdr)
 
-        # ---- Card 1: Source Mod + Detected Target Character ----
+        # ---- Card 1: Source Mod + Target Character ----
         self.dropzone = DropZoneCard(self)
         self.dropzone.folder_dropped.connect(self.set_mod_dir)
         self.cards.append(self.dropzone)
         dz_lay = QVBoxLayout(self.dropzone)
-        dz_lay.setContentsMargins(16, 11, 16, 11)
-        dz_lay.setSpacing(8)
-
-        dz_top = QHBoxLayout()
-        dz_top.setSpacing(8)
-        dz_top.addWidget(StrongBodyLabel('1. 选择源 Mod（支持直接拖入文件夹）', self))
-        dz_top.addStretch(1)
-
-        self.quick_combo = ComboBox(self)
-        self.quick_combo.setMinimumWidth(230)
-        self._populate_quick_mods()
-        self.quick_combo.currentIndexChanged.connect(self._on_quick_picked)
-        if self.quick_combo.count() > 0:
-            dz_top.addWidget(self.quick_combo)
-        else:
-            self.quick_combo.hide()
-        dz_lay.addLayout(dz_top)
+        dz_lay.setContentsMargins(16, 12, 16, 12)
+        dz_lay.setSpacing(9)
 
         dz_row = QHBoxLayout()
         dz_row.setSpacing(8)
         self.mod_edit = LineEdit(self)
-        self.mod_edit.setPlaceholderText('拖拽 EFMI / XXMI Mod 目录到这里，或点击浏览…')
+        self.mod_edit.setPlaceholderText('拖入 EFMI / XXMI Mod 目录，或点击右侧浏览…')
         self.mod_edit.setClearButtonEnabled(True)
         if settings.get('mod_dir'):
             set_path_text(self.mod_edit, settings['mod_dir'])
         self.mod_edit.editingFinished.connect(lambda: self._emit_mod(self.mod_edit.text().strip()))
         dz_row.addWidget(self.mod_edit, 1)
 
-        btn_browse = PushButton(FIF.FOLDER, '浏览目录', self)
+        self.quick_combo = ComboBox(self)
+        self.quick_combo.setMinimumWidth(180)
+        self._populate_quick_mods()
+        self.quick_combo.currentIndexChanged.connect(self._on_quick_picked)
+        if self.quick_combo.count() > 0:
+            dz_row.addWidget(self.quick_combo)
+        else:
+            self.quick_combo.hide()
+
+        btn_browse = ToolButton(FIF.FOLDER, self)
+        btn_browse.setToolTip('浏览选择 EFMI / XXMI Mod 目录')
         btn_browse.clicked.connect(self._browse_mod)
         dz_row.addWidget(btn_browse)
 
-        btn_enqueue = PushButton(FIF.ADD, '加入队列', self)
+        btn_enqueue = ToolButton(FIF.ADD, self)
+        btn_enqueue.setToolTip('加入批量转换队列')
         btn_enqueue.clicked.connect(self._emit_enqueue)
         dz_row.addWidget(btn_enqueue)
         dz_lay.addLayout(dz_row)
 
-        # Mod summary strip
-        pill_row = QHBoxLayout()
-        pill_row.setSpacing(6)
-        self.pill_format = StatusBadge('未选择 Mod', 'neutral', self)
-        self.pill_comps = StatusBadge('0 组件', 'neutral', self)
-        self.pill_ttl = StatusBadge('无 TTL', 'neutral', self)
-        self.pill_switches = StatusBadge('0 按键', 'neutral', self)
-        self.pill_detect = StatusBadge('', 'success', self)
-        self.pill_detect.hide()
-        for p in (self.pill_format, self.pill_comps, self.pill_ttl, self.pill_switches, self.pill_detect):
-            pill_row.addWidget(p)
-        pill_row.addStretch(1)
-        dz_lay.addLayout(pill_row)
-
-        # Thin horizontal divider
         self.sep1 = QFrame(self.dropzone)
         self.sep1.setFixedHeight(1)
         dz_lay.addWidget(self.sep1)
 
-        # Integrated Target Character Bar (replaces the heavy 43-tile wall)
+        # Integrated Character + Mod Info Strip
         char_row = QHBoxLayout()
-        char_row.setSpacing(12)
+        char_row.setSpacing(10)
         self.sel_avatar = QLabel(self.dropzone)
-        self.sel_avatar.setFixedSize(42, 42)
+        self.sel_avatar.setFixedSize(40, 40)
         char_row.addWidget(self.sel_avatar)
 
         c_info = QVBoxLayout()
-        c_info.setSpacing(2)
+        c_info.setSpacing(3)
         c_top = QHBoxLayout()
-        c_top.setSpacing(8)
+        c_top.setSpacing(6)
         self.sel_name_lbl = SubtitleLabel('-', self.dropzone)
         c_top.addWidget(self.sel_name_lbl)
         self.sel_src_badge = StatusBadge('-', 'neutral', self.dropzone)
         c_top.addWidget(self.sel_src_badge)
+        self.pill_format = StatusBadge('', 'neutral', self.dropzone)
+        self.pill_comps = StatusBadge('', 'neutral', self.dropzone)
+        self.pill_ttl = StatusBadge('', 'info', self.dropzone)
+        self.pill_switches = StatusBadge('', 'success', self.dropzone)
+        self.pill_detect = StatusBadge('', 'success', self.dropzone)
+        for p in (self.pill_format, self.pill_comps, self.pill_ttl, self.pill_switches, self.pill_detect):
+            p.hide()
+            c_top.addWidget(p)
         c_top.addStretch(1)
         c_info.addLayout(c_top)
 
@@ -1251,194 +1264,193 @@ class WorkspacePage(QWidget):
         c_info.addWidget(self.sel_code_lbl)
         char_row.addLayout(c_info, 1)
 
-        self.btn_pick_char = PushButton(FIF.PEOPLE, f'切换角色 ({len(characters)} 位)', self.dropzone)
-        self.btn_pick_char.setFixedHeight(34)
+        self.btn_pick_char = PushButton(FIF.PEOPLE, '切换角色', self.dropzone)
+        self.btn_pick_char.setToolTip(f'手动指定目标角色（共 {len(characters)} 位）')
+        self.btn_pick_char.setFixedHeight(32)
         self.btn_pick_char.clicked.connect(self._open_char_picker)
         char_row.addWidget(self.btn_pick_char)
         dz_lay.addLayout(char_row)
         outer.addWidget(self.dropzone)
 
-        # ---- Middle Row: Balanced 2-Column Options ----
-        mid = QHBoxLayout()
-        mid.setSpacing(14)
+        # ---- Card 2: Compact Essential Options + Collapsible Advanced Options ----
+        opt_card = StudioCard(self)
+        opt_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self.cards.append(opt_card)
+        opt_lay = QVBoxLayout(opt_card)
+        opt_lay.setContentsMargins(16, 12, 16, 12)
+        opt_lay.setSpacing(10)
 
-        # Left Card: Install & Output
-        io_card = StudioCard(self)
-        self.cards.append(io_card)
-        io_lay = QVBoxLayout(io_card)
-        io_lay.setContentsMargins(18, 14, 18, 14)
-        io_lay.setSpacing(9)
-        io_lay.addWidget(StrongBodyLabel('2. 输出与游戏安装目录', io_card))
-
-        io_lay.addWidget(CaptionLabel('自动安装到游戏 plugin/mods（转换后直接进游戏生效，可留空）', io_card))
-        inst_row = QHBoxLayout()
-        inst_row.setSpacing(6)
-        self.install_edit = LineEdit(io_card)
-        self.install_edit.setPlaceholderText(r'例如 E:\...\Arknights Endfield\plugin\mods')
+        # Essential row: Install dir + Texture cap
+        ess_row = QHBoxLayout()
+        ess_row.setSpacing(10)
+        ess_row.addWidget(BodyLabel('收录目录', opt_card))
+        self.install_edit = LineEdit(opt_card)
+        self.install_edit.setPlaceholderText(r'plugin\mod_library（可留空）')
         self.install_edit.setClearButtonEnabled(True)
         if settings.get('install_dir'):
             set_path_text(self.install_edit, settings['install_dir'])
-        inst_row.addWidget(self.install_edit, 1)
-        btn_detect_inst = ToolButton(FIF.SEARCH, io_card)
-        btn_detect_inst.setToolTip('自动探测终末地游戏 plugin/mods 目录')
+        ess_row.addWidget(self.install_edit, 1)
+        btn_detect_inst = ToolButton(FIF.SEARCH, opt_card)
+        btn_detect_inst.setToolTip('自动探测游戏目录')
         btn_detect_inst.clicked.connect(self.detect_install_requested.emit)
-        inst_row.addWidget(btn_detect_inst)
-        btn_inst_dir = ToolButton(FIF.FOLDER, io_card)
-        btn_inst_dir.setToolTip('浏览目录')
-        btn_inst_dir.clicked.connect(lambda: self._browse_line(self.install_edit, '选择游戏 plugin/mods 目录'))
-        inst_row.addWidget(btn_inst_dir)
-        io_lay.addLayout(inst_row)
+        ess_row.addWidget(btn_detect_inst)
+        btn_inst_dir = ToolButton(FIF.FOLDER, opt_card)
+        btn_inst_dir.setToolTip('浏览收录目录')
+        btn_inst_dir.clicked.connect(lambda: self._browse_line(self.install_edit, '选择游戏 plugin/mod_library 目录'))
+        ess_row.addWidget(btn_inst_dir)
 
-        # Collapsible advanced paths
-        self.btn_toggle_adv = PushButton(FIF.CHEVRON_RIGHT, '高级路径（自定义输出目录 / 手动覆盖官方 .eff 源）', io_card)
+        ess_row.addSpacing(8)
+        ess_row.addWidget(BodyLabel('贴图', opt_card))
+        self.tex_cap_combo = ComboBox(opt_card)
+        self.tex_cap_combo.addItems([
+            '原图不压缩',
+            '4K 上限 (4096px)',
+            '智能半降 (8K→4K/4K→2K)',
+            '2K 上限 (2048px)',
+            '1K 上限 (1024px)',
+        ])
+        self.tex_cap_combo.setMinimumWidth(185)
+        saved_cap = int(settings.get('max_texture_size', 0) or 0)
+        cap_idx = {0: 0, 4096: 1, -1: 2, 2048: 3, 1024: 4}.get(saved_cap, 0)
+        self.tex_cap_combo.setCurrentIndex(cap_idx)
+        self.tex_cap_combo.setToolTip('可选压缩超大贴图防止爆显存；拼接大图推荐 4K 或智能半降')
+        ess_row.addWidget(self.tex_cap_combo)
+        opt_lay.addLayout(ess_row)
+
+        # Collapsible Advanced Options Header
+        adv_hdr = QHBoxLayout()
+        adv_hdr.setSpacing(8)
+        self.btn_toggle_adv = PushButton(FIF.CHEVRON_RIGHT, '高级选项', opt_card)
         self.btn_toggle_adv.setFixedHeight(28)
         self.btn_toggle_adv.clicked.connect(self._toggle_adv_paths)
-        io_lay.addWidget(self.btn_toggle_adv)
+        adv_hdr.addWidget(self.btn_toggle_adv)
+        self.adv_summary_lbl = CaptionLabel('', opt_card)
+        self.adv_summary_lbl.setTextColor(QColor('#525866'), QColor('#8E96A4'))
+        adv_hdr.addWidget(self.adv_summary_lbl, 1)
+        self.profile_lbl = CaptionLabel('', opt_card)
+        self.profile_lbl.setTextColor(QColor('#525866'), QColor('#8E96A4'))
+        self.profile_lbl.hide()
+        opt_lay.addLayout(adv_hdr)
 
-        self.adv_box = QWidget(io_card)
+        # Hidden Advanced Options Panel (LODs, Switches, Custom Paths)
+        self.adv_box = QWidget(opt_card)
         adv_lay = QVBoxLayout(self.adv_box)
-        adv_lay.setContentsMargins(0, 2, 0, 0)
-        adv_lay.setSpacing(6)
+        adv_lay.setContentsMargins(0, 4, 0, 0)
+        adv_lay.setSpacing(9)
 
-        r1 = QHBoxLayout()
-        r1.setSpacing(6)
-        self.out_edit = LineEdit(self.adv_box)
-        self.out_edit.setPlaceholderText('自定义输出目录（默认 outputs/exports/<mod>-eff）')
-        self.out_edit.setClearButtonEnabled(True)
-        if settings.get('out_dir'):
-            set_path_text(self.out_edit, settings['out_dir'])
-        r1.addWidget(self.out_edit, 1)
-        b_out = ToolButton(FIF.FOLDER, self.adv_box)
-        b_out.clicked.connect(lambda: self._browse_line(self.out_edit, '选择输出包目录'))
-        r1.addWidget(b_out)
-        adv_lay.addLayout(r1)
-
-        r2 = QHBoxLayout()
-        r2.setSpacing(6)
-        self.eff_edit = LineEdit(self.adv_box)
-        self.eff_edit.setPlaceholderText('自定义官方 .eff 源包（留空按角色自动解析）')
-        self.eff_edit.setClearButtonEnabled(True)
-        r2.addWidget(self.eff_edit, 1)
-        b_eff = ToolButton(FIF.FOLDER, self.adv_box)
-        b_eff.clicked.connect(lambda: self._browse_line(self.eff_edit, '选择官方 .eff 解包目录'))
-        r2.addWidget(b_eff)
-        adv_lay.addLayout(r2)
-
-        self.adv_box.hide()
-        io_lay.addWidget(self.adv_box)
-        io_lay.addStretch(1)
-        mid.addWidget(io_card, 1)
-
-        # Right Card: Conversion Options + Keybind Entry
-        opt_card = StudioCard(self)
-        self.cards.append(opt_card)
-        opt_lay = QVBoxLayout(opt_card)
-        opt_lay.setContentsMargins(18, 14, 18, 14)
-        opt_lay.setSpacing(10)
-        opt_lay.addWidget(StrongBodyLabel('3. 转换选项与游戏内按键', opt_card))
+        self.sep2 = QFrame(self.adv_box)
+        self.sep2.setFixedHeight(1)
+        adv_lay.addWidget(self.sep2)
 
         lod_row = QHBoxLayout()
         lod_row.setSpacing(6)
-        lod_row.addWidget(CaptionLabel('目标 LOD:', opt_card))
+        lod_row.addWidget(CaptionLabel('目标 LOD', self.adv_box))
         self.lod_buttons: list[PillPushButton] = []
         saved_lods = set(str(settings.get('lods', '0,1,2,3')).split(','))
         for i in range(4):
-            b = PillPushButton(f'LOD{i}', opt_card)
+            b = PillPushButton(f'LOD{i}', self.adv_box)
             b.setCheckable(True)
             b.setChecked(str(i) in saved_lods or not saved_lods)
-            b.setFixedHeight(26)
+            b.setFixedHeight(25)
+            b.clicked.connect(self._update_adv_summary)
             lod_row.addWidget(b)
             self.lod_buttons.append(b)
         lod_row.addStretch(1)
-        opt_lay.addLayout(lod_row)
+        adv_lay.addLayout(lod_row)
 
         sw_grid = QGridLayout()
-        sw_grid.setHorizontalSpacing(18)
-        sw_grid.setVerticalSpacing(8)
+        sw_grid.setHorizontalSpacing(22)
+        sw_grid.setVerticalSpacing(6)
 
         def make_sw(row: int, col: int, text: str, checked: bool) -> SwitchButton:
             box = QHBoxLayout()
             box.setSpacing(6)
-            box.addWidget(BodyLabel(text, opt_card))
+            box.addWidget(BodyLabel(text, self.adv_box))
             box.addStretch(1)
-            sw = SwitchButton(opt_card)
+            sw = SwitchButton(self.adv_box)
             sw.setOnText('开')
             sw.setOffText('关')
             sw.setChecked(checked)
+            sw.checkedChanged.connect(self._update_adv_summary)
             box.addWidget(sw)
             sw_grid.addLayout(box, row, col)
             return sw
 
         self.sw_switches = make_sw(0, 0, 'Switch 按键切换', settings.get('switches', True))
         self.sw_colors = make_sw(0, 1, '自动颜色变体', settings.get('colors', True))
-        self.sw_ttl = make_sw(1, 0, '自动 TTL 透明布料', settings.get('ttl', True))
-        self.sw_physics = make_sw(1, 1, '实验性官方物理', settings.get('physics', False))
-        self.sw_audit = make_sw(2, 0, 'Blender 三件套审查', settings.get('audit', True))
+        self.sw_ttl = make_sw(0, 2, '自动 TTL 透明', settings.get('ttl', True))
+        self.sw_audit = make_sw(1, 0, 'Blender 审查', settings.get('audit', True))
+        self.sw_physics = make_sw(1, 1, '实验性物理', settings.get('physics', False))
+        adv_lay.addLayout(sw_grid)
 
-        tex_box = QHBoxLayout()
-        tex_box.setSpacing(6)
-        tex_box.addWidget(BodyLabel('贴图显存优化', opt_card))
-        tex_box.addStretch(1)
-        self.tex_cap_combo = ComboBox(opt_card)
-        self.tex_cap_combo.addItems(['原图不压缩', '≤2048px BC7 (推荐)', '≤1024px BC7 (省显存)'])
-        self.tex_cap_combo.setFixedHeight(28)
-        saved_cap = int(settings.get('max_texture_size', 0) or 0)
-        cap_idx = {0: 0, 2048: 1, 1024: 2}.get(saved_cap, 0)
-        self.tex_cap_combo.setCurrentIndex(cap_idx)
-        self.tex_cap_combo.setToolTip('导出时自动把 8K/4K 或未压缩贴图降维压为 BC7，防止多 Mod 爆显存导致人物变 LOD 糊模')
-        tex_box.addWidget(self.tex_cap_combo)
-        sw_grid.addLayout(tex_box, 2, 1)
-        opt_lay.addLayout(sw_grid)
+        path_row = QHBoxLayout()
+        path_row.setSpacing(8)
+        self.out_edit = LineEdit(self.adv_box)
+        self.out_edit.setPlaceholderText('自定义输出目录（留空默认 outputs/exports）')
+        self.out_edit.setClearButtonEnabled(True)
+        if settings.get('out_dir'):
+            set_path_text(self.out_edit, settings['out_dir'])
+        path_row.addWidget(self.out_edit, 1)
+        b_out = ToolButton(FIF.FOLDER, self.adv_box)
+        b_out.setToolTip('选择输出包目录')
+        b_out.clicked.connect(lambda: self._browse_line(self.out_edit, '选择输出包目录'))
+        path_row.addWidget(b_out)
 
-        self.sep2 = QFrame(opt_card)
-        self.sep2.setFixedHeight(1)
-        opt_lay.addWidget(self.sep2)
+        self.eff_edit = LineEdit(self.adv_box)
+        self.eff_edit.setPlaceholderText('手动覆盖官方 .eff 源（留空自动解析）')
+        self.eff_edit.setClearButtonEnabled(True)
+        path_row.addWidget(self.eff_edit, 1)
+        b_eff = ToolButton(FIF.FOLDER, self.adv_box)
+        b_eff.setToolTip('选择官方 .eff 解包目录')
+        b_eff.clicked.connect(lambda: self._browse_line(self.eff_edit, '选择官方 .eff 解包目录'))
+        path_row.addWidget(b_eff)
+        adv_lay.addLayout(path_row)
 
-        prof_row = QHBoxLayout()
-        prof_row.setSpacing(8)
-        self.profile_lbl = CaptionLabel('转换后可在「Mod 库管理」中直接编辑各 Mod 的开关按键与显示名', opt_card)
-        self.profile_lbl.setTextColor(QColor('#525866'), QColor('#8E96A4'))
-        prof_row.addWidget(self.profile_lbl, 1)
-        btn_prof = PushButton(FIF.TILES, '打开 Mod 库管理', opt_card)
-        btn_prof.setFixedHeight(32)
-        btn_prof.clicked.connect(self.open_profile_requested.emit)
-        prof_row.addWidget(btn_prof)
-        opt_lay.addLayout(prof_row)
-        mid.addWidget(opt_card, 1)
+        self.adv_box.hide()
+        opt_lay.addWidget(self.adv_box)
+        self._update_adv_summary()
+        outer.addWidget(opt_card)
 
-        outer.addLayout(mid)
-
-        # ---- Bottom Full-Width Execution Deck ----
+        # ---- Card 3: Execution Deck ----
         run_card = StudioCard(self)
         self.cards.append(run_card)
         run_lay = QVBoxLayout(run_card)
-        run_lay.setContentsMargins(16, 11, 16, 11)
+        run_lay.setContentsMargins(16, 12, 16, 12)
         run_lay.setSpacing(8)
 
         act_row = QHBoxLayout()
-        act_row.setSpacing(10)
-        self.btn_convert = GoldCTAButton(FIF.PLAY, '开始转换为 EFF Mod', run_card)
-        self.btn_convert.setFixedHeight(38)
-        self.btn_convert.setMinimumWidth(210)
+        act_row.setSpacing(8)
+        self.btn_convert = GoldCTAButton(FIF.PLAY, '开始转换', run_card)
+        self.btn_convert.setFixedHeight(36)
+        self.btn_convert.setMinimumWidth(168)
         self.btn_convert.clicked.connect(self._on_primary_clicked)
         act_row.addWidget(self.btn_convert)
 
-        self.btn_open_install = PushButton(FIF.FOLDER, '打开游戏 mods 目录', run_card)
-        self.btn_open_install.setFixedHeight(34)
+        self.btn_open_install = ToolButton(FIF.FOLDER, run_card)
+        self.btn_open_install.setFixedSize(36, 36)
+        self.btn_open_install.setToolTip('打开游戏收录目录')
         self.btn_open_install.setEnabled(bool(self.install_edit.text().strip()))
         self.btn_open_install.clicked.connect(self._open_install_dir)
         act_row.addWidget(self.btn_open_install)
 
-        self.btn_open_out = PushButton(FIF.LINK, '打开输出包', run_card)
-        self.btn_open_out.setFixedHeight(34)
+        self.btn_open_out = ToolButton(FIF.LINK, run_card)
+        self.btn_open_out.setFixedSize(36, 36)
+        self.btn_open_out.setToolTip('打开输出包目录')
         self.btn_open_out.setEnabled(False)
         self.btn_open_out.clicked.connect(self._open_out_dir)
         act_row.addWidget(self.btn_open_out)
 
+        btn_lib = ToolButton(FIF.TILES, run_card)
+        btn_lib.setFixedSize(36, 36)
+        btn_lib.setToolTip('打开 Mod 库管理')
+        btn_lib.clicked.connect(self.open_profile_requested.emit)
+        act_row.addWidget(btn_lib)
+
         act_row.addStretch(1)
 
-        btn_log = PushButton(FIF.CODE, '完整日志', run_card)
-        btn_log.setFixedHeight(34)
+        btn_log = ToolButton(FIF.CODE, run_card)
+        btn_log.setFixedSize(36, 36)
+        btn_log.setToolTip('查看完整任务日志')
         btn_log.clicked.connect(self.open_log_requested.emit)
         act_row.addWidget(btn_log)
         run_lay.addLayout(act_row)
@@ -1468,7 +1480,7 @@ class WorkspacePage(QWidget):
 
         # Main progress + single-row 8-stage timeline
         st_row = QHBoxLayout()
-        self.stage_lbl = CaptionLabel('就绪 — 选择 Mod 后点击“开始转换为 EFF Mod”', run_card)
+        self.stage_lbl = CaptionLabel('就绪', run_card)
         self.stage_lbl.setTextColor(QColor('#525866'), QColor('#9CA3AF'))
         st_row.addWidget(self.stage_lbl, 1)
         self.elapsed_lbl = CaptionLabel('', run_card)
@@ -1492,10 +1504,24 @@ class WorkspacePage(QWidget):
 
         self.mini_log = PlainTextEdit(run_card)
         self.mini_log.setReadOnly(True)
-        self.mini_log.setMinimumHeight(82)
+        self.mini_log.setMinimumHeight(96)
         self.mini_log.setFont(QFont('Consolas', 9))
-        self.mini_log.setPlaceholderText('转换过程实时输出将显示在这里…')
+        self.mini_log.setPlaceholderText('转换日志输出…')
+        self._mini_highlighter = _MiniLogHighlighter(self.mini_log.document())
         disable_smooth_scroll(self.mini_log)
+
+        # Inline warning banner (shown when conversion finishes with audit/pipeline warnings)
+        self.warn_banner = QFrame(run_card)
+        self.warn_banner.setObjectName('WarnBanner')
+        wb_lay = QHBoxLayout(self.warn_banner)
+        wb_lay.setContentsMargins(12, 7, 12, 7)
+        wb_lay.setSpacing(8)
+        self.warn_banner_lbl = BodyLabel('', self.warn_banner)
+        self.warn_banner_lbl.setWordWrap(True)
+        wb_lay.addWidget(self.warn_banner_lbl, 1)
+        self.warn_banner.hide()
+        run_lay.addWidget(self.warn_banner)
+
         run_lay.addWidget(self.mini_log, 1)
 
         outer.addWidget(run_card, 1)
@@ -1507,7 +1533,28 @@ class WorkspacePage(QWidget):
     def _toggle_adv_paths(self) -> None:
         self._adv_open = not self._adv_open
         self.adv_box.setVisible(self._adv_open)
-        self.btn_toggle_adv.setIcon(FIF.CHEVRON_DOWN if self._adv_open else FIF.CHEVRON_RIGHT)
+        down_icon = getattr(FIF, 'CHEVRON_DOWN_MED', FIF.DOWN)
+        self.btn_toggle_adv.setIcon(down_icon if self._adv_open else FIF.CHEVRON_RIGHT)
+        if self.adv_box.parentWidget() is not None:
+            self.adv_box.parentWidget().updateGeometry()
+            self.adv_box.parentWidget().adjustSize()
+
+    def _update_adv_summary(self) -> None:
+        lods = [str(i) for i, b in enumerate(self.lod_buttons) if b.isChecked()]
+        lod_txt = f"LOD{lods[0]}-{lods[-1]}" if len(lods) > 1 and lods == [str(x) for x in range(int(lods[0]), int(lods[-1]) + 1)] else ('LOD' + ','.join(lods) if lods else 'LOD0')
+        enabled = []
+        if self.sw_switches.isChecked():
+            enabled.append('Switch')
+        if self.sw_colors.isChecked():
+            enabled.append('配色')
+        if self.sw_ttl.isChecked():
+            enabled.append('TTL')
+        if self.sw_audit.isChecked():
+            enabled.append('审查')
+        if self.sw_physics.isChecked():
+            enabled.append('物理')
+        parts = [lod_txt, '/'.join(enabled) if enabled else '纯静态']
+        self.adv_summary_lbl.setText(' · '.join(parts))
 
     def _open_char_picker(self) -> None:
         dlg = CharacterPickerDialog(self.characters, self.selected_char_id, self.window())
@@ -1538,7 +1585,9 @@ class WorkspacePage(QWidget):
     def _emit_mod(self, path: str) -> None:
         if path and Path(path).is_dir():
             self.pill_format.set_tone('info', '解析中…')
-            self.pill_detect.hide()
+            self.pill_format.show()
+            for p in (self.pill_comps, self.pill_ttl, self.pill_switches, self.pill_detect):
+                p.hide()
             self.mod_selected.emit(path)
 
     def _emit_enqueue(self) -> None:
@@ -1586,27 +1635,35 @@ class WorkspacePage(QWidget):
     def update_mod_inspect(self, result: dict[str, Any]) -> None:
         if result.get('ok'):
             self.pill_format.set_tone('accent', result['format'])
-            self.pill_comps.set_tone('neutral', f"{result['components']} 组件 · {result['draws']} Draws")
+            self.pill_format.show()
+            self.pill_comps.set_tone('neutral', f"{result['components']} 组件")
+            self.pill_comps.show()
             if result.get('ttl_draws'):
-                self.pill_ttl.set_tone('info', f"{result['ttl_draws']} TTL 透明")
+                self.pill_ttl.set_tone('info', f"{result['ttl_draws']} TTL")
+                self.pill_ttl.show()
             else:
-                self.pill_ttl.set_tone('neutral', '无 TTL')
+                self.pill_ttl.hide()
             sw_cnt = len(result.get('switches') or [])
-            col_cnt = len(result.get('color_vars') or [])
-            sw_txt = f'{sw_cnt} 个按键' + (f'（含 {col_cnt} 配色）' if col_cnt else '')
-            self.pill_switches.set_tone('success' if sw_cnt else 'neutral', sw_txt)
+            if sw_cnt:
+                self.pill_switches.set_tone('success', f'{sw_cnt} 按键')
+                self.pill_switches.show()
+            else:
+                self.pill_switches.hide()
             det = result.get('detected_character')
             if det and det in self.char_by_id:
                 self.select_character(det)
-                _, info = self.char_by_id[det]
-                self.pill_detect.set_tone('success', f"自动识别: {info['display_name']}")
+                self.pill_detect.set_tone('success', '自动识别')
                 self.pill_detect.setToolTip(result.get('detected_reason', ''))
                 self.pill_detect.show()
             else:
                 self.pill_detect.hide()
         else:
             self.pill_format.set_tone('error', '解析失败')
-            self.pill_comps.set_tone('neutral', result.get('error', '')[:42])
+            self.pill_format.show()
+            self.pill_comps.set_tone('neutral', result.get('error', '')[:36])
+            self.pill_comps.show()
+            self.pill_ttl.hide()
+            self.pill_switches.hide()
             self.pill_detect.hide()
 
     def update_profile_summary(self, detected_sw: int, overrides_cnt: int, has_custom_ttl: bool, has_cloth_rules: bool) -> None:
@@ -1643,6 +1700,7 @@ class WorkspacePage(QWidget):
             self.btn_convert.set_fluent_icon(FIF.CLOSE)
             self.btn_convert.set_danger(True)
             self.mini_log.clear()
+            self.warn_banner.hide()
             self.sub_prog_frame.hide()
             for pill in self.stage_pills.values():
                 pill.set_tone('neutral')
@@ -1652,7 +1710,7 @@ class WorkspacePage(QWidget):
         else:
             self._clock.stop()
             self.sub_prog_frame.hide()
-            self.btn_convert.setText('开始转换为 EFF Mod')
+            self.btn_convert.setText('开始转换')
             self.btn_convert.set_fluent_icon(FIF.PLAY)
             self.btn_convert.set_danger(False)
 
@@ -1735,9 +1793,10 @@ class WorkspacePage(QWidget):
                 self.progress_bar.setValue(min(100, pct))
             self.stage_lbl.setText(name)
 
-    def mark_finished(self, code: int, elapsed: float) -> None:
+    def mark_finished(self, code: int, elapsed: float, warnings: list[str] | None = None) -> None:
         self.set_running(False)
         self.elapsed_lbl.setText(f'{elapsed:.1f}s')
+        warns = [w.strip() for w in (warnings or []) if w.strip()]
         if code == 0:
             for k, pill in self.stage_pills.items():
                 if k in ('source', 'physics') and pill._tone == 'neutral':
@@ -1746,16 +1805,27 @@ class WorkspacePage(QWidget):
                     continue
                 pill.set_tone('success')
             self.progress_bar.setValue(100)
-            self.stage_lbl.setText('✓ 转换完成')
+            if warns:
+                self.stage_lbl.setText(f'⚠ 转换完成（含 {len(warns)} 条警告）')
+                preview = '\n'.join(f'• {w}' for w in warns[:4])
+                if len(warns) > 4:
+                    preview += f'\n… 其余 {len(warns) - 4} 条请点右上角完整日志查看'
+                self.warn_banner_lbl.setText(f'检测到 {len(warns)} 条转换警告：\n{preview}')
+                self.warn_banner.show()
+            else:
+                self.stage_lbl.setText('✓ 转换完成')
+                self.warn_banner.hide()
             self.btn_open_out.setEnabled(bool(self.last_paths.get('out')))
             self.btn_open_install.setEnabled(bool(self.last_paths.get('installed') or self.install_edit.text().strip()))
         elif code == -1:
             self.stage_lbl.setText('已手动停止')
+            self.warn_banner.hide()
         else:
             for pill in self.stage_pills.values():
                 if pill._tone == 'accent':
                     pill.set_tone('error')
             self.stage_lbl.setText(f'✗ 失败（退出码 {code}）')
+            self.warn_banner.hide()
 
     def append_mini_log(self, text: str) -> None:
         self.mini_log.moveCursor(QTextCursor.MoveOperation.End)
@@ -1785,6 +1855,15 @@ class WorkspacePage(QWidget):
         sep_col = '#2B3140' if isDarkTheme() else '#E5E7EB'
         self.sep1.setStyleSheet(f'background-color: {sep_col}; border: none;')
         self.sep2.setStyleSheet(f'background-color: {sep_col}; border: none;')
+        dark = isDarkTheme()
+        wb_bg = '#3A2B11' if dark else '#FFFBEB'
+        wb_bd = '#B45309' if dark else '#F59E0B'
+        wb_fg = '#FDE68A' if dark else '#92400E'
+        self.warn_banner.setStyleSheet(
+            f'QFrame#WarnBanner {{ background-color: {wb_bg}; border: 1px solid {wb_bd}; border-radius: 8px; }}'
+        )
+        self.warn_banner_lbl.setStyleSheet(f'color: {wb_fg}; background: transparent;')
+        self._mini_highlighter.rehighlight()
         for pill in (
             self.env_pill, self.pill_format, self.pill_comps,
             self.pill_ttl, self.pill_switches, self.pill_detect, self.sel_src_badge,
@@ -1814,10 +1893,7 @@ class QueuePage(QWidget):
         lay.setContentsMargins(24, 16, 24, 18)
         lay.setSpacing(12)
 
-        lay.addWidget(TitleLabel('批量转换队列', self))
-        sub = CaptionLabel('可一次拖入多个 Mod 目录或一键导入 inputs/efmi-mods，自动识别角色并按顺序批量导出。', self)
-        sub.setTextColor(QColor('#525866'), QColor('#8E96A4'))
-        lay.addWidget(sub)
+        lay.addWidget(TitleLabel('批量队列', self))
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
@@ -2615,13 +2691,8 @@ class DepsPage(QScrollArea):
         lay.setSpacing(12)
 
         hdr = QHBoxLayout()
-        t_col = QVBoxLayout()
-        t_col.setSpacing(2)
-        t_col.addWidget(TitleLabel('依赖与下载中心', self))
-        sub = CaptionLabel('独立管理 Blender 5.2、EFF 插件、原生工具、AnimeStudio 与终末地资产索引，支持实时进度与随时停止', self)
-        sub.setTextColor(QColor('#525866'), QColor('#8E96A4'))
-        t_col.addWidget(sub)
-        hdr.addLayout(t_col, 1)
+        hdr.addWidget(TitleLabel('依赖与下载', self))
+        hdr.addStretch(1)
 
         btn_recheck = PushButton(FIF.SYNC, '重新检测', self)
         btn_recheck.clicked.connect(self.reprobe_requested.emit)
@@ -2633,13 +2704,13 @@ class DepsPage(QScrollArea):
         lay.addLayout(hdr)
 
         specs = [
-            ('blender', 'Blender 5.2.5 Portable（转换内核）', [('install-blender', '下载安装', True)], True),
+            ('blender', 'Blender 5.2.5 Portable', [('install-blender', '下载安装', True)], True),
             ('eff_addon', 'EFF_Blender 插件', [('update-addon', '安装 / 更新', True)], False),
-            ('shared_tools', 'EFF Shared Native Tools（eff_author_core / texconv）', [('install-shared-tools', '自动准备', True)], False),
-            ('animestudio', 'AnimeStudio（官方角色源生成器）', [('update-animestudio', '安装 / 更新', True)], False),
+            ('shared_tools', 'EFF Shared Native Tools', [('install-shared-tools', '自动准备', True)], False),
+            ('animestudio', 'AnimeStudio', [('update-animestudio', '安装 / 更新', True)], False),
             (
                 'eff_index',
-                'Endfield 资产索引 (endfield_assets.eidx)',
+                'Endfield 资产索引 (eidx)',
                 [
                     ('import-index', '导入本地包', False),
                     ('download-index', '下载预建索引', False),
@@ -2647,10 +2718,10 @@ class DepsPage(QScrollArea):
                 ],
                 False,
             ),
-            ('game_dir', '明日方舟：终末地 游戏目录 (Endfield.exe)', [], True),
+            ('game_dir', '终末地游戏目录', [], True),
             (
                 'eff_runtime',
-                'EFF 运行时框架（eff.dll + 代理加载器 · GitHub ssice-a/EFF）',
+                'EFF 运行时框架 (eff.dll)',
                 [
                     ('uninstall-eff-runtime', '卸载', False),
                     ('install-eff-runtime', '一键安装', True),
@@ -2659,7 +2730,7 @@ class DepsPage(QScrollArea):
             ),
             (
                 'eff_switcher',
-                f'EFF Mod Switcher 游戏内角色切换器 v{SWITCHER_VERSION}（F9 卡片切皮 · 预览放大 · 部件开关 · 热键屏蔽）',
+                f'EFF Mod Switcher v{SWITCHER_VERSION}',
                 [
                     ('uninstall-switcher', '卸载', False),
                     ('install-switcher', '一键安装', True),
@@ -2701,10 +2772,6 @@ class DepsPage(QScrollArea):
         self.sw_auto_dl.setChecked(settings.get('allow_download', True))
         dl_row.addWidget(self.sw_auto_dl)
         p_lay.addLayout(dl_row)
-
-        hint = CaptionLabel(f'角色清单：{ROOT / "config" / "characters.json"}  ·  自定义头像目录：{ROOT / "config" / "avatars"}', self.pref_card)
-        hint.setTextColor(QColor('#525866'), QColor('#8E96A4'))
-        p_lay.addWidget(hint)
         lay.addWidget(self.pref_card)
         lay.addStretch(1)
 
@@ -2922,6 +2989,11 @@ class ConverterStudioWindow(FluentWindow):
         self.setMicaEffectEnabled(False)
         self.setCustomBackgroundColor(LIGHT_BG, DARK_BG)
         self.setWindowTitle(f'{APP_NAME} v{APP_VERSION}')
+        icon_file = ROOT / 'assets' / 'app_icon.svg'
+        if not icon_file.is_file():
+            icon_file = ROOT / 'assets' / 'app_icon.ico'
+        if icon_file.is_file():
+            self.setWindowIcon(QIcon(str(icon_file)))
         self.resize(1160, 780)
         self.setMinimumSize(980, 680)
         self.setAcceptDrops(True)
@@ -2952,6 +3024,7 @@ class ConverterStudioWindow(FluentWindow):
 
         # Wire Home
         self.home_page.navigate_requested.connect(self._navigate_to_key)
+        self.home_page.open_efmi_import_requested.connect(self._open_library_efmi_bar)
         self.home_page.check_updates_requested.connect(self._start_update_check)
         self.home_page.install_missing_deps_requested.connect(self._start_install_all_missing)
         self.home_page.dep_action_requested.connect(self._on_home_dep_action)
@@ -2973,6 +3046,8 @@ class ConverterStudioWindow(FluentWindow):
         # Wire Mod Library
         self.library_page.convert_efmi_mods_requested.connect(self._on_convert_efmi_to_library)
         self.library_page.efmi_dir_changed.connect(self._on_efmi_dir_changed)
+        self.library_page.efmi_pending_changed.connect(self.home_page.update_efmi_pending)
+        self.library_page.view_mode_changed.connect(self._on_library_view_mode_changed)
         self.library_page.paths_dropped.connect(self._handle_dropped_paths)
 
         # Wire Deps
@@ -3094,15 +3169,14 @@ class ConverterStudioWindow(FluentWindow):
         elif self._recheck_updates_after_probe:
             self._recheck_updates_after_probe = False
             self._start_update_check(False, True)
-        # Startup prompt when plugin/mods/ already contains EFF folders that can be organized into mod_library
-        if not self._startup_mods_prompted and scan and int(scan.get('in_mods_count') or 0) > 0:
+        # Startup prompt only when plugin/mods/ contains UNMANAGED folders or conflicts
+        if not self._startup_mods_prompted and scan and (int(scan.get('unmanaged_in_mods_count') or 0) > 0 or int(scan.get('conflict_count') or 0) > 0):
             self._startup_mods_prompted = True
-            cnt = int(scan['in_mods_count'])
+            cnt = int(scan.get('unmanaged_in_mods_count') or scan.get('in_mods_count') or 0)
             conflicts = int(scan.get('conflict_count') or 0)
             bar = InfoBar.warning(
-                title=f'发现 plugin\\mods 中有 {cnt} 个已有 EFF Mod',
-                content=(f'含 {conflicts} 项同角色冲突，建议点击前往「Mod 库管理」一键归纳到 mod_library。'
-                         if conflicts else '可前往「Mod 库管理」一键归纳到 mod_library，由游戏内 F9 切换器统一管理。'),
+                title=f'发现 plugin\\mods 中有 {cnt} 个未纳管 Mod' if not conflicts else f'发现 plugin\\mods 存在 {conflicts} 项 Mod 冲突',
+                content='可前往「Mod 库」一键收纳到 mod_library，由 F9 切换器统一管理。',
                 duration=9000,
                 position=InfoBarPosition.TOP_RIGHT,
                 parent=self,
@@ -3123,6 +3197,10 @@ class ConverterStudioWindow(FluentWindow):
         target = pages.get(key)
         if target is not None:
             self.switchTo(target)
+
+    def _open_library_efmi_bar(self) -> None:
+        self.switchTo(self.library_page)
+        self.library_page._show_efmi_bar()
 
     def _on_home_dep_action(self, dep_key: str, action: str) -> None:
         self.switchTo(self.deps_page)
@@ -3166,6 +3244,10 @@ class ConverterStudioWindow(FluentWindow):
 
     def _on_efmi_dir_changed(self, path: str) -> None:
         self.settings['efmi_mods_dir'] = path
+        save_settings(self.settings)
+
+    def _on_library_view_mode_changed(self, mode: str) -> None:
+        self.settings['library_view_mode'] = mode
         save_settings(self.settings)
 
     def _on_convert_efmi_to_library(self, mod_dirs: list[str], library_dir: str) -> None:
@@ -3321,8 +3403,8 @@ class ConverterStudioWindow(FluentWindow):
             cmd += ['--physics', 'inherit']
         if self.workspace_page.sw_audit.isChecked():
             cmd.append('--audit')
-        max_tex = (0, 2048, 1024)[self.workspace_page.tex_cap_combo.currentIndex()]
-        if max_tex > 0:
+        max_tex = (0, 4096, -1, 2048, 1024)[self.workspace_page.tex_cap_combo.currentIndex()]
+        if max_tex != 0:
             cmd += ['--max-texture-size', str(max_tex)]
         if not self.deps_page.sw_auto_dl.isChecked():
             cmd.append('--no-download')
@@ -3342,7 +3424,7 @@ class ConverterStudioWindow(FluentWindow):
             'ttl': self.workspace_page.sw_ttl.isChecked(),
             'physics': self.workspace_page.sw_physics.isChecked(),
             'audit': self.workspace_page.sw_audit.isChecked(),
-            'max_texture_size': (0, 2048, 1024)[self.workspace_page.tex_cap_combo.currentIndex()],
+            'max_texture_size': (0, 4096, -1, 2048, 1024)[self.workspace_page.tex_cap_combo.currentIndex()],
             'allow_download': self.deps_page.sw_auto_dl.isChecked(),
         })
         save_settings(self.settings)
@@ -3365,6 +3447,7 @@ class ConverterStudioWindow(FluentWindow):
         )
         self._batch_jobs = []
         self._batch_index = -1
+        self._single_warnings: list[str] = []
         self.workspace_page.set_running(True)
         header = '$ ' + ' '.join(cmd) + '\n'
         self.workspace_page.append_mini_log(header)
@@ -3384,18 +3467,33 @@ class ConverterStudioWindow(FluentWindow):
     def _on_single_log(self, line: str) -> None:
         self.workspace_page.append_mini_log(line)
         self.log_page.append_line(line)
+        st = line.strip()
+        up = st.upper()
+        if st and ('WARNING' in up or 'WARN:' in up or '[WARN]' in up):
+            if st not in self._single_warnings:
+                self._single_warnings.append(st)
 
     def _on_paths_detected(self, paths: dict[str, str]) -> None:
         self.workspace_page.last_paths = dict(paths)
         self.log_page.last_paths = dict(paths)
 
     def _on_single_finished(self, code: int, elapsed: float) -> None:
-        self.workspace_page.mark_finished(code, elapsed)
-        self.log_page.append_line(f'\n[退出码: {code} | 耗时: {elapsed:.1f}s]\n')
+        warns = list(getattr(self, '_single_warnings', []) or [])
+        self.workspace_page.mark_finished(code, elapsed, warns)
+        self.log_page.append_line(f'\n[退出码: {code} | 耗时: {elapsed:.1f}s | 警告: {len(warns)}]\n')
         if code == 0:
             self.library_page.refresh_library()
             target = self.workspace_page.last_paths.get('installed') or self.workspace_page.last_paths.get('out') or ''
-            InfoBar.success('转换完成', f'耗时 {elapsed:.1f}s · {target}', duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            if warns:
+                InfoBar.warning(
+                    f'转换完成（含 {len(warns)} 条警告）',
+                    warns[0],
+                    duration=8000,
+                    position=InfoBarPosition.TOP_RIGHT,
+                    parent=self,
+                )
+            else:
+                InfoBar.success('转换完成', f'耗时 {elapsed:.1f}s · {target}', duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self)
         elif code == -1:
             InfoBar.warning('已停止', '转换任务已取消。', duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self)
         else:
@@ -3582,6 +3680,11 @@ def main() -> int:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setFont(QFont('Microsoft YaHei UI', 10))
+    icon_file = ROOT / 'assets' / 'app_icon.svg'
+    if not icon_file.is_file():
+        icon_file = ROOT / 'assets' / 'app_icon.ico'
+    if icon_file.is_file():
+        app.setWindowIcon(QIcon(str(icon_file)))
 
     saved = load_settings()
     theme_mode = saved.get('theme', 'dark')

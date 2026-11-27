@@ -119,7 +119,9 @@ def set_custom_props(obj, draw, comp, blend_mode: str, unique_vertices: int):
 def add_vertex_groups(obj, weights, blend_indices):
     groups = {}
     batches: dict[tuple[int, int], list[int]] = {}
+    unweighted: list[tuple[int, int]] = []
     for vi, (wrow, irow) in enumerate(zip(weights, blend_indices)):
+        added = False
         for weight, bone in zip(wrow, irow):
             bone = int(bone)
             if weight <= 0.0:
@@ -130,6 +132,18 @@ def add_vertex_groups(obj, weights, blend_indices):
             if weight_u16 <= 0:
                 continue
             batches.setdefault((bone, weight_u16), []).append(vi)
+            added = True
+        if not added:
+            fallback_bone = int(irow[0]) if len(irow) > 0 else 0
+            unweighted.append((vi, fallback_bone))
+
+    if unweighted:
+        existing_bones = {b for b, _ in batches}
+        default_bone = next(iter(sorted(existing_bones)), 0)
+        for vi, fb in unweighted:
+            bone = fb if (fb in existing_bones or not existing_bones) else default_bone
+            batches.setdefault((bone, 65535), []).append(vi)
+        obj['unweighted_verts_repaired'] = len(unweighted)
 
     for (bone, weight_u16), vertex_ids in sorted(batches.items()):
         group = groups.get(bone)
@@ -296,6 +310,14 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
             src_comp = parsed.components.get(src_cid)
             if src_comp is not None:
                 effective_bone_offset = int(src_comp.bone_index_offset or 0)
+        else:
+            m_hash = re.search(r'LOD0\.([0-9a-f]{8})_', vb2_name, re.IGNORECASE)
+            if m_hash:
+                src_hash = m_hash.group(1).lower()
+                for src_comp in parsed.components.values():
+                    if (src_comp.hash or '').lower() == src_hash:
+                        effective_bone_offset = int(src_comp.bone_index_offset or 0)
+                        break
     if effective_bone_offset:
         blend_indices = blend_indices.astype(np.uint32) + effective_bone_offset
     add_vertex_groups(obj, compact['weights'], blend_indices)

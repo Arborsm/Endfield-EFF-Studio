@@ -151,12 +151,35 @@ def set_folder_inis_live(folder: Path, make_live: bool) -> int:
     return changed
 
 
+MANAGED_MARKER = '.eff_managed'
+
+
+def _load_switcher_selected_folders(plugin_dir: Path) -> set[str]:
+    """Read active folder names tracked by eff_mod_switcher_state.json (if present)."""
+    out: set[str] = set()
+    for name in ('eff_mod_switcher_state.json', 'eff_mod_switcher.json'):
+        p = plugin_dir / name
+        if not p.is_file():
+            continue
+        try:
+            data = json.loads(p.read_text(encoding='utf-8-sig', errors='ignore'))
+            sel = data.get('selected') or data.get('selectedByChar') or {}
+            if isinstance(sel, dict):
+                for v in sel.values():
+                    if isinstance(v, str) and v.strip():
+                        out.add(v.strip())
+        except Exception:
+            pass
+    return out
+
+
 def scan_eff_library(root: Path, plugin_dir: Path) -> dict[str, Any]:
     """Scan `<plugin_dir>/mods` and `<plugin_dir>/mod_library` for EFF packages."""
     plugin_dir = Path(plugin_dir).resolve()
     mods_dir = plugin_dir / 'mods'
     lib_dir = plugin_dir / 'mod_library'
     token_map = _build_char_token_map(root)
+    switcher_selected = _load_switcher_selected_folders(plugin_dir)
 
     entries: list[dict[str, Any]] = []
     for sub_dir, in_mods in ((mods_dir, True), (lib_dir, False)):
@@ -171,10 +194,12 @@ def scan_eff_library(root: Path, plugin_dir: Path) -> dict[str, Any]:
             ini_for_parse = live[0] if live else off[0]
             char_id, char_disp, sw_cnt = _match_char_from_ini(ini_for_parse, token_map)
             prev = _find_preview_in_dir(ent)
+            is_managed = bool(in_mods and ((ent / MANAGED_MARKER).is_file() or (bool(live) and ent.name in switcher_selected)))
             entries.append({
                 'folder_name': ent.name,
                 'path': str(ent.resolve()),
                 'in_mods': in_mods,
+                'managed': is_managed,
                 'live': bool(live),
                 'active': bool(in_mods and live),
                 'char_id': char_id,
@@ -184,8 +209,9 @@ def scan_eff_library(root: Path, plugin_dir: Path) -> dict[str, Any]:
                 'preview_path': str(prev.resolve()) if prev else '',
             })
 
-    # Detect mods sitting in plugin/mods/ (active or stray) and same-character conflicts
+    # Detect unmanaged folders sitting in plugin/mods/ and same-character conflicts
     in_mods_list = [e for e in entries if e['in_mods']]
+    unmanaged_in_mods = [e for e in in_mods_list if not e['managed']]
     active_by_char: dict[str, list[dict[str, Any]]] = {}
     for e in entries:
         if e['active'] and e['char_id'] != 'other':
@@ -199,6 +225,7 @@ def scan_eff_library(root: Path, plugin_dir: Path) -> dict[str, Any]:
         'library_dir': str(lib_dir),
         'entries': entries,
         'in_mods_count': len(in_mods_list),
+        'unmanaged_in_mods_count': len(unmanaged_in_mods),
         'active_count': sum(1 for e in entries if e['active']),
         'library_count': sum(1 for e in entries if not e['in_mods']),
         'conflict_chars': list(conflicts.keys()),
@@ -350,6 +377,7 @@ def archive_mods_to_library(
         if not src.is_dir():
             continue
         try:
+            (src / MANAGED_MARKER).unlink(missing_ok=True)
             set_folder_inis_live(src, make_live=False)
             dst = _unique_dest(lib_dir, e['folder_name'])
             shutil.move(str(src), str(dst))
@@ -380,6 +408,7 @@ def activate_mod_in_library(root: Path, plugin_dir: Path, folder_name: str) -> d
                 continue
             other_src = mods_dir / e['folder_name']
             if other_src.is_dir():
+                (other_src / MANAGED_MARKER).unlink(missing_ok=True)
                 set_folder_inis_live(other_src, make_live=False)
                 try:
                     shutil.move(str(other_src), str(_unique_dest(lib_dir, e['folder_name'])))
@@ -396,6 +425,10 @@ def activate_mod_in_library(root: Path, plugin_dir: Path, folder_name: str) -> d
         final_dir = mods_dir / folder_name
 
     set_folder_inis_live(final_dir, make_live=True)
+    try:
+        (final_dir / MANAGED_MARKER).write_text('managed=1\n', encoding='utf-8')
+    except Exception:
+        pass
     return {'activated': final_dir.name, 'disabled': disabled}
 
 
@@ -406,6 +439,7 @@ def deactivate_mod_to_library(plugin_dir: Path, folder_name: str) -> str:
     lib_dir.mkdir(parents=True, exist_ok=True)
     if not src.is_dir():
         raise RuntimeError(f'mods 中未找到 {folder_name}')
+    (src / MANAGED_MARKER).unlink(missing_ok=True)
     set_folder_inis_live(src, make_live=False)
     dst = _unique_dest(lib_dir, folder_name)
     shutil.move(str(src), str(dst))
