@@ -55,7 +55,8 @@ void LoadConfig(const fs::path& pluginDir) {
         std::ofstream ofs(ini, std::ios::binary);
         if (ofs) {
             ofs << "; EFF Mod 角色切换器配置\r\n"
-                << "; 活跃 Mod 放在 plugin\\mods\\，备用同角色多套 Mod 放在 plugin\\mod_library\\\r\n"
+                << "; 同角色互斥：每个角色最多一个生效 Mod。生效 Mod 在 plugin\\mods\\ 且 mod.ini 存活，\r\n"
+                << "; 备用 Mod 放在 plugin\\mod_library\\（停用通过重命名 mod.ini 为 mod.ini.off 实现，不受文件占用影响）\r\n"
                 << "[gui]\r\n"
                 << "; 游戏内呼出/收起面板热键（默认 F9，支持 F1-F24 / HOME / END / PAGEUP / PAGEDOWN）\r\n"
                 << "toggle_key=F9\r\n";

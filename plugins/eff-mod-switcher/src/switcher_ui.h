@@ -403,7 +403,7 @@ public:
                 std::wstring rTitle = selGroup->charDisplay + L"  ·  共 " + std::to_wstring(selGroup->mods.size()) +
                                       L" 套 Mod" + (selGroup->activeCount > 0 ? L"（已启用）" : L"（当前原皮）");
                 g.DrawString(rTitle.c_str(), -1, &fTitle, RectF(rx0 + 42.0f, bodyTop + 8.0f, rw - 42.0f, 20.0f), &fmtLeft, &txtLight);
-                std::wstring rSub = L"点击下方任意 Mod 自动切换并热重载 EFF";
+                std::wstring rSub = L"同角色互斥 · 点击 Mod 切换并热重载 EFF，自动关闭同角色其他 Mod";
                 g.DrawString(rSub.c_str(), -1, &fSub, RectF(rx0 + 42.0f, bodyTop + 26.0f, rw - 42.0f, 16.0f), &fmtLeft, &txtMuted);
 
                 // Pinned button: Restore Official Original Skin for this character
