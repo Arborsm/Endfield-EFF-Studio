@@ -19,9 +19,15 @@
 
 解析入口：`tools/efmi_mod_reconstruct.py::parse_mod()`。
 
-如果一个 root 中有多个 INI，解析器会忽略 `IBSkip` 辅助文件，并优先选择非 `LOD` 的主 INI；转换器会把高质量重建几何发布到所有官方 LOD target，而不是分别转换 XXMI 的 LOD INI。仍无法唯一判断时会显式报错。
+如果一个 root 中有多个 INI，解析器会自动过滤 `DISABLED*` 和辅助插件 INI（`IBSkip`、`HairOutlineSkip`、`CrossIBClassifier`、`ChestDrag`、`RabbitFX`、`LensTransparency`、`ColorPanel` 等），按内容评分自动选择包含主角色 `TextureOverride` 与 `drawindexed` 的主 INI；转换器会把高质量重建几何发布到所有官方 LOD target，而不是分别转换 XXMI 的 LOD INI。仍无法唯一判断时会显式报错。
 
-当前主线仍要求 EFMI object-framework 展开结构：`TextureOverride_EntryPoint_Component<N>`、`CommandList_Draw_Component<N>` 和 `CommandListInitializeMergedSkeleton`。Ember KnitNoise 这类原生 XXMI `TextureOverride_<hash>` 直写包目前不能完整转换；它不是只有文件名不同，而是缺少 merged-skeleton 元数据，并使用不同的 draw/Blend 编码。
+当前已支持的入口与绘制格式包括：
+- EFMI 标准 / Alpha-7 / Alpha-8：`TextureOverride_EntryPoint_Component<N>`、`TextureOverride_EntryPoint_Component<N>_LOD0`、`TextureOverride_Component<N>`（优先采用 section 内显式 `$\EFMIv1\component_id = N` 与 `Callback_Component_DrawCustom` / `run = CommandList_Draw_*` 映射）；
+- EFMI MergedSkeleton LOD0 EntryPoint：`TextureOverride_EntryPoint_LOD0.<hash>_<count>_<first>` + `CommandList_Draw_LOD0...`；
+- 原生 XXMI / SSMT CrossIB 直写：`TextureOverride_<hash>_<count>` 与 `TextureOverride_LOD0.<hash>_<count>_<first>`（按局部骨骼调色板映射）；
+- 绘制语句同时支持 `drawindexed = <count>, <first>, 0` 与 `drawindexedinstanced = <count>, INSTANCE_COUNT, <first>, ...`；
+- 贴图绑定除 `Resource\EFMITTL\*` / `Resource\RabbitFx\*` 外，也兼容单层/多层辅助贴图 CommandList（`run = CommandListSetTextures*`、`CommandListZfModifiedTextureSlotsApply_*`、`CommandList*Material*`）、资源别名间接引用（`ResourceSelectedDiffuse = ref Resource_Texture_*`）、`ps-t*->Format == DXGI_FORMAT_*` 格式提示、DDS 文件头 DXGI 格式探测，以及 `[TextureOverride_Texture*]` 的组件范围回退；
+- 同目录下非 `DISABLED*` 的 `IBSkip*.ini` 中的 `handling = skip` 节会自动吸收为空绘制隐藏组件，确保原皮中被跳过但未在主 INI 重绘的子部件（例如 `cloth_02`/`cloth_05`）同步隐藏。
 
 INI 不是标准键值配置，很多 section 是命令脚本。当前解析器会同时保存：
 
@@ -60,7 +66,7 @@ Component 由 EFMI command list 定义，常见字段：
 
 当前重建会为每个 draw range 生成一个独立 mesh。暂时按 `np.unique(ib[first:first+count])` 提取 compact vertex set；这意味着共享顶点或异常 draw range 必须单独审计。
 
-EFMI 1.45/1.46 样例中已确认 command list 是状态式的：同一个 `CommandList_Draw_Component<N>` 内可以在两条 draw 之间重新绑定 `ib/vb0/vb1/vb2`，也可以重新绑定 RabbitFx/EFMITTL 贴图。解析器现在按 draw 保存 resource/texture snapshot；不能只保存每个 Component 的第一组绑定。LOD 分支里的后续绑定不会覆盖 LOD0 snapshot。
+EFMI 1.45/1.46 样例中已确认 command list 是状态式的：同一个 `CommandList_Draw_Component<N>` 内可以在两条 draw 之间重新绑定 `ib/vb0/vb1/vb2`，也可以重新绑定 RabbitFx/EFMITTL/ps-t* 贴图。解析器按 draw 保存 resource/texture snapshot，且只有非 LOD0 分支（如 `$lod_level == 1`）不覆盖 LOD0 buffer；`if $lod_level == 0` 内的跨组件 buffer 切换必须正常更新 `vb0/vb1/vb2`（否则会用错误组件的 VB 解码新 IB 导致几何炸模）。在 Raw XXMI 的 `if $var == N` 分支内，`ps-t*` 贴图绑定严格按分支作用域隔离，避免自定义发型贴图泄漏到原皮分支。
 
 `drawindexed = 0, 0, 0` 是空绘制；`count <= 3` 的三角形在角色样例中是隐藏原组件的退化占位，不作为可见几何重建。匹配了官方 mesh 但没有重建 draw 的 Component 仍会在导出时隐藏对应官方 mesh。
 

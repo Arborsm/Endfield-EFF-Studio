@@ -325,10 +325,14 @@ def main():
     ap.add_argument('--no-ttl', action='store_true', help='disable automatic TTL transparent material export')
     ap.add_argument('--no-switches', action='store_true')
     ap.add_argument('--no-colors', action='store_true', help='disable automatic colour-variant switches detected from EFMI bindings')
+    ap.add_argument('--audit', action='store_true', help='run full 3-script Blender audits (bone_sources, verify_eff_import, geometry) + mod.ini key/texture checks after export')
     ap.add_argument('--switch-overrides', help='JSON object: {"$swapkey0":{"key":"F4","label":"动作名称"}}')
     ap.add_argument('--switch-key', action='append', help='override one switch key, for example $swapkey0=F4; repeatable')
     ap.add_argument('--switch-label', action='append', help='override one switch label, for example $swapkey0=上衣; repeatable')
     ap.add_argument('--physics', choices=['off', 'inherit'], help='experimental physics conversion')
+    ap.add_argument('--keep-blends', action='store_true', help='save intermediate .blend files (uses multi-process legacy mode or saves conversion blend)')
+    ap.add_argument('--legacy-multiprocess', action='store_true', help='force legacy 7-process Blender execution instead of fast single-session pipeline')
+    ap.add_argument('--official-blend-cache', help='directory for per-character cached official .blend files (default work/official-blend-cache)')
     ap.add_argument('--dry-run', action='store_true')
     args = ap.parse_args()
 
@@ -437,37 +441,7 @@ def main():
     emit_progress(stage='pipeline', step='slotmap', name='构建骨骼槽位映射', percent=12)
     run_python_script(ROOT / 'tools/build_bone_slot_map.py', [mod, eff, slot_map], logs / '00_slotmap.log', args.dry_run)
 
-    emit_progress(stage='pipeline', step='reconstruct', name='重建 EFMI 几何与法线', percent=28)
-    run_blender_script(ROOT / 'tools/blender_reconstruct.py', [mod, recon_blend, work / 'texture-previews', reports / f'{stem}-reconstruct.json'],
-                       logs / '01_reconstruct.log', args.backend, blender, args.dry_run, factory=True, addon_path=addon_path)
-
-    emit_progress(stage='pipeline', step='bones', name='写入骨骼命名与元数据', percent=44)
-    run_blender_script(ROOT / 'tools/apply_bone_names.py', [slot_map, named_blend],
-                       logs / '02_bones.log', args.backend, blender, args.dry_run, blend=recon_blend, addon_path=addon_path)
-
-    emit_progress(stage='pipeline', step='attach', name='导入官方包并挂接骨架', percent=60)
-    run_blender_script(ROOT / 'tools/import_official_and_attach.py', [eff, slot_map, reports / f'{stem}-attach.json', conversion_blend],
-                       logs / '03_attach.log', args.backend, blender, args.dry_run, blend=named_blend, addon_path=addon_path)
-
-    export_blend = conversion_blend
     physics_mode = args.physics or opts.get('physics', 'off')
-    if physics_mode == 'inherit':
-        emit_progress(stage='pipeline', step='physics', name='继承官方物理并转移布料权重', percent=72)
-        components_json = eff / 'physics' / 'components.json'
-        run_blender_script(ROOT / 'tools/attach_native_physics.py', [components_json, physics_blend],
-                           logs / '04_physics.log', args.backend, blender, args.dry_run, blend=conversion_blend, addon_path=addon_path)
-        export_blend = physics_blend
-        cloth_rules = opts.get('cloth_weight_transfer') or []
-        if cloth_rules:
-            rules_json = work / 'cloth-weight-rules.json'
-            if not args.dry_run:
-                rules_json.write_text(json.dumps({'rules': cloth_rules}, ensure_ascii=False, indent=2), encoding='utf-8')
-            run_blender_script(ROOT / 'tools/transfer_cloth_weights.py',
-                               [rules_json, cloth_blend, reports / f'{stem}-cloth-weights.json'],
-                               logs / '04b_clothweights.log', args.backend, blender, args.dry_run,
-                               blend=physics_blend, addon_path=addon_path)
-            export_blend = cloth_blend
-
     switch_overrides = {}
     for src_map in (char_info.get('switch_overrides'), profile.get('switch_overrides')):
         if isinstance(src_map, dict):
@@ -489,24 +463,153 @@ def main():
         if not args.dry_run:
             switch_overrides_path.write_text(json.dumps(switch_overrides, ensure_ascii=False, indent=2), encoding='utf-8')
 
-    export_args = [slot_map, out, '--report', report, '--lods', args.lods or opts.get('lods', '0,1,2,3')]
-    if opts.get('efmi_materials', True):
-        export_args.append('--efmi-materials')
-    if not args.no_ttl and (opts.get('ttl_transparent', True) or args.ttl_material_token):
-        export_args.append('--ttl-transparent')
-    token = args.ttl_material_token or opts.get('ttl_material_token')
-    if token:
-        export_args.extend(['--ttl-material-token', token])
-    if opts.get('switches', True) and not args.no_switches:
-        export_args.append('--efmi-switches')
-    if args.no_colors or opts.get('color_switches', True) is False:
-        export_args.append('--no-color-switches')
-    if switch_overrides_path is not None:
-        export_args.extend(['--switch-overrides', switch_overrides_path])
+    bone_rep = reports / f'{stem}-audit-bone-sources.json'
+    import_rep = reports / f'{stem}-audit-import.json'
+    geom_rep = reports / f'{stem}-audit-geometry.json'
 
-    emit_progress(stage='pipeline', step='export', name='导出 EFF Format 3 资源包', percent=84)
-    run_blender_script(ROOT / 'tools/export_reconstructed_efmi.py', export_args,
-                       logs / '05_export.log', args.backend, blender, args.dry_run, blend=export_blend, addon_path=addon_path)
+    use_fast_single_session = (
+        not args.legacy_multiprocess
+        and physics_mode != 'inherit'
+    )
+
+    if use_fast_single_session:
+        emit_progress(stage='pipeline', step='export', name='单会话高速重建、导出与审查', percent=45)
+        fast_cfg = {
+            'mod': str(mod),
+            'eff': str(eff),
+            'slot_map': str(slot_map),
+            'out': str(out),
+            'work': str(work),
+            'reports': str(reports),
+            'stem': stem,
+            'export_report': str(report),
+            'official_blend_cache': str(
+                rel_or_abs(args.official_blend_cache).resolve()
+                if args.official_blend_cache
+                else (ROOT / 'work' / 'official-blend-cache').resolve()
+            ),
+            'lods': args.lods or opts.get('lods', '0,1,2,3'),
+            'efmi_materials': bool(opts.get('efmi_materials', True)),
+            'ttl_transparent': bool(not args.no_ttl and (opts.get('ttl_transparent', True) or args.ttl_material_token)),
+            'ttl_material_token': args.ttl_material_token or opts.get('ttl_material_token') or '',
+            'efmi_switches': bool(opts.get('switches', True) and not args.no_switches),
+            'color_switches': bool(not args.no_colors and opts.get('color_switches', True) is not False),
+            'switch_overrides_path': str(switch_overrides_path) if switch_overrides_path is not None else '',
+            'audit': bool(args.audit),
+            'keep_blends': bool(args.keep_blends),
+            'bone_audit_report': str(bone_rep),
+            'import_audit_report': str(import_rep),
+            'geom_audit_report': str(geom_rep),
+        }
+        fast_cfg_path = work / 'fast-job.json'
+        if not args.dry_run:
+            fast_cfg_path.write_text(json.dumps(fast_cfg, ensure_ascii=False, indent=2), encoding='utf-8')
+        run_blender_script(ROOT / 'tools/blender_fast_pipeline.py', [fast_cfg_path],
+                           logs / '01_fast_pipeline.log', args.backend, blender, args.dry_run, addon_path=addon_path)
+    else:
+        emit_progress(stage='pipeline', step='reconstruct', name='重建 EFMI 几何与法线', percent=28)
+        run_blender_script(ROOT / 'tools/blender_reconstruct.py', [mod, recon_blend, work / 'texture-previews', reports / f'{stem}-reconstruct.json'],
+                           logs / '01_reconstruct.log', args.backend, blender, args.dry_run, factory=True, addon_path=addon_path)
+
+        emit_progress(stage='pipeline', step='bones', name='写入骨骼命名与元数据', percent=44)
+        run_blender_script(ROOT / 'tools/apply_bone_names.py', [slot_map, named_blend],
+                           logs / '02_bones.log', args.backend, blender, args.dry_run, blend=recon_blend, addon_path=addon_path)
+
+        emit_progress(stage='pipeline', step='attach', name='导入官方包并挂接骨架', percent=60)
+        run_blender_script(ROOT / 'tools/import_official_and_attach.py', [eff, slot_map, reports / f'{stem}-attach.json', conversion_blend],
+                           logs / '03_attach.log', args.backend, blender, args.dry_run, blend=named_blend, addon_path=addon_path)
+
+        export_blend = conversion_blend
+        if physics_mode == 'inherit':
+            emit_progress(stage='pipeline', step='physics', name='继承官方物理并转移布料权重', percent=72)
+            components_json = eff / 'physics' / 'components.json'
+            run_blender_script(ROOT / 'tools/attach_native_physics.py', [components_json, physics_blend],
+                               logs / '04_physics.log', args.backend, blender, args.dry_run, blend=conversion_blend, addon_path=addon_path)
+            export_blend = physics_blend
+            cloth_rules = opts.get('cloth_weight_transfer') or []
+            if cloth_rules:
+                rules_json = work / 'cloth-weight-rules.json'
+                if not args.dry_run:
+                    rules_json.write_text(json.dumps({'rules': cloth_rules}, ensure_ascii=False, indent=2), encoding='utf-8')
+                run_blender_script(ROOT / 'tools/transfer_cloth_weights.py',
+                                   [rules_json, cloth_blend, reports / f'{stem}-cloth-weights.json'],
+                                   logs / '04b_clothweights.log', args.backend, blender, args.dry_run,
+                                   blend=physics_blend, addon_path=addon_path)
+                export_blend = cloth_blend
+
+        export_args = [slot_map, out, '--report', report, '--lods', args.lods or opts.get('lods', '0,1,2,3')]
+        if opts.get('efmi_materials', True):
+            export_args.append('--efmi-materials')
+        if not args.no_ttl and (opts.get('ttl_transparent', True) or args.ttl_material_token):
+            export_args.append('--ttl-transparent')
+        token = args.ttl_material_token or opts.get('ttl_material_token')
+        if token:
+            export_args.extend(['--ttl-material-token', token])
+        if opts.get('switches', True) and not args.no_switches:
+            export_args.append('--efmi-switches')
+        if args.no_colors or opts.get('color_switches', True) is False:
+            export_args.append('--no-color-switches')
+        if switch_overrides_path is not None:
+            export_args.extend(['--switch-overrides', switch_overrides_path])
+
+        emit_progress(stage='pipeline', step='export', name='导出 EFF Format 3 资源包', percent=84)
+        run_blender_script(ROOT / 'tools/export_reconstructed_efmi.py', export_args,
+                           logs / '05_export.log', args.backend, blender, args.dry_run, blend=export_blend, addon_path=addon_path)
+
+        if args.audit and not args.dry_run:
+            emit_progress(stage='pipeline', step='audit', name='运行 Blender 三件套审查', percent=90)
+            run_blender_script(ROOT / 'tools/audit_exported_bone_sources.py', [slot_map, out, bone_rep],
+                               logs / '06a_audit_bones.log', args.backend, blender, args.dry_run, blend=export_blend, addon_path=addon_path)
+            run_blender_script(ROOT / 'tools/verify_eff_import.py', [out, import_rep],
+                               logs / '06b_audit_import.log', args.backend, blender, args.dry_run, addon_path=addon_path)
+            run_blender_script(ROOT / 'tools/audit_eff_import_geometry.py', [out, geom_rep],
+                               logs / '06c_audit_geometry.log', args.backend, blender, args.dry_run, addon_path=addon_path)
+
+    if args.audit and not args.dry_run:
+        emit_progress(stage='pipeline', step='audit_check', name='校验审查报告与热键门禁', percent=93)
+
+        audit_errors = []
+        audit_warnings = []
+        bdata = json.loads(bone_rep.read_text(encoding='utf-8'))
+        bc = bdata.get('counts') or {}
+        if int(bc.get('mismatched_groups', 0)) > 0:
+            audit_errors.append(f'bone_sources mismatch: {bc["mismatched_groups"]} groups across {bc.get("mismatch_objects", 0)} objects')
+        idata = json.loads(import_rep.read_text(encoding='utf-8'))
+        if idata.get('import_result') != ['FINISHED']:
+            audit_errors.append(f'verify_eff_import failed: {idata.get("import_result")}')
+        gdata = json.loads(geom_rep.read_text(encoding='utf-8'))
+        for o in gdata.get('objects') or []:
+            if o.get('name') == 'Cube' and not o.get('section'):
+                continue
+            if int(o.get('bad_or_huge_vertices', 0)) > 0:
+                audit_errors.append(f'geometry bad_or_huge_vertices in {o["name"]}: {o["bad_or_huge_vertices"]}')
+            if int(o.get('bad_weight_values', 0)) > 0:
+                audit_errors.append(f'geometry bad_weight_values in {o["name"]}: {o["bad_weight_values"]}')
+            if int(o.get('huge_edge_tris', 0)) > 0:
+                audit_errors.append(f'geometry huge_edge_tris (>0.85m) in {o["name"]}: {o["huge_edge_tris"]} (max_edge={o.get("max_edge_len")}m)')
+        # Check mod.ini for EFF global shortcut overlap and missing textures
+        reserved_keys = {'F9', 'F10', 'F11', 'F12', 'INSERT', 'INS', 'HOME', 'END', 'ESCAPE', 'ALT+F4'}
+        mi_txt = (out / 'mod.ini').read_text(encoding='utf-8', errors='replace')
+        cur_sec = ''
+        for line in mi_txt.splitlines():
+            s = line.strip()
+            if s.startswith('['):
+                cur_sec = s
+            elif cur_sec.startswith('[KeySwitch') and s.lower().startswith('key='):
+                k = s.split('=', 1)[1].strip().upper()
+                if k in reserved_keys:
+                    audit_errors.append(f'reserved global key overlap in {cur_sec}: {k}')
+        src_dds = list(mod.rglob('*.dds'))
+        exp_dds = list((out / 'textures').glob('*.dds')) if (out / 'textures').is_dir() else []
+        if src_dds and not exp_dds:
+            audit_warnings.append(f'source has {len(src_dds)} .dds textures but exported 0 textures')
+        print(f'[audit] bones_checked={bc.get("checked_groups", 0)} bone_mismatches={bc.get("mismatched_groups", 0)} import={idata.get("import_result")} geom_objs={len(gdata.get("objects") or [])} exp_dds={len(exp_dds)} errors={len(audit_errors)} warnings={len(audit_warnings)}', flush=True)
+        for w in audit_warnings:
+            print(f'[audit] WARNING: {w}', flush=True)
+        if audit_errors:
+            for e in audit_errors:
+                print(f'[audit] FAIL: {e}', file=sys.stderr, flush=True)
+            raise SystemExit('Post-export Blender audit failed: ' + '; '.join(audit_errors))
 
     if args.install:
         emit_progress(stage='pipeline', step='install', name='复制到游戏 plugin/mods', percent=95)

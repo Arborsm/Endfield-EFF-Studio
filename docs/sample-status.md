@@ -158,5 +158,14 @@ outputs/exports/ardelia-campus-jk-test
 ## 当前优先级
 
 1. 完成 CLI 自动依赖、source 自动生成和发行包验证；
-2. 需要新角色时先补角色 config，再用 `tools/convert_mod.py` 一键转换；
+2. 需要新角色时先补角色 config，再用 `tools/convert_mod.py --audit` 一键转换并通过 Blender 三件套审查；
 3. physics 只在明确需要时用 `--physics inherit` 并针对角色配置 `cloth_weight_transfer`。
+
+## 实机测试回归修复记录（2026-11-27）
+
+针对 37 包测试库首批实机反馈的 4 类异常，已完成根因定位、通用管线修复，并用 `--audit` 完整跑通 Blender 三件套（`audit_exported_bone_sources` + `verify_eff_import` + `audit_eff_import_geometry`）复验 13/13 通过（0 error / 0 warning / 0 bone mismatch）：
+
+- **`zhuang_fangyi_noctilucentmaid_free_v11_SFW-217F1D-eff`（裙摆/袖子炸模 + 身体贴图错位）**：根因是 `efmi_mod_reconstruct.py` 把 `if $lod_level == 0` 误判为次级 LOD 分支，导致同一 CommandList 内跨组件切换 `ib` 后 `vb0/vb1/vb2` 停留在原组件引发 IB/VB 错配。已修复为仅跳过非 LOD0 分支，并在几何审计中新增超长畸变边（`>0.85m`）拦截。重导复验 `meshes=37, tex=17, bones_checked=321, mismatches=0`。
+- **`ZhuangFangyi_RadialGUI`（`2DC3AE`）及其他 7 个 0 贴图包**：根因是未追踪辅助贴图 CommandList（`ps-t*->Format`、资源别名、`[TextureOverride_Texture*]` 组件映射）及 DDS 头格式探测。修复后 `2DC3AE` 恢复 11 张贴图、`87BDBB` 恢复 11 张贴图、`223095` 恢复 15 张贴图、`E662E9` 恢复 16 张贴图等，全部通过三件套审查。
+- **`last_rite_siris_hair&tail_toggle-1E3CE7-eff`（自定义发型刘海透明穿透 + 漏隐藏原皮部件）**：修复自定义头发克隆材质关闭 `_DrawUnderBrow=0`（避免官方 `_HairBrowMask` 在自定义 UV 上令眉毛/额头穿透刘海）、修复 Raw XXMI `if` 分支贴图作用域防止泄漏到原皮头发、为同开关原皮头发补回配对 `material_slot=1`（`hairt_01`），并吸收同目录 `IBSkip.ini` 隐藏 `cloth_02`/`cloth_05`。复验 `meshes=13, tex=7, bones_checked=273, mismatches=0`。
+- **`Ardelia-Summer Flower`（`87BDBB`）与 `mod-A537D9-eff`（EFF 整包拒载）**：`eff_log.txt` 实锤 `[DEMAND-F10-MOD-SKIP] reason=Mod shortcut overlaps a global shortcut: KeySwitch12`，因回退键池顺序分配了 `F9`/`F10` 与 EFF 全局重载键冲突。已禁止全局保留键并改用安全回退键池，全库 0 热键冲突。

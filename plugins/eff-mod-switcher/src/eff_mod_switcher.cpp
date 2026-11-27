@@ -1,0 +1,180 @@
+#define APPLEPIE_PLUGIN_IMPL
+#define NOMINMAX
+#include <windows.h>
+
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "applepie_mgr.h"
+#include "switcher_core.h"
+#include "switcher_ui.h"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+HMODULE               g_module = nullptr;
+std::atomic<bool>     g_enabled{ true };
+std::atomic<bool>     g_stopping{ false };
+std::atomic<int>      g_toggleVK{ VK_F9 };
+SwitcherCore::Manager g_manager;
+SwitcherUI::OverlayWindow g_ui;
+
+int ParseVKName(std::string s) {
+    s = SwitcherChars::ToLowerAscii(s);
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
+    if (s == "none" || s.empty()) return 0;
+    if (s == "home") return VK_HOME;
+    if (s == "end") return VK_END;
+    if (s == "insert" || s == "ins") return VK_INSERT;
+    if (s == "pageup" || s == "pgup") return VK_PRIOR;
+    if (s == "pagedown" || s == "pgdn") return VK_NEXT;
+    if (s.size() >= 2 && s[0] == 'f') {
+        int n = std::atoi(s.c_str() + 1);
+        if (n >= 1 && n <= 24) return VK_F1 + (n - 1);
+    }
+    if (s.size() == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= '0' && s[0] <= '9'))) {
+        return std::toupper(static_cast<unsigned char>(s[0]));
+    }
+    return VK_F9;
+}
+
+fs::path GetPluginDir() {
+    wchar_t buf[32768]{};
+    DWORD n = GetModuleFileNameW(g_module, buf, 32768);
+    if (n == 0) return fs::current_path();
+    return fs::path(buf).parent_path();
+}
+
+void LoadConfig(const fs::path& pluginDir) {
+    fs::path ini = pluginDir / L"eff_mod_switcher.ini";
+    if (!fs::exists(ini)) {
+        std::ofstream ofs(ini, std::ios::binary);
+        if (ofs) {
+            ofs << "; EFF Mod 角色切换器配置\r\n"
+                << "; 活跃 Mod 放在 plugin\\mods\\，备用同角色多套 Mod 放在 plugin\\mod_library\\\r\n"
+                << "[gui]\r\n"
+                << "; 游戏内呼出/收起面板热键（默认 F9，支持 F1-F24 / HOME / END / PAGEUP / PAGEDOWN）\r\n"
+                << "toggle_key=F9\r\n";
+        }
+        g_toggleVK.store(VK_F9);
+        return;
+    }
+    std::ifstream ifs(ini, std::ios::binary);
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("toggle_key=", 0) == 0) {
+            g_toggleVK.store(ParseVKName(line.substr(11)));
+        }
+    }
+}
+
+bool IsCurrentProcessForeground() {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
+}
+
+DWORD WINAPI UiThreadProc(LPVOID) {
+    Sleep(800);
+    fs::path dir = GetPluginDir();
+    LoadConfig(dir);
+    g_manager.Init(dir);
+    g_manager.Log("Plugin started (toggleVK=" + std::to_string(g_toggleVK.load()) + ")");
+
+    if (!g_ui.Create(&g_manager, false)) {
+        g_manager.Log("OverlayWindow::Create failed");
+        return 1;
+    }
+
+    bool prevDown = false;
+    MSG msg{};
+    while (!g_stopping.load()) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                g_stopping.store(true);
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (g_stopping.load()) break;
+
+        int vk = g_toggleVK.load();
+        if (g_enabled.load() && vk > 0 && IsCurrentProcessForeground()) {
+            bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+            if (down && !prevDown) {
+                g_ui.Toggle();
+            }
+            prevDown = down;
+        } else {
+            prevDown = false;
+        }
+        Sleep(16);
+    }
+
+    g_ui.Destroy();
+    return 0;
+}
+
+AP_PluginInfo g_info = {
+    APPLEPIE_PLUGIN_API_VERSION,
+    "eff_mod_switcher",
+    "EFF Mod Switcher",
+    "In-game character mod switcher and temporary toggle overlay for EFF",
+    "eff_mod_switcher.ini",
+    true
+};
+
+} // namespace
+
+APPLEPIE_PLUGIN_EXPORT AP_PluginInfo* AP_GetPluginInfo() {
+    return &g_info;
+}
+
+APPLEPIE_PLUGIN_EXPORT bool AP_PluginEnable() {
+    g_enabled.store(true);
+    return true;
+}
+
+APPLEPIE_PLUGIN_EXPORT bool AP_PluginDisable() {
+    g_enabled.store(false);
+    if (g_ui.hwnd && g_ui.visible) {
+        PostMessageW(g_ui.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+    }
+    return true;
+}
+
+APPLEPIE_PLUGIN_EXPORT bool AP_ReloadConfig() {
+    LoadConfig(GetPluginDir());
+    g_manager.Refresh();
+    return true;
+}
+
+APPLEPIE_PLUGIN_EXPORT int AP_GetHotkeys(AP_HotkeyInfo* outArray, int maxCount) {
+    if (outArray && maxCount > 0) {
+        outArray[0] = { "Toggle EFF Mod Switcher", "toggle_key", g_toggleVK.load() };
+        return 1;
+    }
+    return 0;
+}
+
+APPLEPIE_PLUGIN_EXPORT void AP_SetLanguage(const char*) {}
+
+BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_module = hMod;
+        DisableThreadLibraryCalls(hMod);
+        HANDLE th = CreateThread(nullptr, 0, UiThreadProc, nullptr, 0, nullptr);
+        if (th) CloseHandle(th);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        g_stopping.store(true);
+    }
+    return TRUE;
+}

@@ -230,6 +230,68 @@ def apply_command_defaults(sections: list[IniSection], section_name: str, defaul
                     pass
 
 
+def _choose_primary_ini(root: Path, candidates: list[Path]) -> Path:
+    """Select the primary character EFMI/XXMI INI even when helper INIs sit beside it."""
+    active = [p for p in candidates if not p.name.lower().startswith('disabled')]
+    if not active:
+        active = list(candidates)
+    if len(active) == 1:
+        return active[0]
+
+    helper_tokens = (
+        'ibskip', 'outline', 'classifier', 'chestdrag', 'rabbitfx', 'deltatime',
+        'colorpanel', 'lenstransparency', 'oilskin', 'fresnel', 'shaderregex',
+        'matcap', 'nofade', 'draw_image', 'ps skip', 'ps_skip', 'ui_', 'button_',
+        'hideoriginal', 'hiderequested', 'detecthover', 'drawpublic', 'alphaisolation',
+        'cutout', 'sharedstate', 'translucency', 'bug', 'backup',
+    )
+
+    scored: list[tuple[int, int, Path]] = []
+    for path in active:
+        stem = path.stem.lower()
+        try:
+            text = path.read_text(encoding='utf-8', errors='replace')
+        except Exception:
+            text = ''
+        low = text.lower()
+        score = 0
+        if '[textureoverride_entrypoint_component' in low or '[textureoverride_entrypoint_lod0.' in low or '[textureoverride_component' in low:
+            score += 120
+        if '[commandlist_draw_component' in low or '[commandlist_draw_lod0.' in low:
+            score += 80
+        if '[commandlistinitializemergedskeleton]' in low:
+            score += 50
+        if ('drawindexed' in low) and ('match_index_count' in low):
+            score += 45
+        if '[textureoverride_lod0.' in low or re.search(r'\[textureoverride_[0-9a-f]{8}_\d+', low):
+            score += 35
+        if 'ibskip' in stem or 'lod' in stem:
+            score -= 60
+        if any(tok in stem for tok in helper_tokens):
+            score -= 55
+        if 'mod' == stem or 'main' == stem:
+            score += 10
+        scored.append((score, len(text), path))
+
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    best_score, best_size, best_path = scored[0]
+    second_score, second_size, _ = scored[1]
+    if best_score >= 45 and (best_score - second_score >= 25 or best_size >= second_size * 2):
+        return best_path
+
+    # Fallback to legacy filename filter if content scoring was inconclusive
+    primary = [p for p in active if 'ibskip' not in p.stem.lower()]
+    non_lod = [p for p in primary if 'lod' not in p.stem.lower()]
+    if len(non_lod) == 1:
+        return non_lod[0]
+    if len(primary) == 1:
+        return primary[0]
+    if best_score > second_score and best_score > 0:
+        return best_path
+    names = ', '.join(p.name for p in candidates)
+    raise ValueError(f'{root}: cannot choose primary EFMI ini automatically; found {names}')
+
+
 def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     if ini_name:
         ini_path = root / ini_name
@@ -239,21 +301,9 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         ini_path = root / 'zhuangfangyi.ini'
     else:
         candidates = sorted(root.glob('*.ini'))
-        # XXMI archives often ship auxiliary IB-skip files plus a parallel LOD
-        # override INI.  This converter publishes the high-quality rebuilt
-        # mesh to every official LOD target, so the non-LOD gameplay INI is
-        # the authoritative input here.
-        primary = [p for p in candidates if 'ibskip' not in p.stem.lower()]
-        non_lod = [p for p in primary if 'lod' not in p.stem.lower()]
-        if len(non_lod) == 1:
-            ini_path = non_lod[0]
-        elif len(primary) == 1:
-            ini_path = primary[0]
-        elif len(candidates) == 1:
-            ini_path = candidates[0]
-        else:
-            names = ', '.join(p.name for p in candidates)
-            raise ValueError(f'{root}: cannot choose primary EFMI ini automatically; found {names}')
+        if not candidates:
+            raise ValueError(f'{root}: no .ini file found')
+        ini_path = _choose_primary_ini(root, candidates)
     pre_kv, sections = parse_ini(ini_path)
     ttl_alpha_globals: dict[str, float] = {}
     for raw in ini_path.read_text(encoding='utf-8', errors='replace').splitlines():
@@ -323,29 +373,64 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     apply_command_defaults(sections, 'CommandListProcessToggles', defaults)
 
     components: dict[int, ComponentDef] = {}
+    draw_section_to_cid: dict[str, int] = {}
+    comp_id_assign_re = re.compile(r'^\$\\EFMIv1\\component_id\s*=\s*(\d+)', re.IGNORECASE)
+    callback_draw_re = re.compile(r'^CommandList\\EFMIv1\\Callback_Component_DrawCustom\s*=\s*(?:ref\s+)?(\S+)', re.IGNORECASE)
+
     for section in sections:
-        m = re.fullmatch(r'TextureOverride_EntryPoint_Component(\d+)', section.name)
-        if not m:
+        cid: int | None = None
+        m = re.fullmatch(r'TextureOverride_(?:EntryPoint_)?Component(\d+)(?:_LOD0)?', section.name)
+        if m:
+            cid = int(m.group(1))
+            # Honor explicit $\EFMIv1\component_id = N when it differs from the section number
+            # (e.g. EntryPoint_Component12 setting component_id = 11 for merged skeleton range 11).
+            for raw in section.lines:
+                cm = comp_id_assign_re.match(raw.strip())
+                if cm:
+                    cid = int(cm.group(1))
+                    break
+        else:
+            m_lod0 = re.fullmatch(r'TextureOverride_EntryPoint_LOD0\.([0-9A-Fa-f]{8})_(\d+)_(\d+)', section.name)
+            if m_lod0:
+                for raw in section.lines:
+                    cm = comp_id_assign_re.match(raw.strip())
+                    if cm:
+                        cid = int(cm.group(1))
+                        break
+        if cid is None:
             continue
-        cid = int(m.group(1))
         comp = components.setdefault(cid, ComponentDef(cid))
-        comp.hash = section.kv.get('hash')
+        comp.hash = section.kv.get('hash') or comp.hash
         for attr, key in [
             ('match_index_count', 'match_index_count'),
             ('match_first_index', 'match_first_index'),
             ('match_first_vertex', 'match_first_vertex'),
         ]:
-            try:
-                setattr(comp, attr, int(section.kv.get(key, '0')))
-            except ValueError:
-                pass
+            if key in section.kv:
+                try:
+                    setattr(comp, attr, int(section.kv[key]))
+                except ValueError:
+                    pass
+        for raw in section.lines:
+            cbm = callback_draw_re.match(raw.strip())
+            if cbm:
+                draw_section_to_cid[cbm.group(1)] = cid
+            else:
+                rm = re.match(r'^run\s*=\s*(CommandList_Draw_\S+)', raw.strip(), re.IGNORECASE)
+                if rm:
+                    draw_section_to_cid[rm.group(1)] = cid
 
     mesh_comment_re = re.compile(r';\s*\[mesh:([^\]]+)\]\s*\[vertex_count:(\d+)\]')
-    draw_re = re.compile(r'drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0')
+    alpha_draw_comment_re = re.compile(r';\s*Draw\s+Component\s+\d+\s+(.+)', re.IGNORECASE)
+    draw_re = re.compile(
+        r'(?:drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0|drawindexedinstanced\s*=\s*(\d+)\s*,\s*[^,\s]+\s*,\s*(\d+)\s*,)',
+        re.IGNORECASE,
+    )
     texture_bind_re = re.compile(
         r'Resource\\(?:EFMITTL|RabbitFx)\\(Diffuse|LightMap|NormalMap|Mask|FXMap)\s*=\s*ref\s*(Resource[^\s]+)',
         re.IGNORECASE,
     )
+    ps_tex_bind_re = re.compile(r'^ps-t\d+\s*=\s*(?:ref\s+)?(Resource[^\s]+)', re.IGNORECASE)
     texture_kind_names = {
         'diffuse': 'Diffuse',
         'lightmap': 'LightMap',
@@ -353,18 +438,200 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         'mask': 'Mask',
         'fxmap': 'FXMap',
     }
+
+    def infer_texture_kind(resource_name: str, format_hint: str | None = None) -> str | None:
+        low = resource_name.lower()
+        if any(tok in low for tok in ('backup', 'saved', 'slotbackup', 'togglepanel', 'linogui', 'slothover', 'background', 'button')):
+            return None
+        if 'diffuse' in low or 'albedo' in low or low.endswith(('_d', '-d', '_d1', '_d2')):
+            return 'Diffuse'
+        if 'normal' in low or low.endswith(('_n', '-n', '_n1', '_n2', '_hn')):
+            return 'NormalMap'
+        if 'lightmap' in low or low.endswith(('_l', '_p', '_mor', '-mor', '_m1', '_m2')):
+            return 'LightMap'
+        if 'fxmap' in low:
+            return 'FXMap'
+        if 'mask' in low:
+            return 'Mask'
+        if format_hint:
+            fh = format_hint.upper()
+            if 'SRGB' in fh:
+                return 'Diffuse'
+            if 'BC5_' in fh:
+                return 'NormalMap'
+            if 'BC7_UNORM' in fh:
+                return 'LightMap'
+        res_obj = resources.get(resource_name)
+        fname = (res_obj.normalized_filename or '').lower() if res_obj else ''
+        if fname:
+            if any(bad in fname for bad in ('togglepanel', 'slothover', '/res/', 'background', 'button', 'logo')):
+                return None
+            if any(tok in fname for tok in ('bc7-srgb', 'bc7_srgb', 'bc3-srgb', 'bc3_srgb', 'bc1-srgb', 'albedo', '_d.dds', 'diffuse', 'skin.dds')):
+                return 'Diffuse'
+            if any(tok in fname for tok in ('bc5-linear', 'bc5_linear', 'bc5-unorm', 'normal', '_n.dds', '_hn.dds')):
+                return 'NormalMap'
+            if any(tok in fname for tok in ('bc7-linear', 'bc7_linear', 'lightmap', '_mor.dds', '_p.dds', '_l.dds')):
+                # Avoid mistaking multi-component shared LUT/ramp/hairline linear textures for LightMap
+                comp_m = re.search(r'components-([\d-]+)', fname)
+                if comp_m and len(comp_m.group(1).split('-')) >= 4:
+                    return None
+                return 'LightMap'
+            # Peek actual DDS DXGI header when filename lacks format tags
+            fpath = root / res_obj.normalized_filename
+            if fpath.is_file() and fpath.suffix.lower() == '.dds':
+                try:
+                    hdr = fpath.open('rb').read(148)
+                    if len(hdr) >= 128 and hdr[:4] == b'DDS ':
+                        fourcc = hdr[84:88]
+                        if fourcc in (b'ATI2', b'BC5U', b'BC5S'):
+                            return 'NormalMap'
+                        if fourcc == b'DX10' and len(hdr) >= 148:
+                            dxgi_fmt = int.from_bytes(hdr[128:132], 'little')
+                            if dxgi_fmt in (29, 72, 75, 78, 99):
+                                return 'Diffuse'
+                            if dxgi_fmt in (83, 84):
+                                return 'NormalMap'
+                            if dxgi_fmt == 98:
+                                comp_m = re.search(r'components-([\d-]+)', fname)
+                                if not (comp_m and len(comp_m.group(1).split('-')) >= 4):
+                                    return 'LightMap'
+                except Exception:
+                    pass
+        return None
+
+    def _is_non_lod0_branch(stack: list[str]) -> bool:
+        for cond in stack:
+            if 'lod_level' in cond.lower() and not re.search(r'\$lod_level\s*==\s*0\b', cond, re.IGNORECASE):
+                return True
+        return False
+
+    section_map = {section.name: section for section in sections}
+
+    def _extract_slot_format_hints(cond_stack: list[str]) -> dict[str, str]:
+        hints: dict[str, str] = {}
+        for cond in cond_stack:
+            for fm in re.finditer(r'(ps-t\d+)->Format\s*==\s*(DXGI_FORMAT_[A-Z0-9_]+)', cond, re.IGNORECASE):
+                hints[fm.group(1).lower()] = fm.group(2).upper()
+        return hints
+
+    def _trace_texture_helper(
+        helper_name: str,
+        out_textures: dict[str, str],
+        out_color_bindings: list[dict],
+        visited: set[str] | None = None,
+    ) -> None:
+        if visited is None:
+            visited = set()
+        if helper_name in visited or len(visited) > 8:
+            return
+        low_name = helper_name.lower()
+        if any(skip in low_name for skip in ('efmiv1\\', 'rabbitfx\\', 'efmittl\\', 'restore', 'exit', 'customshader_', 'mergedskeleton', 'clear')):
+            return
+        sec = section_map.get(helper_name)
+        if sec is None or re.fullmatch(r'CommandList_Draw_Component\d+', sec.name):
+            return
+        if any(draw_re.search(raw.strip()) or ttl_run_re.match(raw.strip()) for raw in sec.lines):
+            return
+        visited.add(helper_name)
+        h_conds: list[str] = []
+        aliases: dict[str, str] = {}
+        alias_colors: dict[str, list[dict]] = {}
+        alias_re = re.compile(r'^(Resource\w+)\s*=\s*(?:ref|reference)\s+(Resource[^\s]+)', re.IGNORECASE)
+        ps_assign_re = re.compile(r'^(ps-t\d+)\s*=\s*(?:(?:ref|reference)\s+)?(Resource[^\s]+)', re.IGNORECASE)
+        for raw in sec.lines:
+            st = raw.strip()
+            if not st or st.startswith(';'):
+                continue
+            if st.startswith('if '):
+                h_conds.append(st[3:].strip())
+                continue
+            if st.startswith('elif '):
+                if h_conds:
+                    h_conds[-1] = st[5:].strip()
+                continue
+            if st.startswith('else if '):
+                if h_conds:
+                    h_conds[-1] = st[8:].strip()
+                continue
+            if st == 'else':
+                if h_conds:
+                    h_conds[-1] = f'!({h_conds[-1]})'
+                continue
+            if st.startswith('endif'):
+                if h_conds:
+                    h_conds.pop()
+                continue
+            # Track resource alias indirections (e.g. ResourceSelectedC1Diffuse = ref Resource_Texture_xxx)
+            am = alias_re.match(st)
+            if am:
+                alias_name, target_res = am.group(1), am.group(2)
+                if not target_res.lower().startswith('ps-t') and 'backup' not in alias_name.lower() and 'saved' not in alias_name.lower():
+                    color_match = None
+                    for cond in reversed(h_conds):
+                        cm = re.fullmatch(r'\$(\w*(?:color|makeup|style|variant)\w*)\s*==\s*(-?\d+)', cond.strip(), re.IGNORECASE)
+                        if cm:
+                            color_match = ('$' + cm.group(1), int(cm.group(2)))
+                            break
+                    default_val = defaults.get(color_match[0], 0) if color_match is not None else None
+                    if color_match is None or color_match[1] == default_val or alias_name not in aliases:
+                        aliases[alias_name] = target_res
+                    if color_match is not None:
+                        b = {'variable': color_match[0], 'value': color_match[1], 'resource': target_res}
+                        alias_colors.setdefault(alias_name, [])
+                        if b not in alias_colors[alias_name]:
+                            alias_colors[alias_name].append(b)
+                continue
+            rm = re.fullmatch(r'run\s*=\s*(\S+)', st)
+            if rm:
+                _trace_texture_helper(rm.group(1), out_textures, out_color_bindings, visited)
+                continue
+            tx = texture_bind_re.search(st)
+            if tx:
+                kind = texture_kind_names.get(tx.group(1).lower(), tx.group(1))
+                res_name = aliases.get(tx.group(2), tx.group(2))
+                if res_name in resources and resources[res_name].normalized_filename:
+                    out_textures.setdefault(kind, res_name)
+                continue
+            pm = ps_assign_re.match(st)
+            if pm:
+                slot_name = pm.group(1).lower()
+                raw_res = pm.group(2)
+                slot_num = int(slot_name[4:])
+                if slot_num >= 60:
+                    continue
+                resolved = aliases.get(raw_res, raw_res)
+                if resolved not in resources or not resources[resolved].normalized_filename:
+                    continue
+                hints = _extract_slot_format_hints(h_conds)
+                kind = infer_texture_kind(resolved, format_hint=hints.get(slot_name))
+                if kind is None and raw_res != resolved:
+                    kind = infer_texture_kind(raw_res, format_hint=hints.get(slot_name))
+                if kind in ('Diffuse', 'NormalMap', 'LightMap'):
+                    out_textures.setdefault(kind, resolved)
+                    if kind == 'Diffuse' and raw_res in alias_colors:
+                        for b in alias_colors[raw_res]:
+                            if b not in out_color_bindings:
+                                out_color_bindings.append(b)
+
     ttl_value_re = re.compile(r'^\$\\EFMITTL\\(first|count)\s*=\s*(\d+)\s*$', re.IGNORECASE)
     ttl_run_re = re.compile(r'^run\s*=\s*CommandList\\EFMITTL\\Draw\s*$', re.IGNORECASE)
     external_invocations: list[tuple[str, int, list[str], dict[str, str], dict[str, str]]] = []
 
     for section in sections:
-        m = re.fullmatch(r'CommandList_Draw_Component(\d+)', section.name)
-        if not m:
+        cid_draw: int | None = None
+        if section.name in draw_section_to_cid:
+            cid_draw = draw_section_to_cid[section.name]
+        else:
+            m = re.fullmatch(r'CommandList_Draw_Component(\d+)', section.name)
+            if m:
+                cid_draw = int(m.group(1))
+        if cid_draw is None:
             continue
-        cid = int(m.group(1))
+        cid = cid_draw
         comp = components.setdefault(cid, ComponentDef(cid))
 
         condition_stack: list[str] = []
+        tex_stack: list[dict[str, str]] = []
         pending_mesh_name = f'Component{cid}'
         pending_vertex_count: int | None = None
         pending_color_bindings: list[dict] = []
@@ -387,55 +654,95 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 pending_vertex_count = int(mm.group(2))
                 pending_color_bindings = []
                 continue
+            am = alpha_draw_comment_re.match(stripped)
+            if am:
+                pending_mesh_name = am.group(1).strip()
+                pending_vertex_count = None
+                pending_color_bindings = []
+                continue
 
             # Mesh resource bindings are stateful within a draw command list.  Keep
             # the first binding as the component default for backwards compatibility,
             # but also track the current state so a component can deliberately borrow
-            # another component's buffers for an individual draw.  Bindings inside
-            # lod_level branches do not overwrite the LOD0 state once present.
+            # another component's buffers for an individual draw.  Only non-LOD0
+            # branches (e.g. $lod_level == 1) are prevented from overwriting LOD0 state;
+            # $lod_level == 0 branches MUST update current_resources when switching
+            # buffers mid-section.
             bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
             if bind:
                 key, resource_name = bind.group(1), bind.group(2)
                 if key not in comp.resources:
                     comp.resources[key] = resource_name
-                in_lod_branch = any('lod_level' in condition for condition in condition_stack)
-                if key not in current_resources or not in_lod_branch:
+                if key not in current_resources or not _is_non_lod0_branch(condition_stack):
                     current_resources[key] = resource_name
 
             tex = texture_bind_re.search(stripped)
-            if tex:
-                kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
-                resource_name = tex.group(2)
-                color_match = None
-                for condition in reversed(condition_stack):
-                    cm = re.fullmatch(r'\$(\w*color\w*)\s*==\s*(-?\d+)', condition.strip(), re.IGNORECASE)
-                    if cm:
-                        color_match = ('$' + cm.group(1), int(cm.group(2)))
-                        break
-                default_color_value = defaults.get(color_match[0], 0) if color_match is not None else None
-                if color_match is None or color_match[1] == default_color_value:
-                    if kind not in comp.texture_refs:
-                        comp.texture_refs[kind] = resource_name
-                    current_texture_refs[kind] = resource_name
-                if kind == 'Diffuse' and color_match is not None:
-                    binding = {
-                        'variable': color_match[0],
-                        'value': color_match[1],
-                        'resource': resource_name,
-                    }
-                    if binding not in pending_color_bindings:
-                        pending_color_bindings.append(binding)
+            ps_tex = ps_tex_bind_re.match(stripped) if not tex else None
+            if tex or ps_tex:
+                if tex:
+                    kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
+                    resource_name = tex.group(2)
+                else:
+                    resource_name = ps_tex.group(1)
+                    slot_m = re.match(r'^(ps-t\d+)', stripped, re.IGNORECASE)
+                    slot_num = int(slot_m.group(1)[4:]) if slot_m else 0
+                    if slot_num >= 60:
+                        kind = None
+                    else:
+                        hints = _extract_slot_format_hints(condition_stack)
+                        kind = infer_texture_kind(resource_name, format_hint=hints.get(slot_m.group(1).lower() if slot_m else ''))
+                if kind and resource_name in resources and resources[resource_name].normalized_filename:
+                    color_match = None
+                    for condition in reversed(condition_stack):
+                        cm = re.fullmatch(r'\$(\w*color\w*)\s*==\s*(-?\d+)', condition.strip(), re.IGNORECASE)
+                        if cm:
+                            color_match = ('$' + cm.group(1), int(cm.group(2)))
+                            break
+                    default_color_value = defaults.get(color_match[0], 0) if color_match is not None else None
+                    if color_match is None or color_match[1] == default_color_value:
+                        if kind not in comp.texture_refs:
+                            comp.texture_refs[kind] = resource_name
+                        current_texture_refs[kind] = resource_name
+                    if kind == 'Diffuse' and color_match is not None:
+                        binding = {
+                            'variable': color_match[0],
+                            'value': color_match[1],
+                            'resource': resource_name,
+                        }
+                        if binding not in pending_color_bindings:
+                            pending_color_bindings.append(binding)
 
             if stripped.startswith('if '):
                 condition_stack.append(stripped[3:].strip())
+                tex_stack.append(dict(current_texture_refs))
                 continue
             if stripped.startswith('elif '):
                 if condition_stack:
                     condition_stack[-1] = stripped[5:].strip()
+                if tex_stack:
+                    current_texture_refs = dict(tex_stack[-1])
+                continue
+            if stripped.startswith('else if '):
+                if condition_stack:
+                    condition_stack[-1] = stripped[8:].strip()
+                if tex_stack:
+                    current_texture_refs = dict(tex_stack[-1])
+                continue
+            if stripped == 'else':
+                if condition_stack:
+                    condition_stack[-1] = f'!({condition_stack[-1]})'
+                if tex_stack:
+                    current_texture_refs = dict(tex_stack[-1])
                 continue
             if stripped.startswith('endif'):
                 if condition_stack:
                     condition_stack.pop()
+                if tex_stack:
+                    # Preserve texture bindings set inside shader-pass guards like `if ps != 1718.2`
+                    # or `if $color == 0`, while restoring branch-local state for unrelated branches.
+                    saved_tex = tex_stack.pop()
+                    if not current_texture_refs:
+                        current_texture_refs = saved_tex
                 continue
 
             ttl_value = ttl_value_re.match(stripped)
@@ -473,8 +780,20 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 ttl_mask_channel = None
                 run = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
                 if run:
+                    helper_name = run.group(1)
+                    helper_tex: dict[str, str] = {}
+                    helper_colors: list[dict] = []
+                    _trace_texture_helper(helper_name, helper_tex, helper_colors)
+                    if helper_tex:
+                        for hk, hv in helper_tex.items():
+                            current_texture_refs[hk] = hv
+                            comp.texture_refs.setdefault(hk, hv)
+                    if helper_colors:
+                        for hb in helper_colors:
+                            if hb not in pending_color_bindings:
+                                pending_color_bindings.append(hb)
                     external_invocations.append((
-                        run.group(1),
+                        helper_name,
                         cid,
                         list(condition_stack),
                         dict(current_resources),
@@ -486,7 +805,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 dm = draw_re.search(stripped)
                 if not dm:
                     continue
-                count, first = int(dm.group(1)), int(dm.group(2))
+                count = int(dm.group(1) or dm.group(3))
+                first = int(dm.group(2) or dm.group(4))
             if count <= 3:
                 continue
             conditions = list(condition_stack)
@@ -520,7 +840,6 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 texture_refs=draw_textures,
             ))
 
-    section_map = {section.name: section for section in sections}
     external_draw_seen: set[tuple] = set()
 
     def append_external_draws(
@@ -568,8 +887,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             if bind:
                 key, resource_name = bind.group(1), bind.group(2)
                 target_comp.resources.setdefault(key, resource_name)
-                in_lod_branch = any('lod_level' in condition for condition in local_conditions)
-                if key not in target_resources or not in_lod_branch:
+                if key not in target_resources or not _is_non_lod0_branch(local_conditions):
                     target_resources[key] = resource_name
                 continue
             tex = texture_bind_re.search(stripped)
@@ -577,12 +895,30 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
                 target_texture_refs[kind] = tex.group(2)
                 continue
+            ps_tex = ps_tex_bind_re.match(stripped)
+            if ps_tex:
+                slot_m = re.match(r'^(ps-t\d+)', stripped, re.IGNORECASE)
+                slot_num = int(slot_m.group(1)[4:]) if slot_m else 0
+                if slot_num < 60:
+                    hints = _extract_slot_format_hints(local_conditions)
+                    kind = infer_texture_kind(ps_tex.group(1), format_hint=hints.get(slot_m.group(1).lower() if slot_m else ''))
+                    if kind and ps_tex.group(1) in resources and resources[ps_tex.group(1)].normalized_filename:
+                        target_texture_refs[kind] = ps_tex.group(1)
+                continue
             if stripped.startswith('if '):
                 local_conditions.append(stripped[3:].strip())
                 continue
             if stripped.startswith('elif '):
                 if local_conditions:
                     local_conditions[-1] = stripped[5:].strip()
+                continue
+            if stripped.startswith('else if '):
+                if local_conditions:
+                    local_conditions[-1] = stripped[8:].strip()
+                continue
+            if stripped == 'else':
+                if local_conditions:
+                    local_conditions[-1] = f'!({local_conditions[-1]})'
                 continue
             if stripped.startswith('endif'):
                 if local_conditions:
@@ -625,7 +961,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 dm = draw_re.search(stripped)
                 if not dm:
                     continue
-                count, first = int(dm.group(1)), int(dm.group(2))
+                count = int(dm.group(1) or dm.group(3))
+                first = int(dm.group(2) or dm.group(4))
             if count <= 3:
                 continue
 
@@ -660,22 +997,23 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         append_external_draws(section_name, conditions, cid, inherited_resources, inherited_textures)
 
     if not components:
-        # Raw XXMI texture overrides do not have EFMI's generated component
-        # command lists or merged skeleton.  Each override owns one replacement
-        # object; blend indices are local to the matched official mesh palette.
-        # Give each object a large deterministic slot base so the rest of the
-        # pipeline can keep treating vertex groups as global numeric slots.
-        raw_section_re = re.compile(r'TextureOverride_([0-9A-Fa-f]{8})_(\d+)(?:_\d+)?')
-        raw_draw_re = re.compile(r'drawindexedinstanced\s*=\s*(\d+)\s*,\s*INSTANCE_COUNT\s*,\s*(\d+)\s*,', re.IGNORECASE)
-        raw_tex_re = re.compile(r'^ps-t\d+\s*=\s*(Resource\S+)', re.IGNORECASE)
+        # Raw XXMI / CrossIB texture overrides do not have EFMI's generated
+        # component command lists or merged skeleton.  Each override owns one
+        # replacement object; blend indices are local to the matched official
+        # mesh palette.  Give each object a large deterministic slot base so
+        # the rest of the pipeline can keep treating vertex groups as global
+        # numeric slots.
+        raw_section_re = re.compile(r'TextureOverride_(?:LOD0\.)?([0-9A-Fa-f]{8})_(\d+)(?:_\d+)?')
+        raw_draw_re = re.compile(r'(?:drawindexedinstanced\s*=\s*(\d+)\s*,\s*[^,\s]+\s*,\s*(\d+)\s*,|drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0)', re.IGNORECASE)
+        raw_tex_re = re.compile(r'^ps-t\d+\s*=\s*(?:ref\s+)?(Resource\S+)', re.IGNORECASE)
 
         def raw_texture_kind(resource_name: str) -> str | None:
             lowered = resource_name.lower()
-            if 'diffusemap' in lowered:
+            if 'diffuse' in lowered or lowered.endswith(('_d', '-d')):
                 return 'Diffuse'
-            if 'lightmap' in lowered:
+            if 'lightmap' in lowered or lowered.endswith(('_l', '_mor', '-mor')):
                 return 'LightMap'
-            if 'normalmap' in lowered:
+            if 'normal' in lowered or lowered.endswith(('_n', '-n')):
                 return 'NormalMap'
             if 'mask' in lowered:
                 return 'Mask'
@@ -702,6 +1040,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 pass
 
             condition_stack: list[str] = []
+            raw_tex_stack: list[dict[str, str]] = []
+            current_raw_tex: dict[str, str] = {}
             pending_mesh_name = section.name
             pending_vertex_count: int | None = None
             color_bindings: list[dict] = []
@@ -712,14 +1052,34 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                     continue
                 if stripped.startswith('if '):
                     condition_stack.append(stripped[3:].strip())
+                    raw_tex_stack.append(dict(current_raw_tex))
                     continue
                 if stripped.startswith('elif '):
                     if condition_stack:
                         condition_stack[-1] = stripped[5:].strip()
+                    if raw_tex_stack:
+                        current_raw_tex = dict(raw_tex_stack[-1])
+                    continue
+                if stripped.startswith('else if '):
+                    if condition_stack:
+                        condition_stack[-1] = stripped[8:].strip()
+                    if raw_tex_stack:
+                        current_raw_tex = dict(raw_tex_stack[-1])
+                    continue
+                if stripped == 'else':
+                    if condition_stack:
+                        condition_stack[-1] = f'!({condition_stack[-1]})'
+                    if raw_tex_stack:
+                        current_raw_tex = dict(raw_tex_stack[-1])
                     continue
                 if stripped.startswith('endif'):
-                    if condition_stack:
-                        condition_stack.pop()
+                    closing = condition_stack.pop() if condition_stack else ''
+                    saved = raw_tex_stack.pop() if raw_tex_stack else {}
+                    # Keep textures bound inside shader-pass guards (if vs == 202 / if ps == 1718.2)
+                    # within the enclosing switch branch, but restore across switch variable blocks
+                    # like `if $hair == 1` so sibling draws (`if $hair == 0`) never inherit them!
+                    if not re.search(r'\b(?:vs|ps)\s*[!=]=', closing, re.IGNORECASE):
+                        current_raw_tex = saved
                     continue
 
                 bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
@@ -727,12 +1087,30 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                     comp.resources.setdefault(bind.group(1), bind.group(2))
                     continue
 
+                run_raw = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
+                if run_raw:
+                    h_tex: dict[str, str] = {}
+                    h_cols: list[dict] = []
+                    _trace_texture_helper(run_raw.group(1), h_tex, h_cols)
+                    if h_tex:
+                        for hk, hv in h_tex.items():
+                            current_raw_tex[hk] = hv
+                            if not any('$' in c for c in condition_stack):
+                                comp.texture_refs.setdefault(hk, hv)
+                    if h_cols:
+                        for hb in h_cols:
+                            if hb not in color_bindings:
+                                color_bindings.append(hb)
+                    continue
+
                 tex = raw_tex_re.match(stripped)
                 if tex:
                     resource_name = tex.group(1)
                     kind = raw_texture_kind(resource_name)
-                    if kind:
-                        comp.texture_refs.setdefault(kind, resource_name)
+                    if kind and resource_name in resources and resources[resource_name].normalized_filename:
+                        current_raw_tex[kind] = resource_name
+                        if not any('$' in c for c in condition_stack):
+                            comp.texture_refs.setdefault(kind, resource_name)
                         if kind == 'Diffuse':
                             for condition in reversed(condition_stack):
                                 cm = re.fullmatch(r'\$(\w*color\w*)\s*==\s*(-?\d+)', condition.strip(), re.IGNORECASE)
@@ -752,7 +1130,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 dm = raw_draw_re.search(stripped)
                 if not dm:
                     continue
-                count, first = int(dm.group(1)), int(dm.group(2))
+                count = int(dm.group(1) or dm.group(3))
+                first = int(dm.group(2) or dm.group(4))
                 if count <= 3:
                     continue
                 conditions = list(condition_stack)
@@ -769,7 +1148,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                     commented_vertex_count=pending_vertex_count,
                     color_bindings=list(color_bindings),
                     resources=dict(comp.resources),
-                    texture_refs=dict(comp.texture_refs),
+                    texture_refs=dict(current_raw_tex),
                 ))
 
     texture_begin_re = re.compile(r'^CommandList.*TexturesBeginC(\d+)$')
@@ -783,6 +1162,73 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             if tex:
                 kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
                 comp.texture_refs.setdefault(kind, tex.group(2))
+
+    # Fallback: harvest component-scoped [TextureOverride_Texture*] (`this = Resource_Texture*`)
+    # whose filename names target components (e.g. `Textures/Components-0-8 t=... BC7-sRGB.dds`).
+    this_tex_re = re.compile(r'^this\s*=\s*(?:ref\s+)?(Resource[^\s]+)', re.IGNORECASE)
+    comp_ids_in_name_re = re.compile(r'components-([\d-]+)', re.IGNORECASE)
+    for section in sections:
+        if not section.name.lower().startswith('textureoverride_texture'):
+            continue
+        for raw in section.lines:
+            tm = this_tex_re.match(raw.strip())
+            if not tm:
+                continue
+            res_name = tm.group(1)
+            res_obj = resources.get(res_name)
+            if not res_obj or not res_obj.normalized_filename:
+                continue
+            cm = comp_ids_in_name_re.search(res_obj.normalized_filename)
+            if not cm:
+                continue
+            cids = [int(tok) for tok in cm.group(1).split('-') if tok.isdigit()]
+            if not cids or len(cids) >= 4:
+                continue
+            kind = infer_texture_kind(res_name)
+            if kind not in ('Diffuse', 'NormalMap', 'LightMap'):
+                continue
+            for cid in cids:
+                comp = components.get(cid)
+                if comp is None:
+                    continue
+                if kind not in comp.texture_refs:
+                    comp.texture_refs[kind] = res_name
+                for d in comp.draws:
+                    if kind not in d.texture_refs:
+                        d.texture_refs[kind] = res_name
+
+    # Also parse sibling IBSkip*.ini `handling = skip` overrides (e.g. hiding vanilla
+    # cloth sub-meshes in Raw XXMI mods) as empty-draw components so the exporter hides them.
+    existing_match_counts = {c.match_index_count for c in components.values() if c.match_index_count}
+    for sib in sorted(root.glob('*.ini')):
+        if sib == ini_path or sib.name.lower().startswith('disabled'):
+            continue
+        if 'ibskip' not in sib.stem.lower():
+            continue
+        try:
+            _, sib_sections = parse_ini(sib)
+        except Exception:
+            continue
+        for ssec in sib_sections:
+            if not ssec.name.lower().startswith('textureoverride'):
+                continue
+            if str(ssec.kv.get('handling', '')).strip().lower() != 'skip':
+                continue
+            mc_raw = ssec.kv.get('match_index_count', '')
+            if not mc_raw.isdigit():
+                continue
+            mc = int(mc_raw)
+            if mc in existing_match_counts:
+                continue
+            existing_match_counts.add(mc)
+            next_cid = (max(components) + 1) if components else 0
+            components[next_cid] = ComponentDef(
+                next_cid,
+                hash=ssec.kv.get('hash'),
+                match_index_count=mc,
+                match_first_index=int(ssec.kv['match_first_index']) if ssec.kv.get('match_first_index', '').isdigit() else 0,
+                bone_index_offset=next_cid * 4096,
+            )
 
     return ParsedMod(root=root, ini_path=ini_path, pre_kv=pre_kv, sections=sections,
                      resources=resources, components=components, defaults=defaults,

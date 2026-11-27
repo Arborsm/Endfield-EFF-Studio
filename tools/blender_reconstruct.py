@@ -161,6 +161,18 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults):
     # exported meshes keep the same front faces as the source data.
     faces_np = faces_np[:, ::-1]
 
+    # Drop degenerate 3D triangles (repeated vertices or zero 3D area) which are
+    # invisible in-game but cause Blender/EFF_Blender tangent generation to fail.
+    p0 = positions[faces_np[:, 0]]
+    p1 = positions[faces_np[:, 1]]
+    p2 = positions[faces_np[:, 2]]
+    area2 = np.linalg.norm(np.cross(p1 - p0, p2 - p0), axis=1)
+    non_dup = (faces_np[:, 0] != faces_np[:, 1]) & (faces_np[:, 1] != faces_np[:, 2]) & (faces_np[:, 2] != faces_np[:, 0])
+    valid_tri = non_dup & np.isfinite(area2) & (area2 > 1e-12)
+    dropped_tris = int(len(faces_np) - np.sum(valid_tri))
+    if dropped_tris > 0 and np.any(valid_tri):
+        faces_np = faces_np[valid_tri]
+
     condition_suffix = ''
     if draw.conditions:
         condition_suffix = '__' + '_'.join(
@@ -169,6 +181,8 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults):
     obj_name = safe_name(f"C{comp.component_id}_{draw.mesh_name}{condition_suffix}")
     mesh = bpy.data.meshes.new(obj_name)
     obj = bpy.data.objects.new(obj_name, mesh)
+    if dropped_tris > 0:
+        obj['degenerate_3d_tris_dropped'] = dropped_tris
 
     verts = positions.astype(np.float64).tolist()
     faces = faces_np.astype(np.uint32).tolist()
@@ -184,7 +198,23 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults):
     uv_layer = mesh.uv_layers.new(name='UV0')
     uv_blender = uv.copy()
     uv_blender[:, 1] = 1.0 - uv_blender[:, 1]
-    loop_uv = uv_blender[face_flat].reshape(-1).astype(np.float32)
+    tri_uv = uv_blender[faces_np].astype(np.float32)
+    tri_uv[~np.isfinite(tri_uv)] = 0.0
+    du1 = tri_uv[:, 1, 0] - tri_uv[:, 0, 0]
+    dv1 = tri_uv[:, 1, 1] - tri_uv[:, 0, 1]
+    du2 = tri_uv[:, 2, 0] - tri_uv[:, 0, 0]
+    dv2 = tri_uv[:, 2, 1] - tri_uv[:, 0, 1]
+    uv_area = np.abs(du1 * dv2 - dv1 * du2)
+    bad_uv = ~np.isfinite(uv_area) | (uv_area < 1e-10)
+    if np.any(bad_uv):
+        # Nudge collapsed/zero-area UV triangles by 1e-4 so EFF_Blender's
+        # orthogonalize_missing_tangents always gets a usable finite tangent.
+        tri_uv[bad_uv, 1, 0] = tri_uv[bad_uv, 0, 0] + 1e-4
+        tri_uv[bad_uv, 1, 1] = tri_uv[bad_uv, 0, 1]
+        tri_uv[bad_uv, 2, 0] = tri_uv[bad_uv, 0, 0]
+        tri_uv[bad_uv, 2, 1] = tri_uv[bad_uv, 0, 1] + 1e-4
+        obj['degenerate_uv_tris_repaired'] = int(np.sum(bad_uv))
+    loop_uv = tri_uv.reshape(-1)
     uv_layer.data.foreach_set('uv', loop_uv)
     uv_layer.active = True
     uv_layer.active_render = True
@@ -312,17 +342,19 @@ def main():
                 diffuse_file = preview_dir / (Path(filename).stem + '.png')
         material = material_for(diffuse_res, diffuse_file)
 
+        any_draw_has_tex = any(bool(d.texture_refs) for d in comp.draws)
         for draw_index, draw in enumerate(comp.draws):
             try:
                 obj, unique_vertices, triangle_count = build_mesh_object(
                     draw, comp, buffers_for_draw(draw), comp_col, material, parsed.defaults,
                 )
                 texture_meta = {}
-                for kind, resource_name in (draw.texture_refs or comp.texture_refs).items():
+                src_tex = draw.texture_refs if any_draw_has_tex else comp.texture_refs
+                for kind, resource_name in (src_tex or {}).items():
                     resource = parsed.resources.get(resource_name)
                     if resource and resource.normalized_filename:
                         texture_meta[kind] = {'resource': resource_name, 'path': resource.normalized_filename}
-                if texture_meta:
+                if texture_meta or any_draw_has_tex:
                     obj['efmi_texture_overrides_json'] = json.dumps(texture_meta, ensure_ascii=False, separators=(',', ':'))
                 entry = {
                     'object': obj.name,

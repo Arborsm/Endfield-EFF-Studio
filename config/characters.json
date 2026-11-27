@@ -205,6 +205,13 @@
       "aliases": ["wulfa", "rossi", "rossina", "洛茜", "洛西", "lx"]
     },
     {
+      "id": "pogranichnik",
+      "display_name": "骏卫",
+      "internal": "chr_0029_pograni",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0029_pograni_postmodel.prefab",
+      "aliases": ["pograni", "pogranichnik", "骏卫"]
+    },
+    {
       "id": "zhuangfangyi",
       "display_name": "庄方宜",
       "internal": "chr_0030_zhuangfy",
@@ -213,31 +220,31 @@
     },
     {
       "id": "mifu",
-      "display_name": "弥弗",
+      "display_name": "弭弗",
       "internal": "chr_0031_mifu",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0031_mifu_postmodel.prefab",
-      "aliases": ["mifu", "弥弗"]
+      "aliases": ["mifu", "弭弗", "弥弗"]
     },
     {
       "id": "lizhiyan",
-      "display_name": "李知燕",
+      "display_name": "诀",
       "internal": "chr_0032_lizhiyan",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0032_lizhiyan_postmodel.prefab",
-      "aliases": ["lizhiyan", "李知燕"]
+      "aliases": ["lizhiyan", "arcane", "诀", "李织烟", "李知燕"]
     },
     {
       "id": "camille",
-      "display_name": "卡米尔",
+      "display_name": "卡缪",
       "internal": "chr_0033_camille",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0033_camille_postmodel.prefab",
-      "aliases": ["camille", "卡米尔"]
+      "aliases": ["camille", "卡缪", "卡米尔"]
     },
     {
       "id": "typhoea",
-      "display_name": "提丰",
+      "display_name": "提弗洛斯",
       "internal": "chr_0034_typhoea",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0034_typhoea_postmodel.prefab",
-      "aliases": ["typhoea", "提丰"]
+      "aliases": ["typhoea", "typhoeus", "typhon", "提弗洛斯", "提丰"]
     },
     {
       "id": "liino",
@@ -248,10 +255,10 @@
     },
     {
       "id": "jsspsi",
-      "display_name": "思",
+      "display_name": "祀",
       "internal": "chr_0036_jsspsi",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0036_jsspsi_postmodel.prefab",
-      "aliases": ["jsspsi", "思"]
+      "aliases": ["jsspsi", "si", "祀", "思"]
     },
     {
       "id": "chenpast",
@@ -283,24 +290,24 @@
     },
     {
       "id": "purrche",
-      "display_name": "Purrche",
+      "display_name": "噗切娜",
       "internal": "chr_0038_purrche",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0038_purrche_postmodel.prefab",
-      "aliases": ["purrche"]
+      "aliases": ["purrche", "purrchena", "噗切娜"]
     },
     {
       "id": "mimino",
-      "display_name": "Mimino",
+      "display_name": "米米诺",
       "internal": "chr_0039_mimino",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0039_mimino_postmodel.prefab",
-      "aliases": ["mimino"]
+      "aliases": ["mimino", "米米诺"]
     },
     {
       "id": "sweetpie",
-      "display_name": "Sweetpie",
+      "display_name": "小刻",
       "internal": "chr_0040_sweetpie",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0040_sweetpie_postmodel.prefab",
-      "aliases": ["sweetpie"]
+      "aliases": ["sweetpie", "kay", "ceobe", "小刻", "刻俄柏"]
     }
   ]
 }

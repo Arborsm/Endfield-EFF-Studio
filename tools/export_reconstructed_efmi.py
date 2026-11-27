@@ -5,10 +5,11 @@ The scene must contain both reconstructed objects (with ``efmi_component`` and
 A bone-slot map produced by ``tools/build_bone_slot_map.py`` supplies the
 Component -> official Mesh binding targets.
 """
-import bpy, sys, shutil, json, re
+import bpy, sys, shutil, json, re, struct, hashlib, subprocess
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from eff_addon_runtime import ensure_eff_addon
+from dependency_manager import DependencyResolver
 
 ensure_eff_addon()
 
@@ -82,9 +83,15 @@ for obj in all_reconstructed:
         reconstructed.append(obj)
 mapped_cids=set(components)
 all_recon_cids={int(o['efmi_component']) for o in all_reconstructed}
-recon_cids={int(o['efmi_component']) for o in reconstructed}
 missing_map=sorted(all_recon_cids-mapped_cids)
-if missing_map: raise RuntimeError('components missing from slot map: '+str(missing_map))
+skipped_unmapped_components=[]
+if missing_map:
+    skipped_unmapped_components=list(missing_map)
+    reconstructed=[o for o in reconstructed if int(o['efmi_component']) in mapped_cids]
+    print('SKIPPED_UNMAPPED_COMPONENTS',skipped_unmapped_components)
+    if not reconstructed:
+        raise RuntimeError('components missing from slot map (no mapped components remain): '+str(missing_map))
+recon_cids={int(o['efmi_component']) for o in reconstructed}
 
 def target_token(obj):
     entry=components[int(obj['efmi_component'])]
@@ -111,6 +118,79 @@ def material_slot_for_object(obj,entry):
         return int(entry.get('material_slot',0))
     except Exception:
         return 0
+
+_TEXCONV_PATH=None
+_TEXCONV_SEARCHED=False
+_TRANSCODED_CACHE={}
+_TRANSCODED_REPORT=[]
+
+def _find_texconv():
+    global _TEXCONV_PATH,_TEXCONV_SEARCHED
+    if not _TEXCONV_SEARCHED:
+        _TEXCONV_SEARCHED=True
+        try:
+            tools_dir=DependencyResolver(ROOT,interactive=False,assume_yes=False,allow_download=False).find_eff_native_tools()
+            if tools_dir and (tools_dir/'nativepack'/'texconv.exe').is_file():
+                _TEXCONV_PATH=(tools_dir/'nativepack'/'texconv.exe').resolve()
+        except Exception:
+            _TEXCONV_PATH=None
+    return _TEXCONV_PATH
+
+def _dds_is_eff_supported(path: Path) -> tuple[bool, str]:
+    """Return (supported, format_tag) matching EFF_Blender's RGBA8/BC5/BC7 requirement."""
+    if path.suffix.lower()!='.dds':
+        return True,'non-dds'
+    try:
+        hdr=path.open('rb').read(148)
+    except Exception:
+        return True,'unreadable'
+    if len(hdr)<128 or hdr[:4]!=b'DDS ':
+        return True,'non-dds'
+    pf_flags,fourcc,rgb_bits,r_mask,g_mask,b_mask,a_mask=struct.unpack_from('<I4sIIIII',hdr,80)
+    if fourcc==b'DX10' and len(hdr)>=148:
+        dxgi_fmt=struct.unpack_from('<I',hdr,128)[0]
+        # RGBA8 (28,29), BC5 (83,84), BC7 (98,99)
+        if dxgi_fmt in (28,29,83,84,98,99):
+            return True,f'DXGI_{dxgi_fmt}'
+        return False,f'DXGI_{dxgi_fmt}'
+    if fourcc in (b'ATI2',b'BC5U',b'BC5S'):
+        return True,fourcc.decode('ascii','replace')
+    if (pf_flags&0x40) and (pf_flags&0x1) and rgb_bits==32 and r_mask==0x000000FF and g_mask==0x0000FF00 and b_mask==0x00FF0000 and a_mask==0xFF000000:
+        return True,'RGBA8'
+    tag=fourcc.decode('ascii','replace').strip('\x00') if (pf_flags&0x4) else f'RGB{rgb_bits}'
+    return False,tag or 'legacy_dds'
+
+def ensure_eff_supported_texture(path: Path, prop: str) -> tuple[str, str | None]:
+    supported,fmt_tag=_dds_is_eff_supported(path)
+    if supported:
+        return str(path),None
+    is_srgb=(prop=='_BaseMap')
+    target_fmt='BC7_UNORM_SRGB' if is_srgb else 'BC7_UNORM'
+    cache_key=(str(path),target_fmt)
+    if cache_key in _TRANSCODED_CACHE:
+        return _TRANSCODED_CACHE[cache_key],f'transcoded {path.name} ({fmt_tag} -> {target_fmt})'
+    texconv=_find_texconv()
+    if texconv is None:
+        return str(path),f'unsupported DDS {fmt_tag} and texconv.exe not found'
+    cache_dir=(out.parent/'.eff_transcoded_dds').resolve()
+    cache_dir.mkdir(parents=True,exist_ok=True)
+    digest=hashlib.sha1(f'{path}|{path.stat().st_size}|{path.stat().st_mtime_ns}|{target_fmt}'.encode('utf-8')).hexdigest()[:10]
+    tmp_dir=cache_dir/f'tmp_{digest}'
+    tmp_dir.mkdir(parents=True,exist_ok=True)
+    dest=cache_dir/f'{path.stem}_{digest}.dds'
+    if not dest.is_file():
+        cmd=[str(texconv),'-f',target_fmt,'-dx10','-y','-nologo','-o',str(tmp_dir),str(path)]
+        cp=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')
+        produced=tmp_dir/(path.stem+'.dds')
+        if cp.returncode!=0 or not produced.is_file():
+            shutil.rmtree(tmp_dir,ignore_errors=True)
+            return str(path),f'texconv failed for {path.name} ({fmt_tag}): {(cp.stdout or "").strip()[-160:]}'
+        shutil.move(str(produced),str(dest))
+    shutil.rmtree(tmp_dir,ignore_errors=True)
+    _TRANSCODED_CACHE[cache_key]=str(dest)
+    _TRANSCODED_REPORT.append({'source':str(path),'source_format':fmt_tag,'target_format':target_fmt,'output':str(dest)})
+    print('TRANSCODED_DDS',path.name,fmt_tag,'->',target_fmt)
+    return str(dest),f'transcoded {path.name} ({fmt_tag} -> {target_fmt})'
 
 def material_texture_overrides(entry,source_mat,mod_root):
     """Map parsed EFMI texture resources onto cloned EFF material slots."""
@@ -143,7 +223,10 @@ def material_texture_overrides(entry,source_mat,mod_root):
         else:
             warnings.append(f'{kind}: no proven EFF texture slot mapping; skipped {path.name}')
             continue
-        spec[prop]=str(path)
+        final_path,note=ensure_eff_supported_texture(path,prop)
+        if note:
+            warnings.append(note)
+        spec[prop]=final_path
     return spec,warnings
 
 def json_prop(owner,key,default):
@@ -412,11 +495,26 @@ for ef in reconstructed:
                 material_entry=dict(entry)
                 material_entry['textures']=draw_textures
         material_spec,material_warnings=material_texture_overrides(material_entry,base_mat,mod_root)
-        if material_spec or ttl_transparent:
+        # On custom hair meshes replacing a dual-pass hair_01 + hairt_01 official renderer,
+        # official M_actor_*_hair_01 has _DrawUnderBrow=1 + official _HairBrowMask (wrong UVs for
+        # custom hair), which causes eyebrows/face stencil to cut straight through custom bangs.
+        # Disable _DrawUnderBrow on modified custom hair so bangs render cleanly in front of the brow.
+        is_custom_hair_underbrow=(
+            str(base_mat.get('eiem_float._DrawUnderBrow','0')).strip() in ('1','1.0')
+            and (
+                bool(material_spec)
+                or len(ef.data.polygons)!=len(off.data.polygons)
+                or float((transfer_result or {}).get('coverage',0.0))<0.90
+            )
+        )
+        if material_spec or ttl_transparent or is_custom_hair_underbrow:
             clone=base_mat.copy()
             clone.name=base_mat.name+'_EFMI_C'+str(cid)+'_'+re.sub(r'[^A-Za-z0-9_]+','_',ef.name)[:28]
             for prop,path in material_spec.items():
                 clone['eiem_texture.'+prop]=path
+            if is_custom_hair_underbrow:
+                clone['eiem_float._DrawUnderBrow']='0'
+                material_warnings.append('disabled _DrawUnderBrow on custom hair to prevent brow/forehead bangs cut-through')
             if ttl_transparent:
                 layer=ttl_layer_order.get(ef.name,1)
                 clone['eiem_render_queue']=str(3000+layer)
@@ -458,12 +556,14 @@ for ef in reconstructed:
     bound.append(ef)
     bindings.append({'efmi_object':ef.name,'component':cid,'target_token':token,'official_object':off.name,'target_path':str(ef.data.get('eiem_target_path','')),'target_asset':str(ef.data.get('eiem_target_asset','')),'vertices':len(ef.data.vertices),'triangles':len(ef.data.loop_triangles) if ef.data.loop_triangles else len(ef.data.polygons),'vertex_groups':len(ef.vertex_groups),'hidden_by_default':ef.hide_render,'material_slot':material_slot,'materials':[s.material.name if s.material else None for s in ef.material_slots]})
 
-def efmi_resource_path(resource_name):
+def efmi_resource_path(resource_name, prop='_BaseMap'):
     info=efmi_resources.get(resource_name) or {}
     rel=str(info.get('normalized_filename') or info.get('filename') or '')
     if not rel: return None
     path=(mod_root/rel).resolve()
-    return str(path) if path.is_file() else None
+    if not path.is_file(): return None
+    final_path,_=ensure_eff_supported_texture(path,prop)
+    return final_path
 
 
 colour_variant_reports=[]
@@ -530,6 +630,22 @@ for obj in bpy.data.objects:
         for key in list(obj.keys()):
             if key.startswith('eiem_'): del obj[key]
 
+# Keys reserved by EFF global hotkeys (reload=F10, gui=INSERT), eff_mod_switcher (F9),
+# hide_uid (HOME), Windows (ALT+F4), and system keys. EFF rejects an entire mod package
+# if ANY [KeySwitchN] overlaps a global shortcut!
+EFF_RESERVED_KEYS={
+    'F9','F10','F11','F12','INSERT','INS','HOME','END','ESCAPE','ESC','PRINTSCREEN','ALT+F4',
+}
+EFF_SAFE_FALLBACK_KEYS=(
+    ['F4','F5','F6','F7','F8']
+    +[f'CTRL+F{i}' for i in range(1,9)]
+    +[f'SHIFT+F{i}' for i in range(1,9)]
+    +[f'ALT+{i}' for i in range(1,10)]
+    +[f'CTRL+{i}' for i in range(1,10)]
+    +[f'SHIFT+{i}' for i in range(1,10)]
+    +[f'F{i}' for i in range(13,25)]
+)
+
 def efmi_key_to_eff(raw_key,used_keys):
     parts=[part for part in re.split(r'[\s+]+',str(raw_key or '').strip()) if part]
     modifiers=[]
@@ -542,16 +658,19 @@ def efmi_key_to_eff(raw_key,used_keys):
     if candidate:
         try:
             valid=addon.validate_switch_key(candidate)
-            if valid not in used_keys:
+            if valid not in used_keys and valid.upper() not in EFF_RESERVED_KEYS:
                 used_keys.add(valid)
                 return valid
         except Exception:
             pass
-    for index in range(4,25):
-        fallback='F%d'%index
-        if fallback not in used_keys:
-            used_keys.add(fallback)
-            return fallback
+    for fallback in EFF_SAFE_FALLBACK_KEYS:
+        try:
+            valid=addon.validate_switch_key(fallback)
+        except Exception:
+            continue
+        if valid not in used_keys and valid.upper() not in EFF_RESERVED_KEYS:
+            used_keys.add(valid)
+            return valid
     raise RuntimeError('no available EFF fallback switch key')
 
 
@@ -673,7 +792,73 @@ bound=filtered_bound
 if skipped_unmodified_targets:
     print('SKIPPED_UNMODIFIED_TARGETS',len(skipped_unmodified_targets),[x['target_token'] for x in skipped_unmodified_targets])
 
+# When a hair-toggle mod replaces a dual-material official hair_01 + hairt_01 target
+# with BOTH an unmodified vanilla hair state (no texture override, coverage >= 0.90) and
+# a custom hair state, duplicate the unmodified vanilla hair state onto material_slot=1
+# (official hairt_01) in the same switch state so vanilla translucent bangs are preserved!
+hairt_pair_additions=[]
+for obj in list(bound):
+    if obj.get('efmi_colour_variable') or obj.get('efmi_ttl_draw'):
+        continue
+    if overrides_by_obj.get(obj.name,False):
+        continue
+    off=find_official(target_token(obj))
+    if len(off.material_slots)<2:
+        continue
+    slot1_mat=off.material_slots[1].material
+    if slot1_mat is None or 'hairt' not in slot1_mat.name.lower():
+        continue
+    if len(obj.data.polygons)!=len(off.data.polygons) or coverage_by_obj.get(obj.name,0.0)<0.90:
+        continue
+    if len(obj.data.materials)<2:
+        continue
+    dup=obj.copy()
+    dup.data=obj.data.copy()
+    dup.name=(obj.name[:52]+'__hairt')[:60]
+    link_collection=obj.users_collection[0] if obj.users_collection else bpy.context.scene.collection
+    link_collection.objects.link(dup)
+    for poly in dup.data.polygons:
+        poly.material_index=1
+    if obj.name in switchable:
+        switchable[dup.name]=switchable[obj.name]
+    dup.hide_render=obj.hide_render
+    try: dup.hide_set(False)
+    except Exception: pass
+    hairt_pair_additions.append(dup)
+    print('RESTORED_VANILLA_HAIRT_PASS',obj.name,'->',dup.name,slot1_mat.name)
+bound.extend(hairt_pair_additions)
+
 switch_info=create_efmi_switch_collections(bound) if use_efmi_switches else []
+
+# Sanitize any unmapped vertex groups (groups not present in the shared armature,
+# e.g. out-of-palette LOD1 or legacy slot indices) so EFF export_skin_binding
+# never fails on stray unmapped groups.
+arm_bone_names={b.name for b in arm.data.bones}
+skin_sanitized_reports=[]
+for obj in bound:
+    bad_groups=[g for g in list(obj.vertex_groups) if g.name not in arm_bone_names]
+    if not bad_groups:
+        continue
+    valid_groups=[g for g in obj.vertex_groups if g.name in arm_bone_names]
+    fallback_group=valid_groups[0] if valid_groups else None
+    if fallback_group is None:
+        cid=int(obj['efmi_component'])
+        off_obj=official_by_component.get(cid)
+        off_bone=next((g.name for g in (off_obj.vertex_groups if off_obj else []) if g.name in arm_bone_names),None)
+        if off_bone:
+            fallback_group=obj.vertex_groups.new(name=off_bone)
+    bad_indices={g.index for g in bad_groups}
+    reassigned=0
+    for v in obj.data.vertices:
+        has_valid=any(gr.group not in bad_indices and gr.weight>0.0 for gr in v.groups)
+        if not has_valid and fallback_group is not None:
+            fallback_group.add([v.index],1.0,'REPLACE')
+            reassigned+=1
+    bad_names=[g.name for g in bad_groups]
+    for g in bad_groups:
+        obj.vertex_groups.remove(g)
+    skin_sanitized_reports.append({'object':obj.name,'removed_groups':bad_names,'reassigned_vertices':reassigned})
+    print('SKIN_SANITIZED',obj.name,'removed',bad_names,'reassigned',reassigned)
 
 # Components intercepted by EFMI but never redrawn are hidden replacements.
 hidden_targets=[]
@@ -732,7 +917,7 @@ finally:
     if original_inherited_material_slot is not None:
         addon.native_export.inherited_source_material_slot=original_inherited_material_slot
 print('EXPORT_RESULT',{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')})
-report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
+report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'transcoded_dds':_TRANSCODED_REPORT,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'skipped_unmapped_components':skipped_unmapped_components,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
 if report_path:
     report_path.parent.mkdir(parents=True,exist_ok=True)
     report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')

@@ -46,6 +46,19 @@ for obj in bpy.data.objects:
             total += w
         if v.groups and (total < 0.999 or total > 1.001):
             weight_sum_bad += 1
+    max_edge_len = 0.0
+    huge_edge_tris = 0
+    for poly in me.polygons:
+        if len(poly.vertices) < 3:
+            continue
+        p0 = me.vertices[poly.vertices[0]].co
+        p1 = me.vertices[poly.vertices[1]].co
+        p2 = me.vertices[poly.vertices[2]].co
+        el = max((p1 - p0).length, (p2 - p1).length, (p0 - p2).length)
+        if el > max_edge_len:
+            max_edge_len = el
+        if el > 0.85:
+            huge_edge_tris += 1
     report['objects'].append({
         'name': obj.name,
         'section': me.get('eiem_section'),
@@ -58,6 +71,8 @@ for obj in bpy.data.objects:
         'vertices_over_3m': far,
         'bad_weight_values': weight_bad,
         'bad_weight_sums': weight_sum_bad,
+        'max_edge_len': round(max_edge_len, 4),
+        'huge_edge_tris': huge_edge_tris,
         'hide_render': bool(obj.hide_render),
     })
 out.parent.mkdir(parents=True, exist_ok=True)

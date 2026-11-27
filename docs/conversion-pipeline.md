@@ -36,7 +36,8 @@
 - 每条 draw 从 `ib[first:first+count]` 提取 compact vertex set；
 - EFMI buffer 的 position/normal 已是游戏 Unity 左手系；导入 Blender 时必须做 X 镜像，导出后才会和官方 `.mesh` 对齐；
 - UV 需要按 Blender/EFF 方向翻转 `v = 1 - v`；
-- Blender 5.2 已移除 `mesh.create_normals_split()`；custom normals 必须用 `mesh.normals_split_custom_set_from_vertices()` 写入。
+- Blender 5.2 已移除 `mesh.create_normals_split()`；custom normals 必须用 `mesh.normals_split_custom_set_from_vertices()` 写入；
+- `tools/blender_reconstruct.py` 会在重建阶段自动清洗退化法线、剔除零面积 3D 退化三角形、并对零面积塌陷 UV0 三角形做极小偏移，防止上游 `EFF_Blender` 切线/法线校验崩溃。
 
 如果 custom normals 写入失败，Blender 会退化为面法线/自动法线，EFF exporter 会把三角形 corner 全部拆成独立顶点，游戏里表现为硬边、低模四边形。庄方宜脸部修复前导出约 11538 顶点，修复后约 2263 顶点。
 
@@ -60,7 +61,9 @@
 - `Diffuse → _BaseMap`；
 - `NormalMap → _BumpMap`；donor 无 `_BumpMap` 但有 `_SplitNormalMap` 时使用后者；两者都没有则跳过 normal override 并写 warning；
 - `LightMap → _MetallicGlossMap`，这是当前近似；
-- EFMI DDS 直接传给上游 exporter，干净 DDS 会字节级 passthrough；
+- EFMI DDS 直接传给上游 exporter，干净的 RGBA8/BC5/BC7 DDS 会字节级 passthrough；若源 Mod 包含 `EFF_Blender` 不接受的 BC1/BC3 (DXT1/DXT5) 等格式，导出前会自动经 `texconv.exe` 转码为 `BC7_UNORM_SRGB`（`_BaseMap`）或 `BC7_UNORM`（法线/光照图）；
+- 导出前会自动过滤未命中当前角色 slot map 的冗余/旧版 Component（仅在全部组件均未命中时报错），并清理共享骨架中不存在的越界/未映射 `vg_*` 顶点组。
+- 自定义头发替换官方双材质 `hair_01 + hairt_01` 目标（且 `M_actor_*_hair_01` 开启 `_DrawUnderBrow=1`）时，会自动克隆材质并关闭 `_DrawUnderBrow=0`，防止官方 `_HairBrowMask` 在自定义 UV 上引发眉毛/额头穿透刘海；对于同一发型开关内未修改的原皮头发状态，自动补回配对的 `material_slot=1`（`hairt_01`）以保留原生半透明刘海。
 - 没有自定义贴图的 Component 不强行克隆材质，继续继承官方 target material。
 
 ## 6. EFMITTL 透明布料
@@ -92,7 +95,7 @@ EFMITTL 原本还会按正/背面分层捕获并排序；当前 EFF 单 pass 材
 
 `--efmi-color-switches` 依赖重建时提取到的 `$clothcolor/$underwearcolor -> Diffuse` 绑定。由于上游 material switch 不能表达同一 target 内不同 Part 的独立颜色变量，当前实现复制颜色 mesh Part，并让可见性同时满足原 swapkey 条件和颜色条件，例如 `($switch_7 == 0) && ($switch_11 == 1)`。颜色贴图会完整打包，包体会显著增大。
 
-`ctrl [`/`ctrl ]` 不在当前 EFF key 词表中；导出器会退到未占用的 F4/F5，并在报告里保留原始 key。
+`ctrl [`/`ctrl ]` 等不在当前 EFF key 词表中的按键会回退到安全键池（`F4..F8`、`CTRL+F1..F8`、`SHIFT+F1..F8`、`ALT/CTRL/SHIFT+1..9`、`F13..F24`）；明确禁用 `F9`/`F10`/`F11`/`F12`/`INSERT`/`HOME`/`END`/`ESCAPE`/`ALT+F4` 等全局保留热键，防止触发 EFF `[DEMAND-F10-MOD-SKIP]` 整包拒载。
 
 上游 `EFF_Blender` 在写出 `[KeySwitchN]` 时使用 Blender switch collection 的 `group.name` 作为 `label=`（忽略 `group['eiem_label']`）。因此 `tools/export_reconstructed_efmi.py` 会直接将自定义显示名（UTF-8 长度裁剪至 58 字节以内并去重）设为 collection 名称，支持中文显示名并直接呈现在游戏内「EFF Mod 按键控制」面板中。`--switch-overrides` 文件使用 `utf-8-sig` 读取以兼容带 BOM 的 JSON。
 
@@ -191,20 +194,15 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 ## 10. 验证策略
 
-当前几何/骨骼/材质主线已稳定。按用户要求，普通迭代默认不再强制三项审计。只有以下情况再按需运行：
-
-- 修改骨骼、vertex group、buffer 解码或坐标转换；
-- 修改 exporter 的 mesh/bone_sources 结构；
-- 游戏内出现新变形、拉丝或坏权重；
-- 新角色首次接入。
-
-可选审计脚本仍是：
+`tools/convert_mod.py --audit`（Studio GUI 默认开启「Blender 三件套审查」）会在导出后自动串行执行完整三件套与 `mod.ini` 门禁：
 
 ```text
-tools/audit_exported_bone_sources.py
-tools/verify_eff_import.py
-tools/audit_eff_import_geometry.py
+tools/audit_exported_bone_sources.py   # 要求 bone_sources mismatch == 0
+tools/verify_eff_import.py             # 要求官方 EFF importer 返回 FINISHED
+tools/audit_eff_import_geometry.py     # 要求坏顶点/坏权重/超长畸变边 (>0.85m) 均为 0
 ```
+
+同时检查导出的 `mod.ini` 不存在 `F9`/`F10`/`INSERT`/`HOME` 等全局热键冲突，并在源包有 `.dds` 但导出 0 贴图时发出告警。注意多包批量转换时必须串行（`max_workers=1`），避免并发写入 `EFF_Blender` 共享 nativepack 缓存引发竞争失败。
 
 ## 11. 当前限制
 

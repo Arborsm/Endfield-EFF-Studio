@@ -41,6 +41,7 @@ from PySide6.QtGui import (
     QLinearGradient,
     QPainter,
     QPainterPath,
+    QPen,
     QPixmap,
     QTextCursor,
 )
@@ -338,8 +339,15 @@ def load_avatar(char_id: str, display_name: str, size: int, idx: int) -> QPixmap
     cached = _AVATAR_CACHE.get(key)
     if cached is not None:
         return cached
-    avatar_path = ROOT / 'config' / 'avatars' / f'{char_id}.png'
-    if avatar_path.is_file():
+    avatar_path = None
+    for candidate in (
+        ROOT / 'assets' / 'character_icons' / f'{char_id}.png',
+        ROOT / 'config' / 'avatars' / f'{char_id}.png',
+    ):
+        if candidate.is_file():
+            avatar_path = candidate
+            break
+    if avatar_path is not None:
         src = QPixmap(str(avatar_path))
         if not src.isNull():
             scaled = src.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
@@ -350,10 +358,21 @@ def load_avatar(char_id: str, display_name: str, size: int, idx: int) -> QPixmap
             out.fill(Qt.GlobalColor.transparent)
             painter = QPainter(out)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            radius = max(7.0, size * 0.22)
             clip = QPainterPath()
-            clip.addRoundedRect(QRectF(0, 0, size, size), 8, 8)
+            clip.addRoundedRect(QRectF(0.5, 0.5, size - 1.0, size - 1.0), radius, radius)
             painter.setClipPath(clip)
+            # Subtle Endfield dark-slate backdrop so transparent portrait borders pop crisply
+            grad = QLinearGradient(0, 0, 0, size)
+            grad.setColorAt(0.0, QColor('#1F2633'))
+            grad.setColorAt(1.0, QColor('#121720'))
+            painter.fillRect(0, 0, size, size, grad)
             painter.drawPixmap(0, 0, cropped)
+            painter.setClipping(False)
+            pen = QPen(QColor(255, 255, 255, 42), 1.0)
+            painter.setPen(pen)
+            painter.drawPath(clip)
             painter.end()
             _AVATAR_CACHE[key] = out
             return out
@@ -1336,6 +1355,7 @@ class WorkspacePage(QWidget):
         self.sw_colors = make_sw(0, 1, '自动颜色变体', settings.get('colors', True))
         self.sw_ttl = make_sw(1, 0, '自动 TTL 透明布料', settings.get('ttl', True))
         self.sw_physics = make_sw(1, 1, '实验性官方物理', settings.get('physics', False))
+        self.sw_audit = make_sw(2, 0, 'Blender 三件套审查', settings.get('audit', True))
         opt_lay.addLayout(sw_grid)
 
         self.sep2 = QFrame(opt_card)
@@ -3078,6 +3098,8 @@ class ConverterStudioWindow(FluentWindow):
             cmd.append('--no-ttl')
         if self.workspace_page.sw_physics.isChecked():
             cmd += ['--physics', 'inherit']
+        if self.workspace_page.sw_audit.isChecked():
+            cmd.append('--audit')
         if not self.deps_page.sw_auto_dl.isChecked():
             cmd.append('--no-download')
         if profile_path:
@@ -3095,6 +3117,7 @@ class ConverterStudioWindow(FluentWindow):
             'colors': self.workspace_page.sw_colors.isChecked(),
             'ttl': self.workspace_page.sw_ttl.isChecked(),
             'physics': self.workspace_page.sw_physics.isChecked(),
+            'audit': self.workspace_page.sw_audit.isChecked(),
             'allow_download': self.deps_page.sw_auto_dl.isChecked(),
         })
         save_settings(self.settings)
