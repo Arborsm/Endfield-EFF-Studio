@@ -1,6 +1,7 @@
 """EFF KeySwitch parsing, validation, and persistence."""
 from __future__ import annotations
 
+from studio.i18n import tr
 import os
 import re
 import shutil
@@ -105,7 +106,7 @@ def save_eff_mod_switches(
     """Safely update key= and label= inside [KeySwitchN] sections (and optional key_switch_enabled) in-place."""
     ini = Path(ini_path)
     if not ini.is_file():
-        raise RuntimeError(f'INI 文件不存在: {ini}')
+        raise RuntimeError(tr('library.errors.ini_missing', path=ini))
     raw_text = ini.read_text(encoding='utf-8', errors='replace')
     newline = '\r\n' if '\r\n' in raw_text else '\n'
     lines = raw_text.splitlines()
@@ -117,11 +118,11 @@ def save_eff_mod_switches(
         if k_raw:
             norm = validate_eff_key_expr(k_raw)
             if not norm:
-                raise RuntimeError(f'{sec} 的按键无效: {k_raw}')
+                raise RuntimeError(tr('library.errors.invalid_key', section=sec, key=k_raw))
             if norm in EFF_RESERVED_KEYS:
-                raise RuntimeError(f'{sec} 的按键 {norm} 与全局保留热键冲突，请换用其他组合键')
+                raise RuntimeError(tr('library.errors.reserved_key_conflict', section=sec, key=norm))
             if norm in used_keys:
-                raise RuntimeError(f'热键 {norm} 在当前 Mod 中重复，请避免同 Mod 键位重复')
+                raise RuntimeError(tr('library.errors.duplicate_key', key=norm))
             used_keys.add(norm)
             cfg['key'] = norm
 

@@ -1,6 +1,7 @@
 """EFF archive/directory import helpers."""
 from __future__ import annotations
 
+from studio.i18n import tr
 import os
 import re
 import shutil
@@ -33,7 +34,7 @@ def _unique_dest(parent: Path, name: str) -> Path:
         cand = parent / f'{name}_{n}'
         if not cand.exists():
             return cand
-    raise RuntimeError(f'无法为 {name} 分配唯一目标目录名')
+    raise RuntimeError(tr('library.errors.unique_dest', name=name))
 
 
 def _safe_extract_archive(archive_path: Path, target_dir: Path) -> None:
@@ -43,7 +44,7 @@ def _safe_extract_archive(archive_path: Path, target_dir: Path) -> None:
             for member in zf.infolist():
                 dest = (target_dir / member.filename).resolve()
                 if target_dir.resolve() != dest and target_dir.resolve() not in dest.parents:
-                    raise RuntimeError(f'压缩包路径不安全: {member.filename}')
+                    raise RuntimeError(tr('library.errors.unsafe_archive_path', member=member.filename))
                 zf.extract(member, target_dir)
         return
     seven_z = _find_7z()
@@ -53,9 +54,9 @@ def _safe_extract_archive(archive_path: Path, target_dir: Path) -> None:
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
         )
         if cp.returncode != 0:
-            raise RuntimeError(f'7z 解压失败 ({cp.returncode}): {(cp.stdout or "")[-400:]}')
+            raise RuntimeError(tr('library.errors.sevenz_failed', code=cp.returncode, output=(cp.stdout or '')[-400:]))
         return
-    raise RuntimeError(f'暂不支持的压缩格式 {ext}（原生支持 .zip；安装 7-Zip 后支持 .7z / .rar）')
+    raise RuntimeError(tr('library.errors.unsupported_archive', ext=ext))
 
 
 def _discover_eff_packages_in_tree(base: Path) -> list[Path]:
@@ -90,7 +91,7 @@ def import_eff_source(src_path: Path, plugin_dir: Path, overwrite: bool = False)
             _safe_extract_archive(src, staging)
             pkgs = _discover_eff_packages_in_tree(staging)
             if not pkgs:
-                raise RuntimeError(f'压缩包 {src.name} 中未找到有效的 EFF Mod（需含 EFF 格式的 mod.ini）')
+                raise RuntimeError(tr('library.errors.archive_no_eff', name=src.name))
             for pkg in pkgs:
                 name = src.stem if pkg == staging else pkg.name
                 dst = (lib_dir / name) if overwrite else _unique_dest(lib_dir, name)
@@ -113,7 +114,7 @@ def import_eff_source(src_path: Path, plugin_dir: Path, overwrite: bool = False)
     if src.is_dir():
         pkgs = _discover_eff_packages_in_tree(src)
         if not pkgs:
-            raise RuntimeError(f'目录 {src.name} 中未找到有效的 EFF Mod（需含 EFF 格式的 mod.ini）')
+            raise RuntimeError(tr('library.errors.directory_no_eff', name=src.name))
         for pkg in pkgs:
             name = src.name if pkg == src else pkg.name
             dst = (lib_dir / name) if overwrite else _unique_dest(lib_dir, name)
@@ -128,4 +129,4 @@ def import_eff_source(src_path: Path, plugin_dir: Path, overwrite: bool = False)
             imported.append(dst)
         return imported
 
-    raise RuntimeError(f'路径不存在: {src}')
+    raise RuntimeError(tr('library.errors.path_missing', path=src))

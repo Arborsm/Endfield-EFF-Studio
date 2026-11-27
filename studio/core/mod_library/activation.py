@@ -1,6 +1,7 @@
 """Activate, deactivate, archive, and delete EFF library mods."""
 from __future__ import annotations
 
+from studio.i18n import tr
 import os
 import re
 import shutil
@@ -73,7 +74,7 @@ def activate_mod_in_library(root: Path, plugin_dir: Path, folder_name: str) -> d
     info = scan_eff_library(root, plugin_dir)
     target = next((e for e in info['entries'] if e['folder_name'] == folder_name), None)
     if not target:
-        raise RuntimeError(f'未找到 Mod: {folder_name}')
+        raise RuntimeError(tr('library.errors.mod_not_found', folder=folder_name))
 
     # Disable & move other active mods of the same character into mod_library
     disabled: list[str] = []
@@ -113,7 +114,7 @@ def deactivate_mod_to_library(plugin_dir: Path, folder_name: str) -> str:
     lib_dir = plugin_dir / 'mod_library'
     lib_dir.mkdir(parents=True, exist_ok=True)
     if not src.is_dir():
-        raise RuntimeError(f'mods 中未找到 {folder_name}')
+        raise RuntimeError(tr('library.errors.mods_not_found', folder=folder_name))
     (src / MANAGED_MARKER).unlink(missing_ok=True)
     set_folder_inis_live(src, make_live=False)
     dst = _unique_dest(lib_dir, folder_name)

@@ -1,6 +1,7 @@
 """EFF mod/library scanning and mod.ini live-state helpers."""
 from __future__ import annotations
 
+from studio.i18n import tr
 import json
 import os
 import re
@@ -60,7 +61,7 @@ def _match_char_from_ini(ini_path: Path, token_map: list[tuple[str, str, str]]) 
     try:
         txt = ini_path.read_text(encoding='utf-8', errors='ignore')
     except Exception:
-        return 'other', '其他 / 未分组', 0
+        return 'other', tr('library.other_group'), 0
 
     switch_count = len(re.findall(r'^\[KeySwitch\d+\]', txt, re.M))
     target_votes: dict[str, int] = {}
@@ -85,7 +86,7 @@ def _match_char_from_ini(ini_path: Path, token_map: list[tuple[str, str, str]]) 
     if chosen:
         best_cid = max(chosen.items(), key=lambda kv: kv[1])[0]
         return best_cid, disp_map.get(best_cid, best_cid), switch_count
-    return 'other', '其他 / 未分组', switch_count
+    return 'other', tr('library.other_group'), switch_count
 
 
 def _find_preview_in_dir(folder: Path) -> Path | None:
