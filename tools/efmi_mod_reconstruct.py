@@ -1364,8 +1364,30 @@ def decode_blend(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray, str]:
 
 
 def load_mesh_buffers(root: Path, parsed: ParsedMod, resource_names: dict[str, str]) -> dict[str, np.ndarray | str]:
+    # Shape-keyed mods (EFMIv1 ShapeKeys system, e.g. Rossi writing) bind vb0/vb3
+    # to runtime pooled RW buffers (``Pool_ShapeKeyedPositionsRW[...]``) instead of
+    # the static resource. The pool is initialised from the component's base VB0,
+    # which is the correct bind-pose input for a static reconstruction; the
+    # runtime shape-key deformation itself is out of scope for now.
+    cid_hint = None
+    for name in resource_names.values():
+        m = re.match(r'Resource_Component(\d+)_', str(name or ''))
+        if m:
+            cid_hint = m.group(1)
+            break
+
     def res(key: str) -> ResourceDef:
-        return parsed.resources[resource_names[key]]
+        name = str(resource_names.get(key, '') or '')
+        rd = parsed.resources.get(name) if name else None
+        if rd is not None and 'Pool_' not in name:
+            return rd
+        if cid_hint is not None and key in ('vb0', 'vb3'):
+            fallback = parsed.resources.get(f'Resource_Component{cid_hint}_{key.upper()}')
+            if fallback is not None:
+                return fallback
+        if rd is not None:
+            return rd
+        raise KeyError(name or key)
 
     ib = decode_indices(resource_path(root, res('ib')), res('ib'))
     pos, encoded = decode_positions(resource_path(root, res('vb0')), res('vb0').stride or 16)
