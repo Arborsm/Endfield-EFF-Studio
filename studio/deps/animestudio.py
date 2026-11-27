@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
 from studio.paths import app_root
+from studio.deps.progress import emit_progress
 from studio.deps.constants import (
     ANIMESTUDIO_SHA256,
     ANIMESTUDIO_URL,
