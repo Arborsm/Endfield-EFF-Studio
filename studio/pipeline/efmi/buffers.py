@@ -1,0 +1,201 @@
+"""EFMI binary vertex/index buffer decoders."""
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+import numpy as np
+
+from studio.pipeline.efmi.model import ParsedMod, ResourceDef
+from studio.pipeline.efmi.resources import read_structured, resource_path
+
+
+def decode_positions(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray]:
+    rows = read_structured(path, stride)
+    if stride != 16:
+        raise ValueError(f'{path}: expected Position stride 16, got {stride}')
+    pos = rows[:, :12].copy().view('<f4').reshape((-1, 3))
+    encoded = rows[:, 12:16].copy().view('<u4').ravel()
+    return pos.astype(np.float32), encoded
+
+
+def decode_texcoords(path: Path, stride: int) -> tuple[np.ndarray, dict[int, np.ndarray]]:
+    rows = read_structured(path, stride)
+    uv = rows[:, :8].copy().view('<f4').reshape((-1, 2)).astype(np.float32)
+    # EFMI Tools imports DirectX-style UVs into Blender with V flipped.
+    uv[:, 1] = 1.0 - uv[:, 1]
+    extra: dict[int, np.ndarray] = {}
+    if stride == 12:
+        # Verified against official Endfield hair meshes: the four trailing
+        # bytes are signed normalized UV2 XYZW.  Most character shaders only
+        # use XY; ZW are still preserved for the upstream 4-component writer.
+        uv2 = rows[:, 8:12].astype(np.int8).astype(np.float32) / 127.0
+        extra[2] = uv2
+    return uv, extra
+
+
+def decode_indices(path: Path, resource: ResourceDef | None = None) -> np.ndarray:
+    """Decode an EFMI index buffer.
+
+    XXMI/EFMI mods use either R16_UINT (reported as stride 6 for a triangle) or
+    R32_UINT (stride 12). The zhuangfangyi prototype happened to use R32, but
+    Liino uses R16, so the dtype must come from the resource declaration rather
+    than being hardcoded.
+    """
+    if resource is not None:
+        # Format may be written with or without the DXGI_FORMAT_ prefix
+        # (newer XXMI/EFMI tools emit the short form, e.g. "R32_UINT").
+        fmt = (resource.format or '').upper()
+        fmt_short = fmt.removeprefix('DXGI_FORMAT_')
+        # Stride is declared either per-index (2/4 bytes) or per-triangle
+        # (6/12 bytes) depending on the exporting tool generation.
+        if fmt_short == 'R16_UINT' or resource.stride in (2, 6):
+            return np.fromfile(path, dtype='<u2')
+        if fmt_short == 'R32_UINT' or resource.stride in (4, 12):
+            return np.fromfile(path, dtype='<u4')
+    size = path.stat().st_size
+    if size % 4 == 0 and size % 6 != 0:
+        return np.fromfile(path, dtype='<u4')
+    if size % 6 == 0:
+        return np.fromfile(path, dtype='<u2')
+    return np.fromfile(path, dtype='<u4')
+
+
+def decode_normals_10_10_10_2(encoded: np.ndarray) -> np.ndarray:
+    encoded = encoded.astype(np.uint32, copy=False)
+    x = encoded & 0x3FF
+    y = (encoded >> 10) & 0x3FF
+
+    def sign_extend(v: np.ndarray) -> np.ndarray:
+        v = v.astype(np.int32)
+        return np.where(v >= 512, v - 1024, v).astype(np.float32) / 511.0
+
+    xx = sign_extend(x)
+    yy = sign_extend(y)
+    z = 1.0 - np.abs(xx) - np.abs(yy)
+    mask = z < 0.0
+    old_x = xx.copy()
+    xx[mask] = (1.0 - np.abs(yy[mask])) * np.sign(old_x[mask])
+    yy[mask] = (1.0 - np.abs(old_x[mask])) * np.sign(yy[mask])
+    normals = np.stack([xx, yy, z], axis=1).astype(np.float32)
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True).clip(1e-8)
+    return normals
+
+
+def decode_blend(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray, str]:
+    rows = read_structured(path, stride)
+    if stride == 16:
+        weights = rows[:, :8].copy().view('<u2').reshape((-1, 4)).astype(np.float32) / 65535.0
+        indices = rows[:, 8:].copy().view('<u2').reshape((-1, 4)).astype(np.uint16)
+        return weights, indices, 'u16norm4+u16index4'
+    if stride == 12:
+        # Raw XXMI captures commonly use four normalized u16 weights followed
+        # by four u8 local bone-palette indices.
+        weights = rows[:, :8].copy().view('<u2').reshape((-1, 4)).astype(np.float32) / 65535.0
+        indices = rows[:, 8:12].astype(np.uint16)
+        return weights, indices, 'u16norm4+u8index4'
+    if stride == 8:
+        # This compact buffer occurs only on the tiny rigid accessory in this mod.
+        # Its first u16 values are exactly inside that component's merged-skeleton
+        # range. Treat it as single-bone rigid skinning and mark it inferred.
+        indices = np.zeros((len(rows), 4), dtype=np.uint16)
+        indices[:, 0] = rows[:, :2].copy().view('<u2').ravel()
+        weights = np.zeros((len(rows), 4), dtype=np.float32)
+        weights[:, 0] = 1.0
+        return weights, indices, 'inferred-rigid-u16index'
+    if stride == 4:
+        # Rigid single-bone skinning used by small rigid parts (e.g. iris/eye
+        # meshes in EFMIv1 captures): one little-endian u32 bone index per
+        # vertex, weights omitted because they are uniformly 1.0.
+        indices = np.zeros((len(rows), 4), dtype=np.uint16)
+        indices[:, 0] = rows.copy().view('<u4').ravel().astype(np.uint16)
+        weights = np.zeros((len(rows), 4), dtype=np.float32)
+        weights[:, 0] = 1.0
+        return weights, indices, 'u32index-rigid'
+    raise ValueError(f'{path}: unsupported Blend stride {stride}')
+
+
+def load_mesh_buffers(root: Path, parsed: ParsedMod, resource_names: dict[str, str]) -> dict[str, np.ndarray | str]:
+    # Shape-keyed mods (EFMIv1 ShapeKeys system, e.g. Rossi writing) bind vb0/vb3
+    # to runtime pooled RW buffers (``Pool_ShapeKeyedPositionsRW[...]``) instead of
+    # the static resource. The pool is initialised from the component's base VB0,
+    # which is the correct bind-pose input for a static reconstruction; the
+    # runtime shape-key deformation itself is out of scope for now.
+    cid_hint = None
+    for name in resource_names.values():
+        m = re.match(r'Resource_Component(\d+)_', str(name or ''))
+        if m:
+            cid_hint = m.group(1)
+            break
+
+    def res(key: str) -> ResourceDef:
+        name = str(resource_names.get(key, '') or '')
+        rd = parsed.resources.get(name) if name else None
+        if rd is not None and 'Pool_' not in name:
+            return rd
+        if cid_hint is not None and key in ('vb0', 'vb3'):
+            fallback = parsed.resources.get(f'Resource_Component{cid_hint}_{key.upper()}')
+            if fallback is not None:
+                return fallback
+        if rd is not None:
+            return rd
+        raise KeyError(name or key)
+
+    ib = decode_indices(resource_path(root, res('ib')), res('ib'))
+    pos, encoded = decode_positions(resource_path(root, res('vb0')), res('vb0').stride or 16)
+    normals = decode_normals_10_10_10_2(encoded)
+    uv, extra_uvs = decode_texcoords(resource_path(root, res('vb1')), res('vb1').stride or 8)
+    weights, blend_indices, blend_mode = decode_blend(resource_path(root, res('vb2')), res('vb2').stride or 16)
+
+    vertex_counts = {len(pos), len(uv), len(weights), len(blend_indices)}
+    if len(vertex_counts) != 1:
+        raise ValueError(f'vertex stream length mismatch: {vertex_counts}')
+
+    return {
+        'ib': ib,
+        'positions': pos,
+        'normals': normals,
+        'uv': uv,
+        'extra_uvs': extra_uvs,
+        'weights': weights,
+        'blend_indices': blend_indices,
+        'blend_mode': blend_mode,
+    }
+
+
+def compact_range(positions: np.ndarray, uv: np.ndarray, normals: np.ndarray,
+                  weights: np.ndarray, blend_indices: np.ndarray,
+                  ib: np.ndarray, first: int, count: int,
+                  extra_uvs: dict[int, np.ndarray] | None = None):
+    if first < 0 or count < 0 or first >= len(ib):
+        raise ValueError(f'draw range {first}+{count} outside IB length {len(ib)}')
+    if first + count > len(ib):
+        # D3D11 pads out-of-bounds IB tail reads with 0 (degenerate triangles).
+        # Clamp minor tail overruns to the remaining complete triangles instead of
+        # dropping the entire draw range.
+        clamped = ((len(ib) - first) // 3) * 3
+        if clamped < 3:
+            raise ValueError(f'draw range {first}+{count} outside IB length {len(ib)}')
+        count = clamped
+    range_indices = ib[first:first + count]
+    if count % 3:
+        raise ValueError(f'draw range {first}+{count} is not divisible by 3')
+    if len(range_indices) == 0:
+        raise ValueError('empty draw range')
+    src_ids, inverse = np.unique(range_indices, return_inverse=True)
+    faces = inverse.reshape((-1, 3)).astype(np.uint32)
+    result = {
+        'src_ids': src_ids.astype(np.uint32),
+        'faces': faces,
+        'positions': positions[src_ids],
+        'uv': uv[src_ids],
+        'normals': normals[src_ids],
+        'weights': weights[src_ids],
+        'blend_indices': blend_indices[src_ids],
+    }
+    if extra_uvs:
+        result['extra_uvs'] = {
+            channel: values[src_ids]
+            for channel, values in extra_uvs.items()
+        }
+    return result
