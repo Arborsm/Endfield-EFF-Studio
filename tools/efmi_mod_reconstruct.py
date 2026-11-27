@@ -234,9 +234,21 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         ini_path = root / 'zhuangfangyi.ini'
     else:
         candidates = sorted(root.glob('*.ini'))
-        if len(candidates) != 1:
-            raise ValueError(f'{root}: expected mod.ini, zhuangfangyi.ini, or exactly one *.ini; found {len(candidates)}')
-        ini_path = candidates[0]
+        # XXMI archives often ship auxiliary IB-skip files plus a parallel LOD
+        # override INI.  This converter publishes the high-quality rebuilt
+        # mesh to every official LOD target, so the non-LOD gameplay INI is
+        # the authoritative input here.
+        primary = [p for p in candidates if 'ibskip' not in p.stem.lower()]
+        non_lod = [p for p in primary if 'lod' not in p.stem.lower()]
+        if len(non_lod) == 1:
+            ini_path = non_lod[0]
+        elif len(primary) == 1:
+            ini_path = primary[0]
+        elif len(candidates) == 1:
+            ini_path = candidates[0]
+        else:
+            names = ', '.join(p.name for p in candidates)
+            raise ValueError(f'{root}: cannot choose primary EFMI ini automatically; found {names}')
     pre_kv, sections = parse_ini(ini_path)
 
     resources: dict[str, ResourceDef] = {}

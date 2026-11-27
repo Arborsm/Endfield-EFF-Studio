@@ -19,6 +19,10 @@
 
 解析入口：`tools/efmi_mod_reconstruct.py::parse_mod()`。
 
+如果一个 root 中有多个 INI，解析器会忽略 `IBSkip` 辅助文件，并优先选择非 `LOD` 的主 INI；转换器会把高质量重建几何发布到所有官方 LOD target，而不是分别转换 XXMI 的 LOD INI。仍无法唯一判断时会显式报错。
+
+当前主线仍要求 EFMI object-framework 展开结构：`TextureOverride_EntryPoint_Component<N>`、`CommandList_Draw_Component<N>` 和 `CommandListInitializeMergedSkeleton`。Ember KnitNoise 这类原生 XXMI `TextureOverride_<hash>` 直写包目前不能完整转换；它不是只有文件名不同，而是缺少 merged-skeleton 元数据，并使用不同的 draw/Blend 编码。
+
 INI 不是标准键值配置，很多 section 是命令脚本。当前解析器会同时保存：
 
 - `kv`：标准 `key=value` 行；
