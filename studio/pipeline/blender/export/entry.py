@@ -14,7 +14,7 @@ from studio.deps.resolver import DependencyResolver
 from studio.pipeline.blender.export.conditions import _is_static_component_wrapper, simple_swapkey_condition
 from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT, ensure_eff_supported_texture, material_texture_overrides
 from studio.pipeline.blender.export.materials import material_slot_for_object, transfer_author_channels
-from studio.pipeline.blender.export.bones import json_prop
+from studio.pipeline.blender.export.bones import json_prop, object_bone_source_catalog, official_slot_donor
 from studio.pipeline.blender.export.switches import create_efmi_switch_collections
 
 ensure_eff_addon()
@@ -122,34 +122,6 @@ def find_official(token):
     return candidates[0]
 
 
-def normalized_donors(values):
-    try:
-        return addon._unique_source_donors(values)
-    except AttributeError:
-        donors=[]
-        for value in values or []:
-            if isinstance(value,(list,tuple)) and len(value)==3:
-                donor=(str(value[0]),str(value[1]),int(value[2]))
-                if donor[0] and donor[1] and donor[2]>=0 and donor not in donors:
-                    donors.append(donor)
-        return donors
-
-def official_slot_donor(off,local_index):
-    paths=json_prop(off,'eiem_bone_paths_json',[])
-    candidates=json_prop(off,'eiem_bone_source_candidates_json',[])
-    if isinstance(candidates,list) and 0<=local_index<len(candidates):
-        donors=normalized_donors(candidates[local_index])
-        if donors: return donors
-    sources=json_prop(off,'eiem_bone_sources_json',[])
-    if isinstance(sources,list) and 0<=local_index<len(sources):
-        donors=normalized_donors([sources[local_index]])
-        if donors: return donors
-    target_path=str(off.data.get('eiem_target_path',off.data.get('eiem_source','')))
-    target_asset=str(off.data.get('eiem_target_asset',off.data.get('eiem_asset',off.name)))
-    if target_path and target_asset:
-        return [(target_path,target_asset,int(local_index))]
-    return []
-
 official_by_component={cid:find_official(Path(entry['mesh']).stem) for cid,entry in components.items()}
 slot_component={}
 slot_donors={}
@@ -158,27 +130,9 @@ for cid,entry in components.items():
     for global_slot,info in entry.get('slots',{}).items():
         slot=str(global_slot)
         slot_component[slot]=cid
-        donors=official_slot_donor(off,int(info.get('local_index',0)))
+        donors=official_slot_donor(off,int(info.get('local_index',0)),addon)
         if donors:
             slot_donors[slot]=donors
-
-def object_bone_source_catalog(obj):
-    """Bone-source donors for this object, preserving EFMI merged-slot origin."""
-    try:
-        catalog=dict(addon._source_candidates_for_object(obj,arm) or {})
-    except Exception:
-        catalog={}
-    group_slots=json_prop(obj,'efmi_vertex_group_bone_slots_json',{})
-    group_paths=json_prop(obj,'eiem_vertex_group_bone_paths_json',{})
-    if not isinstance(group_slots,dict): group_slots={}
-    if not isinstance(group_paths,dict): group_paths={}
-    for group in obj.vertex_groups:
-        slot=group_slots.get(group.name)
-        path=group_paths.get(group.name)
-        donors=slot_donors.get(str(slot)) if slot is not None else None
-        if path and donors:
-            catalog[str(path)]=donors
-    return catalog
 
 copy_data_keys=('eiem_section','eiem_source','eiem_asset','eiem_target_path','eiem_target_asset','eiem_coordinate_space')
 bindings=[]; bound=[]; material_reports=[]
@@ -564,7 +518,7 @@ def reconstructed_material_slot(author_slot):
 
 def scoped_shared_candidates(armature):
     if current_source_object is not None:
-        return object_bone_source_catalog(current_source_object)
+        return object_bone_source_catalog(current_source_object, arm, addon, slot_donors)
     return original_shared_candidates(armature)
 
 def scoped_export_skin_binding(obj,armature,source_vertices,skin_cache=None):
