@@ -1,0 +1,29 @@
+{
+  "locale": "en-US",
+  "messages": {
+    "preview.bl_info_description": "Connect texture slots from imported EFF materials to Blender preview nodes; only preview nodes are changed, never EFF export parameters",
+    "preview.bl_info_location": "3D Viewport > N > EFF > EFF Material Preview",
+    "preview.clear_description": "Remove only the EFFPV preview nodes created by this tool; materials and EFF parameters are not deleted",
+    "preview.clear_label": "Clear EFF Preview Nodes",
+    "preview.connect_alpha": "Connect Alpha for transparent materials",
+    "preview.connect_alpha_description": "When an EFF material is marked transparent or alpha-clipped, connect BaseMap Alpha to Principled Alpha",
+    "preview.connect_description": "Connect BaseMap, Normal, and Emission textures from EFF materials to Blender preview nodes without changing EFF export parameters",
+    "preview.connect_label": "Connect EFF Material Preview Textures",
+    "preview.error.base_slot": "BaseMap: {error}",
+    "preview.error.decode_texture": "Unable to decode texture: {path}",
+    "preview.error.emission_slot": "Emission: {error}",
+    "preview.error.no_base_texture": "No _BaseMap/_MainTex texture found",
+    "preview.error.no_materials": "No imported EFF materials found",
+    "preview.error.no_node_tree": "Material has no node tree",
+    "preview.error.normal_slot": "Normal: {error}",
+    "preview.error.not_eff_material": "Not an imported EFF material",
+    "preview.include_emission": "Connect emission maps",
+    "preview.include_normal": "Connect normal maps",
+    "preview.only_selected": "Only process materials on selected meshes",
+    "preview.panel_hint": "Affects only the Blender preview; EFF export parameters are not changed",
+    "preview.panel_title": "EFF Material Preview",
+    "preview.result.nodes_removed": "Removed {count} preview nodes",
+    "preview.result.partial_skipped": "; some slots were skipped",
+    "preview.result.processed": "Processed {configured}/{total} EFF materials and created {links} preview connections"
+  }
+}

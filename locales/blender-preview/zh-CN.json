@@ -1,0 +1,29 @@
+{
+  "locale": "zh-CN",
+  "messages": {
+    "preview.bl_info_description": "把 EFF 导入材质中的贴图槽自动接成 Blender 预览节点；只改节点预览，不改 EFF 材质导出参数",
+    "preview.bl_info_location": "3D 视图 > N > EFF > EFF 材质预览",
+    "preview.clear_description": "只移除此工具创建的 EFFPV 预览节点，不删除材质和 EFF 参数",
+    "preview.clear_label": "清除 EFF 预览节点",
+    "preview.connect_alpha": "透明材质连接 Alpha",
+    "preview.connect_alpha_description": "当 EFF 材质标记为透明或 Alpha 裁剪时，把 BaseMap Alpha 接到 Principled Alpha",
+    "preview.connect_description": "把 EFF 材质中的 BaseMap、Normal、Emission 贴图接到 Blender 预览节点；不会修改 EFF 导出参数",
+    "preview.connect_label": "连接 EFF 材质预览贴图",
+    "preview.error.base_slot": "BaseMap：{error}",
+    "preview.error.decode_texture": "无法解码贴图：{path}",
+    "preview.error.emission_slot": "Emission：{error}",
+    "preview.error.no_base_texture": "没有 _BaseMap/_MainTex 贴图",
+    "preview.error.no_materials": "没有找到 EFF 导入材质",
+    "preview.error.no_node_tree": "材质没有节点树",
+    "preview.error.normal_slot": "Normal：{error}",
+    "preview.error.not_eff_material": "不是 EFF 导入材质",
+    "preview.include_emission": "连接自发光贴图",
+    "preview.include_normal": "连接法线贴图",
+    "preview.only_selected": "仅处理所选 Mesh 的材质",
+    "preview.panel_hint": "仅影响 Blender 预览，不改 EFF 导出参数",
+    "preview.panel_title": "EFF 材质预览",
+    "preview.result.nodes_removed": "已移除 {count} 个预览节点",
+    "preview.result.partial_skipped": "；部分槽位跳过",
+    "preview.result.processed": "已处理 {configured}/{total} 个 EFF 材质，建立 {links} 条预览连接"
+  }
+}
