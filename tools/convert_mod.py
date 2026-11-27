@@ -426,6 +426,8 @@ def main():
     if args.backend == 'blender-exe' and not blender.is_file() and not args.dry_run:
         raise SystemExit(f'Blender not found: {blender}')
     scripts_root = blender_scripts_root(addon_path)
+    if addon_path:
+        os.environ['EFF_ADDON_DIR'] = str(addon_path)
     if args.backend == 'blender-exe' and scripts_root is not None:
         os.environ['BLENDER_USER_SCRIPTS'] = str(scripts_root)
 

@@ -3,12 +3,32 @@
 Run inside the fully attached conversion scene:
 blender -b scene.blend -noaudio --python tools/audit_exported_bone_sources.py -- <slot_map> <package_dir> <out_json>
 """
-import bpy, sys, json, configparser
+import bpy, sys, json, configparser, os
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'reference/upstream/EFF-blender'))
-import eiem_format
+try:
+    from EFF_Blender import eiem_format
+except Exception:
+    _cands = []
+    for _k in ('EFF_ADDON_DIR', 'EFF_ADDON'):
+        _v = os.environ.get(_k, '').strip()
+        if _v:
+            _p = Path(_v)
+            _cands.extend([_p, _p / 'EFF_Blender', _p / 'addons' / 'EFF_Blender'])
+    _bus = os.environ.get('BLENDER_USER_SCRIPTS', '').strip()
+    if _bus:
+        _cands.append(Path(_bus) / 'addons' / 'EFF_Blender')
+    _cands.extend([
+        ROOT / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender',
+        ROOT / 'addon-scripts' / 'addons' / 'EFF_Blender',
+        ROOT / 'reference' / 'upstream' / 'EFF-blender',
+    ])
+    for _c in _cands:
+        if (_c / 'eiem_format.py').is_file():
+            sys.path.insert(0, str(_c.resolve()))
+            break
+    import eiem_format
 
 argv=sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else []
 if len(argv)<3:

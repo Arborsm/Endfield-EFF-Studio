@@ -1,10 +1,39 @@
 from pathlib import Path
-import sys,json,re
+import sys, json, re, os
 
 ROOT=Path(__file__).resolve().parents[1]
 TOOLS=ROOT/'tools'
 sys.path.insert(0,str(TOOLS))
-sys.path.insert(0,str(ROOT/'reference/upstream/EFF-blender'))
+
+def _add_eiem_format_paths():
+    candidates = []
+    for env_key in ('EFF_ADDON_DIR', 'EFF_ADDON'):
+        val = os.environ.get(env_key, '').strip()
+        if val:
+            p = Path(val)
+            candidates.extend([p, p / 'EFF_Blender', p / 'addons' / 'EFF_Blender'])
+    bus = os.environ.get('BLENDER_USER_SCRIPTS', '').strip()
+    if bus:
+        candidates.append(Path(bus) / 'addons' / 'EFF_Blender')
+    candidates.extend([
+        ROOT / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender',
+        ROOT / 'addon-scripts' / 'addons' / 'EFF_Blender',
+        ROOT / 'reference' / 'upstream' / 'EFF-blender',
+    ])
+    appdata = os.environ.get('APPDATA', '').strip()
+    if appdata:
+        bf = Path(appdata) / 'Blender Foundation' / 'Blender'
+        if bf.is_dir():
+            for ver_dir in sorted(bf.iterdir(), reverse=True):
+                candidates.append(ver_dir / 'scripts' / 'addons' / 'EFF_Blender')
+    for cand in candidates:
+        if (cand / 'eiem_format.py').is_file():
+            s = str(cand.resolve())
+            if s not in sys.path:
+                sys.path.insert(0, s)
+            return
+
+_add_eiem_format_paths()
 import eiem_format
 import efmi_mod_reconstruct as emr
 
