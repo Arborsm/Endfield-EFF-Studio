@@ -1,0 +1,585 @@
+"""Local dependency and game installation detection."""
+from pathlib import Path
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+
+from studio.paths import app_root
+from studio.deps.constants import (
+    ANIMESTUDIO_SHA256,
+    ANIMESTUDIO_URL,
+    ANIMESTUDIO_VERSION,
+    BLENDER_SHA256,
+    BLENDER_URL,
+    BLENDER_VERSION,
+    EFF_ADDON_SHA256,
+    EFF_ADDON_URL,
+    EFF_ADDON_VERSION,
+)
+
+
+class DetectionMixin:
+    @staticmethod
+    def valid_blender(path):
+        return path and Path(path).is_file() and Path(path).name.lower() == 'blender.exe'
+    @staticmethod
+    def blender_version(path):
+        try:
+            cp = subprocess.run([str(path), '--version'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding='utf-8', errors='replace', timeout=15)
+        except Exception:
+            return None
+        match = re.search(r'Blender\s+(\d+)\.(\d+)\.(\d+)', cp.stdout or '')
+        return tuple(int(x) for x in match.groups()) if match else None
+    def usable_blender(self, path):
+        if not self.valid_blender(path):
+            return False
+        version = self.blender_version(path)
+        if version is None:
+            self.log(f'ignoring Blender with unreadable version: {path}')
+            return False
+        if version[:2] != (5, 2):
+            self.log(f'ignoring Blender {version}; need 5.2.x: {path}')
+            return False
+        return True
+    @staticmethod
+    def addon_parent(path):
+        if not path:
+            return None
+        p = Path(path).expanduser()
+        if p.name.lower() == 'eff_blender':
+            p = p.parent
+        return p
+    @classmethod
+    def valid_addon_parent(cls, path):
+        p = cls.addon_parent(path)
+        return bool(p and (p / 'EFF_Blender' / '__init__.py').is_file())
+    @staticmethod
+    def valid_animestudio(path):
+        if not path:
+            return False
+        p = Path(path).expanduser()
+        if p.is_dir():
+            p = p / 'AnimeStudio.GUI.exe'
+        return p.is_file() and p.name.lower() == 'animestudio.gui.exe'
+    @staticmethod
+    def animestudio_exe(path):
+        p = Path(path).expanduser()
+        if p.is_dir():
+            p = p / 'AnimeStudio.GUI.exe'
+        return p.resolve()
+    def eff_resource_root(self):
+        configured = os.environ.get('EFF_RESOURCE_ROOT')
+        if configured:
+            return Path(configured).expanduser().resolve()
+        local = os.environ.get('LOCALAPPDATA')
+        if local:
+            settings = Path(local) / 'EFF' / 'Resources' / 'settings.json'
+            try:
+                data = json.loads(settings.read_text(encoding='utf-8-sig'))
+                value = data.get('resourceRoot')
+                if isinstance(value, str) and value:
+                    return Path(value).expanduser().resolve()
+            except Exception:
+                pass
+        return (self.root / 'dependencies' / 'eff-resources').resolve()
+    def find_eff_native_tools(self):
+        override = os.environ.get('EFF_NATIVE_TOOLS_DIR')
+        candidates = []
+        if override:
+            candidates.append(Path(override).expanduser())
+        root = self.eff_resource_root()
+        try:
+            receipt = json.loads((root / 'tools' / 'current.json').read_text(encoding='utf-8-sig'))
+            digest = receipt.get('sha256')
+            if digest:
+                candidates.append(root / 'tools' / digest)
+        except Exception:
+            pass
+        required = ('eff_author_assets.dll', 'eff_author_core.dll', 'texconv.exe')
+        for candidate in candidates:
+            if candidate and all((candidate / 'nativepack' / name).is_file() for name in required):
+                return candidate.resolve()
+        return None
+    @staticmethod
+    def valid_game_dir(path):
+        try:
+            return bool(path and (Path(path) / 'Endfield.exe').is_file() and (Path(path) / 'Endfield_Data').is_dir())
+        except OSError:
+            return False
+    @classmethod
+    def detect_endfield_game_dirs(cls) -> list[tuple[str, Path]]:
+        """Auto-detect Arknights: Endfield (both CN Hypergryph & Global GRYPHLINK/Epic) via
+        Unity Player.log, Windows Registry, Epic manifests, and standard launcher paths.
+        Returns deduplicated list of (source_label, resolved_game_dir).
+        """
+        found: list[tuple[str, Path]] = []
+        seen: set[str] = set()
+
+        def _add(label: str, cand: Path | str | None) -> None:
+            if not cand:
+                return
+            try:
+                p = Path(str(cand).strip().strip('"')).expanduser()
+                if cls.valid_game_dir(p):
+                    rp = p.resolve()
+                    key = str(rp).lower()
+                    if key not in seen:
+                        seen.add(key)
+                        found.append((label, rp))
+            except OSError:
+                pass
+
+        def _expand_launcher_root(label: str, root_path: Path | str | None) -> None:
+            if not root_path:
+                return
+            try:
+                base = Path(str(root_path).strip().strip('"')).expanduser()
+            except OSError:
+                return
+            if base.is_file():
+                base = base.parent
+            _add(label, base)
+            games_dir = base / 'games'
+            if games_dir.is_dir():
+                for sub_name in ('Arknights Endfield', 'EndField Game', 'Endfield Game'):
+                    _add(label, games_dir / sub_name)
+                try:
+                    for child in games_dir.iterdir():
+                        if child.is_dir():
+                            _add(label, child)
+                except OSError:
+                    pass
+
+        # 1. Unity Player.log / Player-prev.log (most accurate: works for ANY custom drive/folder,
+        #    sorted by modification time so the most recently played server comes first)
+        userprofile = os.environ.get('USERPROFILE')
+        if userprofile:
+            locallow = Path(userprofile) / 'AppData' / 'LocalLow'
+            log_entries: list[tuple[float, str, Path]] = []
+            for vendor, region in (('Gryphline', '国际服'), ('Hypergryph', '国服')):
+                for fname in ('Player.log', 'Player-prev.log'):
+                    lf = locallow / vendor / 'Endfield' / fname
+                    if lf.is_file():
+                        try:
+                            log_entries.append((lf.stat().st_mtime, f'{region} Player.log', lf))
+                        except OSError:
+                            pass
+            log_entries.sort(key=lambda x: x[0], reverse=True)
+            data_re = re.compile(r'([A-Za-z]:[/\\][^:\"\'\r\n<>|]+?)[/\\]Endfield_Data', re.IGNORECASE)
+            for _mtime, label, lf in log_entries:
+                try:
+                    head = lf.read_text(encoding='utf-8', errors='ignore')[:16384]
+                    for m in data_re.finditer(head):
+                        _add(label, m.group(1))
+                except OSError:
+                    pass
+
+        # 2. Windows Registry (both Global GRYPHLINK & CN Hypergryph Launcher + Uninstall entries)
+        if os.name == 'nt':
+            try:
+                import winreg
+
+                def _read_reg_str(hkey, val_name: str) -> str:
+                    try:
+                        val, _ = winreg.QueryValueEx(hkey, val_name)
+                        return str(val).strip() if val else ''
+                    except OSError:
+                        return ''
+
+                # 2a. HKCU\Software\{GRYPHLINK,Hypergryph}\Launcher\<hash>\install_path
+                for vendor, label in (('GRYPHLINK', '注册表 国际服 GRYPHLINK'), ('Hypergryph', '注册表 国服 鹰角启动器')):
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'Software\{vendor}\Launcher') as lkey:
+                            idx = 0
+                            while True:
+                                try:
+                                    sub_name = winreg.EnumKey(lkey, idx)
+                                    idx += 1
+                                except OSError:
+                                    break
+                                try:
+                                    with winreg.OpenKey(lkey, sub_name) as skey:
+                                        for vn in ('install_path', 'InstallPath', 'game_install_path'):
+                                            v = _read_reg_str(skey, vn)
+                                            if v:
+                                                _expand_launcher_root(label, v)
+                                except OSError:
+                                    pass
+                    except OSError:
+                        pass
+
+                # 2b. HKCU\Software\{Hypergryph,Gryphline}\Endfield direct keys
+                for vendor, label in (('Hypergryph', '注册表 国服 Endfield'), ('Gryphline', '注册表 国际服 Endfield')):
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'Software\{vendor}\Endfield') as ekey:
+                            for vn in ('install_path', 'game_install_path', 'InstallPath', 'GamePath'):
+                                v = _read_reg_str(ekey, vn)
+                                if v:
+                                    _expand_launcher_root(label, v)
+                    except OSError:
+                        pass
+
+                # 2c. Standard Windows Uninstall registry entries (HKLM/HKCU, 64-bit & WOW6432Node)
+                uninst_roots = [
+                    (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+                    (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'),
+                    (winreg.HKEY_CURRENT_USER, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+                ]
+                name_re = re.compile(r'gryphlink|hypergryph|endfield|终末地|鹰角', re.IGNORECASE)
+                for hive, sub in uninst_roots:
+                    try:
+                        with winreg.OpenKey(hive, sub) as ukey:
+                            idx = 0
+                            while True:
+                                try:
+                                    child_name = winreg.EnumKey(ukey, idx)
+                                    idx += 1
+                                except OSError:
+                                    break
+                                try:
+                                    with winreg.OpenKey(ukey, child_name) as ckey:
+                                        disp = _read_reg_str(ckey, 'DisplayName')
+                                        loc = _read_reg_str(ckey, 'InstallLocation')
+                                        if not (name_re.search(disp) or name_re.search(loc)):
+                                            continue
+                                        lbl = f'注册表卸载项 ({disp or child_name})'
+                                        if loc:
+                                            _expand_launcher_root(lbl, loc)
+                                        icon = _read_reg_str(ckey, 'DisplayIcon').split(',')[0].strip()
+                                        if icon:
+                                            _expand_launcher_root(lbl, icon)
+                                except OSError:
+                                    pass
+                    except OSError:
+                        pass
+            except Exception:
+                pass
+
+        # 3. Epic Games Store manifests
+        prog_data = os.environ.get('PROGRAMDATA')
+        if prog_data:
+            manifests = Path(prog_data) / 'Epic' / 'EpicGamesLauncher' / 'Data' / 'Manifests'
+            if manifests.is_dir():
+                for item in manifests.glob('*.item'):
+                    try:
+                        mdata = json.loads(item.read_text(encoding='utf-8-sig', errors='ignore'))
+                        iloc = mdata.get('InstallLocation')
+                        if iloc:
+                            _add('Epic Games', iloc)
+                    except Exception:
+                        pass
+
+        # 4. Standard default installation folders across drives
+        rel_templates = (
+            'Program Files/GRYPHLINK/games/Arknights Endfield',
+            'Program Files/GRYPHLINK/games/EndField Game',
+            'Program Files/Hypergryph Launcher/games/EndField Game',
+            'Program Files/Hypergryph Launcher/games/Endfield Game',
+            'GRYPHLINK/games/Arknights Endfield',
+            'GRYPHLINK/games/EndField Game',
+            'Hypergryph Launcher/games/EndField Game',
+            'Hypergryph Launcher/games/Endfield Game',
+            'Games/GRYPHLINK/games/Arknights Endfield',
+            'Games/GRYPHLINK/games/EndField Game',
+            'Games/Hypergryph Launcher/games/EndField Game',
+            'Games/Hypergryph Launcher/games/Endfield Game',
+        )
+        for drive in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
+            if not Path(f'{drive}:/').exists():
+                continue
+            for rel in rel_templates:
+                _add('常见默认路径', Path(f'{drive}:/{rel}'))
+
+        return found
+    def resolve_game_dir(self, explicit=None, configured=None):
+        candidates = []
+        if explicit:
+            candidates.append(('command line', Path(explicit).expanduser()))
+        env = os.environ.get('EFMI_GAME')
+        if env:
+            candidates.append(('EFMI_GAME', Path(env).expanduser()))
+        if configured:
+            candidates.append(('character config', Path(configured).expanduser()))
+        for source, candidate in candidates:
+            if self.valid_game_dir(candidate):
+                self.log(f'game directory ({source}): {candidate}')
+                return Path(candidate).resolve()
+        if explicit:
+            raise RuntimeError(f'--game is not a valid Arknights Endfield directory: {explicit}')
+        for source, candidate in self.detect_endfield_game_dirs():
+            self.log(f'game directory ({source}): {candidate}')
+            return candidate
+        typed = self.ask_path('未找到游戏目录。请输入包含 Endfield.exe 的游戏目录:')
+        if typed and self.valid_game_dir(typed):
+            return typed.resolve()
+        raise RuntimeError('game directory not found; pass --game or set EFMI_GAME')
+    def probe_all(self, explicit_game=None, explicit_blender=None, explicit_addon=None, explicit_animestudio=None):
+        """Fast non-downloading probe of every external dependency & asset index."""
+        out = {}
+
+        # Blender 5.2
+        b_found = None
+        b_ver = None
+        env_b = os.environ.get('EFMI_BLENDER')
+        for cand in (
+            Path(explicit_blender).expanduser() if explicit_blender else None,
+            Path(env_b).expanduser() if env_b else None,
+            self.root / 'dependencies' / 'blender' / 'blender.exe',
+            self.root / 'blender' / 'blender.exe',
+            Path('C:/Program Files/Blender Foundation/Blender 5.2/blender.exe'),
+        ):
+            if cand and cand.is_dir():
+                cand = cand / 'blender.exe'
+            if self.valid_blender(cand):
+                ver = self.blender_version(cand)
+                if ver and ver[:2] == (5, 2):
+                    b_found = str(cand.resolve())
+                    b_ver = '.'.join(map(str, ver))
+                    break
+        out['blender'] = {
+            'name': f'Blender {BLENDER_VERSION} Portable',
+            'ok': bool(b_found),
+            'version': b_ver or '',
+            'path': b_found or '',
+            'hint': f'v{b_ver}' if b_ver else f'未安装（可一键下载 {BLENDER_VERSION} 便携版，约 310 MB）',
+            'installable': True,
+        }
+
+        # EFF_Blender addon
+        a_found = None
+        a_ver = ''
+        env_a = os.environ.get('EFMI_EFF_ADDON')
+        for cand in (
+            self.addon_parent(explicit_addon) if explicit_addon else None,
+            self.addon_parent(env_a) if env_a else None,
+            self.root / 'dependencies' / 'addon-scripts' / 'addons',
+            self.root / 'addon-scripts' / 'addons',
+            Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons',
+        ):
+            if self.valid_addon_parent(cand):
+                ad = (cand / 'EFF_Blender').resolve()
+                a_found = str(ad)
+                vf = ad / '.version.json'
+                if vf.is_file():
+                    try:
+                        a_ver = str(json.loads(vf.read_text(encoding='utf-8-sig')).get('tag') or '').lstrip('v')
+                    except Exception:
+                        pass
+                if not a_ver:
+                    init_py = ad / '__init__.py'
+                    if init_py.is_file():
+                        try:
+                            m = re.search(r'"version"\s*:\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)', init_py.read_text(encoding='utf-8', errors='ignore')[:2048])
+                            if m:
+                                a_ver = f'{m.group(1)}.{m.group(2)}.{m.group(3)}'
+                        except Exception:
+                            pass
+                if not a_ver:
+                    a_ver = EFF_ADDON_VERSION
+                break
+        out['eff_addon'] = {
+            'name': f'EFF_Blender 插件 v{a_ver or EFF_ADDON_VERSION}',
+            'ok': bool(a_found),
+            'version': a_ver if a_found else '',
+            'path': a_found or '',
+            'hint': f'已就绪 (v{a_ver})' if a_found else f'未安装（可一键下载最新版）',
+            'installable': True,
+        }
+
+        # EFF Shared Native Tools
+        native = self.find_eff_native_tools()
+        out['shared_tools'] = {
+            'name': 'EFF Shared Native Tools',
+            'ok': bool(native),
+            'version': '',
+            'path': str(native) if native else '',
+            'hint': '已就绪（eff_author_core / texconv）' if native else '未准备（依赖 Blender + EFF_Blender，可一键准备）',
+            'installable': True,
+        }
+
+        # AnimeStudio
+        as_found = None
+        as_ver = ''
+        env_as = os.environ.get('EFMI_ANIMESTUDIO')
+        for cand in (
+            self.animestudio_exe(explicit_animestudio) if explicit_animestudio else None,
+            self.animestudio_exe(env_as) if env_as else None,
+            self.root / 'dependencies' / 'animestudio' / 'AnimeStudio.GUI.exe',
+            self.root / 'reference' / 'AnimeStudio_v1.9.7_net10.0-windows' / 'AnimeStudio.GUI.exe',
+        ):
+            if self.valid_animestudio(cand):
+                exe_p = self.animestudio_exe(cand)
+                as_found = str(exe_p)
+                vf = exe_p.parent / '.version.json'
+                if vf.is_file():
+                    try:
+                        as_ver = str(json.loads(vf.read_text(encoding='utf-8-sig')).get('tag') or '').lstrip('v')
+                    except Exception:
+                        pass
+                if not as_ver:
+                    m = re.search(r'v(\d+\.\d+\.\d+)', exe_p.parent.name, re.IGNORECASE)
+                    as_ver = m.group(1) if m else ANIMESTUDIO_VERSION
+                break
+        out['animestudio'] = {
+            'name': f'AnimeStudio v{as_ver or ANIMESTUDIO_VERSION}',
+            'ok': bool(as_found),
+            'version': as_ver if as_found else '',
+            'path': as_found or '',
+            'hint': f'已就绪 (v{as_ver} · 用于生成缺失的官方 .eff 源包)' if as_found else '未安装（生成新角色官方源时需要，可一键下载最新版）',
+            'installable': True,
+        }
+
+        # Endfield asset index
+        ws = (self.root / 'dependencies' / 'animestudio-workspace').resolve()
+        idx_file = ws / 'index' / 'endfield_assets.eidx'
+        manifest_file = ws / 'index' / 'endfield-index-manifest.json'
+        idx_ok = idx_file.is_file()
+        idx_mb = round(idx_file.stat().st_size / 1048576, 1) if idx_ok else 0.0
+        idx_detail = ''
+        if idx_ok and manifest_file.is_file():
+            try:
+                mf = json.loads(manifest_file.read_text(encoding='utf-8-sig'))
+                bundles = int(mf.get('BundleCount') or 0)
+                assets = int(mf.get('AssetCount') or 0)
+                created = str(mf.get('CreatedUtc') or '')[:10]
+                bits = [f'{idx_mb} MB']
+                if bundles:
+                    bits.append(f'{bundles:,} Bundles')
+                if assets:
+                    bits.append(f'{assets:,} 资产')
+                if created:
+                    bits.append(f'更新于 {created}')
+                idx_detail = ' · '.join(bits)
+            except Exception:
+                idx_detail = f'{idx_mb} MB'
+        out['eff_index'] = {
+            'name': 'Endfield 资产索引 (eidx)',
+            'ok': idx_ok,
+            'version': '',
+            'path': str(idx_file) if idx_ok else str(ws),
+            'hint': f'已缓存（{idx_detail}）' if idx_ok else '尚未构建（可下载云端预建索引，或直接本地增量构建）',
+            'installable': True,
+        }
+
+        # Game directory (explicit -> EFMI_GAME -> Player.log / Registry / Epic / default paths)
+        g_found = None
+        g_source = ''
+        env_g = os.environ.get('EFMI_GAME')
+        for lbl, cand in (
+            ('手动指定', Path(explicit_game).expanduser() if explicit_game else None),
+            ('EFMI_GAME', Path(env_g).expanduser() if env_g else None),
+        ):
+            if self.valid_game_dir(cand):
+                g_found = str(cand.resolve())
+                g_source = lbl
+                break
+        detected_games = self.detect_endfield_game_dirs()
+        if not g_found and detected_games:
+            g_source, g_path = detected_games[0]
+            g_found = str(g_path)
+        extra_cnt = sum(1 for _, p in detected_games if str(p).lower() != (g_found or '').lower())
+        if g_found:
+            g_hint = f'来源：{g_source}' + (f'（另检测到 {extra_cnt} 个其他区服安装，可点“指定路径”切换）' if extra_cnt else '')
+        else:
+            g_hint = '未在注册表、Player.log 或默认安装路径找到，请手动指定 Endfield.exe 所在目录'
+        out['game_dir'] = {
+            'name': '终末地游戏目录 (Endfield.exe)',
+            'ok': bool(g_found),
+            'version': '',
+            'path': g_found or '',
+            'mods_dir': str((Path(g_found) / 'plugin' / 'mods').resolve()) if g_found else '',
+            'library_dir': str((Path(g_found) / 'plugin' / 'mod_library').resolve()) if g_found else '',
+            'detected_games': [{'source': s, 'path': str(p)} for s, p in detected_games],
+            'hint': g_hint,
+            'installable': False,
+        }
+
+        # EFF Runtime framework (eff.dll + proxy loader inside game dir)
+        eff_installed = False
+        eff_ver = ''
+        eff_path = ''
+        eff_hint = ''
+        if g_found:
+            gpath = Path(g_found)
+            eff_dll = gpath / 'plugin' / 'eff.dll'
+            proxy_d3d = gpath / 'd3dcompiler_47.dll'
+            ver_file = gpath / 'plugin' / '.eff-runtime-version.json'
+            if eff_dll.is_file():
+                eff_installed = True
+                eff_path = str(eff_dll.resolve())
+                if ver_file.is_file():
+                    try:
+                        eff_ver = str(json.loads(ver_file.read_text(encoding='utf-8-sig')).get('tag') or '')
+                    except Exception:
+                        pass
+                if not eff_ver:
+                    log_f = gpath / 'plugin' / 'eff_log.txt'
+                    if log_f.is_file():
+                        try:
+                            head = log_f.read_text(encoding='utf-8', errors='ignore')[:4096]
+                            m = re.search(r'\b(v?\d+\.\d+\.\d+)\b', head)
+                            if m:
+                                eff_ver = m.group(1) if m.group(1).startswith('v') else 'v' + m.group(1)
+                        except Exception:
+                            pass
+                has_proxy = proxy_d3d.is_file() and proxy_d3d.stat().st_size < 1024 * 1024
+                ver_txt = f' {eff_ver}' if eff_ver else ''
+                proxy_txt = '加载代理正常' if has_proxy else '注意：d3dcompiler_47.dll 似非 EFF 代理，建议点击更新修复'
+                eff_hint = f'已安装{ver_txt}（{proxy_txt} · 可随时检查并更新到 GitHub 最新版）'
+            else:
+                eff_path = str((gpath / 'plugin').resolve())
+                eff_hint = '未安装（点击“安装 / 更新”自动从 GitHub ssice-a/EFF 拉取最新版，保留 eff.ini 与 mods）'
+        else:
+            eff_hint = '请先指定终末地游戏目录（Endfield.exe），随后即可一键安装/更新 EFF 框架'
+        out['eff_runtime'] = {
+            'name': 'EFF 运行时框架 (eff.dll)',
+            'ok': eff_installed,
+            'installed': eff_installed,
+            'version': eff_ver,
+            'path': eff_path,
+            'hint': eff_hint,
+            'installable': bool(g_found),
+        }
+
+        # Bundled in-game EFF Mod Switcher plugin
+        bundled_dll = self.find_bundled_switcher_dll()
+        bundled_icons = self.find_bundled_character_icons()
+        sw_installed = False
+        sw_up_to_date = False
+        sw_path = ''
+        sw_hint = ''
+        if g_found:
+            plugin_dir = Path(g_found) / 'plugin'
+            dst_dll = plugin_dir / 'eff_mod_switcher.dll'
+            dst_icons = plugin_dir / 'eff_mod_switcher_icons'
+            icon_cnt = len(list(dst_icons.glob('*.png'))) if dst_icons.is_dir() else 0
+            if dst_dll.is_file():
+                sw_installed = True
+                sw_path = str(dst_dll.resolve())
+                if bundled_dll and self._file_sha256(dst_dll) == self._file_sha256(bundled_dll):
+                    sw_up_to_date = True
+                    sw_hint = f'已安装最新版（{icon_cnt} 个角色头像 · 游戏内按 F9 呼出）'
+                elif bundled_dll:
+                    sw_hint = f'检测到已安装旧版（点击“安装 / 更新”升级至 Studio 内置最新版，头像 {icon_cnt} 个）'
+                else:
+                    sw_hint = f'已安装（{icon_cnt} 个角色头像 · 游戏内按 F9 呼出）'
+            else:
+                sw_path = str(plugin_dir.resolve())
+                if bundled_dll:
+                    bundled_cnt = len(list(bundled_icons.glob('*.png'))) if bundled_icons else 0
+                    sw_hint = f'未安装（内置 DLL + {bundled_cnt} 个角色头像，点击一键安装到游戏 plugin 目录）'
+                else:
+                    sw_hint = '未找到内置 eff_mod_switcher.dll（请先运行 plugins/eff-mod-switcher/build.bat 编译）'
+        else:
+            sw_hint = '请先指定终末地游戏目录（Endfield.exe），随后即可一键安装'
+        out['eff_switcher'] = {
+            'name': 'EFF Mod Switcher 游戏内角色切换器',
+            'ok': sw_installed and (sw_up_to_date or not bundled_dll),
+            'installed': sw_installed,
+            'needs_update': sw_installed and bool(bundled_dll) and not sw_up_to_date,
+            'version': '1.0.0' if sw_up_to_date else ('旧版' if sw_installed else ''),
+            'path': sw_path,
+            'bundled_dll': str(bundled_dll) if bundled_dll else '',
+            'hint': sw_hint,
+            'installable': bool(bundled_dll and g_found),
+        }
+        return out
