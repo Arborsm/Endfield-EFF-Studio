@@ -1,0 +1,112 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import _bootstrap  # noqa: F401
+import efmi_mod_reconstruct as emr
+
+
+class IniAndExpressionTests(unittest.TestCase):
+    def test_parse_ini_collects_pre_section_and_preserves_first_repeated_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'mod.ini'
+            path.write_text(
+                'author=tester\n'
+                '[ResourceVB0]\n'
+                'filename=Buffers/a.buf\n'
+                'stride=16\n'
+                '[CommandList]\n'
+                'vb0=first\n'
+                'vb0=second\n',
+                encoding='utf-8',
+            )
+            pre, sections = emr.parse_ini(path)
+        self.assertEqual(pre['author'], 'tester')
+        self.assertEqual([s.name for s in sections], ['ResourceVB0', 'CommandList'])
+        self.assertEqual(sections[1].kv['vb0'], 'first')
+        self.assertEqual(sections[1].lines, ['vb0=first', 'vb0=second'])
+
+    def test_eval_default_expression_supports_efmi_boolean_operators(self):
+        values = {'$mode': 2, '$flag': 0, '$other': 5}
+        self.assertTrue(emr.eval_default_expression('$mode == 2 && !$flag', values))
+        self.assertTrue(emr.eval_default_expression('$mode == 1 || $other >= 5', values))
+        self.assertEqual(emr.eval_default_expression('$mode + 3', values), 5)
+
+    def test_apply_command_defaults_follows_if_elif_else(self):
+        section = emr.IniSection(
+            'CommandListInit',
+            lines=[
+                'if $mode == 1',
+                '$out = 10',
+                'elif $mode == 2',
+                '$out = 20',
+                'else',
+                '$out = 30',
+                'endif',
+            ],
+        )
+        defaults = {'$mode': 2, '$out': 0}
+        emr.apply_command_defaults([section], 'CommandListInit', defaults)
+        self.assertEqual(defaults['$out'], 20)
+
+    def test_default_condition_visible(self):
+        defaults = {'$hidden': 0, '$shown': 1, '$mode': 2}
+        self.assertFalse(emr.default_condition_visible(['$hidden == 1'], defaults))
+        self.assertTrue(emr.default_condition_visible(['$shown == 1 && $mode >= 2'], defaults))
+        self.assertTrue(emr.default_condition_visible(['$slot_pass == 200'], defaults))
+
+
+class BinaryDecodeTests(unittest.TestCase):
+    def test_decode_indices_uses_declared_r16_or_r32_format(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            p16 = root / 'ib16.buf'
+            p32 = root / 'ib32.buf'
+            np.array([1, 2, 3], dtype='<u2').tofile(p16)
+            np.array([4, 5, 6], dtype='<u4').tofile(p32)
+            np.testing.assert_array_equal(
+                emr.decode_indices(p16, emr.ResourceDef('ib', format='R16_UINT')),
+                np.array([1, 2, 3], dtype='<u2'),
+            )
+            np.testing.assert_array_equal(
+                emr.decode_indices(p32, emr.ResourceDef('ib', format='DXGI_FORMAT_R32_UINT')),
+                np.array([4, 5, 6], dtype='<u4'),
+            )
+
+    def test_decode_positions_and_zero_normal(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'vb0.buf'
+            rows = np.zeros((2, 16), dtype=np.uint8)
+            rows[:, :12] = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype='<f4').view(np.uint8).reshape(2, 12)
+            rows.tofile(path)
+            pos, encoded = emr.decode_positions(path, 16)
+            normals = emr.decode_normals_10_10_10_2(encoded)
+        np.testing.assert_allclose(pos, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+        np.testing.assert_allclose(normals, [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], atol=1e-6)
+
+    def test_decode_blend_stride4_rigid(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'blend.buf'
+            np.array([7, 8], dtype='<u4').tofile(path)
+            weights, indices, mode = emr.decode_blend(path, 4)
+        self.assertEqual(mode, 'u32index-rigid')
+        np.testing.assert_array_equal(indices[:, 0], [7, 8])
+        np.testing.assert_allclose(weights[:, 0], [1.0, 1.0])
+
+    def test_compact_range_reindexes_only_used_vertices(self):
+        positions = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [9, 9, 9]], dtype=np.float32)
+        uv = positions[:, :2].copy()
+        normals = np.tile(np.array([[0, 0, 1]], dtype=np.float32), (4, 1))
+        weights = np.tile(np.array([[1, 0, 0, 0]], dtype=np.float32), (4, 1))
+        blend_indices = np.zeros((4, 4), dtype=np.uint16)
+        ib = np.array([2, 1, 0], dtype=np.uint32)
+        out = emr.compact_range(positions, uv, normals, weights, blend_indices, ib, 0, 3)
+        np.testing.assert_array_equal(out['src_ids'], [0, 1, 2])
+        np.testing.assert_array_equal(out['faces'], [[2, 1, 0]])
+        self.assertEqual(len(out['positions']), 3)
+
+
+if __name__ == '__main__':
+    unittest.main()
