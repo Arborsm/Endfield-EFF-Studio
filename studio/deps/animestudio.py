@@ -4,6 +4,7 @@ import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.re
 
 from studio.paths import app_root
 from studio.deps.progress import emit_progress
+from studio.i18n import tr
 from studio.deps.constants import (
     ANIMESTUDIO_SHA256,
     ANIMESTUDIO_URL,
@@ -36,7 +37,7 @@ class AnimeStudioMixin:
                 exe = self.animestudio_exe(candidate)
                 self.log(f'AnimeStudio: {exe}')
                 return exe
-        typed = self.ask_path('未找到 AnimeStudio。请输入 AnimeStudio.GUI.exe 或所在目录；直接回车则询问是否自动下载:')
+        typed = self.ask_path(tr('deps.prompt.animestudio_path'))
         if typed and self.valid_animestudio(typed):
             return self.animestudio_exe(typed)
         archive = self.download('AnimeStudio', ANIMESTUDIO_URL, ANIMESTUDIO_SHA256)
@@ -44,7 +45,7 @@ class AnimeStudioMixin:
         self.install_archive('AnimeStudio', archive, install, 'AnimeStudio.GUI.exe')
         return (install / 'AnimeStudio.GUI.exe').resolve()
     def update_animestudio(self) -> tuple[Path, str]:
-        emit_progress(stage='animestudio', name='正在查询 ssice-a/AnimeStudio 最新版本', percent=5)
+        emit_progress(stage='animestudio', name=tr('deps.progress.query_animestudio_latest'), percent=5)
         tag, asset_name, url = self.fetch_latest_github_asset('ssice-a/AnimeStudio', 'net10.0-windows.zip')
         archive = self.download(f'AnimeStudio {tag}', url, sha256=None)
         install_dir = self.root / 'dependencies' / 'animestudio'
@@ -53,5 +54,5 @@ class AnimeStudioMixin:
             json.dumps({'tag': tag, 'asset': asset_name, 'installed_at': time.strftime('%Y-%m-%d %H:%M:%S')}, ensure_ascii=False, indent=2),
             encoding='utf-8',
         )
-        emit_progress(stage='animestudio', name=f'AnimeStudio {tag} 更新完成', percent=100)
+        emit_progress(stage='animestudio', name=tr('deps.progress.animestudio_updated', tag=tag), percent=100)
         return install_dir / 'AnimeStudio.GUI.exe', tag

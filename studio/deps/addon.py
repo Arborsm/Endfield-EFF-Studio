@@ -4,6 +4,7 @@ import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.re
 
 from studio.paths import app_root
 from studio.deps.progress import emit_progress
+from studio.i18n import tr
 from studio.deps.constants import (
     ANIMESTUDIO_SHA256,
     ANIMESTUDIO_URL,
@@ -36,7 +37,7 @@ class AddonMixin:
             if self.valid_addon_parent(candidate):
                 self.log(f'EFF_Blender addon: {candidate}')
                 return Path(candidate).resolve()
-        typed = self.ask_path('未找到 EFF_Blender addon。请输入 EFF_Blender 目录或其 addons 父目录；直接回车则询问是否自动下载:')
+        typed = self.ask_path(tr('deps.prompt.eff_addon_path'))
         if typed and self.valid_addon_parent(typed):
             return self.addon_parent(typed).resolve()
         archive = self.download('EFF_Blender addon', EFF_ADDON_URL, EFF_ADDON_SHA256)
@@ -44,7 +45,7 @@ class AddonMixin:
         self.install_archive('EFF_Blender', archive, addon_dir, '__init__.py')
         return addon_dir.parent.resolve()
     def update_eff_addon(self) -> tuple[Path, str]:
-        emit_progress(stage='addon', name='正在查询 ssice-a/EFF-blender 最新版本', percent=5)
+        emit_progress(stage='addon', name=tr('deps.progress.query_eff_addon_latest'), percent=5)
         tag, asset_name, url = self.fetch_latest_github_asset('ssice-a/EFF-blender', '.zip')
         archive = self.download(f'EFF_Blender {tag}', url, sha256=None)
         install_dir = self.root / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender'
@@ -62,5 +63,5 @@ class AddonMixin:
                 self.log(f'mirrored EFF_Blender {tag} -> {appdata_addon}')
             except Exception as exc:
                 self.log(f'warning: could not mirror EFF_Blender to AppData: {exc}')
-        emit_progress(stage='addon', name=f'EFF_Blender {tag} 更新完成', percent=100)
+        emit_progress(stage='addon', name=tr('deps.progress.eff_addon_updated', tag=tag), percent=100)
         return install_dir, tag

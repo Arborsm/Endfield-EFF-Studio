@@ -7,6 +7,7 @@ from studio.deps.constants import ANIMESTUDIO_VERSION, BLENDER_VERSION, EFF_ADDO
 from studio.deps.index import run_index_update_streamed
 from studio.deps.progress import _ensure_utf8_stdio, emit_progress
 from studio.deps.resolver import DependencyResolver
+from studio.i18n import tr
 
 
 def _cli_main(argv=None):
@@ -58,12 +59,12 @@ def _cli_main(argv=None):
         addon_parent = resolver.resolve_eff_addon(args.eff_addon)
         os.environ['BLENDER_USER_SCRIPTS'] = str(addon_parent.parent if addon_parent.name.lower() == 'addons' else addon_parent)
         os.environ['EFF_RESOURCE_ROOT'] = str(resolver.eff_resource_root())
-        emit_progress(stage='shared_tools', name='正在准备 EFF Shared Native Tools', percent=-1)
+        emit_progress(stage='shared_tools', name=tr('deps.progress.preparing_shared_tools'), percent=-1)
         cmd = [str(blender), '-b', '--factory-startup', '-noaudio', '--python', str(root / 'studio' / 'pipeline' / 'blender' / 'prepare_shared_tools.py')]
         cp = subprocess.run(cmd, cwd=root)
         if cp.returncode:
             raise SystemExit(cp.returncode)
-        emit_progress(stage='shared_tools', name='EFF Shared Native Tools 已就绪', percent=100)
+        emit_progress(stage='shared_tools', name=tr('deps.progress.shared_tools_ready'), percent=100)
         print('READY shared_tools', resolver.find_eff_native_tools(), flush=True)
         return 0
     if args.action == 'download-index':
@@ -71,12 +72,12 @@ def _cli_main(argv=None):
         game = resolver.resolve_game_dir(args.game)
         ws = (root / 'dependencies' / 'animestudio-workspace').resolve()
         ws.mkdir(parents=True, exist_ok=True)
-        emit_progress(stage='index', name='正在查询 GitHub 预建索引目录', percent=-1)
+        emit_progress(stage='index', name=tr('deps.progress.query_prebuilt_index'), percent=-1)
         dl = resolver.download_prebuilt_eff_index()
         if not dl:
-            raise SystemExit('未找到可用的云端预建索引，请改用“本地增量更新”')
+            raise SystemExit(tr('deps.errors.no_prebuilt_index'))
         archive, version = dl
-        emit_progress(stage='index', name=f'正在校验并导入预建索引 {version}', percent=-1)
+        emit_progress(stage='index', name=tr('deps.progress.importing_prebuilt_index', version=version), percent=-1)
         cp = subprocess.run(
             [str(animestudio), '--import-eff-index', str(game), str(ws), str(archive)],
             cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
@@ -85,23 +86,23 @@ def _cli_main(argv=None):
             print(cp.stdout, end='', flush=True)
         if cp.returncode:
             if 'does not match the installed game content' in (cp.stdout or ''):
-                print('WARNING 云端预建索引与当前游戏版本不匹配，自动回退为本地增量更新…', flush=True)
+                print(tr('deps.warnings.prebuilt_index_mismatch'), flush=True)
                 rc = run_index_update_streamed(animestudio, game, ws, root)
                 if rc:
                     raise SystemExit(rc)
             else:
                 raise SystemExit(cp.returncode)
-        emit_progress(stage='index', name='Endfield 资产索引已就绪', percent=100)
+        emit_progress(stage='index', name=tr('deps.progress.index_ready'), percent=100)
         print('READY eff_index', ws / 'index' / 'endfield_assets.eidx', flush=True)
         return 0
     if args.action == 'import-index':
         if not args.index_file or not Path(args.index_file).is_file():
-            raise SystemExit('请指定有效的本地索引包 (.effindex.gz)')
+            raise SystemExit(tr('deps.errors.invalid_index_package'))
         animestudio = resolver.resolve_animestudio(args.animestudio)
         game = resolver.resolve_game_dir(args.game)
         ws = (root / 'dependencies' / 'animestudio-workspace').resolve()
         ws.mkdir(parents=True, exist_ok=True)
-        emit_progress(stage='index', name=f'正在导入本地索引包 {Path(args.index_file).name}', percent=-1)
+        emit_progress(stage='index', name=tr('deps.progress.importing_local_index', name=Path(args.index_file).name), percent=-1)
         cp = subprocess.run(
             [str(animestudio), '--import-eff-index', str(game), str(ws), str(Path(args.index_file).resolve())],
             cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
@@ -110,7 +111,7 @@ def _cli_main(argv=None):
             print(cp.stdout, end='', flush=True)
         if cp.returncode:
             raise SystemExit(cp.returncode)
-        emit_progress(stage='index', name='本地索引包导入完成', percent=100)
+        emit_progress(stage='index', name=tr('deps.progress.local_index_imported'), percent=100)
         print('READY eff_index', ws / 'index' / 'endfield_assets.eidx', flush=True)
         return 0
     if args.action == 'update-index':
@@ -122,7 +123,7 @@ def _cli_main(argv=None):
         rc = run_index_update_streamed(animestudio, game, ws, root)
         if rc:
             raise SystemExit(rc)
-        emit_progress(stage='index', name='Endfield 资产索引更新完成', percent=100)
+        emit_progress(stage='index', name=tr('deps.progress.index_updated'), percent=100)
         print('READY eff_index', idx_file, flush=True)
         return 0
     if args.action == 'install-eff-runtime':

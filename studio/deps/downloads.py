@@ -4,6 +4,7 @@ import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.re
 
 from studio.paths import app_root
 from studio.deps.progress import emit_progress
+from studio.i18n import tr
 from studio.deps.constants import (
     ANIMESTUDIO_SHA256,
     ANIMESTUDIO_URL,
@@ -21,7 +22,7 @@ class DownloadMixin:
     def download(self, name, url, sha256=None):
         if not self.allow_download:
             raise RuntimeError(f'{name} missing and downloads are disabled (--no-download)')
-        if not self.confirm(f'未找到 {name}。是否下载？\n  {url}', default=False):
+        if not self.confirm(tr('deps.prompt.download_missing', name=name, url=url), default=False):
             raise RuntimeError(f'{name} missing; download declined')
         self.downloads.mkdir(parents=True, exist_ok=True)
         archive = self.downloads / Path(url).name
@@ -152,4 +153,4 @@ class DownloadMixin:
             url = str(asset.get('browser_download_url') or '')
             if name.lower().endswith(suffix.lower()) and url:
                 return tag or 'latest', name, url
-        raise RuntimeError(f'GitHub {repo} 最新 Release 中未找到 *{suffix} 资产')
+        raise RuntimeError(tr('deps.errors.github_asset_missing', repo=repo, suffix=suffix))

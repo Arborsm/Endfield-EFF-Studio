@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
 from studio.paths import app_root
+from studio.i18n import tr
 from studio.deps.constants import (
     ANIMESTUDIO_SHA256,
     ANIMESTUDIO_URL,
@@ -39,13 +40,13 @@ class BlenderMixin:
                 self.log(f'Blender: {candidate}')
                 return Path(candidate).resolve()
 
-        typed = self.ask_path('未找到 Blender 5.2。请输入便携版 blender.exe 路径；直接回车则询问是否自动下载:')
+        typed = self.ask_path(tr('deps.prompt.blender_path'))
         if typed:
             if typed.is_dir():
                 typed = typed / 'blender.exe'
             if self.usable_blender(typed):
                 return typed.resolve()
-            self.log(f'路径无效或不是 Blender 5.2: {typed}')
+            self.log(tr('deps.errors.invalid_blender_path', path=typed))
         archive = self.download('Blender 5.2.5 portable', BLENDER_URL, BLENDER_SHA256)
         install = self.root / 'dependencies' / 'blender'
         self.install_archive('Blender', archive, install, 'blender.exe')
