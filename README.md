@@ -7,6 +7,7 @@
 ## 功能总览
 
 ### 1. 桌面工作台（`Endfield-EFF-Studio.exe` / `tools/convert_gui.py`）
+- **首页（新手引导与更新中心）**：四步环境自检（国服/国际服注册表与 `Player.log` 自动定位游戏、EFF 与 F9 插件就绪态、5 项转换核心依赖、Mod 库健康度与冲突警告），内嵌多模块版本雷达（启动时 + 每 60 分钟自动检测 Studio 自身、EFF 框架、F9 切换器、EFF_Blender 与 AnimeStudio 更新，发现新版自动弹出提醒对话框并支持一键更新或跳过版本）。
 - **转换工作台**：单 Mod 拖入自动识别角色（网格索引指纹 + 目录/INI 匹配）、配置 LOD / 材质 / 透明布料 / 开关 / 物理、默认自动运行 Blender 三件套离线审查，并默认直接收录到 `<游戏目录>\plugin\mod_library\`。
 - **批量队列**：支持批量拖入多个 EFMI/XXMI Mod 顺序转换，实时展示阶段与进度。
 - **Mod 库管理**：
@@ -96,9 +97,10 @@ powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip
 
 ### GitHub Actions CI
 
-工作流位于 [`.github/workflows/ci-release.yml`](.github/workflows/ci-release.yml)：
-- 每次推送到 `main` 或 PR 自动执行：MSVC 编译 `eff_mod_switcher.dll` + 40 项 C++ 单元测试 → Python 语法检查 + Mod 库单元测试 + Qt 无头 GUI 冒烟测试 → PyInstaller 打包发行 ZIP 并上传构建产物；
-- 推送 `v*` 标签（如 `v1.0.0`）时自动发布 GitHub Release 并附带 Studio 完整包与独立插件包。
+工作流分为三条职责清晰的流水线：
+- **日常检查**（[`.github/workflows/check.yml`](.github/workflows/check.yml)）：每次推送 `main` 或 PR 自动执行（不打包 PyInstaller 发行包，极速完成）—— 编译 `eff_mod_switcher` 并跑完 40 项 C++ 单元测试 + Python 语法/单元测试 + Qt 无头 GUI 冒烟测试；
+- **正式发布**（[`.github/workflows/release.yml`](.github/workflows/release.yml)）：仅在推送 `v*` 标签（如 `v1.0.0`）或手动触发时打包 Studio 完整发行包与独立插件包并发布 GitHub Release；
+- **每日 Nightly 构建**（[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml)）：每日 02:00（UTC+8）检查 `main` 是否有新提交，自动打包并滚动更新 `nightly` Pre-release。
 
 ---
 

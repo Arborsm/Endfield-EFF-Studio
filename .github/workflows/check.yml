@@ -1,19 +1,14 @@
-name: Build & Release Endfield EFF Studio
+name: CI Check
 
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
-  workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
-  build-windows:
-    name: Build & Test (Windows x64)
+  check:
+    name: Check & Unit Tests (Windows x64)
     runs-on: windows-latest
 
     steps:
@@ -32,22 +27,26 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Build eff_mod_switcher.dll & run C++ unit tests
+      - name: Compile eff_mod_switcher & run C++ unit tests
         shell: cmd
         run: plugins\eff-mod-switcher\build.bat
 
-      - name: Verify Python syntax & run Studio unit/smoke tests
+      - name: Verify Python syntax, unit tests & headless Qt smoke test
         shell: pwsh
         run: |
-          python -m py_compile tools/version.py tools/character_registry.py tools/dependency_manager.py tools/mod_library_manager.py tools/mod_library_page.py tools/efmi_mod_reconstruct.py tools/build_bone_slot_map.py tools/convert_mod.py tools/convert_gui.py
+          python -m py_compile tools/version.py tools/character_registry.py tools/dependency_manager.py tools/mod_library_manager.py tools/mod_library_page.py tools/update_checker.py tools/home_page.py tools/efmi_mod_reconstruct.py tools/build_bone_slot_map.py tools/convert_mod.py tools/convert_gui.py
           python -c @"
           import os, sys, tempfile, zipfile
           from pathlib import Path
           sys.path.insert(0, 'tools')
-          import version, mod_library_manager as mlm, dependency_manager as dm
+          import version, mod_library_manager as mlm, update_checker as uc
 
           root = Path('.').resolve()
-          assert version.APP_VERSION, 'APP_VERSION empty'
+          assert version.APP_VERSION
+          assert uc.is_newer_version('1.0.0', 'v1.0.1') is True
+          assert uc.is_newer_version('v1.0.1', '1.0.0') is False
+          assert uc.is_newer_version('1.0.0', '1.0.0') is False
+
           with tempfile.TemporaryDirectory() as td:
               pdir = Path(td) / 'plugin'
               m1 = pdir / 'mods' / 'old_mod'
@@ -68,44 +67,14 @@ jobs:
               act = mlm.activate_mod_in_library(root, pdir, 'demo_mod')
               assert act['activated'] == 'demo_mod'
               mlm.deactivate_mod_to_library(pdir, 'demo_mod')
+
           os.environ['QT_QPA_PLATFORM'] = 'offscreen'
           from PySide6.QtWidgets import QApplication
           import convert_gui
           app = QApplication([])
           win = convert_gui.ConverterStudioWindow()
           assert version.APP_VERSION in win.windowTitle()
+          assert win.home_page is not None
           win.close()
-          print('CI_PYTHON_TESTS_OK')
+          print('CI_CHECK_ALL_OK')
           "@
-
-      - name: Package Endfield EFF Studio release zip
-        shell: pwsh
-        run: |
-          $ver = (python -c "import sys; sys.path.insert(0, 'tools'); import version; print(version.APP_VERSION)").Trim()
-          $pkg = (python -c "import sys; sys.path.insert(0, 'tools'); import version; print(version.PACKAGE_NAME)").Trim()
-          powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Version $ver -SkipPluginBuild -Zip
-          New-Item -ItemType Directory -Force release/switcher-pkg | Out-Null
-          Copy-Item plugins/eff-mod-switcher/bin/eff_mod_switcher.dll release/switcher-pkg/
-          Copy-Item plugins/eff-mod-switcher/README.md release/switcher-pkg/
-          Copy-Item -Recurse assets/character_icons release/switcher-pkg/eff_mod_switcher_icons
-          Compress-Archive -Path "release/switcher-pkg/*" -DestinationPath "release/eff-mod-switcher-v$ver-win64.zip" -Force
-          echo "APP_VERSION=$ver" >> $env:GITHUB_ENV
-          echo "STUDIO_ZIP=release/$pkg-v$ver-win64.zip" >> $env:GITHUB_ENV
-          echo "SWITCHER_ZIP=release/eff-mod-switcher-v$ver-win64.zip" >> $env:GITHUB_ENV
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: Endfield-EFF-Studio-v${{ env.APP_VERSION }}-win64
-          path: |
-            ${{ env.STUDIO_ZIP }}
-            ${{ env.SWITCHER_ZIP }}
-
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            ${{ env.STUDIO_ZIP }}
-            ${{ env.SWITCHER_ZIP }}

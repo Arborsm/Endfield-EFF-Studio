@@ -116,7 +116,9 @@ from character_registry import (  # noqa: E402
     save_mod_profile,
 )
 from dependency_manager import DependencyResolver  # noqa: E402
+from home_page import HomePage, UpdateNoticeDialog  # noqa: E402
 from mod_library_page import ModLibraryPage  # noqa: E402
+import update_checker  # noqa: E402
 from version import APP_NAME, APP_VERSION, SWITCHER_VERSION  # noqa: E402
 
 SETTINGS_PATH = ROOT / 'work' / 'gui-settings.json'
@@ -583,6 +585,19 @@ class EnvProbeWorker(QThread):
             explicit_blender=self.explicit_blender or None,
         )
         self.finished_probe.emit(info)
+
+
+class UpdateCheckWorker(QThread):
+    finished_check = Signal(dict, bool)  # (report, is_manual)
+
+    def __init__(self, env_info: dict[str, dict[str, Any]], force: bool = False, parent: QObject | None = None):
+        super().__init__(parent)
+        self.env_info = dict(env_info or {})
+        self.force = force
+
+    def run(self) -> None:
+        report = update_checker.check_all_updates(ROOT, self.env_info, force=self.force)
+        self.finished_check.emit(report, self.force)
 
 
 class ProcessStreamWorker(QThread):
@@ -2877,9 +2892,11 @@ class ConverterStudioWindow(FluentWindow):
 
         self._inspect_worker: ModInspectWorker | None = None
         self._env_worker: EnvProbeWorker | None = None
+        self._update_worker: UpdateCheckWorker | None = None
         self._convert_worker: ProcessStreamWorker | None = None
         self._dep_worker: ProcessStreamWorker | None = None
         self._dep_queue: list[str] = []
+        self._prompted_update_sig: str = ''
 
         self._batch_jobs: list[dict[str, Any]] = []
         self._batch_index = -1
@@ -2893,6 +2910,7 @@ class ConverterStudioWindow(FluentWindow):
         self.setMinimumSize(980, 680)
         self.setAcceptDrops(True)
 
+        self.home_page = HomePage(self)
         self.workspace_page = WorkspacePage(self.characters, self.settings, self)
         self.queue_page = QueuePage(self.characters, self)
         self.library_page = ModLibraryPage(ROOT, self.settings, self)
@@ -2900,6 +2918,7 @@ class ConverterStudioWindow(FluentWindow):
         self.log_page = LogPage(self)
         self._startup_mods_prompted = False
 
+        self.addSubInterface(self.home_page, FIF.HOME, '首页')
         self.addSubInterface(self.workspace_page, FIF.SYNC, '转换工作台')
         self.addSubInterface(self.queue_page, FIF.ALIGNMENT, '批量队列')
         self.addSubInterface(self.library_page, FIF.TILES, 'Mod 库管理')
@@ -2914,6 +2933,12 @@ class ConverterStudioWindow(FluentWindow):
             selectable=False,
             position=NavigationItemPosition.BOTTOM,
         )
+
+        # Wire Home
+        self.home_page.navigate_requested.connect(self._navigate_to_key)
+        self.home_page.check_updates_requested.connect(self._start_update_check)
+        self.home_page.install_missing_deps_requested.connect(self._start_install_all_missing)
+        self.home_page.dep_action_requested.connect(self._on_home_dep_action)
 
         # Wire Workspace
         self.workspace_page.mod_selected.connect(self._start_mod_inspect)
@@ -2950,6 +2975,13 @@ class ConverterStudioWindow(FluentWindow):
         if self.workspace_page.mod_edit.text().strip() and Path(self.workspace_page.mod_edit.text().strip()).is_dir():
             QTimer.singleShot(140, self._rescan_current_mod)
 
+        # Periodic background update polling every 60 minutes (plus initial check after env probe)
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(60 * 60 * 1000)
+        self._update_timer.timeout.connect(lambda: self._start_update_check(False))
+        self._update_timer.start()
+        self._initial_update_checked = False
+
     def switchTo(self, interface: QWidget) -> None:
         """Instant zero-lag page switching with navigation indicator sync."""
         super().switchTo(interface)
@@ -2980,6 +3012,7 @@ class ConverterStudioWindow(FluentWindow):
             setTheme(Theme.DARK)
         # Apply background immediately without slow fade animation
         self.setBackgroundColor(DARK_BG if isDarkTheme() else LIGHT_BG)
+        self.home_page.refresh_theme()
         self.workspace_page.refresh_theme()
         self.queue_page.refresh_theme()
         self.library_page.refresh_theme()
@@ -3037,6 +3070,10 @@ class ConverterStudioWindow(FluentWindow):
                 set_path_text(self.workspace_page.install_edit, pref)
                 self.workspace_page.btn_open_install.setEnabled(True)
         scan = self.library_page.set_game_dir(game_dir)
+        self.home_page.update_environment(info, scan)
+        if not self._initial_update_checked:
+            self._initial_update_checked = True
+            QTimer.singleShot(800, lambda: self._start_update_check(False))
         # Startup prompt when plugin/mods/ already contains EFF folders that can be organized into mod_library
         if not self._startup_mods_prompted and scan and int(scan.get('in_mods_count') or 0) > 0:
             self._startup_mods_prompted = True
@@ -3053,6 +3090,57 @@ class ConverterStudioWindow(FluentWindow):
             btn_go = PushButton('去归纳', bar)
             btn_go.clicked.connect(lambda: (self.switchTo(self.library_page), bar.close()))
             bar.addWidget(btn_go)
+
+    def _navigate_to_key(self, key: str) -> None:
+        pages = {
+            'home': self.home_page,
+            'workspace': self.workspace_page,
+            'queue': self.queue_page,
+            'library': self.library_page,
+            'deps': self.deps_page,
+            'log': self.log_page,
+        }
+        target = pages.get(key)
+        if target is not None:
+            self.switchTo(target)
+
+    def _on_home_dep_action(self, dep_key: str, action: str) -> None:
+        self.switchTo(self.deps_page)
+        self._start_dep_install(dep_key, action, '')
+
+    def _start_update_check(self, force: bool = False) -> None:
+        if self._update_worker and self._update_worker.isRunning():
+            return
+        self.home_page.set_checking_updates(True)
+        self._update_worker = UpdateCheckWorker(self._last_env_info, force=force, parent=self)
+        self._update_worker.finished_check.connect(self._on_update_checked)
+        self._update_worker.start()
+
+    def _on_update_checked(self, report: dict[str, Any], is_manual: bool) -> None:
+        self.home_page.set_checking_updates(False)
+        self.home_page.update_version_report(report)
+        updates = list(report.get('updates') or [])
+        ignored = dict(self.settings.get('ignored_updates') or {})
+        visible_updates = [
+            m for m in updates
+            if is_manual or ignored.get(m['key']) != m.get('remote_version')
+        ]
+        if visible_updates:
+            sig = '|'.join(f"{m['key']}={m['remote_version']}" for m in visible_updates)
+            if is_manual or sig != self._prompted_update_sig:
+                self._prompted_update_sig = sig
+                dlg = UpdateNoticeDialog(visible_updates, self)
+                dlg.install_module_requested.connect(self._on_home_dep_action)
+                dlg.skip_versions_requested.connect(self._on_skip_updates)
+                dlg.exec()
+        elif is_manual:
+            InfoBar.success('已是最新版本', 'Studio 启动器与所有关联模块均为最新版本。', duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self)
+
+    def _on_skip_updates(self, skipped: dict[str, str]) -> None:
+        ignored = dict(self.settings.get('ignored_updates') or {})
+        ignored.update(skipped)
+        self.settings['ignored_updates'] = ignored
+        save_settings(self.settings)
 
     def _on_efmi_dir_changed(self, path: str) -> None:
         self.settings['efmi_mods_dir'] = path
