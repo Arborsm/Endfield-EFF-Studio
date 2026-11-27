@@ -28,10 +28,10 @@ for i,a in enumerate(argv):
     if a=='--ttl-material-token' and i+1<len(argv): ttl_material_token=argv[i+1]
     if a=='--switch-overrides' and i+1<len(argv):
         try:
-            switch_overrides=json.loads(Path(argv[i+1]).read_text(encoding='utf-8'))
+            switch_overrides=json.loads(Path(argv[i+1]).read_text(encoding='utf-8-sig'))
         except Exception as exc:
             print('WARNING failed to read switch overrides:',exc)
-slot_map=json.loads(map_path.read_text(encoding='utf-8'))
+slot_map=json.loads(map_path.read_text(encoding='utf-8-sig'))
 components={int(k):v for k,v in slot_map['components'].items()}
 
 import EFF_Blender.eiem_blender_addon as addon
@@ -44,7 +44,11 @@ if not all_reconstructed: raise RuntimeError('no reconstructed EFMI objects')
 
 def simple_swapkey_condition(obj):
     text=str(obj.get('efmi_conditions','')).strip()
-    m=re.fullmatch(r'\$(\w+)\s*==\s*(-?\d+)',text)
+    if not text: return None
+    parts=[p.strip() for p in text.split('&&') if p.strip()]
+    user_parts=[p for p in parts if '\\efmittl\\' not in p.lower() and '$ttl_' not in p.lower()]
+    if len(user_parts)!=1: return None
+    m=re.fullmatch(r'\$(\w+)\s*==\s*(-?\d+)',user_parts[0])
     if not m: return None
     return '$'+m.group(1),int(m.group(2))
 
@@ -212,12 +216,40 @@ bindings=[]; bound=[]; material_reports=[]
 mod_root=Path(slot_map.get('mod_root',''))
 if not mod_root.is_absolute(): mod_root=(ROOT/mod_root).resolve()
 
+def find_auto_ttl_donor():
+    """Automatically locate a native transparent cloth material on the imported character."""
+    candidates=[]
+    excluded=('hairt','hairshadow','eyeshadow','iris','brow','vfx','face','eye')
+    for obj in sorted(bpy.data.objects,key=lambda o:o.name.lower()):
+        if obj.type!='MESH' or 'efmi_component' in obj: continue
+        low=obj.name.lower()
+        if 'lod0' not in low or 'cloth' not in low: continue
+        if any(bad in low for bad in excluded): continue
+        for slot in obj.material_slots:
+            mat=slot.material
+            if mat is None: continue
+            if str(mat.get('eiem_float._SurfaceType','0')).strip() in ('1','1.0'):
+                bm=str(mat.get('eiem_float._BlendMode','0')).strip()
+                score=(0 if bm in ('4','4.0') else 1, low)
+                candidates.append((score,obj,mat))
+    if not candidates:
+        return None,None
+    candidates.sort(key=lambda x:x[0])
+    return candidates[0][1],candidates[0][2]
+
 ttl_source_mat=None
+auto_ttl_donor_info=None
 if ttl_material_token:
     ttl_source_obj=find_official(ttl_material_token)
     ttl_source_mat=next((s.material for s in ttl_source_obj.material_slots if s.material),None)
     if ttl_source_mat is None:
         raise RuntimeError('TTL material token %s has no material'%ttl_material_token)
+elif use_ttl_transparent and any(o.get('efmi_ttl_draw') for o in reconstructed):
+    auto_obj,auto_mat=find_auto_ttl_donor()
+    if auto_mat is not None:
+        ttl_source_mat=auto_mat
+        auto_ttl_donor_info={'object':auto_obj.name,'material':auto_mat.name}
+        print('AUTO_TTL_DONOR',auto_obj.name,auto_mat.name)
 ttl_objects=sorted((o for o in reconstructed if o.get('efmi_ttl_draw')),
                    key=lambda o:(int(o.get('efmi_component',0)),int(o.get('efmi_draw_first',0)),int(o.get('efmi_draw_count',0)),o.name))
 ttl_groups={}
@@ -229,14 +261,122 @@ ttl_layer_order={}
 for layer,objs in enumerate(ttl_ordered_groups,1):
     for obj in objs:
         ttl_layer_order[obj.name]=layer
+def transfer_author_channels(ef, off):
+    if len(ef.data.vertices) == 0 or len(off.data.vertices) == 0:
+        return None
+    ef_uv = ef.data.uv_layers.get('UV0')
+    off_uv = off.data.uv_layers.get('UV0')
+    if ef_uv is None or off_uv is None:
+        return None
+
+    def first_uvs(mesh, layer):
+        result = {}
+        for loop in mesh.loops:
+            if loop.vertex_index not in result:
+                uv = layer.data[loop.index].uv
+                result[loop.vertex_index] = (round(uv.x, 5), round(uv.y, 5))
+        return result
+
+    off_uvs = first_uvs(off.data, off_uv)
+    ef_uvs = first_uvs(ef.data, ef_uv)
+    exact = {}
+    positional = {}
+    for index, vertex in enumerate(off.data.vertices):
+        pos = tuple(round(x, 5) for x in vertex.co)
+        key = (pos, off_uvs.get(index, (0.0, 0.0)))
+        exact.setdefault(key, []).append(index)
+        positional.setdefault(pos, []).append(index)
+
+    matches = []
+    exact_count = 0
+    for index, vertex in enumerate(ef.data.vertices):
+        pos = tuple(round(x, 5) for x in vertex.co)
+        key = (pos, ef_uvs.get(index, (0.0, 0.0)))
+        candidates = exact.get(key, [])
+        chosen = candidates[0] if len(candidates) == 1 else None
+        if chosen is not None:
+            exact_count += 1
+        else:
+            candidates = positional.get(pos, [])
+            if candidates:
+                chosen = candidates[0]
+        matches.append(chosen)
+
+    coverage = exact_count / len(ef.data.vertices)
+    if coverage < 0.8:
+        return {'coverage': coverage, 'applied': False}
+
+    def point_values(mesh, name, data_type):
+        attribute = mesh.attributes.get(name)
+        if attribute is None or attribute.domain != 'POINT' or attribute.data_type != data_type:
+            return None
+        if data_type == 'FLOAT_VECTOR':
+            return [tuple(item.vector) for item in attribute.data]
+        return [item.value for item in attribute.data]
+
+    def write_points(mesh, name, data_type, values):
+        attribute = mesh.attributes.get(name)
+        if attribute is not None and (attribute.domain != 'POINT' or attribute.data_type != data_type):
+            mesh.attributes.remove(attribute)
+            attribute = None
+        if attribute is None:
+            attribute = mesh.attributes.new(name=name, type=data_type, domain='POINT')
+        if data_type == 'FLOAT_VECTOR':
+            for index, value in enumerate(values):
+                attribute.data[index].vector = value
+        else:
+            for index, value in enumerate(values):
+                attribute.data[index].value = value
+
+    transferred = []
+    for name, data_type in (('Tangent', 'FLOAT_VECTOR'), ('TangentSign', 'FLOAT'), ('SourceNormal', 'FLOAT_VECTOR')):
+        source_values = point_values(off.data, name, data_type)
+        if source_values is None:
+            continue
+        values = []
+        for index, vertex in enumerate(ef.data.vertices):
+            source_index = matches[index]
+            if source_index is None:
+                if data_type == 'FLOAT_VECTOR':
+                    fallback = tuple(vertex.normal) if name == 'SourceNormal' else (0.0, 0.0, 0.0)
+                    values.append(fallback)
+                else:
+                    values.append(1.0)
+            else:
+                values.append(source_values[source_index])
+        write_points(ef.data, name, data_type, values)
+        transferred.append(name)
+
+    source_normals = point_values(off.data, 'SourceNormal', 'FLOAT_VECTOR')
+    if source_normals is not None:
+        normals = []
+        for index, vertex in enumerate(ef.data.vertices):
+            source_index = matches[index]
+            normals.append(source_normals[source_index] if source_index is not None else tuple(vertex.normal))
+        ef.data.normals_split_custom_set_from_vertices(normals)
+    return {'coverage': coverage, 'applied': bool(transferred), 'attributes': transferred}
+
+channel_transfer_reports=[]
 for ef in reconstructed:
     token=target_token(ef)
     off=find_official(token)
+    transfer_result=transfer_author_channels(ef,off)
+    if transfer_result:
+        transfer_result=dict(transfer_result)
+        transfer_result['object']=ef.name
+        channel_transfer_reports.append(transfer_result)
     cid=int(ef['efmi_component'])
     entry=components[cid]
+    uv_metadata={
+        key: ef.data[key]
+        for key in ('author_uv_dimensions_json', 'eiem_uv_dimensions_json', 'author_uv_slots_json')
+        if key in ef.data
+    }
     for key in list(ef.data.keys()):
         if key.startswith('eiem_') or key.startswith('author_'):
             del ef.data[key]
+    for key, value in uv_metadata.items():
+        ef.data[key]=value
     for key in copy_data_keys:
         if key in off.data: ef.data[key]=off.data[key]
     if ef.data.uv_layers: ef.data.uv_layers[0].name='UV0'
@@ -283,15 +423,21 @@ for ef in reconstructed:
                 clone['eiem_float._characterRenderQueue']=str(2000+layer)
                 if ttl_source_mat is None:
                     for key,value in {
-                        '_SurfaceType':'1','_BlendMode':'4','_SrcBlend':'1','_DstBlend':'10',
-                        '_AlphaPremultiply':'1','_AlphaSrcBlend':'1','_AlphaDstBlend':'10','_Cull':'0',
+                        '_SurfaceType':'1','_BlendMode':'0','_SrcBlend':'5','_DstBlend':'10',
+                        '_AlphaPremultiply':'0','_AlphaSrcBlend':'1','_AlphaDstBlend':'10','_Cull':'2',
                         '_ZWrite':'1','_TransparentDepthWrite':'1','_EnableOutline':'0',
-                        '_UseShadowLutTex':'1','_ShadowColorInput':'1',
+                        '_OutlineTransparent':'1','_QueueOffset':'15','_TransparentSortPriority':'-15',
+                        '_UseShadowLutTex':'1','_ShadowColorInput':'1','_EnableAlphaTest':'0',
                         '_UseEmission':'0',
                     }.items():
                         clone['eiem_float.'+key]=value
+                    ttl_alpha=ef.get('efmi_ttl_alpha')
+                    if ttl_alpha is not None:
+                        clone['eiem_float._VFXColorAlpha']=str(float(ttl_alpha))
                     material_warnings.append('TTL transparent material approximation applied')
                 else:
+                    clone['eiem_float._EnableAlphaTest']='0'
+                    clone['eiem_float._EnableOutline']='0'
                     material_warnings.append('TTL transparent donor material used: '+ttl_source_mat.name)
             ef.data.materials[material_slot]=clone
     for poly in ef.data.polygons: poly.material_index=material_slot
@@ -342,6 +488,9 @@ if use_efmi_color_switches:
         obj['efmi_colour_option']=0
         cid=int(obj['efmi_component']); entry=components[cid]
         material_slot=material_slot_for_object(obj,entry)
+        base_tex_path=efmi_resource_path(by_value[0])
+        if base_tex_path and material_slot<len(obj.data.materials) and obj.data.materials[material_slot] is not None:
+            obj.data.materials[material_slot]['eiem_texture._BaseMap']=base_tex_path
         for value,resource in sorted(by_value.items()):
             if value==0: continue
             texture_path=efmi_resource_path(resource)
@@ -446,8 +595,29 @@ def create_efmi_switch_collections(objects):
         if default not in values: default=values[0]
         override=switch_overrides.get(variable,{}) if isinstance(switch_overrides,dict) else {}
         key=efmi_key_to_eff(override.get('key') or info.get('key',''),used_keys)
-        label=str(override.get('label') or override.get('name') or ('EFMI '+variable))
-        group=bpy.data.collections.new('EFMI_'+variable.lstrip('$'))
+        raw_label=str(override.get('label') or override.get('name') or '').strip()
+        raw_label=re.sub(r'[\r\n=]+',' ',raw_label).strip()
+        default_col_name='EFMI_'+variable.lstrip('$')
+        desired_label=raw_label or default_col_name
+        # EFF_Blender writes group.name directly to [KeySwitchN] label= in mod.ini.
+        # Clamp by UTF-8 byte length (Blender ID.name limit is 63 bytes) and deduplicate.
+        def fit_utf8(text,max_bytes=58):
+            if len(text.encode('utf-8'))<=max_bytes:
+                return text
+            out_chars=[]; used_b=0
+            for ch in text:
+                b=len(ch.encode('utf-8'))
+                if used_b+b>max_bytes: break
+                out_chars.append(ch); used_b+=b
+            return ''.join(out_chars) or default_col_name
+        base_col=fit_utf8(desired_label,58)
+        col_name=base_col; suffix=2
+        while col_name in bpy.data.collections:
+            tag='_%d'%suffix
+            col_name=fit_utf8(desired_label,58-len(tag))+tag
+            suffix+=1
+        label=col_name
+        group=bpy.data.collections.new(col_name)
         group['eiem_switch_group']=True
         group['eiem_key']=key
         group['eiem_label']=label
@@ -473,6 +643,35 @@ def create_efmi_switch_collections(objects):
         })
     return switch_info
 
+
+# Skip exporting completely unmodified pass-through official targets (for example
+# untouched hair/face/brow/iris/eyeshadow components in outfit-only mods). Leaving
+# those targets untouched preserves official blendshapes and multi-material passes
+# such as hair_01 + hairt_01 translucent bangs.
+coverage_by_obj={r['object']:float(r.get('coverage',0.0)) for r in channel_transfer_reports if isinstance(r,dict) and 'object' in r}
+overrides_by_obj={r['object']:bool(r.get('texture_overrides')) for r in material_reports if isinstance(r,dict) and 'object' in r}
+bound_by_target={}
+for obj in bound:
+    bound_by_target.setdefault(target_token(obj),[]).append(obj)
+skipped_unmodified_targets=[]
+filtered_bound=[]
+for token,objs in bound_by_target.items():
+    if len(objs)==1:
+        obj=objs[0]
+        off=find_official(token)
+        if (not obj.hide_render
+            and obj.name not in switchable
+            and not obj.get('efmi_colour_variable')
+            and not obj.get('efmi_ttl_draw')
+            and not overrides_by_obj.get(obj.name,False)
+            and len(obj.data.polygons)==len(off.data.polygons)
+            and coverage_by_obj.get(obj.name,0.0)>=0.90):
+            skipped_unmodified_targets.append({'target_token':token,'object':obj.name,'official_object':off.name,'coverage':coverage_by_obj.get(obj.name,0.0)})
+            continue
+    filtered_bound.extend(objs)
+bound=filtered_bound
+if skipped_unmodified_targets:
+    print('SKIPPED_UNMODIFIED_TARGETS',len(skipped_unmodified_targets),[x['target_token'] for x in skipped_unmodified_targets])
 
 switch_info=create_efmi_switch_collections(bound) if use_efmi_switches else []
 
@@ -533,7 +732,7 @@ finally:
     if original_inherited_material_slot is not None:
         addon.native_export.inherited_source_material_slot=original_inherited_material_slot
 print('EXPORT_RESULT',{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')})
-report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
+report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
 if report_path:
     report_path.parent.mkdir(parents=True,exist_ok=True)
     report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')

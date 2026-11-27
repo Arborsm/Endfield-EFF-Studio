@@ -10,7 +10,14 @@ try {
   python -m PyInstaller --noconfirm --clean --onefile --console --name efmi-converter-cli `
     --hidden-import=configparser --hidden-import=dataclasses --hidden-import=ast `
     --hidden-import=numpy tools/convert_mod.py
-  python -m PyInstaller --noconfirm --clean --onefile --windowed --name efmi-to-eff-converter tools/convert_gui.py
+  python -m PyInstaller --noconfirm --clean --onefile --windowed --name efmi-to-eff-converter `
+    --exclude-module PySide6.QtWebEngine --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets `
+    --exclude-module PySide6.QtPdf --exclude-module PySide6.QtPdfWidgets `
+    --exclude-module PySide6.Qt3DCore --exclude-module PySide6.Qt3DRender --exclude-module PySide6.Qt3DInput `
+    --exclude-module PySide6.QtMultimedia --exclude-module PySide6.QtMultimediaWidgets `
+    --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQuickWidgets `
+    --exclude-module PySide6.QtCharts --exclude-module PySide6.QtDataVisualization `
+    tools/convert_gui.py
   if (Test-Path $Output) { Remove-Item -Recurse -Force $Output }
   New-Item -ItemType Directory -Force $Output | Out-Null
   Copy-Item dist/efmi-converter-cli.exe $Output/

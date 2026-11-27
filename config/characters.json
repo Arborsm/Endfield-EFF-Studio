@@ -1,0 +1,306 @@
+{
+  "version": 2,
+  "characters": [
+    {
+      "id": "endminm",
+      "display_name": "管理员(男)",
+      "internal": "chr_0002_endminm",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0002_endminm_postmodel.prefab",
+      "aliases": ["endminm", "endministrator_m", "管理员男"]
+    },
+    {
+      "id": "endminmink",
+      "display_name": "管理员(男·墨)",
+      "internal": "chr_0002_endminmink",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0002_endminmink_postmodel.prefab",
+      "aliases": ["endminmink"]
+    },
+    {
+      "id": "endminmunmasked",
+      "display_name": "管理员(男·无面具)",
+      "internal": "chr_0002_endminmunmasked",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0002_endminmunmasked_postmodel.prefab",
+      "aliases": ["endminmunmasked"]
+    },
+    {
+      "id": "endminf",
+      "display_name": "管理员(女)",
+      "internal": "chr_0003_endminf",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0003_endminf_postmodel.prefab",
+      "aliases": ["endminf", "endministrator_f", "管理员女", "女管"]
+    },
+    {
+      "id": "endminfink",
+      "display_name": "管理员(女·墨)",
+      "internal": "chr_0003_endminfink",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0003_endminfink_postmodel.prefab",
+      "aliases": ["endminfink"]
+    },
+    {
+      "id": "endminfunmasked",
+      "display_name": "管理员(女·无面具)",
+      "internal": "chr_0003_endminfunmasked",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0003_endminfunmasked_postmodel.prefab",
+      "aliases": ["endminfunmasked"]
+    },
+    {
+      "id": "perlica",
+      "display_name": "佩丽卡",
+      "internal": "chr_0004_pelica",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0004_pelica_postmodel.prefab",
+      "aliases": ["pelica", "perlica", "佩丽卡"]
+    },
+    {
+      "id": "chen",
+      "display_name": "陈千语",
+      "internal": "chr_0005_chen",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0005_chen_postmodel.prefab",
+      "aliases": ["chen", "chenqianyu", "陈千语", "小陈"]
+    },
+    {
+      "id": "wulfgard",
+      "display_name": "狼卫",
+      "internal": "chr_0006_wolfgd",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0006_wolfgd_postmodel.prefab",
+      "aliases": ["wolfgd", "wulfgard", "狼卫"]
+    },
+    {
+      "id": "arclight",
+      "display_name": "弧光",
+      "internal": "chr_0007_ikut",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0007_ikut_postmodel.prefab",
+      "aliases": ["ikut", "arclight", "弧光"]
+    },
+    {
+      "id": "ember",
+      "display_name": "余烬",
+      "internal": "chr_0009_azrila",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0009_azrila_postmodel.prefab",
+      "aliases": ["ember", "azrila", "余烬"]
+    },
+    {
+      "id": "xaihi",
+      "display_name": "赛希",
+      "internal": "chr_0011_seraph",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0011_seraph_postmodel.prefab",
+      "aliases": ["xaihi", "seraph", "赛希"]
+    },
+    {
+      "id": "avywenna",
+      "display_name": "艾维文娜",
+      "internal": "chr_0012_avywen",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0012_avywen_postmodel.prefab",
+      "aliases": ["avywen", "avywenna", "艾维文娜"]
+    },
+    {
+      "id": "gilberta",
+      "display_name": "洁尔佩塔",
+      "internal": "chr_0013_aglina",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0013_aglina_postmodel.prefab",
+      "aliases": ["aglina", "gilberta", "angelina", "洁尔佩塔", "安洁莉娜"]
+    },
+    {
+      "id": "snowshine",
+      "display_name": "昼雪",
+      "internal": "chr_0014_aurora",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0014_aurora_postmodel.prefab",
+      "aliases": ["aurora", "snowshine", "昼雪"]
+    },
+    {
+      "id": "lifeng",
+      "display_name": "黎风",
+      "internal": "chr_0015_lifeng",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0015_lifeng_postmodel.prefab",
+      "aliases": ["lifeng", "黎风"]
+    },
+    {
+      "id": "laevatain",
+      "display_name": "莱万汀",
+      "internal": "chr_0016_laevat",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0016_laevat_postmodel.prefab",
+      "aliases": ["laevat", "laevatain", "莱万汀", "42"]
+    },
+    {
+      "id": "yvonne",
+      "display_name": "伊冯",
+      "internal": "chr_0017_yvonne",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0017_yvonne_postmodel.prefab",
+      "aliases": ["yvonne", "伊冯"]
+    },
+    {
+      "id": "dapan",
+      "display_name": "大潘",
+      "internal": "chr_0018_dapan",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0018_dapan_postmodel.prefab",
+      "aliases": ["dapan", "da pan", "大潘"]
+    },
+    {
+      "id": "akekuri",
+      "display_name": "秋栗",
+      "internal": "chr_0019_karin",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0019_karin_postmodel.prefab",
+      "aliases": ["karin", "akekuri", "秋栗"]
+    },
+    {
+      "id": "catcher",
+      "display_name": "卡契尔",
+      "internal": "chr_0020_meurs",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0020_meurs_postmodel.prefab",
+      "aliases": ["meurs", "catcher", "卡契尔"]
+    },
+    {
+      "id": "estella",
+      "display_name": "埃特拉",
+      "internal": "chr_0021_whiten",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0021_whiten_postmodel.prefab",
+      "aliases": ["whiten", "estella", "埃特拉"]
+    },
+    {
+      "id": "fluorite",
+      "display_name": "萤石",
+      "internal": "chr_0022_bounda",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0022_bounda_postmodel.prefab",
+      "aliases": ["bounda", "fluorite", "萤石"]
+    },
+    {
+      "id": "antal",
+      "display_name": "安塔尔",
+      "internal": "chr_0023_antal",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0023_antal_postmodel.prefab",
+      "aliases": ["antal", "安塔尔"]
+    },
+    {
+      "id": "alesh",
+      "display_name": "阿列什",
+      "internal": "chr_0024_deepfin",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0024_deepfin_postmodel.prefab",
+      "aliases": ["deepfin", "alesh", "阿列什"]
+    },
+    {
+      "id": "ardelia",
+      "display_name": "艾尔黛拉",
+      "internal": "chr_0025_ardelia",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0025_ardelia_postmodel.prefab",
+      "aliases": ["ardelia", "xiaoyang", "小羊", "艾尔黛拉"]
+    },
+    {
+      "id": "lastrite",
+      "display_name": "别礼",
+      "internal": "chr_0026_lastrite",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0026_lastrite_postmodel.prefab",
+      "aliases": ["lastrite", "last rite", "别礼"]
+    },
+    {
+      "id": "tangtang",
+      "display_name": "汤汤",
+      "internal": "chr_0027_tangtang",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0027_tangtang_postmodel.prefab",
+      "aliases": ["tangtang", "汤汤"]
+    },
+    {
+      "id": "rossi",
+      "display_name": "洛茜",
+      "internal": "chr_0028_wulfa",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0028_wulfa_postmodel.prefab",
+      "aliases": ["wulfa", "rossi", "rossina", "洛茜", "洛西", "lx"]
+    },
+    {
+      "id": "zhuangfangyi",
+      "display_name": "庄方宜",
+      "internal": "chr_0030_zhuangfy",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0030_zhuangfy_postmodel.prefab",
+      "aliases": ["zhuangfangyi", "zhuangfy", "庄方宜"]
+    },
+    {
+      "id": "mifu",
+      "display_name": "弥弗",
+      "internal": "chr_0031_mifu",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0031_mifu_postmodel.prefab",
+      "aliases": ["mifu", "弥弗"]
+    },
+    {
+      "id": "lizhiyan",
+      "display_name": "李知燕",
+      "internal": "chr_0032_lizhiyan",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0032_lizhiyan_postmodel.prefab",
+      "aliases": ["lizhiyan", "李知燕"]
+    },
+    {
+      "id": "camille",
+      "display_name": "卡米尔",
+      "internal": "chr_0033_camille",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0033_camille_postmodel.prefab",
+      "aliases": ["camille", "卡米尔"]
+    },
+    {
+      "id": "typhoea",
+      "display_name": "提丰",
+      "internal": "chr_0034_typhoea",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0034_typhoea_postmodel.prefab",
+      "aliases": ["typhoea", "提丰"]
+    },
+    {
+      "id": "liino",
+      "display_name": "梨诺",
+      "internal": "chr_0035_liino",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0035_liino_postmodel.prefab",
+      "aliases": ["liino", "梨诺"]
+    },
+    {
+      "id": "jsspsi",
+      "display_name": "思",
+      "internal": "chr_0036_jsspsi",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0036_jsspsi_postmodel.prefab",
+      "aliases": ["jsspsi", "思"]
+    },
+    {
+      "id": "chenpast",
+      "display_name": "陈千语(往昔)",
+      "internal": "chr_0037_chenpast",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0037_chenpast_postmodel.prefab",
+      "aliases": ["chenpast"]
+    },
+    {
+      "id": "minghe",
+      "display_name": "明河",
+      "internal": "chr_0037_minghe",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0037_minghe_postmodel.prefab",
+      "aliases": ["minghe", "明河"]
+    },
+    {
+      "id": "minghe02",
+      "display_name": "明河 02",
+      "internal": "chr_0037_minghe02",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0037_minghe02_postmodel.prefab",
+      "aliases": ["minghe02"]
+    },
+    {
+      "id": "minghe03",
+      "display_name": "明河 03",
+      "internal": "chr_0037_minghe03",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0037_minghe03_postmodel.prefab",
+      "aliases": ["minghe03"]
+    },
+    {
+      "id": "purrche",
+      "display_name": "Purrche",
+      "internal": "chr_0038_purrche",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0038_purrche_postmodel.prefab",
+      "aliases": ["purrche"]
+    },
+    {
+      "id": "mimino",
+      "display_name": "Mimino",
+      "internal": "chr_0039_mimino",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0039_mimino_postmodel.prefab",
+      "aliases": ["mimino"]
+    },
+    {
+      "id": "sweetpie",
+      "display_name": "Sweetpie",
+      "internal": "chr_0040_sweetpie",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0040_sweetpie_postmodel.prefab",
+      "aliases": ["sweetpie"]
+    }
+  ]
+}

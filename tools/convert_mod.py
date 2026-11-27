@@ -1,11 +1,26 @@
 """One-command EFMI/XXMI -> EFF conversion orchestrator.
 
-This deliberately keeps each pipeline stage in the existing audited scripts.  The
-orchestrator owns paths, character defaults, logging and optional installation.
+Three-layer configuration architecture:
+  1. Character Registry (``config/characters.json`` + auto-discovered local ``.eff`` sources)
+     describes ONLY official game characters (id, display_name, internal, prefab).
+  2. Universal Pipeline Defaults (materials, switches, color switches, automatic
+     TTL transparent donor detection, LOD 0..3) apply to every mod automatically.
+  3. Per-Mod Profile (``--profile``, ``<mod>/efmi2eff.json``, ``work/mod-profiles/``,
+     or ``config/mod-profiles/``) holds mod-specific switch overrides, manual TTL
+     donor overrides, or experimental cloth weight transfer rules without ever
+     polluting other mods of the same character.
 """
 from pathlib import Path
-import argparse, contextlib, json, os, runpy, shutil, subprocess, sys, time
-from dependency_manager import DependencyResolver
+import argparse, contextlib, json, os, runpy, shutil, subprocess, sys, threading, time
+from dependency_manager import DependencyResolver, _ensure_utf8_stdio, emit_progress, run_index_update_streamed
+from character_registry import (
+    PIPELINE_DEFAULTS,
+    auto_detect_character,
+    load_mod_profile,
+    mod_stem,
+    resolve_character,
+)
+
 
 def app_root():
     if getattr(sys, 'frozen', False):
@@ -28,10 +43,6 @@ def rel_or_abs(value, base=None):
     return ((base or Path.cwd()) / p).resolve()
 
 
-def app_rel_or_abs(value):
-    return rel_or_abs(value, ROOT)
-
-
 def normalize_switch_variable(value):
     value = str(value).strip()
     return value if value.startswith('$') else '$' + value
@@ -48,17 +59,6 @@ def parse_switch_assignments(values, field):
     return result
 
 
-def load_config(name_or_path):
-    if not name_or_path:
-        return {}
-    p = Path(name_or_path)
-    if not p.suffix:
-        p = ROOT / 'config' / (name_or_path + '.json')
-    elif not p.is_absolute():
-        p = rel_or_abs(p)
-    return json.loads(p.read_text(encoding='utf-8-sig'))
-
-
 def run(cmd, log, dry=False):
     print('+', ' '.join(str(x) for x in cmd), flush=True)
     if dry:
@@ -72,13 +72,39 @@ def run(cmd, log, dry=False):
         raise RuntimeError(f'command failed ({cp.returncode}): {log}\n{tail}')
 
 
-def run_python_script(script, args, log, dry=False):
-    """Run one pure-Python pipeline stage.
+def run_with_index_progress(cmd, log, progress_file: Path, dry=False):
+    """Run AnimeStudio index update while polling its JSON progress file for the GUI."""
+    if dry:
+        run(cmd, log, dry=True)
+        return
+    stop_event = threading.Event()
 
-    In a frozen PyInstaller executable there is no separate Python interpreter,
-    but pure Python stages can still run in-process.  Script subprocesses remain
-    the default in a normal checkout because they are easier to isolate/debug.
-    """
+    def poller():
+        last_pct = -1
+        while not stop_event.wait(0.8):
+            try:
+                if not progress_file.is_file():
+                    continue
+                data = json.loads(progress_file.read_text(encoding='utf-8-sig'))
+                done = int(data.get('completed') or data.get('processed') or data.get('current') or 0)
+                total = int(data.get('total') or data.get('count') or 0)
+                pct = int(done * 100 / total) if total > 0 else -1
+                if pct != last_pct:
+                    emit_progress(stage='index', name='构建 Endfield 资产索引', percent=pct, done=done, total=total)
+                    last_pct = pct
+            except Exception:
+                pass
+
+    t = threading.Thread(target=poller, daemon=True)
+    t.start()
+    try:
+        run(cmd, log, dry=False)
+    finally:
+        stop_event.set()
+        t.join(timeout=1.0)
+
+
+def run_python_script(script, args, log, dry=False):
     print('+', script, *args, flush=True)
     if dry:
         return
@@ -141,10 +167,6 @@ def load_bpy_with_eff(addon_path=None):
         except Exception:
             return False
 
-    # bpy usually loads the installed addon from the user's Blender preferences,
-    # but open_mainfile/read_factory_settings can leave operator attributes in a
-    # stale visible-but-unregistered state.  Re-enable through Blender's addon
-    # system every time; enable() is a no-op when the addon is already active.
     parent = Path(addon_path).resolve() if addon_path else default_addon_parent()
     if parent.name.lower() == 'eff_blender':
         parent = parent.parent
@@ -189,7 +211,6 @@ def run_blender_script(script, args, log, backend, blender, dry=False, blend=Non
                     bpy.ops.wm.read_factory_settings(use_empty=True)
                 elif blend is not None:
                     bpy.ops.wm.open_mainfile(filepath=str(blend))
-                # Factory startup can drop manually registered addon state.
                 load_bpy_with_eff(addon_path)
                 sys.argv = ['blender', '--python', str(script), '--', *[str(x) for x in args]]
                 runpy.run_path(str(script), run_name='__main__')
@@ -233,9 +254,10 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
             import_log = Path(log).with_name('source-index-import.log')
             try:
                 print('[source] trying prebuilt index', version, flush=True)
+                emit_progress(stage='index', name=f'导入预建索引 {version}', percent=30)
                 run(import_cmd, import_log, dry)
                 print('[source] prebuilt index imported', flush=True)
-            except RuntimeError as exc:
+            except RuntimeError:
                 print('[source] prebuilt index does not match current game; discarding it and building locally', flush=True)
                 try:
                     archive.unlink(missing_ok=True)
@@ -249,13 +271,17 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
                     pass
 
     print('[source] updating AnimeStudio index in', workspace, flush=True)
-    print('[source] first local index build can take minutes; progress file:', workspace / 'index' / 'endfield-index-progress.json', flush=True)
-    index_cmd = [animestudio, '--update-eff-index', game, workspace]
     index_log = Path(log).with_name('source-index-update.log')
-    run(index_cmd, index_log, dry)
+    if dry:
+        run([animestudio, '--update-eff-index', game, workspace], index_log, dry=True)
+    else:
+        rc = run_index_update_streamed(animestudio, game, workspace, ROOT, log_file=index_log)
+        if rc:
+            raise RuntimeError(f'AnimeStudio index update failed ({rc}): {index_log}')
 
     cmd = [animestudio, '--export-eff-prefab', game, workspace, prefab, staging]
     print('[source] generating', target, 'from', prefab, flush=True)
+    emit_progress(stage='source', name=f'导出官方角色源 {stem}', percent=85)
     run(cmd, log, dry)
     if dry:
         return target
@@ -267,15 +293,18 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
         shutil.move(str(target), str(backup))
         print('[source] previous source moved to', backup, flush=True)
     shutil.move(str(expected), str(target))
+    emit_progress(stage='source', name=f'官方角色源 {stem} 已就绪', percent=100)
     print('[source] generated', target, flush=True)
     return target
 
 
 def main():
+    _ensure_utf8_stdio()
     ap = argparse.ArgumentParser(description='Convert one EFMI/XXMI mod to an EFF Format 3 package')
     ap.add_argument('--mod', required=True, help='EFMI/XXMI mod directory')
     ap.add_argument('--eff', help='official unpacked .eff source package; generated with AnimeStudio when missing')
-    ap.add_argument('--character', help='config name in config/ or JSON path')
+    ap.add_argument('--character', help='character id/alias/internal code in config/characters.json (auto-detected if omitted)')
+    ap.add_argument('--profile', help='per-mod override JSON (default auto-loads <mod>/efmi2eff.json or mod-profiles/<mod>.json)')
     ap.add_argument('--out', help='output package directory')
     ap.add_argument('--work', help='intermediate work directory (kept; contains .blend files and stage logs)')
     ap.add_argument('--reports', help='report output directory (default outputs/reports)')
@@ -291,8 +320,9 @@ def main():
     ap.add_argument('--yes', action='store_true', help='answer yes to dependency download confirmations')
     ap.add_argument('--no-download', action='store_true', help='never download missing dependencies')
     ap.add_argument('--non-interactive', action='store_true', help='never prompt; fail when a dependency or path is missing')
-    ap.add_argument('--lods', help='comma separated LOD targets, default from config or 0')
-    ap.add_argument('--ttl-material-token', help='official transparent mesh token')
+    ap.add_argument('--lods', help='comma separated LOD targets (default 0,1,2,3)')
+    ap.add_argument('--ttl-material-token', help='explicit official transparent mesh token (auto-detected when omitted)')
+    ap.add_argument('--no-ttl', action='store_true', help='disable automatic TTL transparent material export')
     ap.add_argument('--no-switches', action='store_true')
     ap.add_argument('--no-colors', action='store_true', help='disable automatic colour-variant switches detected from EFMI bindings')
     ap.add_argument('--switch-overrides', help='JSON object: {"$swapkey0":{"key":"F4","label":"动作名称"}}')
@@ -302,12 +332,33 @@ def main():
     ap.add_argument('--dry-run', action='store_true')
     args = ap.parse_args()
 
-    cfg = load_config(args.character)
     mod = rel_or_abs(args.mod).resolve()
     if not mod.is_dir():
         raise SystemExit(f'mod directory not found: {mod}')
 
-    stem = mod.name.replace(' ', '_')
+    # Layer 3: per-mod profile (never leaks across mods)
+    profile, profile_path = load_mod_profile(ROOT, mod, args.profile)
+    if profile_path:
+        print('[profile] loaded per-mod profile:', profile_path, flush=True)
+
+    # Layer 1: character registry (explicit CLI > profile > auto-detect)
+    char_key = args.character or profile.get('character')
+    if not char_key and not args.eff and not args.prefab:
+        detected_id, reason = auto_detect_character(ROOT, mod)
+        if detected_id:
+            char_key = detected_id
+            print(f'[character] auto-detected {detected_id} ({reason})', flush=True)
+    char_info = resolve_character(ROOT, char_key) if char_key else {}
+
+    # Effective Layer 2 + Layer 3 options
+    opts = dict(PIPELINE_DEFAULTS)
+    for k in ('efmi_materials', 'ttl_transparent', 'switches', 'color_switches', 'lods', 'physics', 'ttl_material_token', 'cloth_weight_transfer'):
+        if k in char_info:
+            opts[k] = char_info[k]
+        if k in profile:
+            opts[k] = profile[k]
+
+    stem = mod_stem(mod)
     out = rel_or_abs(args.out).resolve() if args.out else (ROOT / 'outputs' / 'exports' / (stem + '-eff')).resolve()
     work = rel_or_abs(args.work).resolve() if args.work else (ROOT / 'work' / 'convert' / stem).resolve()
     reports = rel_or_abs(args.reports).resolve() if args.reports else (ROOT / 'outputs' / 'reports').resolve()
@@ -330,27 +381,28 @@ def main():
         allow_download=not args.no_download,
     )
 
-    prefab = args.prefab or cfg.get('prefab')
+    prefab = args.prefab or char_info.get('prefab')
     if args.eff:
         eff = rel_or_abs(args.eff).resolve()
-    elif cfg.get('official_package'):
-        eff = app_rel_or_abs(cfg['official_package']).resolve()
+    elif char_info.get('official_package'):
+        eff = Path(char_info['official_package']).resolve()
     else:
         eff = None
     if eff is None:
         if not prefab:
-            raise SystemExit('official .eff package is required (--eff, character config official_package, or --prefab for generation)')
+            raise SystemExit('official .eff package is required (--eff, --character, or --prefab)')
         eff = (ROOT / 'inputs' / 'eff-character-sources' / (Path(prefab).stem + '.eff')).resolve()
+
     needs_source = args.regenerate_source or not (eff / 'mod.ini').is_file()
     if needs_source:
         if not prefab:
-            raise SystemExit(f'official source missing at {eff}; provide --prefab or configure prefab to generate it with AnimeStudio')
+            raise SystemExit(f'official source missing at {eff}; provide --prefab or --character to generate it with AnimeStudio')
         if args.dry_run:
             print('[dry-run] would generate official source:', eff, 'from', prefab)
         else:
             animestudio = resolver.resolve_animestudio(args.animestudio)
-            game = resolver.resolve_game_dir(args.game, cfg.get('game'))
-            generate_eff_source(animestudio, game, prefab, eff, work, logs/'source-generation.log',
+            game = resolver.resolve_game_dir(args.game, char_info.get('game'))
+            generate_eff_source(animestudio, game, prefab, eff, work, logs / 'source-generation.log',
                                 args.dry_run, regenerate=args.regenerate_source,
                                 workspace=rel_or_abs(args.animestudio_workspace).resolve() if args.animestudio_workspace else None,
                                 resolver=resolver)
@@ -377,37 +429,50 @@ def main():
     else:
         if not resolver.confirm('未找到 EFF shared native tools。是否由 EFF addon 自动下载并准备？', default=False):
             raise SystemExit('EFF shared native tools are required; download declined')
-        run_blender_script(ROOT/'tools/prepare_eff_shared_tools.py', [],
-                           logs/'00b_shared_tools.log', args.backend, blender, args.dry_run,
+        emit_progress(stage='shared_tools', name='准备 EFF Shared Native Tools', percent=-1)
+        run_blender_script(ROOT / 'tools/prepare_eff_shared_tools.py', [],
+                           logs / '00b_shared_tools.log', args.backend, blender, args.dry_run,
                            factory=True, addon_path=addon_path)
 
-    run_python_script(ROOT/'tools/build_bone_slot_map.py', [mod, eff, slot_map], logs/'00_slotmap.log', args.dry_run)
-    run_blender_script(ROOT/'tools/blender_reconstruct.py', [mod, recon_blend, work/'texture-previews', reports/f'{stem}-reconstruct.json'],
-                       logs/'01_reconstruct.log', args.backend, blender, args.dry_run, factory=True, addon_path=addon_path)
-    run_blender_script(ROOT/'tools/apply_bone_names.py', [slot_map, named_blend],
-                       logs/'02_bones.log', args.backend, blender, args.dry_run, blend=recon_blend, addon_path=addon_path)
-    run_blender_script(ROOT/'tools/import_official_and_attach.py', [eff, slot_map, reports/f'{stem}-attach.json', conversion_blend],
-                       logs/'03_attach.log', args.backend, blender, args.dry_run, blend=named_blend, addon_path=addon_path)
+    emit_progress(stage='pipeline', step='slotmap', name='构建骨骼槽位映射', percent=12)
+    run_python_script(ROOT / 'tools/build_bone_slot_map.py', [mod, eff, slot_map], logs / '00_slotmap.log', args.dry_run)
+
+    emit_progress(stage='pipeline', step='reconstruct', name='重建 EFMI 几何与法线', percent=28)
+    run_blender_script(ROOT / 'tools/blender_reconstruct.py', [mod, recon_blend, work / 'texture-previews', reports / f'{stem}-reconstruct.json'],
+                       logs / '01_reconstruct.log', args.backend, blender, args.dry_run, factory=True, addon_path=addon_path)
+
+    emit_progress(stage='pipeline', step='bones', name='写入骨骼命名与元数据', percent=44)
+    run_blender_script(ROOT / 'tools/apply_bone_names.py', [slot_map, named_blend],
+                       logs / '02_bones.log', args.backend, blender, args.dry_run, blend=recon_blend, addon_path=addon_path)
+
+    emit_progress(stage='pipeline', step='attach', name='导入官方包并挂接骨架', percent=60)
+    run_blender_script(ROOT / 'tools/import_official_and_attach.py', [eff, slot_map, reports / f'{stem}-attach.json', conversion_blend],
+                       logs / '03_attach.log', args.backend, blender, args.dry_run, blend=named_blend, addon_path=addon_path)
 
     export_blend = conversion_blend
-    physics_mode = args.physics or cfg.get('physics', 'off')
+    physics_mode = args.physics or opts.get('physics', 'off')
     if physics_mode == 'inherit':
+        emit_progress(stage='pipeline', step='physics', name='继承官方物理并转移布料权重', percent=72)
         components_json = eff / 'physics' / 'components.json'
-        run_blender_script(ROOT/'tools/attach_native_physics.py', [components_json, physics_blend],
-                           logs/'04_physics.log', args.backend, blender, args.dry_run, blend=conversion_blend, addon_path=addon_path)
+        run_blender_script(ROOT / 'tools/attach_native_physics.py', [components_json, physics_blend],
+                           logs / '04_physics.log', args.backend, blender, args.dry_run, blend=conversion_blend, addon_path=addon_path)
         export_blend = physics_blend
-        cloth_rules = cfg.get('cloth_weight_transfer') or []
+        cloth_rules = opts.get('cloth_weight_transfer') or []
         if cloth_rules:
             rules_json = work / 'cloth-weight-rules.json'
             if not args.dry_run:
                 rules_json.write_text(json.dumps({'rules': cloth_rules}, ensure_ascii=False, indent=2), encoding='utf-8')
-            run_blender_script(ROOT/'tools/transfer_cloth_weights.py',
-                               [rules_json, cloth_blend, reports/f'{stem}-cloth-weights.json'],
-                               logs/'04b_clothweights.log', args.backend, blender, args.dry_run,
+            run_blender_script(ROOT / 'tools/transfer_cloth_weights.py',
+                               [rules_json, cloth_blend, reports / f'{stem}-cloth-weights.json'],
+                               logs / '04b_clothweights.log', args.backend, blender, args.dry_run,
                                blend=physics_blend, addon_path=addon_path)
             export_blend = cloth_blend
 
-    switch_overrides = dict(cfg.get('switch_overrides') or {})
+    switch_overrides = {}
+    for src_map in (char_info.get('switch_overrides'), profile.get('switch_overrides')):
+        if isinstance(src_map, dict):
+            for variable, value in src_map.items():
+                switch_overrides.setdefault(normalize_switch_variable(variable), {}).update(value or {})
     if args.switch_overrides:
         try:
             file_overrides = json.loads(rel_or_abs(args.switch_overrides).read_text(encoding='utf-8-sig'))
@@ -424,24 +489,27 @@ def main():
         if not args.dry_run:
             switch_overrides_path.write_text(json.dumps(switch_overrides, ensure_ascii=False, indent=2), encoding='utf-8')
 
-    export_args = [slot_map, out, '--report', report, '--lods', args.lods or cfg.get('lods', '0')]
-    if cfg.get('efmi_materials', True):
+    export_args = [slot_map, out, '--report', report, '--lods', args.lods or opts.get('lods', '0,1,2,3')]
+    if opts.get('efmi_materials', True):
         export_args.append('--efmi-materials')
-    if cfg.get('ttl_transparent') or args.ttl_material_token:
+    if not args.no_ttl and (opts.get('ttl_transparent', True) or args.ttl_material_token):
         export_args.append('--ttl-transparent')
-    token = args.ttl_material_token or cfg.get('ttl_material_token')
+    token = args.ttl_material_token or opts.get('ttl_material_token')
     if token:
         export_args.extend(['--ttl-material-token', token])
-    if cfg.get('switches', True) and not args.no_switches:
+    if opts.get('switches', True) and not args.no_switches:
         export_args.append('--efmi-switches')
-    if args.no_colors or cfg.get('color_switches', True) is False:
+    if args.no_colors or opts.get('color_switches', True) is False:
         export_args.append('--no-color-switches')
     if switch_overrides_path is not None:
         export_args.extend(['--switch-overrides', switch_overrides_path])
-    run_blender_script(ROOT/'tools/export_reconstructed_efmi.py', export_args,
-                       logs/'05_export.log', args.backend, blender, args.dry_run, blend=export_blend, addon_path=addon_path)
+
+    emit_progress(stage='pipeline', step='export', name='导出 EFF Format 3 资源包', percent=84)
+    run_blender_script(ROOT / 'tools/export_reconstructed_efmi.py', export_args,
+                       logs / '05_export.log', args.backend, blender, args.dry_run, blend=export_blend, addon_path=addon_path)
 
     if args.install:
+        emit_progress(stage='pipeline', step='install', name='复制到游戏 plugin/mods', percent=95)
         target_root = rel_or_abs(args.install).resolve()
         target = target_root / out.name
         if not args.dry_run:
@@ -449,7 +517,8 @@ def main():
             if target.exists():
                 shutil.rmtree(target)
             shutil.copytree(out, target)
-        print('INSTALLED', target)
+        print('INSTALLED', target, flush=True)
+    emit_progress(stage='pipeline', step='done', name='转换完成', percent=100)
     print('DONE', out)
     print('WORK', work)
     print('LOGS', logs)

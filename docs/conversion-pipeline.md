@@ -94,6 +94,8 @@ EFMITTL 原本还会按正/背面分层捕获并排序；当前 EFF 单 pass 材
 
 `ctrl [`/`ctrl ]` 不在当前 EFF key 词表中；导出器会退到未占用的 F4/F5，并在报告里保留原始 key。
 
+上游 `EFF_Blender` 在写出 `[KeySwitchN]` 时使用 Blender switch collection 的 `group.name` 作为 `label=`（忽略 `group['eiem_label']`）。因此 `tools/export_reconstructed_efmi.py` 会直接将自定义显示名（UTF-8 长度裁剪至 58 字节以内并去重）设为 collection 名称，支持中文显示名并直接呈现在游戏内「EFF Mod 按键控制」面板中。`--switch-overrides` 文件使用 `utf-8-sig` 读取以兼容带 BOM 的 JSON。
+
 ## 8. Physics 实验链
 
 physics 不再应简单写成“完全未实现”。当前已验证的事实：
@@ -123,17 +125,22 @@ targets=ReplaceS_actor_zhuangfy_cloth_01_lod0,ReplaceS_actor_zhuangfy_hair_01_lo
 
 限制：physics 只会驱动已经绑到对应物理骨链的顶点。当前泳装上衣/纱裙主要绑在躯干、骨盆、大腿和胸部骨骼上，没有绑 `clothes_base_*` 布料链；因此显式导出 physics 不等于纱裙会自动飘动。要让新衣服有真正布料物理，还需要把服装顶点重新绑到已有物理链，或用 EFF physics authoring 新建/移植布料链。
 
-## 8. 一键转换、依赖和 source 生成
+## 8. 一键转换、三层配置、依赖和 source 生成
 
 当前推荐入口是：
 
 ```powershell
 python tools/convert_mod.py `
-  --mod inputs/efmi-mods/zhuangfangyi-summer-1.1 `
-  --character zhuangfangyi
+  --mod inputs/efmi-mods/zhuangfangyi-summer-1.1
 ```
 
-orchestrator 按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出。角色默认参数放在 `config/<character>.json`；庄方宜配置已包含 prefab、TTL donor、LOD、switch、颜色变体和实验性布料权重规则。
+配置采用三层分离结构（`tools/character_registry.py`）：
+
+1. **角色清单层 (`config/characters.json` + 自动扫描 `inputs/eff-character-sources/chr_*_postmodel.eff`)**：只描述游戏官方角色（`id`、中文名、内部编号 `chr_xxxx`、`prefab`、别名），覆盖全部 40+ 官方角色，不混入任何单个 Mod 参数；未传 `--character` 时会自动通过 EFFMESH 索引数指纹或目录名反推目标角色。
+2. **管线通用自动层**：默认启用 `efmi_materials`、`switches`、`color_switches`、`lods=0,1,2,3` 和自动 TTL 透明导出；导出器在存在 `efmi_ttl_draw` 且未手动指定 `--ttl-material-token` 时，自动扫描该角色官方包里的透明布料材质（`_SurfaceType == 1` 且属于 `cloth`）作为 donor，找不到时回退通用近似；完全未修改的官方透传组件（如未改动的头发/脸部）自动跳过冗余替换，保留原生双材质 `hair_01 + hairt_01` 与表情 blendshapes。
+3. **Mod 专属覆写层 (`--profile` / `<mod>/efmi2eff.json` / `work/mod-profiles/<mod>.json` / `config/mod-profiles/<mod>.json`)**：仅对单个 Mod 生效，存放该 Mod 独立的 `switch_overrides`、手动 `ttl_material_token` 与实验性 `cloth_weight_transfer` 规则，绝不污染同角色的其他 Mod。
+
+orchestrator 按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出，并输出结构化 `[PROGRESS]` JSON 事件供 GUI（`tools/convert_gui.py`，基于 PySide6 + PySide6-Fluent-Widgets）实时展示下载速率/解压进度、索引构建进度与阶段进度。
 
 CLI 依赖解析规则：
 

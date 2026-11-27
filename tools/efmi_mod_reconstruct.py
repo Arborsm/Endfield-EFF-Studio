@@ -44,6 +44,8 @@ class DrawRange:
     mesh_name: str
     commented_vertex_count: int | None
     ttl: bool = False
+    ttl_alpha: float | None = None
+    ttl_mask_channel: int | None = None
     color_bindings: list[dict] = field(default_factory=list)
     resources: dict[str, str] = field(default_factory=dict)
     texture_refs: dict[str, str] = field(default_factory=dict)
@@ -253,6 +255,18 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             names = ', '.join(p.name for p in candidates)
             raise ValueError(f'{root}: cannot choose primary EFMI ini automatically; found {names}')
     pre_kv, sections = parse_ini(ini_path)
+    ttl_alpha_globals: dict[str, float] = {}
+    for raw in ini_path.read_text(encoding='utf-8', errors='replace').splitlines():
+        match = re.fullmatch(r'global\s+(?:persist\s+)?(\$ttl_alpha_\w+)\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))', raw.strip())
+        if match:
+            ttl_alpha_globals[match.group(1)] = float(match.group(2))
+
+    def resolve_ttl_alpha(value: str) -> float | None:
+        value = value.strip()
+        try:
+            return float(value)
+        except ValueError:
+            return ttl_alpha_globals.get(value)
 
     resources: dict[str, ResourceDef] = {}
     for section in sections:
@@ -356,6 +370,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         pending_color_bindings: list[dict] = []
         pending_ttl_first: int | None = None
         pending_ttl_count: int | None = None
+        pending_ttl_alpha: float | None = None
+        pending_ttl_mask_channel: int | None = None
         current_resources: dict[str, str] = {}
         current_texture_refs: dict[str, str] = {}
         seen_draws: set[tuple] = set()
@@ -390,21 +406,25 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             if tex:
                 kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
                 resource_name = tex.group(2)
-                if kind not in comp.texture_refs:
-                    comp.texture_refs[kind] = resource_name
-                current_texture_refs[kind] = resource_name
-                if kind == 'Diffuse':
-                    for condition in reversed(condition_stack):
-                        cm = re.fullmatch(r'\$(\w*color\w*)\s*==\s*(-?\d+)', condition.strip(), re.IGNORECASE)
-                        if cm:
-                            binding = {
-                                'variable': '$' + cm.group(1),
-                                'value': int(cm.group(2)),
-                                'resource': resource_name,
-                            }
-                            if binding not in pending_color_bindings:
-                                pending_color_bindings.append(binding)
-                            break
+                color_match = None
+                for condition in reversed(condition_stack):
+                    cm = re.fullmatch(r'\$(\w*color\w*)\s*==\s*(-?\d+)', condition.strip(), re.IGNORECASE)
+                    if cm:
+                        color_match = ('$' + cm.group(1), int(cm.group(2)))
+                        break
+                default_color_value = defaults.get(color_match[0], 0) if color_match is not None else None
+                if color_match is None or color_match[1] == default_color_value:
+                    if kind not in comp.texture_refs:
+                        comp.texture_refs[kind] = resource_name
+                    current_texture_refs[kind] = resource_name
+                if kind == 'Diffuse' and color_match is not None:
+                    binding = {
+                        'variable': color_match[0],
+                        'value': color_match[1],
+                        'resource': resource_name,
+                    }
+                    if binding not in pending_color_bindings:
+                        pending_color_bindings.append(binding)
 
             if stripped.startswith('if '):
                 condition_stack.append(stripped[3:].strip())
@@ -426,15 +446,31 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                     pending_ttl_count = int(ttl_value.group(2))
                 continue
 
+            if stripped.startswith(r'$\EFMITTL\alpha') and '=' in stripped:
+                pending_ttl_alpha = resolve_ttl_alpha(stripped.split('=', 1)[1])
+                continue
+            if stripped.startswith(r'$\EFMITTL\mask_channel') and '=' in stripped:
+                try:
+                    pending_ttl_mask_channel = int(stripped.split('=', 1)[1].strip())
+                except ValueError:
+                    pass
+                continue
+
             is_ttl_draw = stripped.startswith(';') and 'EFMI TTL:' in stripped
             if ttl_run_re.match(stripped):
                 if pending_ttl_first is None or pending_ttl_count is None:
                     continue
                 count, first = pending_ttl_count, pending_ttl_first
+                ttl_alpha = pending_ttl_alpha
+                ttl_mask_channel = pending_ttl_mask_channel
                 pending_ttl_count = None
                 pending_ttl_first = None
+                pending_ttl_alpha = None
+                pending_ttl_mask_channel = None
                 is_ttl_draw = True
             else:
+                ttl_alpha = None
+                ttl_mask_channel = None
                 run = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
                 if run:
                     external_invocations.append((
@@ -461,6 +497,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 first,
                 tuple(conditions),
                 is_ttl_draw,
+                ttl_alpha,
+                ttl_mask_channel,
                 tuple(sorted(draw_resources.items())),
                 tuple(sorted(draw_textures.items())),
             )
@@ -475,6 +513,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 mesh_name=pending_mesh_name,
                 commented_vertex_count=pending_vertex_count,
                 ttl=is_ttl_draw,
+                ttl_alpha=ttl_alpha,
+                ttl_mask_channel=ttl_mask_channel,
                 color_bindings=list(pending_color_bindings),
                 resources=draw_resources,
                 texture_refs=draw_textures,
@@ -512,6 +552,8 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         local_conditions: list[str] = []
         pending_ttl_first: int | None = None
         pending_ttl_count: int | None = None
+        pending_ttl_alpha: float | None = None
+        pending_ttl_mask_channel: int | None = None
 
         for raw in target.lines:
             stripped = raw.strip()
@@ -555,13 +597,27 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                     pending_ttl_count = int(ttl_value.group(2))
                 continue
 
+            if stripped.startswith(r'$\EFMITTL\alpha') and '=' in stripped:
+                pending_ttl_alpha = resolve_ttl_alpha(stripped.split('=', 1)[1])
+                continue
+            if stripped.startswith(r'$\EFMITTL\mask_channel') and '=' in stripped:
+                try:
+                    pending_ttl_mask_channel = int(stripped.split('=', 1)[1].strip())
+                except ValueError:
+                    pass
+                continue
+
             is_ttl_draw = stripped.startswith(';') and 'EFMI TTL:' in stripped
             if ttl_run_re.match(stripped):
                 if pending_ttl_first is None or pending_ttl_count is None:
                     continue
                 count, first = pending_ttl_count, pending_ttl_first
+                ttl_alpha = pending_ttl_alpha
+                ttl_mask_channel = pending_ttl_mask_channel
                 pending_ttl_count = None
                 pending_ttl_first = None
+                pending_ttl_alpha = None
+                pending_ttl_mask_channel = None
                 is_ttl_draw = True
             else:
                 if stripped.startswith(';') and not is_ttl_draw:
@@ -755,12 +811,19 @@ def decode_positions(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray]:
     return pos.astype(np.float32), encoded
 
 
-def decode_texcoords(path: Path, stride: int) -> np.ndarray:
+def decode_texcoords(path: Path, stride: int) -> tuple[np.ndarray, dict[int, np.ndarray]]:
     rows = read_structured(path, stride)
     uv = rows[:, :8].copy().view('<f4').reshape((-1, 2)).astype(np.float32)
     # EFMI Tools imports DirectX-style UVs into Blender with V flipped.
     uv[:, 1] = 1.0 - uv[:, 1]
-    return uv
+    extra: dict[int, np.ndarray] = {}
+    if stride == 12:
+        # Verified against official Endfield hair meshes: the four trailing
+        # bytes are signed normalized UV2 XYZW.  Most character shaders only
+        # use XY; ZW are still preserved for the upstream 4-component writer.
+        uv2 = rows[:, 8:12].astype(np.int8).astype(np.float32) / 127.0
+        extra[2] = uv2
+    return uv, extra
 
 
 def decode_indices(path: Path, resource: ResourceDef | None = None) -> np.ndarray:
@@ -836,7 +899,7 @@ def load_mesh_buffers(root: Path, parsed: ParsedMod, resource_names: dict[str, s
     ib = decode_indices(resource_path(root, res('ib')), res('ib'))
     pos, encoded = decode_positions(resource_path(root, res('vb0')), res('vb0').stride or 16)
     normals = decode_normals_10_10_10_2(encoded)
-    uv = decode_texcoords(resource_path(root, res('vb1')), res('vb1').stride or 8)
+    uv, extra_uvs = decode_texcoords(resource_path(root, res('vb1')), res('vb1').stride or 8)
     weights, blend_indices, blend_mode = decode_blend(resource_path(root, res('vb2')), res('vb2').stride or 16)
 
     vertex_counts = {len(pos), len(uv), len(weights), len(blend_indices)}
@@ -848,6 +911,7 @@ def load_mesh_buffers(root: Path, parsed: ParsedMod, resource_names: dict[str, s
         'positions': pos,
         'normals': normals,
         'uv': uv,
+        'extra_uvs': extra_uvs,
         'weights': weights,
         'blend_indices': blend_indices,
         'blend_mode': blend_mode,
@@ -856,7 +920,8 @@ def load_mesh_buffers(root: Path, parsed: ParsedMod, resource_names: dict[str, s
 
 def compact_range(positions: np.ndarray, uv: np.ndarray, normals: np.ndarray,
                   weights: np.ndarray, blend_indices: np.ndarray,
-                  ib: np.ndarray, first: int, count: int):
+                  ib: np.ndarray, first: int, count: int,
+                  extra_uvs: dict[int, np.ndarray] | None = None):
     if first < 0 or count < 0 or first + count > len(ib):
         raise ValueError(f'draw range {first}+{count} outside IB length {len(ib)}')
     range_indices = ib[first:first + count]
@@ -866,7 +931,7 @@ def compact_range(positions: np.ndarray, uv: np.ndarray, normals: np.ndarray,
         raise ValueError('empty draw range')
     src_ids, inverse = np.unique(range_indices, return_inverse=True)
     faces = inverse.reshape((-1, 3)).astype(np.uint32)
-    return {
+    result = {
         'src_ids': src_ids.astype(np.uint32),
         'faces': faces,
         'positions': positions[src_ids],
@@ -875,6 +940,12 @@ def compact_range(positions: np.ndarray, uv: np.ndarray, normals: np.ndarray,
         'weights': weights[src_ids],
         'blend_indices': blend_indices[src_ids],
     }
+    if extra_uvs:
+        result['extra_uvs'] = {
+            channel: values[src_ids]
+            for channel, values in extra_uvs.items()
+        }
+    return result
 
 
 def default_condition_visible(conditions: Iterable[str], defaults: dict[str, int]) -> bool:

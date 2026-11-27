@@ -6,6 +6,7 @@ blender -b --factory-startup -noaudio --python blender_reconstruct.py -- <mod_ro
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import sys
 import time
@@ -103,6 +104,10 @@ def set_custom_props(obj, draw, comp, blend_mode: str, unique_vertices: int):
     obj['efmi_draw_count'] = draw.count
     obj['efmi_conditions'] = ' && '.join(draw.conditions)
     obj['efmi_ttl_draw'] = draw.ttl
+    if draw.ttl_alpha is not None:
+        obj['efmi_ttl_alpha'] = draw.ttl_alpha
+    if draw.ttl_mask_channel is not None:
+        obj['efmi_ttl_mask_channel'] = draw.ttl_mask_channel
     obj['efmi_color_bindings_json'] = json.dumps(draw.color_bindings, ensure_ascii=False, separators=(',', ':'))
     obj['efmi_commented_vertex_count'] = draw.commented_vertex_count or -1
     obj['efmi_unique_vertex_count'] = unique_vertices
@@ -140,7 +145,7 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults):
     compact = compact_range(
         buffers['positions'], buffers['uv'], buffers['normals'],
         buffers['weights'], buffers['blend_indices'], buffers['ib'],
-        draw.first, draw.count,
+        draw.first, draw.count, buffers.get('extra_uvs'),
     )
     src_ids = compact['src_ids']
     faces_np = compact['faces']
@@ -176,7 +181,7 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults):
     face_flat = faces_np.reshape(-1)
     # positions/uv/normals returned by compact_range are already compacted,
     # so loop lookup uses compact vertex ids directly rather than original ids.
-    uv_layer = mesh.uv_layers.new(name='TEXCOORD0.xy')
+    uv_layer = mesh.uv_layers.new(name='UV0')
     uv_blender = uv.copy()
     uv_blender[:, 1] = 1.0 - uv_blender[:, 1]
     loop_uv = uv_blender[face_flat].reshape(-1).astype(np.float32)
@@ -184,13 +189,66 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults):
     uv_layer.active = True
     uv_layer.active_render = True
 
+    extra_uvs = compact.get('extra_uvs') or {}
+    uv_slots = [{
+        'channel': 0,
+        'layer': 'UV0',
+        'dimension': 2,
+        'zw': '',
+    }]
+    uv_dimensions = [2, 0, 0, 0, 0, 0, 0, 0]
+    uv2 = extra_uvs.get(2)
+    if uv2 is not None and len(uv2) == len(positions) and uv2.shape[1] >= 4:
+        uv2_layer = mesh.uv_layers.new(name='UV2')
+        loop_uv2 = uv2[:, :2][face_flat].reshape(-1).astype(np.float32)
+        uv2_layer.data.foreach_set('uv', loop_uv2)
+        zw_attr = mesh.attributes.new(name='UV2_ZW', type='FLOAT2', domain='POINT')
+        zw_attr.data.foreach_set('vector', uv2[:, 2:4].reshape(-1).astype(np.float32))
+        uv_slots.append({
+            'channel': 2,
+            'layer': 'UV2',
+            'dimension': 4,
+            'zw': 'UV2_ZW',
+        })
+        uv_dimensions[2] = 4
+    mesh['author_uv_dimensions_json'] = json.dumps(uv_dimensions, separators=(',', ':'))
+    mesh['eiem_uv_dimensions_json'] = json.dumps(uv_dimensions, separators=(',', ':'))
+    mesh['author_uv_slots_json'] = json.dumps(uv_slots, separators=(',', ':'))
+
     # Import the encoded per-vertex normals as custom split normals. Blender
     # 4.1+ (including 5.x) writes them directly from vertices; the removed
     # create_normals_split() API must not be used here.
     try:
         mesh.polygons.foreach_set('use_smooth', np.ones(len(mesh.polygons), dtype=np.int8))
-        mesh.normals_split_custom_set_from_vertices(normals.astype(np.float32).tolist())
+        n_arr = normals.astype(np.float32).copy()
+        n_len = np.linalg.norm(n_arr, axis=1)
+        bad_n = ~np.isfinite(n_len) | (n_len <= 1e-6)
+        if np.any(bad_n):
+            geom_n = np.empty((len(mesh.vertices), 3), dtype=np.float32)
+            mesh.vertices.foreach_get('normal', geom_n.ravel())
+            g_len = np.linalg.norm(geom_n, axis=1)
+            for idx in np.flatnonzero(bad_n):
+                if np.isfinite(g_len[idx]) and g_len[idx] > 1e-6:
+                    n_arr[idx] = geom_n[idx] / g_len[idx]
+                else:
+                    n_arr[idx] = (0.0, 0.0, 1.0)
+            obj['degenerate_normals_repaired'] = int(np.sum(bad_n))
+        mesh.normals_split_custom_set_from_vertices(n_arr.tolist())
         mesh.update()
+        cn = np.empty((len(mesh.loops), 3), dtype=np.float32)
+        mesh.corner_normals.foreach_get('vector', cn.ravel())
+        cn_len = np.linalg.norm(cn, axis=1)
+        bad_c = ~np.isfinite(cn_len) | (cn_len <= 1e-6)
+        if np.any(bad_c):
+            for idx in np.flatnonzero(bad_c):
+                poly_n = mesh.polygons[idx // 3].normal
+                if math.isfinite(poly_n.length) and poly_n.length > 1e-6:
+                    cn[idx] = (poly_n.x, poly_n.y, poly_n.z)
+                else:
+                    cn[idx] = (0.0, 0.0, 1.0)
+            mesh.normals_split_custom_set(cn.tolist())
+            mesh.update()
+            obj['degenerate_corner_normals_repaired'] = int(np.sum(bad_c))
     except Exception as exc:
         obj['normal_import_warning'] = str(exc)
 

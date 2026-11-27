@@ -5,7 +5,7 @@ variables, converter-local dependencies, and a small number of known install
 locations.  Downloads always require confirmation unless --yes is supplied.
 """
 from pathlib import Path
-import hashlib, json, os, re, shutil, subprocess, sys, urllib.request, zipfile
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
 BLENDER_VERSION = '5.2.5'
 BLENDER_URL = f'https://download.blender.org/release/Blender5.2/blender-{BLENDER_VERSION}-windows-x64.zip'
@@ -16,6 +16,85 @@ ANIMESTUDIO_SHA256 = '3a217a3edc44bf73ba613225fff50c346e2f07fbac2da748516c768387
 EFF_ADDON_VERSION = '0.50.38'
 EFF_ADDON_URL = f'https://github.com/ssice-a/EFF-blender/releases/download/v{EFF_ADDON_VERSION}/EFF_Blender_v{EFF_ADDON_VERSION}.zip'
 EFF_ADDON_SHA256 = '7cc3f62b4860911d7c58279db5c03386d6da36816abe11c0ac9ebcd7b5373f39'
+
+
+def _ensure_utf8_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            try:
+                stream.reconfigure(encoding='utf-8', errors='replace')
+            except Exception:
+                pass
+
+
+def emit_progress(**payload):
+    # ensure_ascii=True keeps the JSON payload pure ASCII on the wire so Windows
+    # pipe codepages can never corrupt Chinese text; json.loads restores Unicode.
+    print('[PROGRESS] ' + json.dumps(payload, ensure_ascii=True), flush=True)
+
+
+INDEX_PROGRESS_RE = re.compile(
+    r'INDEX-PROGRESS\s+(\d+)/(\d+)\s+parsed=(\d+)\s+reused=(\d+)\s+removed=(\d+)'
+)
+
+
+def run_index_update_streamed(animestudio, game, ws, cwd, log_file=None):
+    """Run AnimeStudio --update-eff-index and stream real-time INDEX-PROGRESS events."""
+    cmd = [str(animestudio), '--update-eff-index', str(game), str(ws)]
+    started = time.perf_counter()
+    last_emit = 0.0
+    emit_progress(stage='index', name='正在扫描游戏资产清单', percent=0, done=0, total=0, parsed=0, reused=0, removed=0)
+    log_fh = None
+    if log_file is not None:
+        Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+        log_fh = Path(log_file).open('w', encoding='utf-8', errors='replace')
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if log_fh is not None:
+                log_fh.write(line)
+            m = INDEX_PROGRESS_RE.search(line)
+            if m:
+                done = int(m.group(1))
+                total = int(m.group(2))
+                parsed = int(m.group(3))
+                reused = int(m.group(4))
+                removed = int(m.group(5))
+                now = time.perf_counter()
+                if now - last_emit >= 0.25 or (total > 0 and done >= total):
+                    elapsed = max(0.1, now - started)
+                    rate = done / elapsed
+                    eta_sec = int((total - done) / rate) if rate > 1.0 and total > done else 0
+                    pct = int(done * 100 / total) if total > 0 else 0
+                    emit_progress(
+                        stage='index',
+                        name='本地增量更新索引',
+                        percent=pct,
+                        done=done,
+                        total=total,
+                        parsed=parsed,
+                        reused=reused,
+                        removed=removed,
+                        rate=round(rate, 1),
+                        eta_sec=eta_sec,
+                    )
+                    last_emit = now
+            else:
+                print(line, end='', flush=True)
+        return proc.wait()
+    finally:
+        if log_fh is not None:
+            log_fh.close()
 
 
 class DependencyResolver:
@@ -70,39 +149,66 @@ class DependencyResolver:
                 return archive
         self.log(f'downloading {name}: {url}')
         digest = hashlib.sha256()
-        with urllib.request.urlopen(url) as response, archive.open('wb') as out:
+        started = time.perf_counter()
+        last_emit = 0.0
+        req = urllib.request.Request(url, headers={'User-Agent': 'efmi-to-eff-converter/2.0'})
+        with urllib.request.urlopen(req) as response, archive.open('wb') as out:
             total = int(response.headers.get('content-length') or 0)
             done = 0
-            next_report = 50 * 1024 * 1024
+            next_report = 25 * 1024 * 1024
+            emit_progress(stage='download', name=name, done_mb=0.0, total_mb=round(total / 1048576, 1), percent=0, speed_mbps=0.0)
             while True:
-                chunk = response.read(1024 * 1024)
+                chunk = response.read(512 * 1024)
                 if not chunk:
                     break
                 out.write(chunk)
                 digest.update(chunk)
                 done += len(chunk)
+                now = time.perf_counter()
+                if now - last_emit >= 0.25 or (total and done >= total):
+                    elapsed = max(0.05, now - started)
+                    speed = (done / 1048576) / elapsed
+                    pct = int(done * 100 / total) if total else -1
+                    emit_progress(
+                        stage='download',
+                        name=name,
+                        done_mb=round(done / 1048576, 1),
+                        total_mb=round(total / 1048576, 1),
+                        percent=pct,
+                        speed_mbps=round(speed, 2),
+                    )
+                    last_emit = now
                 if done >= next_report:
                     if total:
-                        self.log(f'{name} download {done / 1048576:.0f}/{total / 1048576:.0f} MB')
+                        self.log(f'{name} download {done / 1048576:.1f}/{total / 1048576:.1f} MB')
                     else:
-                        self.log(f'{name} download {done / 1048576:.0f} MB')
-                    next_report += 50 * 1024 * 1024
+                        self.log(f'{name} download {done / 1048576:.1f} MB')
+                    next_report += 25 * 1024 * 1024
         actual = digest.hexdigest()
         if sha256 and actual.lower() != sha256.lower():
             archive.unlink(missing_ok=True)
             raise RuntimeError(f'{name} download sha256 mismatch: expected {sha256}, got {actual}')
+        emit_progress(stage='download_done', name=name, percent=100, sha256=actual)
         self.log(f'downloaded {archive} sha256={actual}')
         return archive
 
     @staticmethod
-    def safe_extract(zip_path, target):
+    def safe_extract(zip_path, target, name='archive'):
         target = Path(target).resolve()
         with zipfile.ZipFile(zip_path) as zf:
-            for member in zf.infolist():
+            members = zf.infolist()
+            total = max(1, len(members))
+            emit_progress(stage='extract', name=name, percent=0, files=total)
+            last_emit = 0.0
+            for idx, member in enumerate(members, 1):
                 dest = (target / member.filename).resolve()
                 if target != dest and target not in dest.parents:
                     raise RuntimeError(f'unsafe zip member: {member.filename}')
-            zf.extractall(target)
+                zf.extract(member, target)
+                now = time.perf_counter()
+                if now - last_emit >= 0.2 or idx == total:
+                    emit_progress(stage='extract', name=name, percent=int(idx * 100 / total), done_files=idx, total_files=total)
+                    last_emit = now
 
     def install_archive(self, name, archive, install_dir, marker_file):
         install_dir = Path(install_dir).resolve()
@@ -111,7 +217,7 @@ class DependencyResolver:
             shutil.rmtree(staging)
         staging.mkdir(parents=True, exist_ok=True)
         try:
-            self.safe_extract(archive, staging)
+            self.safe_extract(archive, staging, name=name)
             if name == 'EFF_Blender':
                 markers = [p for p in staging.rglob('__init__.py') if p.parent.name == 'EFF_Blender']
                 if not markers:
@@ -392,3 +498,255 @@ class DependencyResolver:
         if typed and self.valid_game_dir(typed):
             return typed.resolve()
         raise RuntimeError('game directory not found; pass --game or set EFMI_GAME')
+
+    def probe_all(self, explicit_game=None, explicit_blender=None, explicit_addon=None, explicit_animestudio=None):
+        """Fast non-downloading probe of every external dependency & asset index."""
+        out = {}
+
+        # Blender 5.2
+        b_found = None
+        b_ver = None
+        env_b = os.environ.get('EFMI_BLENDER')
+        for cand in (
+            Path(explicit_blender).expanduser() if explicit_blender else None,
+            Path(env_b).expanduser() if env_b else None,
+            self.root / 'dependencies' / 'blender' / 'blender.exe',
+            self.root / 'blender' / 'blender.exe',
+            Path('C:/Program Files/Blender Foundation/Blender 5.2/blender.exe'),
+        ):
+            if cand and cand.is_dir():
+                cand = cand / 'blender.exe'
+            if self.valid_blender(cand):
+                ver = self.blender_version(cand)
+                if ver and ver[:2] == (5, 2):
+                    b_found = str(cand.resolve())
+                    b_ver = '.'.join(map(str, ver))
+                    break
+        out['blender'] = {
+            'name': f'Blender {BLENDER_VERSION} Portable',
+            'ok': bool(b_found),
+            'version': b_ver or '',
+            'path': b_found or '',
+            'hint': f'v{b_ver}' if b_ver else f'未安装（可一键下载 {BLENDER_VERSION} 便携版，约 310 MB）',
+            'installable': True,
+        }
+
+        # EFF_Blender addon
+        a_found = None
+        env_a = os.environ.get('EFMI_EFF_ADDON')
+        for cand in (
+            self.addon_parent(explicit_addon) if explicit_addon else None,
+            self.addon_parent(env_a) if env_a else None,
+            self.root / 'dependencies' / 'addon-scripts' / 'addons',
+            self.root / 'addon-scripts' / 'addons',
+            Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons',
+        ):
+            if self.valid_addon_parent(cand):
+                a_found = str((cand / 'EFF_Blender').resolve())
+                break
+        out['eff_addon'] = {
+            'name': f'EFF_Blender 插件 v{EFF_ADDON_VERSION}',
+            'ok': bool(a_found),
+            'version': EFF_ADDON_VERSION if a_found else '',
+            'path': a_found or '',
+            'hint': '已就绪' if a_found else f'未安装（可一键下载 v{EFF_ADDON_VERSION}）',
+            'installable': True,
+        }
+
+        # EFF Shared Native Tools
+        native = self.find_eff_native_tools()
+        out['shared_tools'] = {
+            'name': 'EFF Shared Native Tools',
+            'ok': bool(native),
+            'version': '',
+            'path': str(native) if native else '',
+            'hint': '已就绪（eff_author_core / texconv）' if native else '未准备（依赖 Blender + EFF_Blender，可一键准备）',
+            'installable': True,
+        }
+
+        # AnimeStudio
+        as_found = None
+        env_as = os.environ.get('EFMI_ANIMESTUDIO')
+        for cand in (
+            self.animestudio_exe(explicit_animestudio) if explicit_animestudio else None,
+            self.animestudio_exe(env_as) if env_as else None,
+            self.root / 'dependencies' / 'animestudio' / 'AnimeStudio.GUI.exe',
+            self.root / 'reference' / 'AnimeStudio_v1.9.7_net10.0-windows' / 'AnimeStudio.GUI.exe',
+        ):
+            if self.valid_animestudio(cand):
+                as_found = str(self.animestudio_exe(cand))
+                break
+        out['animestudio'] = {
+            'name': f'AnimeStudio v{ANIMESTUDIO_VERSION}',
+            'ok': bool(as_found),
+            'version': ANIMESTUDIO_VERSION if as_found else '',
+            'path': as_found or '',
+            'hint': '已就绪（用于生成缺失的官方 .eff 源包）' if as_found else f'未安装（生成新角色官方源时需要，可一键下载）',
+            'installable': True,
+        }
+
+        # Endfield asset index
+        ws = (self.root / 'dependencies' / 'animestudio-workspace').resolve()
+        idx_file = ws / 'index' / 'endfield_assets.eidx'
+        manifest_file = ws / 'index' / 'endfield-index-manifest.json'
+        idx_ok = idx_file.is_file()
+        idx_mb = round(idx_file.stat().st_size / 1048576, 1) if idx_ok else 0.0
+        idx_detail = ''
+        if idx_ok and manifest_file.is_file():
+            try:
+                mf = json.loads(manifest_file.read_text(encoding='utf-8-sig'))
+                bundles = int(mf.get('BundleCount') or 0)
+                assets = int(mf.get('AssetCount') or 0)
+                created = str(mf.get('CreatedUtc') or '')[:10]
+                bits = [f'{idx_mb} MB']
+                if bundles:
+                    bits.append(f'{bundles:,} Bundles')
+                if assets:
+                    bits.append(f'{assets:,} 资产')
+                if created:
+                    bits.append(f'更新于 {created}')
+                idx_detail = ' · '.join(bits)
+            except Exception:
+                idx_detail = f'{idx_mb} MB'
+        out['eff_index'] = {
+            'name': 'Endfield 资产索引 (eidx)',
+            'ok': idx_ok,
+            'version': '',
+            'path': str(idx_file) if idx_ok else str(ws),
+            'hint': f'已缓存（{idx_detail}）' if idx_ok else '尚未构建（可下载云端预建索引，或直接本地增量构建）',
+            'installable': True,
+        }
+
+        # Game directory
+        g_found = None
+        env_g = os.environ.get('EFMI_GAME')
+        g_cands = [
+            Path(explicit_game).expanduser() if explicit_game else None,
+            Path(env_g).expanduser() if env_g else None,
+        ] + [Path(f'{d}:/Games/GRYPHLINK/games/Arknights Endfield') for d in 'CDEFGHIJKLMNOPQRSTUVWXYZ']
+        for cand in g_cands:
+            if self.valid_game_dir(cand):
+                g_found = str(cand.resolve())
+                break
+        out['game_dir'] = {
+            'name': '终末地游戏目录 (Endfield.exe)',
+            'ok': bool(g_found),
+            'version': '',
+            'path': g_found or '',
+            'mods_dir': str((Path(g_found) / 'plugin' / 'mods').resolve()) if g_found else '',
+            'hint': g_found or '未在常见 GRYPHLINK 路径找到，请手动指定',
+            'installable': False,
+        }
+        return out
+
+
+def _cli_main():
+    _ensure_utf8_stdio()
+    ap = argparse.ArgumentParser(description='Probe or install converter dependencies with structured progress')
+    ap.add_argument('--action', required=True, choices=[
+        'probe', 'install-blender', 'install-addon', 'install-animestudio',
+        'install-shared-tools', 'download-index', 'update-index', 'import-index',
+    ])
+    ap.add_argument('--game', help='Arknights Endfield game directory')
+    ap.add_argument('--blender', help='Explicit Blender 5.2 path')
+    ap.add_argument('--eff-addon', help='Explicit EFF_Blender addon path')
+    ap.add_argument('--animestudio', help='Explicit AnimeStudio path')
+    ap.add_argument('--index-file', help='Local .effindex.gz archive path for import-index')
+    ap.add_argument('--yes', action='store_true')
+    args = ap.parse_args()
+
+    root = Path(__file__).resolve().parents[1]
+    resolver = DependencyResolver(root, interactive=not args.yes, assume_yes=args.yes, allow_download=True)
+
+    if args.action == 'probe':
+        print(json.dumps(resolver.probe_all(args.game, args.blender, args.eff_addon, args.animestudio), ensure_ascii=False, indent=2))
+        return 0
+    if args.action == 'install-blender':
+        path = resolver.resolve_blender(args.blender)
+        print('READY blender', path, flush=True)
+        return 0
+    if args.action == 'install-addon':
+        path = resolver.resolve_eff_addon(args.eff_addon)
+        print('READY eff_addon', path, flush=True)
+        return 0
+    if args.action == 'install-animestudio':
+        path = resolver.resolve_animestudio(args.animestudio)
+        print('READY animestudio', path, flush=True)
+        return 0
+    if args.action == 'install-shared-tools':
+        blender = resolver.resolve_blender(args.blender)
+        addon_parent = resolver.resolve_eff_addon(args.eff_addon)
+        os.environ['BLENDER_USER_SCRIPTS'] = str(addon_parent.parent if addon_parent.name.lower() == 'addons' else addon_parent)
+        os.environ['EFF_RESOURCE_ROOT'] = str(resolver.eff_resource_root())
+        emit_progress(stage='shared_tools', name='正在准备 EFF Shared Native Tools', percent=-1)
+        cmd = [str(blender), '-b', '--factory-startup', '-noaudio', '--python', str(root / 'tools' / 'prepare_eff_shared_tools.py')]
+        cp = subprocess.run(cmd, cwd=root)
+        if cp.returncode:
+            raise SystemExit(cp.returncode)
+        emit_progress(stage='shared_tools', name='EFF Shared Native Tools 已就绪', percent=100)
+        print('READY shared_tools', resolver.find_eff_native_tools(), flush=True)
+        return 0
+    if args.action == 'download-index':
+        animestudio = resolver.resolve_animestudio(args.animestudio)
+        game = resolver.resolve_game_dir(args.game)
+        ws = (root / 'dependencies' / 'animestudio-workspace').resolve()
+        ws.mkdir(parents=True, exist_ok=True)
+        emit_progress(stage='index', name='正在查询 GitHub 预建索引目录', percent=-1)
+        dl = resolver.download_prebuilt_eff_index()
+        if not dl:
+            raise SystemExit('未找到可用的云端预建索引，请改用“本地增量更新”')
+        archive, version = dl
+        emit_progress(stage='index', name=f'正在校验并导入预建索引 {version}', percent=-1)
+        cp = subprocess.run(
+            [str(animestudio), '--import-eff-index', str(game), str(ws), str(archive)],
+            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
+        )
+        if cp.stdout:
+            print(cp.stdout, end='', flush=True)
+        if cp.returncode:
+            if 'does not match the installed game content' in (cp.stdout or ''):
+                print('WARNING 云端预建索引与当前游戏版本不匹配，自动回退为本地增量更新…', flush=True)
+                rc = run_index_update_streamed(animestudio, game, ws, root)
+                if rc:
+                    raise SystemExit(rc)
+            else:
+                raise SystemExit(cp.returncode)
+        emit_progress(stage='index', name='Endfield 资产索引已就绪', percent=100)
+        print('READY eff_index', ws / 'index' / 'endfield_assets.eidx', flush=True)
+        return 0
+    if args.action == 'import-index':
+        if not args.index_file or not Path(args.index_file).is_file():
+            raise SystemExit('请指定有效的本地索引包 (.effindex.gz)')
+        animestudio = resolver.resolve_animestudio(args.animestudio)
+        game = resolver.resolve_game_dir(args.game)
+        ws = (root / 'dependencies' / 'animestudio-workspace').resolve()
+        ws.mkdir(parents=True, exist_ok=True)
+        emit_progress(stage='index', name=f'正在导入本地索引包 {Path(args.index_file).name}', percent=-1)
+        cp = subprocess.run(
+            [str(animestudio), '--import-eff-index', str(game), str(ws), str(Path(args.index_file).resolve())],
+            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
+        )
+        if cp.stdout:
+            print(cp.stdout, end='', flush=True)
+        if cp.returncode:
+            raise SystemExit(cp.returncode)
+        emit_progress(stage='index', name='本地索引包导入完成', percent=100)
+        print('READY eff_index', ws / 'index' / 'endfield_assets.eidx', flush=True)
+        return 0
+    if args.action == 'update-index':
+        animestudio = resolver.resolve_animestudio(args.animestudio)
+        game = resolver.resolve_game_dir(args.game)
+        ws = (root / 'dependencies' / 'animestudio-workspace').resolve()
+        ws.mkdir(parents=True, exist_ok=True)
+        idx_file = ws / 'index' / 'endfield_assets.eidx'
+        rc = run_index_update_streamed(animestudio, game, ws, root)
+        if rc:
+            raise SystemExit(rc)
+        emit_progress(stage='index', name='Endfield 资产索引更新完成', percent=100)
+        print('READY eff_index', idx_file, flush=True)
+        return 0
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(_cli_main())
