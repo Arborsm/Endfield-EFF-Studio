@@ -588,16 +588,17 @@ class EnvProbeWorker(QThread):
 
 
 class UpdateCheckWorker(QThread):
-    finished_check = Signal(dict, bool)  # (report, is_manual)
+    finished_check = Signal(dict, bool, bool)  # (report, is_manual, silent)
 
-    def __init__(self, env_info: dict[str, dict[str, Any]], force: bool = False, parent: QObject | None = None):
+    def __init__(self, env_info: dict[str, dict[str, Any]], force: bool = False, silent: bool = False, parent: QObject | None = None):
         super().__init__(parent)
         self.env_info = dict(env_info or {})
         self.force = force
+        self.silent = silent
 
     def run(self) -> None:
         report = update_checker.check_all_updates(ROOT, self.env_info, force=self.force)
-        self.finished_check.emit(report, self.force)
+        self.finished_check.emit(report, self.force, self.silent)
 
 
 class ProcessStreamWorker(QThread):
@@ -2619,9 +2620,9 @@ class DepsPage(QScrollArea):
 
         specs = [
             ('blender', 'Blender 5.2.5 Portable（转换内核）', [('install-blender', '下载安装', True)], True),
-            ('eff_addon', 'EFF_Blender 插件 v0.50.38', [('install-addon', '下载安装', True)], False),
+            ('eff_addon', 'EFF_Blender 插件', [('update-addon', '安装 / 更新', True)], False),
             ('shared_tools', 'EFF Shared Native Tools（eff_author_core / texconv）', [('install-shared-tools', '自动准备', True)], False),
-            ('animestudio', 'AnimeStudio v1.9.7（官方角色源生成器）', [('install-animestudio', '下载安装', True)], False),
+            ('animestudio', 'AnimeStudio（官方角色源生成器）', [('update-animestudio', '安装 / 更新', True)], False),
             (
                 'eff_index',
                 'Endfield 资产索引 (endfield_assets.eidx)',
@@ -2750,7 +2751,7 @@ class DepsPage(QScrollArea):
             card.set_progress(True, f'📦 正在解压 {name}：{pct}% ({payload.get("done_files", 0):,} / {payload.get("total_files", 0):,} 文件)', pct)
         elif stage == 'index':
             card.set_progress(True, format_index_progress_text(payload), pct)
-        elif stage in ('shared_tools', 'download_done', 'switcher', 'eff_runtime'):
+        elif stage in ('shared_tools', 'download_done', 'switcher', 'eff_runtime', 'addon', 'animestudio'):
             card.set_progress(True, f'⚙ {name}', pct)
 
     def _on_install_all_or_cancel(self) -> None:
@@ -2897,6 +2898,7 @@ class ConverterStudioWindow(FluentWindow):
         self._dep_worker: ProcessStreamWorker | None = None
         self._dep_queue: list[str] = []
         self._prompted_update_sig: str = ''
+        self._recheck_updates_after_probe = False
 
         self._batch_jobs: list[dict[str, Any]] = []
         self._batch_index = -1
@@ -3073,7 +3075,10 @@ class ConverterStudioWindow(FluentWindow):
         self.home_page.update_environment(info, scan)
         if not self._initial_update_checked:
             self._initial_update_checked = True
-            QTimer.singleShot(800, lambda: self._start_update_check(False))
+            QTimer.singleShot(800, lambda: self._start_update_check(False, False))
+        elif self._recheck_updates_after_probe:
+            self._recheck_updates_after_probe = False
+            self._start_update_check(False, True)
         # Startup prompt when plugin/mods/ already contains EFF folders that can be organized into mod_library
         if not self._startup_mods_prompted and scan and int(scan.get('in_mods_count') or 0) > 0:
             self._startup_mods_prompted = True
@@ -3108,17 +3113,19 @@ class ConverterStudioWindow(FluentWindow):
         self.switchTo(self.deps_page)
         self._start_dep_install(dep_key, action, '')
 
-    def _start_update_check(self, force: bool = False) -> None:
+    def _start_update_check(self, force: bool = False, silent: bool = False) -> None:
         if self._update_worker and self._update_worker.isRunning():
             return
         self.home_page.set_checking_updates(True)
-        self._update_worker = UpdateCheckWorker(self._last_env_info, force=force, parent=self)
+        self._update_worker = UpdateCheckWorker(self._last_env_info, force=force, silent=silent, parent=self)
         self._update_worker.finished_check.connect(self._on_update_checked)
         self._update_worker.start()
 
-    def _on_update_checked(self, report: dict[str, Any], is_manual: bool) -> None:
+    def _on_update_checked(self, report: dict[str, Any], is_manual: bool, silent: bool = False) -> None:
         self.home_page.set_checking_updates(False)
         self.home_page.update_version_report(report)
+        if silent:
+            return
         updates = list(report.get('updates') or [])
         ignored = dict(self.settings.get('ignored_updates') or {})
         visible_updates = [
@@ -3227,6 +3234,8 @@ class ConverterStudioWindow(FluentWindow):
 
     def _on_dep_finished(self, dep_key: str, code: int, elapsed: float) -> None:
         self.deps_page.set_active_dep(None)
+        if code == 0:
+            self._recheck_updates_after_probe = True
         self._start_env_probe()
         if code == 0:
             InfoBar.success('依赖已就绪', f'{dep_key} 完成（{elapsed:.1f}s）', duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self)

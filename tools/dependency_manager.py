@@ -723,6 +723,7 @@ class DependencyResolver:
 
         # EFF_Blender addon
         a_found = None
+        a_ver = ''
         env_a = os.environ.get('EFMI_EFF_ADDON')
         for cand in (
             self.addon_parent(explicit_addon) if explicit_addon else None,
@@ -732,14 +733,32 @@ class DependencyResolver:
             Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons',
         ):
             if self.valid_addon_parent(cand):
-                a_found = str((cand / 'EFF_Blender').resolve())
+                ad = (cand / 'EFF_Blender').resolve()
+                a_found = str(ad)
+                vf = ad / '.version.json'
+                if vf.is_file():
+                    try:
+                        a_ver = str(json.loads(vf.read_text(encoding='utf-8-sig')).get('tag') or '').lstrip('v')
+                    except Exception:
+                        pass
+                if not a_ver:
+                    init_py = ad / '__init__.py'
+                    if init_py.is_file():
+                        try:
+                            m = re.search(r'"version"\s*:\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)', init_py.read_text(encoding='utf-8', errors='ignore')[:2048])
+                            if m:
+                                a_ver = f'{m.group(1)}.{m.group(2)}.{m.group(3)}'
+                        except Exception:
+                            pass
+                if not a_ver:
+                    a_ver = EFF_ADDON_VERSION
                 break
         out['eff_addon'] = {
-            'name': f'EFF_Blender 插件 v{EFF_ADDON_VERSION}',
+            'name': f'EFF_Blender 插件 v{a_ver or EFF_ADDON_VERSION}',
             'ok': bool(a_found),
-            'version': EFF_ADDON_VERSION if a_found else '',
+            'version': a_ver if a_found else '',
             'path': a_found or '',
-            'hint': '已就绪' if a_found else f'未安装（可一键下载 v{EFF_ADDON_VERSION}）',
+            'hint': f'已就绪 (v{a_ver})' if a_found else f'未安装（可一键下载最新版）',
             'installable': True,
         }
 
@@ -756,6 +775,7 @@ class DependencyResolver:
 
         # AnimeStudio
         as_found = None
+        as_ver = ''
         env_as = os.environ.get('EFMI_ANIMESTUDIO')
         for cand in (
             self.animestudio_exe(explicit_animestudio) if explicit_animestudio else None,
@@ -764,14 +784,24 @@ class DependencyResolver:
             self.root / 'reference' / 'AnimeStudio_v1.9.7_net10.0-windows' / 'AnimeStudio.GUI.exe',
         ):
             if self.valid_animestudio(cand):
-                as_found = str(self.animestudio_exe(cand))
+                exe_p = self.animestudio_exe(cand)
+                as_found = str(exe_p)
+                vf = exe_p.parent / '.version.json'
+                if vf.is_file():
+                    try:
+                        as_ver = str(json.loads(vf.read_text(encoding='utf-8-sig')).get('tag') or '').lstrip('v')
+                    except Exception:
+                        pass
+                if not as_ver:
+                    m = re.search(r'v(\d+\.\d+\.\d+)', exe_p.parent.name, re.IGNORECASE)
+                    as_ver = m.group(1) if m else ANIMESTUDIO_VERSION
                 break
         out['animestudio'] = {
-            'name': f'AnimeStudio v{ANIMESTUDIO_VERSION}',
+            'name': f'AnimeStudio v{as_ver or ANIMESTUDIO_VERSION}',
             'ok': bool(as_found),
-            'version': ANIMESTUDIO_VERSION if as_found else '',
+            'version': as_ver if as_found else '',
             'path': as_found or '',
-            'hint': '已就绪（用于生成缺失的官方 .eff 源包）' if as_found else f'未安装（生成新角色官方源时需要，可一键下载）',
+            'hint': f'已就绪 (v{as_ver} · 用于生成缺失的官方 .eff 源包)' if as_found else '未安装（生成新角色官方源时需要，可一键下载最新版）',
             'installable': True,
         }
 
@@ -958,9 +988,9 @@ class DependencyResolver:
                 return cand.resolve()
         return None
 
-    def fetch_latest_eff_release(self) -> tuple[str, str, str]:
-        """Return (tag_name, asset_name, download_url) for latest ssice-a/EFF DLL zip."""
-        api_url = 'https://api.github.com/repos/ssice-a/EFF/releases/latest'
+    def fetch_latest_github_asset(self, repo: str, suffix: str) -> tuple[str, str, str]:
+        """Return (tag_name, asset_name, download_url) for latest GitHub release asset matching suffix."""
+        api_url = f'https://api.github.com/repos/{repo}/releases/latest'
         req = urllib.request.Request(
             api_url,
             headers={'User-Agent': 'Endfield-EFF-Studio/1.0.0', 'Accept': 'application/vnd.github+json'},
@@ -971,9 +1001,47 @@ class DependencyResolver:
         for asset in data.get('assets') or []:
             name = str(asset.get('name') or '')
             url = str(asset.get('browser_download_url') or '')
-            if name.lower().endswith('_dll.zip') and url:
+            if name.lower().endswith(suffix.lower()) and url:
                 return tag or 'latest', name, url
-        raise RuntimeError('GitHub ssice-a/EFF 最新 Release 中未找到 EFF_*_dll.zip 资产')
+        raise RuntimeError(f'GitHub {repo} 最新 Release 中未找到 *{suffix} 资产')
+
+    def update_eff_addon(self) -> tuple[Path, str]:
+        emit_progress(stage='addon', name='正在查询 ssice-a/EFF-blender 最新版本', percent=5)
+        tag, asset_name, url = self.fetch_latest_github_asset('ssice-a/EFF-blender', '.zip')
+        archive = self.download(f'EFF_Blender {tag}', url, sha256=None)
+        install_dir = self.root / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender'
+        self.install_archive('EFF_Blender', archive, install_dir, '__init__.py')
+        (install_dir / '.version.json').write_text(
+            json.dumps({'tag': tag, 'asset': asset_name, 'installed_at': time.strftime('%Y-%m-%d %H:%M:%S')}, ensure_ascii=False, indent=2),
+            encoding='utf-8',
+        )
+        # Also mirror into Blender 5.2 AppData addons dir if already installed there so Blender uses the updated version
+        appdata_addon = Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons/EFF_Blender'
+        if appdata_addon.is_dir():
+            try:
+                shutil.rmtree(appdata_addon)
+                shutil.copytree(install_dir, appdata_addon)
+                self.log(f'mirrored EFF_Blender {tag} -> {appdata_addon}')
+            except Exception as exc:
+                self.log(f'warning: could not mirror EFF_Blender to AppData: {exc}')
+        emit_progress(stage='addon', name=f'EFF_Blender {tag} 更新完成', percent=100)
+        return install_dir, tag
+
+    def update_animestudio(self) -> tuple[Path, str]:
+        emit_progress(stage='animestudio', name='正在查询 ssice-a/AnimeStudio 最新版本', percent=5)
+        tag, asset_name, url = self.fetch_latest_github_asset('ssice-a/AnimeStudio', 'net10.0-windows.zip')
+        archive = self.download(f'AnimeStudio {tag}', url, sha256=None)
+        install_dir = self.root / 'dependencies' / 'animestudio'
+        self.install_archive('AnimeStudio', archive, install_dir, 'AnimeStudio.GUI.exe')
+        (install_dir / '.version.json').write_text(
+            json.dumps({'tag': tag, 'asset': asset_name, 'installed_at': time.strftime('%Y-%m-%d %H:%M:%S')}, ensure_ascii=False, indent=2),
+            encoding='utf-8',
+        )
+        emit_progress(stage='animestudio', name=f'AnimeStudio {tag} 更新完成', percent=100)
+        return install_dir / 'AnimeStudio.GUI.exe', tag
+
+    def fetch_latest_eff_release(self) -> tuple[str, str, str]:
+        return self.fetch_latest_github_asset('ssice-a/EFF', '_dll.zip')
 
     def install_eff_runtime(self, explicit_game=None) -> tuple[Path, str]:
         game_dir = self.resolve_game_dir(explicit_game)
@@ -1136,7 +1204,8 @@ def _cli_main(argv=None):
     _ensure_utf8_stdio()
     ap = argparse.ArgumentParser(description='Probe or install converter dependencies with structured progress')
     ap.add_argument('--action', required=True, choices=[
-        'probe', 'install-blender', 'install-addon', 'install-animestudio',
+        'probe', 'install-blender', 'install-addon', 'update-addon',
+        'install-animestudio', 'update-animestudio',
         'install-shared-tools', 'download-index', 'update-index', 'import-index',
         'install-eff-runtime', 'uninstall-eff-runtime',
         'install-switcher', 'uninstall-switcher',
@@ -1167,9 +1236,17 @@ def _cli_main(argv=None):
         path = resolver.resolve_eff_addon(args.eff_addon)
         print('READY eff_addon', path, flush=True)
         return 0
+    if args.action == 'update-addon':
+        path, tag = resolver.update_eff_addon()
+        print('READY eff_addon', tag, path, flush=True)
+        return 0
     if args.action == 'install-animestudio':
         path = resolver.resolve_animestudio(args.animestudio)
         print('READY animestudio', path, flush=True)
+        return 0
+    if args.action == 'update-animestudio':
+        path, tag = resolver.update_animestudio()
+        print('READY animestudio', tag, path, flush=True)
         return 0
     if args.action == 'install-shared-tools':
         blender = resolver.resolve_blender(args.blender)
