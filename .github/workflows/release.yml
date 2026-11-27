@@ -43,8 +43,8 @@ jobs:
       - name: Package Studio & Switcher release zips
         shell: pwsh
         run: |
-          $ver = (python -c "import sys; sys.path.insert(0, 'tools'); import version; print(version.APP_VERSION)").Trim()
-          $pkg = (python -c "import sys; sys.path.insert(0, 'tools'); import version; print(version.PACKAGE_NAME)").Trim()
+          $ver = (python -c "from studio.version import APP_VERSION; print(APP_VERSION)").Trim()
+          $pkg = (python -c "from studio.version import PACKAGE_NAME; print(PACKAGE_NAME)").Trim()
           $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } elseif ("${{ inputs.tag_name }}") { "${{ inputs.tag_name }}" } else { "v$ver" }
           powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Version $ver -SkipPluginBuild -Zip
           New-Item -ItemType Directory -Force release/switcher-pkg | Out-Null
@@ -55,7 +55,7 @@ jobs:
           echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
           echo "STUDIO_ZIP=release/$pkg-v$ver-win64.zip" >> $env:GITHUB_ENV
           echo "SWITCHER_ZIP=release/eff-mod-switcher-v$ver-win64.zip" >> $env:GITHUB_ENV
-          python tools/changelog.py $tag --output release/RELEASE_NOTES.md
+          python -m studio.core.changelog $tag --output release/RELEASE_NOTES.md
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4

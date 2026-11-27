@@ -158,7 +158,7 @@ outputs/exports/ardelia-campus-jk-test
 ## 当前优先级
 
 1. 完成 CLI 自动依赖、source 自动生成和发行包验证；
-2. 需要新角色时先补角色 config，再用 `tools/convert_mod.py --audit` 一键转换并通过 Blender 三件套审查；
+2. 需要新角色时先补角色 config，再用 `studio/cli/convert.py --audit` 一键转换并通过 Blender 三件套审查；
 3. physics 只在明确需要时用 `--physics inherit` 并针对角色配置 `cloth_weight_transfer`。
 
 ## 实机测试回归修复记录（2026-11-27）
@@ -174,7 +174,7 @@ outputs/exports/ardelia-campus-jk-test
 
 **根因修复**：新版 XXMI/EFMI 工具导出的 mod.ini 使用简写 `format = R32_UINT`（无 `DXGI_FORMAT_` 前缀）+ `stride = 4`（单索引字节宽），`decode_indices` 的硬编码比较全部落空后尺寸启发式撞车，IB 按 uint16 误读——索引与 0 交替排列，一半三角形退化被过滤、剩余乱连接形成跨越包围盒的超长边。这是测试集批量炸模/拉丝的核心根因（莱万汀 2DD045 实证：源数据最大边 0.063m 完全健康，导出却 1491 条 >0.85m 边）。
 
-**全量重转结果**：mod_library 41/41 包用修复后管线重转并覆盖安装（`tools/batch_reconvert.py`，hash 后缀映射 d3dx-Endfield 压缩包自动解压）。
+**全量重转结果**：mod_library 41/41 包用修复后管线重转并覆盖安装（`scripts/batch/reconvert.py`，hash 后缀映射 d3dx-Endfield 压缩包自动解压）。
 
 - 39/41 审计完全干净（bone_sources 全对、导入 FINISHED、几何 0 异常）
 - `mod-21336E`（洁尔佩塔）贴图恢复导出（10 张），黑脸问题待实机确认
@@ -221,7 +221,7 @@ outputs/exports/ardelia-campus-jk-test
 
 ## 2026-11-27 v1.0.0 里程碑（预览图、UI 部件开关全量补齐与 Endfield EFF Studio 发布）
 
-- **全库预览图补齐**：`tools/convert_mod.py` 导出自动保存 `preview.jpg`，并已为游戏库 `plugin\mod_library\` 内 46 个含源预览图的 Mod 包补齐 `preview.jpg`。
+- **全库预览图补齐**：`studio/cli/convert.py` 导出自动保存 `preview.jpg`，并已为游戏库 `plugin\mod_library\` 内 46 个含源预览图的 Mod 包补齐 `preview.jpg`。
 - **UI 驱动部件开关批量重转（15/15 三件套 `--audit` 全通过）**：针对无 `[Key*]` 的屏幕菜单/轮盘 UI Mod（`akekuri`、`E662E9`、`CB2057`、`DFF454`、`0C3086`、`B2EA00`、`2DC3AE`、`DC88CA`、`A6DC56`、`21336E`、`657741`、`8D59DF`、`FCAE10`、`3D8037`、`D477A2`），新增命名空间全局变量解析、`[CommandListProcessToggles]` 单变量与复合 `&&`/`||`/`!=` 别名默认求值及互斥折叠，15/15 全部 0 error / 0 bone mismatch 通过并更新至 `plugin\mod_library\`（其中 14 个成功提取 1–44 个部件开关）。
 - **`Endfield EFF Studio v1.0.0` & `eff_mod_switcher.dll v1.0.0`**：
   - 游戏内切换器升级为 3 列大图卡片网格、无锁内存流图片缓存、修复放大浮层互斥锁死锁、生效卡片下方内联部件开关抽屉与默认开启的全局热键冲突屏蔽（`test_core.exe` 40/40 PASS + `LIGHTBOX_OK`）。

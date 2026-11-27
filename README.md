@@ -6,7 +6,7 @@
 
 ## 功能总览
 
-### 1. 桌面工作台（`Endfield-EFF-Studio.exe` / `tools/convert_gui.py`）
+### 1. 桌面工作台（`Endfield-EFF-Studio.exe` / `studio/gui/main.py`）
 - **首页（新手引导与更新中心）**：四步环境自检（国服/国际服注册表与 `Player.log` 自动定位游戏、EFF 与 F9 插件就绪态、5 项转换核心依赖、Mod 库健康度与冲突警告），内嵌多模块版本雷达（启动时 + 每 60 分钟自动检测 Studio 自身、EFF 框架、F9 切换器、EFF_Blender 与 AnimeStudio 更新，发现新版自动弹出提醒对话框并支持一键更新或跳过版本）。
 - **转换工作台**：单 Mod 拖入自动识别角色（网格索引指纹 + 目录/INI 匹配）、配置 LOD / 材质 / 透明布料 / 开关 / 物理、默认自动运行 Blender 三件套离线审查，并默认直接收录到 `<游戏目录>\plugin\mod_library\`。
 - **批量队列**：支持批量拖入多个 EFMI/XXMI Mod 顺序转换，实时展示阶段与进度。
@@ -23,7 +23,7 @@
   - 一键安装/更新/卸载内置的 **EFF Mod Switcher 游戏内角色切换器 (`eff_mod_switcher.dll` + 43 位角色头像)**。
 - **任务日志**：实时彩色控制台输出与产物目录直达。
 
-### 2. 转换管线核心能力（CLI：`efmi2eff-cli.exe` / `tools/convert_mod.py`）
+### 2. 转换管线核心能力（CLI：`efmi2eff-cli.exe` / `studio/cli/convert.py`）
 - **双输入路线**：完整支持 EFMI object-framework（含 Alpha-7/8、MergedSkeleton LOD0、VELO CrossIB、ShapeKeys）以及 raw XXMI / SSMT CrossIB 直写包。
 - **单会话高速管线**：内置官方角色 `.blend` 缓存，重建、骨骼命名、挂接、导出与三件套审查在单次 Blender 会话内完成。
 - **自动预览图提取**：导出时自动将源 Mod 的 `preview.*` / `1.*` / `cover.*` 缩放为 `preview.jpg` 写入导出包。
@@ -51,10 +51,10 @@
 pip install -r requirements.txt
 
 # 2. 启动桌面 Studio
-python tools/convert_gui.py
+python studio/gui/main.py
 
 # 3. 或使用 CLI 单包转换并开启三件套审查
-python tools/convert_mod.py `
+python studio/cli/convert.py `
   --mod inputs/efmi-mods/<mod目录> `
   --install "E:\Games\GRYPHLINK\games\Arknights Endfield\plugin\mod_library" `
   --audit --yes --non-interactive

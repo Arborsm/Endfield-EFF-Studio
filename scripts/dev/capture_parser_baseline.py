@@ -13,11 +13,10 @@ import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TOOLS = ROOT / 'tools'
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-import efmi_mod_reconstruct as emr  # noqa: E402
+import studio.pipeline.efmi.parser as emr  # noqa: E402
 
 
 def mod_dirs(input_root: Path) -> list[Path]:

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 import _bootstrap  # noqa: F401
-import efmi_mod_reconstruct as emr
+import studio.pipeline.efmi.parser as emr
 
 
 class IniAndExpressionTests(unittest.TestCase):

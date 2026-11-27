@@ -4,7 +4,7 @@ import unittest
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import _bootstrap  # noqa: F401
-import version
+import studio.version as version
 
 
 class GuiSmokeTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class GuiSmokeTests(unittest.TestCase):
             win.deleteLater()
 
     def test_update_and_changelog_dialogs_construct(self):
-        from home_page import ChangelogDialog, UpdateNoticeDialog
+        from studio.gui.pages.home import ChangelogDialog, UpdateNoticeDialog
         changelog = ChangelogDialog(version.APP_VERSION, '### 测试\n- 更新日志')
         try:
             self.assertIn('更新日志', changelog.windowTitle())

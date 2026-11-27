@@ -2,8 +2,8 @@ import unittest
 from pathlib import Path
 
 import _bootstrap  # noqa: F401
-import changelog as cl
-import version
+import studio.core.changelog as cl
+import studio.version as version
 
 
 SAMPLE_CHANGELOG = (

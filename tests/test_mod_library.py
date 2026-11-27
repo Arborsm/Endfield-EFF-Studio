@@ -4,7 +4,7 @@ import zipfile
 from pathlib import Path
 
 import _bootstrap  # noqa: F401
-import mod_library_manager as mlm
+import studio.core.mod_library.manager as mlm
 
 
 class ModLibraryManagerTests(unittest.TestCase):

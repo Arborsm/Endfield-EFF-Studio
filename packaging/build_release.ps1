@@ -12,13 +12,18 @@ try {
   $py = "python"
   if (Test-Path ".venv/Scripts/python.exe") {
     $venvPy = (Resolve-Path ".venv/Scripts/python.exe").Path
-    & $venvPy -c "import PySide6, PyInstaller" 2>$null
-    if ($LASTEXITCODE -eq 0) { $py = $venvPy }
+    try {
+      & $venvPy -c "import PySide6, PyInstaller" *>$null
+      if ($LASTEXITCODE -eq 0) { $py = $venvPy }
+    } catch {
+      # A partial .venv without GUI/build dependencies must not abort packaging;
+      # fall back to the system Python below.
+    }
   }
   if (-not $Version) {
-    $Version = (& $py -c "import sys; sys.path.insert(0, 'tools'); import version; print(version.APP_VERSION)").Trim()
+    $Version = (& $py -c "from studio.version import APP_VERSION; print(APP_VERSION)").Trim()
   }
-  $pkgName = (& $py -c "import sys; sys.path.insert(0, 'tools'); import version; print(version.PACKAGE_NAME)").Trim()
+  $pkgName = (& $py -c "from studio.version import PACKAGE_NAME; print(PACKAGE_NAME)").Trim()
   if (-not $Output) {
     $Output = "release/$pkgName-v$Version-win64"
   }
@@ -37,7 +42,7 @@ try {
   & $py -m PyInstaller --noconfirm --clean --onefile --console --name efmi2eff-cli `
     --hidden-import=configparser --hidden-import=dataclasses --hidden-import=ast `
     --hidden-import=numpy --hidden-import=PIL --hidden-import=PIL.Image `
-    --paths=tools tools/convert_mod.py
+    --paths=. tools/convert_mod.py
   if ($LASTEXITCODE -ne 0) { throw "PyInstaller CLI build failed" }
 
   $iconArgs = @()
@@ -51,7 +56,7 @@ try {
     --exclude-module PySide6.QtMultimedia --exclude-module PySide6.QtMultimediaWidgets `
     --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQuickWidgets `
     --exclude-module PySide6.QtCharts --exclude-module PySide6.QtDataVisualization `
-    --paths=tools tools/convert_gui.py
+    --paths=. tools/convert_gui.py
   if ($LASTEXITCODE -ne 0) { throw "PyInstaller GUI build failed" }
 
   if (Test-Path $Output) { Remove-Item -Recurse -Force $Output }
@@ -59,9 +64,25 @@ try {
   Copy-Item "dist/efmi2eff-cli.exe" "$Output/"
   Copy-Item "dist/$pkgName.exe" "$Output/"
 
-  robocopy tools "$Output/tools" /E /XD __pycache__ /XF *.pyc | Out-Host
+  robocopy studio "$Output/studio" /E /XD __pycache__ /XF *.pyc | Out-Host
+  if ($LASTEXITCODE -ge 8) { throw "robocopy studio failed with exit code $LASTEXITCODE" }
+  $global:LASTEXITCODE = 0
+
+  # Transitional thin compatibility entrypoints; product runtime now lives in studio/.
+  robocopy tools "$Output/tools" /E /XD __pycache__ blender_addons /XF *.pyc | Out-Host
   if ($LASTEXITCODE -ge 8) { throw "robocopy tools failed with exit code $LASTEXITCODE" }
   $global:LASTEXITCODE = 0
+
+  if (Test-Path "blender_addons") {
+    robocopy blender_addons "$Output/blender_addons" /E /XD __pycache__ /XF *.pyc | Out-Host
+    if ($LASTEXITCODE -ge 8) { throw "robocopy blender_addons failed with exit code $LASTEXITCODE" }
+    $global:LASTEXITCODE = 0
+  }
+  if (Test-Path "locales") {
+    robocopy locales "$Output/locales" /E /XD __pycache__ /XF *.pyc | Out-Host
+    if ($LASTEXITCODE -ge 8) { throw "robocopy locales failed with exit code $LASTEXITCODE" }
+    $global:LASTEXITCODE = 0
+  }
 
   Copy-Item -Recurse config "$Output/config"
   New-Item -ItemType Directory -Force "$Output/assets" | Out-Null

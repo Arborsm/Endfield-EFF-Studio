@@ -61,7 +61,7 @@ jobs:
         run: |
           $sha = "${{ steps.check_diff.outputs.short_sha }}"
           $dateTag = Get-Date -Format "yyyyMMdd"
-          $pkg = (python -c "import sys; sys.path.insert(0, 'tools'); import version; print(version.PACKAGE_NAME)").Trim()
+          $pkg = (python -c "from studio.version import PACKAGE_NAME; print(PACKAGE_NAME)").Trim()
           $verStr = "nightly-$dateTag-$sha"
           powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Version $verStr -SkipPluginBuild -Zip
           New-Item -ItemType Directory -Force release/switcher-pkg | Out-Null

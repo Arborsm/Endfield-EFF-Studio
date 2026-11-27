@@ -17,7 +17,7 @@
    └─ *.dds / *.png / 其他贴图
 ```
 
-解析入口：`tools/efmi_mod_reconstruct.py::parse_mod()`。
+解析入口：`studio/pipeline/efmi/parser.py::parse_mod()`。
 
 如果一个 root 中有多个 INI，解析器会自动过滤 `DISABLED*` 和辅助插件 INI（`IBSkip`、`HairOutlineSkip`、`CrossIBClassifier`、`ChestDrag`、`RabbitFX`、`LensTransparency`、`ColorPanel` 等），按内容评分自动选择包含主角色 `TextureOverride` 与 `drawindexed` 的主 INI；转换器会把高质量重建几何发布到所有官方 LOD target，而不是分别转换 XXMI 的 LOD INI。仍无法唯一判断时会显式报错。
 
@@ -91,7 +91,7 @@ TTL alpha、mask channel、lit/unlit 分支和精确 render queue 仍不是完�
 
 stride 声明有两种语义：`2`/`4` 为单索引字节宽（新版工具），`6`/`12` 为三角形字节宽（旧版）。`format` 可能省略 `DXGI_FORMAT_` 前缀；解码必须做后缀归一化并同时接受两种 stride 语义（2026-11-27 修复前严格匹配完整前缀+三角形 stride，导致简写声明的 R32 IB 按 uint16 误读——索引与 0 交替排列，一半三角形退化、剩余乱连接形成跨越包围盒的超长边，是测试集批量炸模的根因）。
 
-注意：`tools/efmi_mod_reconstruct.py` 早期版本固定按 `uint32` 解码。梨诺 样例的 IB 是 `R16_UINT`，旧解码会把两个 index 拼错，造成严重网格错乱。当前代码按 resource `format`/stride 分派。
+注意：`studio/pipeline/efmi/parser.py` 早期版本固定按 `uint32` 解码。梨诺 样例的 IB 是 `R16_UINT`，旧解码会把两个 index 拼错，造成严重网格错乱。当前代码按 resource `format`/stride 分派。
 
 ## Vertex buffer
 
@@ -160,7 +160,7 @@ $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 - 跨组件借用 buffer（例如 VELO CrossIB 中 Consumer `Component 3` 绑定 `vb2 = ref Resource_Component0_VB2`）在非合并骨架模式下必须按 `vb2` 源组件 ID（`src_cid * 4096`）加偏置，而不是按调用方 `cid * 4096`；
 - VELO CrossIB 的 Provider 组件在 `vs == 200 || vs == 201 || vs == 204 || vs == 205`（或 `$slot_pass` / `$efmi_guard_*_pass` 同等非主色 pass）中绘制被借用 submesh，而 Consumer 组件在 `vs == 202 || vs == 203`（主色 pass）重绘同一几何；转换器过滤纯非主色 pass 的重复绘制，避免衣服与皮肤在主色 pass 叠模 z-fighting，并在默认可见性/开关提取时忽略 `$slot_pass`/`$efmi_guard_*_pass`/`vs`/`$lod_level` 等运行时 pass 守卫变量。
 
-`tools/build_bone_slot_map.py` 负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path，并硬性校验各组件全局 slot 不可冲突。官方 mesh 匹配必须包含 `*_lod0*.mesh`，不能只匹配严格的 `*_lod0.mesh`；Ardelia 的高质量 fur mesh 文件名是 `S_actor_ardelia_fur_01_lod0_20.mesh`，component12/13 分别对应它内部两个 submesh。
+`studio/pipeline/blender/bone_slots.py` 负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path，并硬性校验各组件全局 slot 不可冲突。官方 mesh 匹配必须包含 `*_lod0*.mesh`，不能只匹配严格的 `*_lod0.mesh`；Ardelia 的高质量 fur mesh 文件名是 `S_actor_ardelia_fur_01_lod0_20.mesh`，component12/13 分别对应它内部两个 submesh。
 
 同一骨骼 path 可能重复出现在多个 Component palette。`apply_bone_names.py` 会在同一个 mesh object 内合并这些完全同 path 的重复 vertex group；否则 Blender 会自动生成 `<bone>.001` 名称，导出器会把它误当成不存在的骨骼。不同 path 但 leaf 相同的骨骼仍保留确定性后缀。
 

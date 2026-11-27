@@ -1,6 +1,6 @@
 ﻿# 庄方宜 Summer Collection 1.1 转换状态
 
-本文记录当前通用链路下的庄方宜样例事实。旧 `tools/export_reconstructed_zhuangfy.py` prototype 及 `zhuangfangyi-uvfix-transparent*` 导出已不是基线。路径和资产名中的 `zhuangfangyi` 是实际文件名，保留原拼写。
+本文记录当前通用链路下的庄方宜样例事实。旧 `scripts/legacy/export_reconstructed_zhuangfy.py` prototype 及 `zhuangfangyi-uvfix-transparent*` 导出已不是基线。路径和资产名中的 `zhuangfangyi` 是实际文件名，保留原拼写。
 
 ## 输入与当前包
 

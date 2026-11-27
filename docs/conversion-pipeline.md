@@ -17,7 +17,7 @@
 
 ## 2. INI 语义
 
-`tools/efmi_mod_reconstruct.py` 解析角色 INI。关键事实：
+`studio/pipeline/efmi/parser.py` 解析角色 INI。关键事实：
 
 - Component 可有多条 `drawindexed count,first,instance`；
 - `match_index_count` 是官方 mesh 匹配特征，不是该 Component 全部 draw 的总 index 数；
@@ -37,7 +37,7 @@
 - EFMI buffer 的 position/normal 已是游戏 Unity 左手系；导入 Blender 时必须做 X 镜像，导出后才会和官方 `.mesh` 对齐；
 - UV 需要按 Blender/EFF 方向翻转 `v = 1 - v`；
 - Blender 5.2 已移除 `mesh.create_normals_split()`；custom normals 必须用 `mesh.normals_split_custom_set_from_vertices()` 写入；
-- `tools/blender_reconstruct.py` 会在重建阶段自动清洗退化法线、剔除零面积 3D 退化三角形、并对零面积塌陷 UV0 三角形做极小偏移，防止上游 `EFF_Blender` 切线/法线校验崩溃。
+- `studio/pipeline/blender/reconstruct.py` 会在重建阶段自动清洗退化法线、剔除零面积 3D 退化三角形、并对零面积塌陷 UV0 三角形做极小偏移，防止上游 `EFF_Blender` 切线/法线校验崩溃。
 
 如果 custom normals 写入失败，Blender 会退化为面法线/自动法线，EFF exporter 会把三角形 corner 全部拆成独立顶点，游戏里表现为硬边、低模四边形。庄方宜脸部修复前导出约 11538 顶点，修复后约 2263 顶点。
 
@@ -49,7 +49,7 @@
 - `BLENDINDICES` 已是 merged-skeleton 全局 slot，不应再按 Component offset 二次偏移；
 - 骨骼路径可能重名，vertex group 必须保留 slot 元数据；
 - 一个顶点组只能使用该 slot 所属 Component 的官方 mesh donor；
-- 上游 EFF exporter 默认会合并共享骨架上的所有 donor，`tools/export_reconstructed_efmi.py` 已按对象 scope catalog 并清理 skin cache。
+- 上游 EFF exporter 默认会合并共享骨架上的所有 donor，`studio/pipeline/blender/export/entry.py` 已按对象 scope catalog 并清理 skin cache。
 
 缺少这组修正时，离线 rest pose 可能正常，但游戏内姿态变化会出现放射状拉丝、手腿扭曲和脸部错位。
 
@@ -94,15 +94,15 @@ EFMITTL 原本还会按正/背面分层捕获并排序；当前 EFF 单 pass 材
 `--efmi-switches` 会同时解析两类换装控制：
 
 1. **传统 `[Key*]` 按键开关**：从 EFMI INI 的 `[KeySwap_*]` / `[Key*]` 读取 key/type/values，创建 EFF switch collection，并把同一 Replacement 下不同状态的 mesh 写成多个 Part（空 state collection 也会保留）。
-2. **UI 驱动部件开关（无 `[Key*]` section）**：针对大量使用自定义屏幕菜单/轮盘 UI 切换部件的 Mod（例如 `$\gujun\qiuli\gui\ui_show_*`、`$zfgui_show_*`、`$draw_component_*_<part>`、以及 `[CommandListProcessToggles]` 中的单变量与复合 `&&`/`||`/`!=` 别名），`tools/efmi_mod_reconstruct.py` 会按默认常量求值修正各别名的真实默认可见性，并将同源复合条件折叠为干净的互斥多态变量；`tools/export_reconstructed_efmi.py` 会自动为这些非静态 UI 变量合成 `[KeySwitchN]`，去除 `EFMI_`/`ui_show_`/`zfgui_show_`/`draw_component_N_<hash>_`/`swapvar_` 等前缀作为可读标签，并按 Mod 名称哈希偏移分配互不重叠的安全组合键（优先双修饰键 `CTRL+SHIFT+*` / `CTRL+ALT+*` / `SHIFT+ALT+*`，避开 `F9`/`F10`/`F11`/`F12`/`INSERT`/`HOME`/`END`/`ESCAPE`/`ALT+F4` 等全局保留键）。
+2. **UI 驱动部件开关（无 `[Key*]` section）**：针对大量使用自定义屏幕菜单/轮盘 UI 切换部件的 Mod（例如 `$\gujun\qiuli\gui\ui_show_*`、`$zfgui_show_*`、`$draw_component_*_<part>`、以及 `[CommandListProcessToggles]` 中的单变量与复合 `&&`/`||`/`!=` 别名），`studio/pipeline/efmi/parser.py` 会按默认常量求值修正各别名的真实默认可见性，并将同源复合条件折叠为干净的互斥多态变量；`studio/pipeline/blender/export/entry.py` 会自动为这些非静态 UI 变量合成 `[KeySwitchN]`，去除 `EFMI_`/`ui_show_`/`zfgui_show_`/`draw_component_N_<hash>_`/`swapvar_` 等前缀作为可读标签，并按 Mod 名称哈希偏移分配互不重叠的安全组合键（优先双修饰键 `CTRL+SHIFT+*` / `CTRL+ALT+*` / `SHIFT+ALT+*`，避开 `F9`/`F10`/`F11`/`F12`/`INSERT`/`HOME`/`END`/`ESCAPE`/`ALT+F4` 等全局保留键）。
 
 `--efmi-color-switches` 依赖重建时提取到的 `$clothcolor/$underwearcolor -> Diffuse` 绑定。由于上游 material switch 不能表达同一 target 内不同 Part 的独立颜色变量，当前实现复制颜色 mesh Part，并让可见性同时满足原 swapkey 条件和颜色条件，例如 `($switch_7 == 0) && ($switch_11 == 1)`。颜色贴图会完整打包，包体会显著增大。
 
-上游 `EFF_Blender` 在写出 `[KeySwitchN]` 时使用 Blender switch collection 的 `group.name` 作为 `label=`（忽略 `group['eiem_label']`）。因此 `tools/export_reconstructed_efmi.py` 会直接将自定义显示名（UTF-8 长度裁剪至 58 字节以内并去重）设为 collection 名称，支持中文显示名。`--switch-overrides` 文件使用 `utf-8-sig` 读取以兼容带 BOM 的 JSON。
+上游 `EFF_Blender` 在写出 `[KeySwitchN]` 时使用 Blender switch collection 的 `group.name` 作为 `label=`（忽略 `group['eiem_label']`）。因此 `studio/pipeline/blender/export/entry.py` 会直接将自定义显示名（UTF-8 长度裁剪至 58 字节以内并去重）设为 collection 名称，支持中文显示名。`--switch-overrides` 文件使用 `utf-8-sig` 读取以兼容带 BOM 的 JSON。
 
 ### 预览图复制与 `eff_mod_switcher` 集成控制
 
-- `tools/convert_mod.py` 在导出后会自动查找源 Mod 根目录（及最多两层包装父目录）中的 `preview.*` / `1.*` / `cover.*` 等预览图，缩放到 `<=768px` 并保存为导出包内的 `preview.jpg`（过滤 `Textures/` 与 `UI*.png` 等界面小图标）。
+- `studio/cli/convert.py` 在导出后会自动查找源 Mod 根目录（及最多两层包装父目录）中的 `preview.*` / `1.*` / `cover.*` 等预览图，缩放到 `<=768px` 并保存为导出包内的 `preview.jpg`（过滤 `Textures/` 与 `UI*.png` 等界面小图标）。
 - `plugins/eff-mod-switcher/`（`F9` 呼出）已集成：
   - 每个 Mod 卡片左侧展示 `preview.jpg` 缩略图（采用内存流解码，不占用磁盘文件句柄，避免阻碍目录切换），点击缩略图可弹出放大预览；
   - 生效中的 Mod 卡片直接**内联展开**自身的所有 `[KeySwitchN]` 部件开关胶囊（无需独立全局下拉列表，也无需再打开 EFF 的第二个 `INSERT` 面板），点击后通过 `eff_hotkey_bridge.h` 注入虚拟组合键脉冲即时切换并同步 `<mod>/state.ini`；
@@ -115,14 +115,14 @@ physics 不再应简单写成“完全未实现”。当前已验证的事实：
 - 官方角色 prefab 里的 `BeyondDynamicBone`/`BeyondBoneCloth` 主要挂在 `MC_*` 控制对象上，直接驱动 hair/clothes/pants/tail 等骨骼链，而不是绑定某个具体 mesh renderer；
 - 只替换 mesh 时，原皮 physics 理论上不会被自动删除；头发、尾巴、胸部等骨骼仍可能继续由原 physics 驱动；
 - `include_physics=True` 导入官方包只会得到 `NATIVE_GROUP/NATIVE_COLLIDER`，这些不会被 exporter 直接写出；
-- `tools/attach_native_physics.py` 可以把官方 `physics/components.json` 转成可导出的 author `GROUP`；
+- `studio/pipeline/blender/physics.py` 可以把官方 `physics/components.json` 转成可导出的 author `GROUP`；
 - 场景里存在 author `GROUP` 后，EFF exporter 会根据导出 mesh 实际使用的骨骼自动把相关 physics 编进 Format 3 包。
 
 庄方宜 v7 实验包已验证格式链路可通：
 
 ```powershell
 blender -b work/blender/zhuangfangyi_conversion_static_v6.blend -noaudio `
-  --python tools/attach_native_physics.py -- `
+  --python studio/pipeline/blender/physics.py -- `
   inputs/eff-character-sources/chr_0030_zhuangfy_postmodel.eff/physics/components.json `
   work/blender/zhuangfangyi_conversion_static_v6_physics.blend
 ```
@@ -142,17 +142,17 @@ targets=ReplaceS_actor_zhuangfy_cloth_01_lod0,ReplaceS_actor_zhuangfy_hair_01_lo
 当前推荐入口是：
 
 ```powershell
-python tools/convert_mod.py `
+python studio/cli/convert.py `
   --mod inputs/efmi-mods/zhuangfangyi-summer-1.1
 ```
 
-配置采用三层分离结构（`tools/character_registry.py`）：
+配置采用三层分离结构（`studio/core/characters.py`）：
 
 1. **角色清单层 (`config/characters.json` + 自动扫描 `inputs/eff-character-sources/chr_*_postmodel.eff`)**：只描述游戏官方角色（`id`、中文名、内部编号 `chr_xxxx`、`prefab`、别名），覆盖全部 40+ 官方角色，不混入任何单个 Mod 参数；未传 `--character` 时会自动通过 EFFMESH 索引数指纹或目录名反推目标角色。
 2. **管线通用自动层**：默认启用 `efmi_materials`、`switches`、`color_switches`、`lods=0,1,2,3` 和自动 TTL 透明导出；导出器在存在 `efmi_ttl_draw` 且未手动指定 `--ttl-material-token` 时，自动扫描该角色官方包里的透明布料材质（`_SurfaceType == 1` 且属于 `cloth`）作为 donor，找不到时回退通用近似；完全未修改的官方透传组件（如未改动的头发/脸部）自动跳过冗余替换，保留原生双材质 `hair_01 + hairt_01` 与表情 blendshapes。
 3. **Mod 专属覆写层 (`--profile` / `<mod>/efmi2eff.json` / `work/mod-profiles/<mod>.json` / `config/mod-profiles/<mod>.json`)**：仅对单个 Mod 生效，存放该 Mod 独立的 `switch_overrides`、手动 `ttl_material_token` 与实验性 `cloth_weight_transfer` 规则，绝不污染同角色的其他 Mod。
 
-orchestrator 按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出，并输出结构化 `[PROGRESS]` JSON 事件供 GUI（`tools/convert_gui.py`，基于 PySide6 + PySide6-Fluent-Widgets）实时展示下载速率/解压进度、索引构建进度与阶段进度。
+orchestrator 按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出，并输出结构化 `[PROGRESS]` JSON 事件供 GUI（`studio/gui/main.py`，基于 PySide6 + PySide6-Fluent-Widgets）实时展示下载速率/解压进度、索引构建进度与阶段进度。
 
 CLI 依赖解析规则：
 
@@ -180,7 +180,7 @@ CLI 依赖解析规则：
 底层通用导出脚本仍是：
 
 ```powershell
-blender -b <conversion.blend> -noaudio --python tools/export_reconstructed_efmi.py -- `
+blender -b <conversion.blend> -noaudio --python studio/pipeline/blender/export/entry.py -- `
   <bone_slot_map.json> <output_dir> --report <report.json> --lods 0 --efmi-materials
 ```
 
@@ -203,12 +203,12 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 ## 10. 验证策略
 
-`tools/convert_mod.py --audit`（Studio GUI 默认开启「Blender 三件套审查」）默认走单会话高速管线 `tools/blender_fast_pipeline.py`（复用每角色官方 `.blend` 缓存 `work/official-blend-cache/`，单进程内完成重建、命名、挂接、导出、骨骼源审查与向量化导入几何审查），并在导出后执行完整门禁：
+`studio/cli/convert.py --audit`（Studio GUI 默认开启「Blender 三件套审查」）默认走单会话高速管线 `studio/pipeline/blender/fast_pipeline.py`（复用每角色官方 `.blend` 缓存 `work/official-blend-cache/`，单进程内完成重建、命名、挂接、导出、骨骼源审查与向量化导入几何审查），并在导出后执行完整门禁：
 
 ```text
-tools/audit_exported_bone_sources.py   # 要求 bone_sources mismatch == 0 且 slot_collisions == 0
-tools/verify_eff_import.py             # 要求官方 EFF importer 返回 FINISHED
-tools/audit_eff_import_geometry.py     # 要求坏顶点/坏权重/超长畸变边 (>0.85m) 均为 0
+studio/pipeline/blender/audits/exported_bone_sources.py   # 要求 bone_sources mismatch == 0 且 slot_collisions == 0
+studio/pipeline/blender/audits/verify_import.py             # 要求官方 EFF importer 返回 FINISHED
+studio/pipeline/blender/audits/import_geometry.py     # 要求坏顶点/坏权重/超长畸变边 (>0.85m) 均为 0
 ```
 
 同时检查导出的 `mod.ini` 不存在 `F9`/`F10`/`INSERT`/`HOME` 等全局热键冲突，并在源包有 `.dds` 但导出 0 贴图时发出告警。批量并行转换时应为每个 worker 隔离 `TEMP`/`TMP` 并确保同角色任务落在同一队列或先预热官方 `.blend` 缓存，避免并发读写共享缓存或解包锁。
@@ -218,6 +218,6 @@ tools/audit_eff_import_geometry.py     # 要求坏顶点/坏权重/超长畸变�
 - OutfitMenu 文案/分组的进一步本地化仍未实现；当前 Format 3 只有 key switch label，没有独立 OutfitMenu section。
 - `--physics inherit` 可导出原生 physics resource；庄方宜 `.007` 布料权重转移已作为实验性配置接入，但碰撞体和更复杂衣服布料链仍是高级手工调优项，默认不启用。
 - `bpy-module` backend 已在项目 `.venv` 中验证可完整导出；发行 CLI 默认仍使用外部 Blender 5.2 `blender.exe`，因为 PyInstaller 内嵌 `bpy` 体积和复杂度过高。
-- `tools/convert_gui.py` 只是简单 orchestrator 外壳，当前产品化重点是 CLI。
+- `studio/gui/main.py` 只是简单 orchestrator 外壳，当前产品化重点是 CLI。
 - `CustomShader*`/`RabbitFx` 的自定义 HLSL、blend factor、compute shader、取色器菜单和动态换色 UI 不会转换为 EFF；转换器只提取其中的几何、buffer/texture state 和可表达的 key switch。
 - EFMITTL 透明导出仍是材质近似：alpha 常数、mask channel、lit/unlit 双 pass 和严格排序语义未完整复刻。

@@ -23,10 +23,10 @@
 
 ## 当前可信结论
 
-- `tools/efmi_mod_reconstruct.py` 支持 `mod.ini`/角色专用 INI、`ref Resource_*` 绑定，以及 `R16_UINT`/`R32_UINT` index buffer。
+- `studio/pipeline/efmi/parser.py` 支持 `mod.ini`/角色专用 INI、`ref Resource_*` 绑定，以及 `R16_UINT`/`R32_UINT` index buffer。
 - EFMI merged skeleton 是全局槽位表；顶点组可能引用其他 Component palette 段的骨骼，导出 donor 必须按原始 slot 所属 Component 限定。
-- EFF exporter 默认会把共享骨架上所有 Mesh 的 `bone_source_candidates` 合并；这是 梨诺 运行时拉丝的已定位候选根因。`tools/export_reconstructed_efmi.py` 已按对象 scope catalog 并清理 skin cache。
-- `tools/apply_bone_names.py` 会写 `efmi_vertex_group_bone_slots_json` 和 `efmi_vertex_group_bone_components_json`；这组元数据是后续审计所必需。
+- EFF exporter 默认会把共享骨架上所有 Mesh 的 `bone_source_candidates` 合并；这是 梨诺 运行时拉丝的已定位候选根因。`studio/pipeline/blender/export/entry.py` 已按对象 scope catalog 并清理 skin cache。
+- `studio/pipeline/blender/bone_names.py` 会写 `efmi_vertex_group_bone_slots_json` 和 `efmi_vertex_group_bone_components_json`；这组元数据是后续审计所必需。
 - `plugin\mods\_disabled` 不是可靠禁用目录；EFF 仍会扫描。禁用包应移到 `plugin\disabled_mods\`。
 - Blender 5.2 已移除 `mesh.create_normals_split()`；EFMI custom normals 必须用 `normals_split_custom_set_from_vertices()` 写入。写入失败会导致 exporter 按 corner 全部拆点，游戏里表现为硬边/低模四边形。
 
@@ -34,16 +34,16 @@
 
 - 梨诺：当前测试包 `plugin\mods\梨诺-efmi-static-test` 已从 `outputs/exports/梨诺-efmi-static-test-v6-normals` 安装。离线 bone_sources/importer/geometry/INI 审计通过，材质实机已被用户确认可用。
 - 庄方宜：当前测试包 `plugin\mods\zhuangfangyi-efmi-static-test` 已从 `outputs/exports/zhuangfangyi-efmi-lod-debug2` 安装，包含静态材质、`$swapkey*`、颜色变体和 LOD0-for-all-LOD。详细状态以 `docs/sample-status.md` 为准。
-- `tools/export_reconstructed_zhuangfy.py` 是庄方宜旧 prototype，包含 switch/material 实验；新工作优先用通用链路，不要把它当成格式事实来源。
+- `scripts/legacy/export_reconstructed_zhuangfy.py` 是庄方宜旧 prototype，包含 switch/material 实验；新工作优先用通用链路，不要把它当成格式事实来源。
 
 ## 验证要求
 
 普通参数/编排迭代不强制每次跑完整三件套；但修改骨骼、vertex group、buffer 解码、坐标转换、mesh/bone_sources 结构，或新角色首次接入时，应按需运行：
 
 ```powershell
-blender -b -noaudio --python tools/audit_exported_bone_sources.py -- <slot_map> <package_dir> <report_json>
-blender -b -noaudio --python tools/verify_eff_import.py -- <package_dir> <report_json>
-blender -b -noaudio --python tools/audit_eff_import_geometry.py -- <package_dir> <report_json>
+blender -b -noaudio --python studio/pipeline/blender/audits/exported_bone_sources.py -- <slot_map> <package_dir> <report_json>
+blender -b -noaudio --python studio/pipeline/blender/audits/verify_import.py -- <package_dir> <report_json>
+blender -b -noaudio --python studio/pipeline/blender/audits/import_geometry.py -- <package_dir> <report_json>
 ```
 
 注意：`audit_exported_bone_sources.py` 需要在已导入官方包并挂骨架的 conversion `.blend` 场景里运行；另外两个脚本用普通 `blender -b` 空场景启动。不要加 `--factory-startup`，它会卸掉 EFF importer operator。

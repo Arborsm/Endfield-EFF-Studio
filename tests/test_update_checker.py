@@ -1,7 +1,7 @@
 import unittest
 
 import _bootstrap  # noqa: F401
-import update_checker as uc
+import studio.core.update_checker as uc
 
 
 class UpdateCheckerTests(unittest.TestCase):
