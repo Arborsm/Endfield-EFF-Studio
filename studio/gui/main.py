@@ -18,7 +18,6 @@ from studio.gui.ui_helpers import disable_smooth_scroll, set_path_text  # noqa: 
 from studio.gui.keymap import EFF_SPECIAL_KEYS, format_eff_key_display, qt_key_event_to_eff, resolve_default_eff_keys, validate_eff_key  # noqa: F401,E402
 from studio.gui.media import load_avatar, make_monogram_pixmap  # noqa: F401,E402
 from studio.gui.progress import format_index_progress_text, kill_process_tree, parse_progress_line  # noqa: F401,E402
-from studio.gui.progress import format_index_progress_text, kill_process_tree, parse_progress_line  # noqa: F401,E402
 from studio.gui.workers import EnvProbeWorker, ModInspectWorker, ProcessStreamWorker, UpdateCheckWorker  # noqa: F401,E402
 from studio.gui.widgets.cards import StatusBadge, StudioCard  # noqa: F401,E402
 from studio.gui.widgets.buttons import GoldCTAButton  # noqa: F401,E402
@@ -32,6 +31,7 @@ from studio.gui.pages.mod_profile import ModProfilePage, SwitchRowWidget  # noqa
 from studio.gui.pages.deps import DependencyCard, DepsPage  # noqa: F401,E402
 from studio.gui.pages.logs import LogPage  # noqa: F401,E402
 from studio.gui.main_window import ConverterStudioWindow  # noqa: F401,E402
+from studio.i18n import set_language  # noqa: E402
 
 def main() -> int:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
@@ -44,6 +44,7 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon_file)))
 
     saved = load_settings()
+    set_language(saved.get('language', 'system'), saved.get('language'))
     theme_mode = saved.get('theme', 'dark')
     if theme_mode == 'light':
         setTheme(Theme.LIGHT)

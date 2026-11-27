@@ -1,0 +1,30 @@
+{
+  "locale": "zh-CN",
+  "messages": {
+    "app.title": "Endfield EFF Studio",
+    "common.browse": "浏览",
+    "common.cancel": "取消",
+    "common.close": "关闭",
+    "common.disabled": "已停用",
+    "common.enabled": "已启用",
+    "common.ok": "确定",
+    "common.unknown": "未知",
+    "deps.index.build": "构建 Endfield 资产索引",
+    "deps.index.update": "本地增量更新索引",
+    "pipeline.stage.attach": "挂接",
+    "pipeline.stage.bones": "骨骼",
+    "pipeline.stage.export": "导出",
+    "pipeline.stage.install": "安装",
+    "pipeline.stage.physics": "物理",
+    "pipeline.stage.reconstruct": "重建",
+    "pipeline.stage.slotmap": "槽位",
+    "pipeline.stage.source": "官方源",
+    "prefs.language": "界面语言",
+    "prefs.language.changed.restart": "重启 Studio 后生效。",
+    "prefs.language.changed.title": "语言设置已保存",
+    "prefs.language.en": "English",
+    "prefs.language.system": "跟随系统",
+    "prefs.language.zh": "中文（简体）",
+    "workspace.convert.finished.other": "转换完成（{count} 个 Mod）"
+  }
+}

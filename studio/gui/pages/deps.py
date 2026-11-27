@@ -2,6 +2,7 @@
 from studio.gui.common import *  # noqa: F401,F403
 from studio.gui.progress import format_index_progress_text
 from studio.gui.widgets.cards import StatusBadge, StudioCard
+from studio.i18n import tr
 
 class DependencyCard(StudioCard):
     action_requested = Signal(str, str)  # (dep_key, action_name)
@@ -143,6 +144,7 @@ class DepsPage(QScrollArea):
     cancel_dep_requested = Signal()
     custom_path_changed = Signal(str, str)
     theme_changed = Signal(str)
+    language_changed = Signal(str)
 
     def __init__(self, settings: dict[str, Any], parent: QWidget | None = None):
         super().__init__(parent)
@@ -233,6 +235,23 @@ class DepsPage(QScrollArea):
         self.theme_combo.currentIndexChanged.connect(lambda i: self.theme_changed.emit(('dark', 'light', 'auto')[i]))
         t_row.addWidget(self.theme_combo)
         p_lay.addLayout(t_row)
+
+        lang_row = QHBoxLayout()
+        lang_row.addWidget(BodyLabel(tr('prefs.language'), self.pref_card))
+        lang_row.addStretch(1)
+        self.language_combo = ComboBox(self.pref_card)
+        self.language_combo.addItems([
+            tr('prefs.language.system'),
+            tr('prefs.language.zh'),
+            tr('prefs.language.en'),
+        ])
+        lang_map = {'system': 0, 'zh-CN': 1, 'en-US': 2}
+        self.language_combo.setCurrentIndex(lang_map.get(settings.get('language', 'system'), 0))
+        self.language_combo.currentIndexChanged.connect(
+            lambda i: self.language_changed.emit(('system', 'zh-CN', 'en-US')[i])
+        )
+        lang_row.addWidget(self.language_combo)
+        p_lay.addLayout(lang_row)
 
         dl_row = QHBoxLayout()
         dl_row.addWidget(BodyLabel('转换时若缺少依赖自动下载', self.pref_card))

@@ -2,6 +2,7 @@
 from studio.gui.common import *  # noqa: F401,F403
 from studio.gui.keymap import resolve_default_eff_keys
 from studio.gui.progress import kill_process_tree, parse_progress_line
+from studio.i18n import current_language
 
 class ModInspectWorker(QThread):
     finished_inspect = Signal(str, dict)
@@ -186,6 +187,7 @@ class ProcessStreamWorker(QThread):
         env = dict(os.environ)
         env['PYTHONUTF8'] = '1'
         env['PYTHONIOENCODING'] = 'utf-8'
+        env['EFMI2EFF_LANG'] = current_language()
         try:
             self._proc = subprocess.Popen(
                 self.cmd,

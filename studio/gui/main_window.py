@@ -11,6 +11,7 @@ from studio.gui.pages.workspace import WorkspacePage
 from studio.gui.settings import load_settings, save_settings
 from studio.gui.ui_helpers import set_path_text
 from studio.gui.workers import EnvProbeWorker, ModInspectWorker, ProcessStreamWorker, UpdateCheckWorker
+from studio.i18n import tr
 
 class ConverterStudioWindow(FluentWindow):
     def __init__(self) -> None:
@@ -104,6 +105,7 @@ class ConverterStudioWindow(FluentWindow):
         self.deps_page.cancel_dep_requested.connect(self._cancel_dep_install)
         self.deps_page.custom_path_changed.connect(self._on_dep_custom_path)
         self.deps_page.theme_changed.connect(self._apply_theme)
+        self.deps_page.language_changed.connect(self._apply_language)
 
         screen = QApplication.primaryScreen()
         if screen:
@@ -159,6 +161,17 @@ class ConverterStudioWindow(FluentWindow):
         self.deps_page.refresh_theme()
         self.log_page.refresh_theme()
         self.repaint()
+
+    def _apply_language(self, language: str) -> None:
+        self.settings['language'] = language
+        save_settings(self.settings)
+        InfoBar.info(
+            tr('prefs.language.changed.title'),
+            tr('prefs.language.changed.restart'),
+            duration=4200,
+            position=InfoBarPosition.TOP_RIGHT,
+            parent=self,
+        )
 
     def _toggle_theme(self) -> None:
         next_mode = 'light' if isDarkTheme() else 'dark'

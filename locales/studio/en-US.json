@@ -1,0 +1,31 @@
+{
+  "locale": "en-US",
+  "messages": {
+    "app.title": "Endfield EFF Studio",
+    "common.browse": "Browse",
+    "common.cancel": "Cancel",
+    "common.close": "Close",
+    "common.disabled": "Disabled",
+    "common.enabled": "Enabled",
+    "common.ok": "OK",
+    "common.unknown": "Unknown",
+    "deps.index.build": "Building Endfield asset index",
+    "deps.index.update": "Updating local incremental index",
+    "pipeline.stage.attach": "Attach",
+    "pipeline.stage.bones": "Bones",
+    "pipeline.stage.export": "Export",
+    "pipeline.stage.install": "Install",
+    "pipeline.stage.physics": "Physics",
+    "pipeline.stage.reconstruct": "Reconstruct",
+    "pipeline.stage.slotmap": "Slots",
+    "pipeline.stage.source": "Official source",
+    "prefs.language": "Interface language",
+    "prefs.language.changed.restart": "Restart Studio for the new language to take effect.",
+    "prefs.language.changed.title": "Language setting saved",
+    "prefs.language.en": "English",
+    "prefs.language.system": "Follow system",
+    "prefs.language.zh": "中文（简体）",
+    "workspace.convert.finished.one": "Conversion finished ({count} mod)",
+    "workspace.convert.finished.other": "Conversion finished ({count} mods)"
+  }
+}
