@@ -54,17 +54,17 @@ class ConverterStudioWindow(FluentWindow):
         self.log_page = LogPage(self)
         self._startup_mods_prompted = False
 
-        self.addSubInterface(self.home_page, FIF.HOME, '首页')
-        self.addSubInterface(self.workspace_page, FIF.SYNC, '转换工作台')
-        self.addSubInterface(self.queue_page, FIF.ALIGNMENT, '批量队列')
-        self.addSubInterface(self.library_page, FIF.TILES, 'Mod 库管理')
-        self.addSubInterface(self.deps_page, FIF.UPDATE, '依赖与下载')
-        self.addSubInterface(self.log_page, FIF.CODE, '任务日志')
+        self.addSubInterface(self.home_page, FIF.HOME, tr('app.navigation.home'))
+        self.addSubInterface(self.workspace_page, FIF.SYNC, tr('app.navigation.workspace'))
+        self.addSubInterface(self.queue_page, FIF.ALIGNMENT, tr('app.navigation.queue'))
+        self.addSubInterface(self.library_page, FIF.TILES, tr('app.navigation.library'))
+        self.addSubInterface(self.deps_page, FIF.UPDATE, tr('app.navigation.deps'))
+        self.addSubInterface(self.log_page, FIF.CODE, tr('app.navigation.logs'))
 
         self.navigationInterface.addItem(
             routeKey='toggle_theme',
             icon=FIF.CONSTRACT,
-            text='切换明暗主题',
+            text=tr('app.navigation_interface.text'),
             onClick=self._toggle_theme,
             selectable=False,
             position=NavigationItemPosition.BOTTOM,
@@ -195,10 +195,10 @@ class ConverterStudioWindow(FluentWindow):
         if target_dir and Path(target_dir).parent.is_dir():
             set_path_text(self.workspace_page.install_edit, target_dir)
             self.workspace_page.btn_open_install.setEnabled(True)
-            InfoBar.success('已设置收录目录 (mod_library)', target_dir, duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.success(tr('app.detect_install_async.title_6eba47'), target_dir, duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self)
             return
         self._start_env_probe()
-        InfoBar.info('正在后台探测游戏目录', '请稍候…', duration=2000, position=InfoBarPosition.TOP_RIGHT, parent=self)
+        InfoBar.info(tr('app.detect_install_async.title'), tr('app.detect_install_async.content'), duration=2000, position=InfoBarPosition.TOP_RIGHT, parent=self)
 
     def _start_env_probe(self) -> None:
         if self._env_worker and self._env_worker.isRunning():
@@ -237,13 +237,13 @@ class ConverterStudioWindow(FluentWindow):
             cnt = int(scan.get('unmanaged_in_mods_count') or scan.get('in_mods_count') or 0)
             conflicts = int(scan.get('conflict_count') or 0)
             bar = InfoBar.warning(
-                title=f'发现 plugin\\mods 中有 {cnt} 个未纳管 Mod' if not conflicts else f'发现 plugin\\mods 存在 {conflicts} 项 Mod 冲突',
-                content='可前往「Mod 库」一键收纳到 mod_library，由 F9 切换器统一管理。',
+                title=tr('app.startup_mods.unmanaged_title', count=cnt) if not conflicts else tr('app.startup_mods.conflict_title', count=conflicts),
+                content=tr('app.bar.content'),
                 duration=9000,
                 position=InfoBarPosition.TOP_RIGHT,
                 parent=self,
             )
-            btn_go = PushButton('去归纳', bar)
+            btn_go = PushButton(tr('app.btn_go.text'), bar)
             btn_go.clicked.connect(lambda: (self.switchTo(self.library_page), bar.close()))
             bar.addWidget(btn_go)
 
@@ -296,7 +296,7 @@ class ConverterStudioWindow(FluentWindow):
                 dlg.skip_versions_requested.connect(self._on_skip_updates)
                 dlg.exec()
         elif is_manual:
-            InfoBar.success('已是最新版本', 'Studio 启动器与所有关联模块均为最新版本。', duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.success(tr('app.update_checked.title'), tr('app.update_checked.content'), duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self)
 
     def _show_version_changelog_if_needed(self) -> None:
         seen_version = str(self.settings.get('changelog_seen_version') or '').strip()
@@ -335,7 +335,7 @@ class ConverterStudioWindow(FluentWindow):
         self.queue_page._clear_all()
         for d in mod_dirs:
             self.queue_page.add_mod(d, '')
-        InfoBar.info('开始批量转化收录', f'共 {len(mod_dirs)} 个 EFMI Mod 将转化并自动收录到 mod_library', duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self)
+        InfoBar.info(tr('app.convert_efmi_to_library.title'), tr('app.convert_efmi_to_library.content', p0=(len(mod_dirs))), duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self)
         self.queue_page._on_run_clicked()
 
     def _on_dep_custom_path(self, key: str, path: str) -> None:
@@ -364,14 +364,14 @@ class ConverterStudioWindow(FluentWindow):
         order = ['blender', 'eff_addon', 'shared_tools', 'animestudio']
         missing = [k for k in order if not self._last_env_info.get(k, {}).get('ok')]
         if not missing:
-            InfoBar.success('依赖全部就绪', '所有核心运行依赖均已安装，无需下载。', duration=2600, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.success(tr('app.start_install_all_missing.title'), tr('app.start_install_all_missing.content'), duration=2600, position=InfoBarPosition.TOP_RIGHT, parent=self)
             return
         self._dep_queue = missing[1:]
         self._start_dep_install(missing[0], '', '')
 
     def _start_dep_install(self, dep_key: str, action_override: str = '', extra_arg: str = '') -> None:
         if self._dep_worker and self._dep_worker.isRunning():
-            InfoBar.warning('已有依赖任务运行中', '请等待当前下载/准备任务完成。', duration=2400, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.warning(tr('app.start_dep_install.title'), tr('app.start_dep_install.content'), duration=2400, position=InfoBarPosition.TOP_RIGHT, parent=self)
             return
         action = action_override or self._dep_action_for(dep_key)
         if not action:
@@ -410,15 +410,15 @@ class ConverterStudioWindow(FluentWindow):
             self._recheck_updates_after_probe = True
         self._start_env_probe()
         if code == 0:
-            InfoBar.success('依赖已就绪', f'{dep_key} 完成（{elapsed:.1f}s）', duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.success(tr('app.dep_finished.title'), tr('app.dep_finished.content', p0=(dep_key), p1=(elapsed)), duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self)
             if self._dep_queue:
                 nxt = self._dep_queue.pop(0)
                 QTimer.singleShot(250, lambda: self._start_dep_install(nxt, '', ''))
         elif code == -1:
-            InfoBar.warning('已取消', '依赖安装任务已停止。', duration=2600, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.warning(tr('app.dep_finished.title_a5ffdc'), tr('app.dep_finished.content_e1be01'), duration=2600, position=InfoBarPosition.TOP_RIGHT, parent=self)
         else:
             self._dep_queue.clear()
-            InfoBar.error('依赖安装失败', f'{dep_key} 退出码 {code}，请查看“任务日志”。', duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.error(tr('app.dep_finished.title_50b1db'), tr('app.dep_finished.content_0e465a', p0=(dep_key), p1=(code)), duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self)
 
     # ---- Mod Inspection ----
     def _rescan_current_mod(self) -> None:
@@ -441,7 +441,7 @@ class ConverterStudioWindow(FluentWindow):
 
     def _on_add_to_queue(self, mod_dir: str, char_id: str) -> None:
         self.queue_page.add_mod(mod_dir, char_id)
-        InfoBar.success('已加入批量队列', Path(mod_dir).name, duration=2000, position=InfoBarPosition.TOP_RIGHT, parent=self)
+        InfoBar.success(tr('app.add_to_queue.title'), Path(mod_dir).name, duration=2000, position=InfoBarPosition.TOP_RIGHT, parent=self)
 
     # ---- Conversion Command Builder ----
     def _build_convert_cmd(self, mod_dir: str, char_id: str, custom_out: str = '', custom_eff: str = '', profile_path: Path | None = None) -> list[str]:
@@ -510,7 +510,7 @@ class ConverterStudioWindow(FluentWindow):
             return
         mod_dir = self.workspace_page.mod_edit.text().strip()
         if not mod_dir or not Path(mod_dir).is_dir():
-            InfoBar.error('缺少源 Mod 目录', '请先选择或拖入有效的 EFMI/XXMI Mod 目录。', duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.error(tr('app.start_single_convert.title'), tr('app.start_single_convert.content'), duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self)
             return
         self._persist_settings()
         cmd = self._build_convert_cmd(
@@ -554,29 +554,29 @@ class ConverterStudioWindow(FluentWindow):
     def _on_single_finished(self, code: int, elapsed: float) -> None:
         warns = list(getattr(self, '_single_warnings', []) or [])
         self.workspace_page.mark_finished(code, elapsed, warns)
-        self.log_page.append_line(f'\n[退出码: {code} | 耗时: {elapsed:.1f}s | 警告: {len(warns)}]\n')
+        self.log_page.append_line(tr('app.log.single_finished_line', code=code, elapsed=elapsed, warnings=len(warns)))
         if code == 0:
             self.library_page.refresh_library()
             target = self.workspace_page.last_paths.get('installed') or self.workspace_page.last_paths.get('out') or ''
             if warns:
                 InfoBar.warning(
-                    f'转换完成（含 {len(warns)} 条警告）',
+                    tr('app.single_finished.title', p0=(len(warns))),
                     warns[0],
                     duration=8000,
                     position=InfoBarPosition.TOP_RIGHT,
                     parent=self,
                 )
             else:
-                InfoBar.success('转换完成', f'耗时 {elapsed:.1f}s · {target}', duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self)
+                InfoBar.success(tr('app.single_finished.title_e43ef3'), tr('app.single_finished.content', p0=(elapsed), p1=(target)), duration=5000, position=InfoBarPosition.TOP_RIGHT, parent=self)
         elif code == -1:
-            InfoBar.warning('已停止', '转换任务已取消。', duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.warning(tr('app.single_finished.title_75dddf'), tr('app.single_finished.content_e985c2'), duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self)
         else:
-            InfoBar.error('转换失败', f'退出码 {code}，请查看“任务日志”排查。', duration=6000, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.error(tr('app.single_finished.title_0821d8'), tr('app.single_finished.content_ce29e5', p0=(code)), duration=6000, position=InfoBarPosition.TOP_RIGHT, parent=self)
 
     # ---- Batch Conversion ----
     def _start_batch_convert(self, jobs: list[dict[str, Any]]) -> None:
         if self._convert_worker and self._convert_worker.isRunning():
-            InfoBar.warning('已有任务正在运行', '请等待当前转换结束后再启动批量队列。', duration=2600, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.warning(tr('app.start_batch_convert.title'), tr('app.start_batch_convert.content'), duration=2600, position=InfoBarPosition.TOP_RIGHT, parent=self)
             return
         self._persist_settings()
         self._batch_jobs = list(jobs)
@@ -593,8 +593,8 @@ class ConverterStudioWindow(FluentWindow):
             self.queue_page.set_running(False)
             self.library_page.refresh_library()
             InfoBar.success(
-                '批量转换完成',
-                f'共 {len(self._batch_jobs)} 项 · 成功 {self._batch_ok} · 失败 {self._batch_fail}',
+                tr('app.run_next_batch_job.title'),
+                tr('app.run_next_batch_job.content', p0=(len(self._batch_jobs)), p1=(self._batch_ok), p2=(self._batch_fail)),
                 duration=5500,
                 position=InfoBarPosition.TOP_RIGHT,
                 parent=self,
@@ -602,7 +602,7 @@ class ConverterStudioWindow(FluentWindow):
             return
         job = self._batch_jobs[self._batch_index]
         row = job['row']
-        self.queue_page.set_row_status(row, '转换中 0%')
+        self.queue_page.set_row_status(row, tr('app.batch.status.converting', percent=0))
         cmd = self._build_convert_cmd(mod_dir=job['mod_dir'], char_id=job['char_id'])
         self.log_page.append_line(f'\n===== [BATCH {self._batch_index + 1}/{len(self._batch_jobs)}] {Path(job["mod_dir"]).name} =====\n$ {" ".join(cmd)}\n')
 
@@ -617,22 +617,22 @@ class ConverterStudioWindow(FluentWindow):
         pct = int(payload.get('percent', -1))
         name = payload.get('name', '')
         if stage == 'download':
-            self.queue_page.set_row_status(row, f'下载 {pct}%' if pct >= 0 else '下载中…')
+            self.queue_page.set_row_status(row, tr('app.batch.status.downloading_percent', percent=pct) if pct >= 0 else tr('app.batch.status.downloading'))
         elif pct >= 0:
             self.queue_page.set_row_status(row, f'{name[:8]} {pct}%')
 
     def _on_batch_item_done(self, row: int, code: int, elapsed: float) -> None:
         if code == -1:
-            self.queue_page.set_row_status(row, '已取消')
+            self.queue_page.set_row_status(row, tr('app.batch.status.cancelled'))
             self.queue_page.set_running(False)
             self._batch_jobs = []
             return
         if code == 0:
             self._batch_ok += 1
-            self.queue_page.set_row_status(row, f'✓ 完成 ({elapsed:.1f}s)')
+            self.queue_page.set_row_status(row, tr('app.batch.status.finished', elapsed=elapsed))
         else:
             self._batch_fail += 1
-            self.queue_page.set_row_status(row, f'✗ 失败 ({code})')
+            self.queue_page.set_row_status(row, tr('app.batch.status.failed', code=code))
         self.queue_page.set_batch_progress(self._batch_index + 1, len(self._batch_jobs), self._batch_ok, self._batch_fail)
         self._run_next_batch_job()
 
@@ -661,10 +661,10 @@ class ConverterStudioWindow(FluentWindow):
             self._last_env_info = env
         missing: list[str] = []
         checks = (
-            ('game_dir', '终末地游戏目录'),
+            ('game_dir', tr('deps.name.game_dir')),
             ('blender', 'Blender 5.2'),
-            ('eff_addon', 'EFF_Blender 插件'),
-            ('shared_tools', 'EFF Shared Native Tools'),
+            ('eff_addon', tr('deps.name.eff_addon')),
+            ('shared_tools', tr('deps.name.shared_tools')),
         )
         for key, label in checks:
             if not (env.get(key) or {}).get('ok'):
@@ -708,8 +708,8 @@ class ConverterStudioWindow(FluentWindow):
             if missing:
                 self.switchTo(self.deps_page)
                 InfoBar.warning(
-                    '检测到缺少必要环境，无法直接转换',
-                    '缺少：' + '、'.join(missing) + '。请先在本页补全依赖后，再回到工作台/队列开始转换（已自动填入刚拖入的 EFMI Mod）。',
+                    tr('app.handle_dropped_paths.title_7cdf8e'),
+                    tr('app.dropped_deps_missing.content', missing='、'.join(missing)),
                     duration=7500,
                     position=InfoBarPosition.TOP_RIGHT,
                     parent=self,
@@ -724,22 +724,22 @@ class ConverterStudioWindow(FluentWindow):
                     self.switchTo(self.queue_page)
                     for d in efmi_dirs:
                         self.queue_page.add_mod(str(d), '')
-                    InfoBar.info('当前有转换任务运行中', f'已将拖入的 {len(efmi_dirs)} 个 EFMI Mod 加入批量队列。', duration=3500, position=InfoBarPosition.TOP_RIGHT, parent=self)
+                    InfoBar.info(tr('app.handle_dropped_paths.title_3aa17a'), tr('app.handle_dropped_paths.content', p0=(len(efmi_dirs))), duration=3500, position=InfoBarPosition.TOP_RIGHT, parent=self)
                 elif len(efmi_dirs) == 1:
                     self.switchTo(self.workspace_page)
                     self.workspace_page.selected_char_id = ''
-                    InfoBar.success('已识别 EFMI Mod，立即开始转换并收录', efmi_dirs[0].name, duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self)
+                    InfoBar.success(tr('app.handle_dropped_paths.title_6fa44b'), efmi_dirs[0].name, duration=3200, position=InfoBarPosition.TOP_RIGHT, parent=self)
                     QTimer.singleShot(120, self._start_single_convert)
                 else:
                     self.switchTo(self.queue_page)
                     self.queue_page._clear_all()
                     for d in efmi_dirs:
                         self.queue_page.add_mod(str(d), '')
-                    InfoBar.success('已识别多个 EFMI Mod，立即批量转换收录', f'共 {len(efmi_dirs)} 个将自动收录到 mod_library', duration=3600, position=InfoBarPosition.TOP_RIGHT, parent=self)
+                    InfoBar.success(tr('app.handle_dropped_paths.title_fb6667'), tr('app.handle_dropped_paths.content_8fdb56', p0=(len(efmi_dirs))), duration=3600, position=InfoBarPosition.TOP_RIGHT, parent=self)
                     QTimer.singleShot(120, self.queue_page._on_run_clicked)
 
         if unknown and not eff_items and not efmi_dirs:
-            InfoBar.warning('未能识别拖入内容', '请拖入 EFF Mod（含 mod.ini）或 EFMI/XXMI 角色 Mod 文件夹/压缩包：' + '、'.join(unknown[:2]), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self)
+            InfoBar.warning(tr('app.handle_dropped_paths.title'), tr('app.dropped_unknown.content', items='、'.join(unknown[:2])), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self)
 
     def closeEvent(self, event) -> None:
         self._persist_settings()
