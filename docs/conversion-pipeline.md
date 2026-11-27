@@ -166,6 +166,19 @@ tools/audit_eff_import_geometry.py
 
 - EFMI key toggle / OutfitMenu 完整换装；
 - OutfitMenu 文案/分组的进一步本地化；当前 Format 3 只有 key switch label，没有独立 OutfitMenu section；
-- 全部 LOD 强制替换；
+- 新衣服布料链 authoring/重新绑骨；
 - 新衣服布料链的 authoring/重新绑骨；Format 3 physics resource 导出本身已有 v7 实验实现；
 - 全部 LOD 强制替换为 LOD0；当前只替换 LOD0，远处切回官方模型是已知行为。
+
+## 9. 一键转换和 GUI
+
+	ools/convert_mod.py 是当前一键入口，按顺序执行 slot map、几何重建、骨骼命名、官方包挂接和导出。角色默认参数放在 config/<character>.json。
+
+`powershell
+python tools/convert_mod.py --mod inputs/efmi-mods/zhuangfangyi-summer-1.1 --character zhuangfangyi
+python tools/convert_gui.py
+`
+
+--lods 0,1,2,3 会使用上游 LOD view，把同一份 LOD0 几何发布到所有官方 LOD target。Format 3 不写多个 Replace section，而是在 lod0 section 内写 lod.N.path/asset/bundle。
+
+GUI 只是 orchestrator 外壳；packaging/build_release.ps1 可打 PyInstaller 分发目录。当前分发仍要求本机存在 Blender 5.2；py-module backend 尚未完成验证，不能宣称已去除 Blender 技术依赖。

@@ -32,7 +32,7 @@ plugin\mods\梨诺-efmi-static-test
 ```text
 outputs/exports/zhuangfangyi-efmi-switch-test-v8b-colours  # 当前实机实验包，含 swapkey/颜色切换
 outputs/exports/zhuangfangyi-efmi-static-test-v6e-cloth02queue  # 已验证视觉基线
-plugin\mods\zhuangfangyi-efmi-static-test  # 当前安装为 v8b swapkey/颜色实验包
+plugin\mods\zhuangfangyi-efmi-static-test  # 当前安装为 full-lod 实验包：swapkey/颜色/LOD0-for-all-LOD
 ```
 
 ### 当前导出内容

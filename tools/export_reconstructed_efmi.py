@@ -458,6 +458,7 @@ for cid in sorted(mapped_cids-recon_cids):
     hidden_targets.append(obj)
 export_objects=bound+hidden_targets
 print('EXPORT_START objects=%d visible=%d hidden=%d hidden_targets=%d lods=%s'%(len(export_objects),sum(not o.hide_render for o in export_objects),sum(o.hide_render for o in export_objects),len(hidden_targets),lod_levels))
+# LOD expansion is handled by the upstream exporter after metadata binding.
 if out.exists(): shutil.rmtree(out)
 out.parent.mkdir(parents=True,exist_ok=True)
 
