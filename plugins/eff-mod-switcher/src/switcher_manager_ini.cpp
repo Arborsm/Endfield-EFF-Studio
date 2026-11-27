@@ -1,0 +1,171 @@
+#include "switcher_core.h"
+
+namespace SwitcherCore {
+
+bool Manager::LoadModStateIni(const fs::path& stateIniPath, ModEntry& out) {
+    std::ifstream ifs(stateIniPath, std::ios::binary);
+    if (!ifs) return false;
+    std::map<std::string, int> vals;
+    std::string line;
+    bool inValues = false;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line == "[Values]") { inValues = true; continue; }
+        if (!inValues || line.empty() || line[0] == ';') continue;
+        if (line[0] == '[') { inValues = false; continue; }
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string var = line.substr(0, eq);
+        std::string val = line.substr(eq + 1);
+        while (!var.empty() && (var.back() == ' ' || var.back() == '\t')) var.pop_back();
+        while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.erase(val.begin());
+        vals[var] = static_cast<int>(std::strtod(val.c_str(), nullptr));
+    }
+    bool any = false;
+    for (auto& sw : out.switches) {
+        auto it = vals.find(sw.variable);
+        if (it != vals.end() && sw.currentVal != it->second) {
+            sw.currentVal = it->second;
+            any = true;
+        }
+    }
+    return any;
+}
+
+void Manager::ParseModIni(const fs::path& iniPath, const std::wstring& folderName, ModEntry& out) {
+    out.charKey = "other";
+    out.charDisplay = SwitcherI18n::tr("core.other");
+    out.displayName = folderName;
+    out.modId.clear();
+    out.runtimeInstanceId.clear();
+    out.keySwitchEnabled = true;
+    out.switchCount = 0;
+    out.switches.clear();
+    out.iniPath = iniPath;
+
+    std::ifstream ifs(iniPath, std::ios::binary);
+    if (!ifs) return;
+
+    std::map<std::string, int> targetVotes;
+    std::map<std::string, std::wstring> voteDisplay;
+    std::map<std::string, int> sourceVotes;
+    std::map<std::string, std::wstring> srcDisplay;
+    std::map<std::string, int> constDefaults;
+
+    std::string curSec;
+    SwitchEntry curSw;
+    bool inKeySwitch = false;
+    auto flushSwitch = [&]() {
+        if (!inKeySwitch) return;
+        inKeySwitch = false;
+        if (curSw.keyExpr.empty() && curSw.variable.empty()) return;
+        auto defIt = constDefaults.find(curSw.variable);
+        if (defIt != constDefaults.end()) {
+            curSw.defaultVal = defIt->second;
+            curSw.currentVal = defIt->second;
+        } else if (!curSw.values.empty()) {
+            curSw.defaultVal = curSw.values.front();
+            curSw.currentVal = curSw.values.front();
+        }
+        if (curSw.label.empty()) {
+            curSw.label = Utf8ToWide(curSw.section);
+        }
+        out.switches.push_back(std::move(curSw));
+        curSw = SwitchEntry{};
+    };
+
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty() && line[0] == '[') {
+            flushSwitch();
+            size_t rb = line.find(']');
+            curSec = (rb != std::string::npos) ? line.substr(1, rb - 1) : line.substr(1);
+            if (curSec.rfind("KeySwitch", 0) == 0) {
+                ++out.switchCount;
+                inKeySwitch = true;
+                curSw = SwitchEntry{};
+                curSw.section = curSec;
+            }
+            continue;
+        }
+        if (curSec == "Mod") {
+            if (line.rfind("id=", 0) == 0) out.modId = line.substr(3);
+            else if (line.rfind("key_switch_enabled=", 0) == 0) {
+                std::string v = line.substr(19);
+                out.keySwitchEnabled = (v != "0" && v != "false");
+            }
+        } else if (curSec == "Constants") {
+            size_t d = line.find('$');
+            size_t eq = (d != std::string::npos) ? line.find('=', d) : std::string::npos;
+            if (d != std::string::npos && eq != std::string::npos) {
+                std::string var = line.substr(d, eq - d);
+                while (!var.empty() && (var.back() == ' ' || var.back() == '\t')) var.pop_back();
+                int val = static_cast<int>(std::strtod(line.c_str() + eq + 1, nullptr));
+                constDefaults[var] = val;
+            }
+        } else if (inKeySwitch) {
+            size_t eq = line.find('=');
+            if (eq != std::string::npos) {
+                std::string k = line.substr(0, eq);
+                std::string v = line.substr(eq + 1);
+                if (k == "key") curSw.keyExpr = v;
+                else if (k == "type") curSw.type = v;
+                else if (k == "label") {
+                    std::string lbl = v;
+                    if (lbl.rfind("EFMI_", 0) == 0) lbl = lbl.substr(5);
+                    curSw.label = Utf8ToWide(lbl);
+                } else if (!k.empty() && k[0] == '$') {
+                    curSw.variable = k;
+                    curSw.values.clear();
+                    size_t pos = 0;
+                    while (pos < v.size()) {
+                        size_t comma = v.find(',', pos);
+                        std::string tok = (comma == std::string::npos) ? v.substr(pos) : v.substr(pos, comma - pos);
+                        if (!tok.empty()) curSw.values.push_back(static_cast<int>(std::strtod(tok.c_str(), nullptr)));
+                        if (comma == std::string::npos) break;
+                        pos = comma + 1;
+                    }
+                }
+            }
+            continue;
+        }
+        if (line.rfind("target.path=", 0) == 0 || line.rfind("target.asset=", 0) == 0) {
+            std::string low = SwitcherChars::ToLowerAscii(line);
+            std::string k;
+            std::wstring disp;
+            if (SwitcherChars::MatchTokenInPath(low, k, disp)) {
+                targetVotes[k]++;
+                voteDisplay[k] = disp;
+            }
+        } else if (line.rfind("source.path=", 0) == 0 || line.rfind("source.asset=", 0) == 0) {
+            std::string low = SwitcherChars::ToLowerAscii(line);
+            std::string k;
+            std::wstring disp;
+            if (SwitcherChars::MatchTokenInPath(low, k, disp)) {
+                sourceVotes[k]++;
+                srcDisplay[k] = disp;
+            }
+        }
+    }
+    flushSwitch();
+    out.runtimeInstanceId = EffControlHook::InstalledInstanceId(out.modId, iniPath.parent_path());
+
+    // Populate live persisted switch values from EFF's state.ini if present
+    if (!out.switches.empty()) {
+        LoadModStateIni(iniPath.parent_path() / L"state.ini", out);
+    }
+
+    const auto& chosenVotes = !targetVotes.empty() ? targetVotes : sourceVotes;
+    const auto& chosenDisp  = !targetVotes.empty() ? voteDisplay : srcDisplay;
+    int bestCnt = 0;
+    for (const auto& kv : chosenVotes) {
+        if (kv.second > bestCnt) {
+            bestCnt = kv.second;
+            out.charKey = kv.first;
+            out.charDisplay = chosenDisp.at(kv.first);
+        }
+    }
+}
+
+} // namespace SwitcherCore
