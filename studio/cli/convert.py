@@ -17,6 +17,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from studio.paths import app_root
 from studio.deps.resolver import DependencyResolver, _ensure_utf8_stdio, emit_progress, run_index_update_streamed
+from studio.i18n import set_language, tr
 from studio.core.characters import (
     PIPELINE_DEFAULTS,
     auto_detect_character,
@@ -84,7 +85,10 @@ def run_with_index_progress(cmd, log, progress_file: Path, dry=False):
                 total = int(data.get('total') or data.get('count') or 0)
                 pct = int(done * 100 / total) if total > 0 else -1
                 if pct != last_pct:
-                    emit_progress(stage='index', name='构建 Endfield 资产索引', percent=pct, done=done, total=total)
+                    emit_progress(
+                        stage='index', name=tr('deps.index.build'), name_key='deps.index.build', params={},
+                        percent=pct, done=done, total=total,
+                    )
                     last_pct = pct
             except Exception:
                 pass
@@ -300,6 +304,7 @@ def main():
     from studio.version import APP_NAME, APP_VERSION
     ap = argparse.ArgumentParser(description=f'{APP_NAME} v{APP_VERSION} - Convert one EFMI/XXMI mod to an EFF Format 3 package')
     ap.add_argument('--version', action='version', version=f'{APP_NAME} {APP_VERSION}')
+    ap.add_argument('--lang', choices=['system', 'zh-CN', 'en-US'], help='override UI/progress language for this run')
     ap.add_argument('--mod', required=True, help='EFMI/XXMI mod directory')
     ap.add_argument('--eff', help='official unpacked .eff source package; generated with AnimeStudio when missing')
     ap.add_argument('--character', help='character id/alias/internal code in config/characters.json (auto-detected if omitted)')
@@ -335,6 +340,9 @@ def main():
     ap.add_argument('--official-blend-cache', help='directory for per-character cached official .blend files (default work/official-blend-cache)')
     ap.add_argument('--dry-run', action='store_true')
     args = ap.parse_args()
+    if args.lang and args.lang != 'system':
+        os.environ['EFMI2EFF_LANG'] = args.lang
+        set_language(args.lang)
 
     mod = rel_or_abs(args.mod).resolve()
     if not mod.is_dir():
