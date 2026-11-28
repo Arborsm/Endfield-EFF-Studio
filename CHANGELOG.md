@@ -9,6 +9,7 @@
 - `config/characters.json` 升级为 v3，统一维护角色的中英文显示名，并同步生成游戏内切换器角色表。
 
 ### 变更
+- 根 `README.md` 改为英文默认版并附主要界面截图，中文版迁移到 `README.zh-CN.md` 且双向互链；`AGENTS.md` 翻译为英文；发行包同时附带中英文 README。
 - 产品运行时代码重组到 `studio/`，研发/批量/审计/历史脚本迁移到 `scripts/`；`tools/` 仅保留三个过渡期兼容入口。
 - 拆分 GUI、EFMI parser、依赖管理、Mod 库、Blender export、Switcher core 与 overlay 的长文件实现，保持入口兼容并补充行为基线。
 - Release 包包含运行时 `studio/`、`locales/` 与 `blender_addons/`；`eff_preview_materials_addon.zip` 改为打包时从源码现场生成，不再跟踪二进制副本。

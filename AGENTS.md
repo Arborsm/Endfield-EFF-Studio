@@ -1,45 +1,45 @@
 ﻿# Agent Notes
 
-## 工作原则
+## Working principles
 
-- 本项目是 EFMI/XXMI → EFF 转换研究仓库；所有推断都要用输入文件、上游源码或离线审计报告验证。
-- 不把历史导出结果当成可信基线。渲染异常必须逐层拆分：INI 语义、index/vertex buffer、vertex group、merged skeleton、EFF `bone_sources`、材质/贴图、physics。
-- 不删除历史 baseline；需要换包时优先移动到 `plugin\disabled_mods\`，不要放在 `plugin\mods` 的子目录里。
+- This repository is an EFMI/XXMI → EFF conversion research project; every inference must be verified against input files, upstream source code, or offline audit reports.
+- Never treat historical export results as a trusted baseline. Rendering anomalies must be dissected layer by layer: INI semantics, index/vertex buffers, vertex groups, merged skeleton, EFF `bone_sources`, materials/textures, physics.
+- Never delete historical baselines; when swapping packages, prefer moving them to `plugin\disabled_mods\` instead of nesting them inside `plugin\mods` subdirectories.
 
-## 环境
+## Environment
 
-- Python：3.13.x。
-- 首选 Blender：`C:/Program Files/Blender Foundation/Blender 5.2/blender.exe`（5.2.5 LTS）。
-- 备选 Blender：`E:/Software/Blender/blender.exe`（3.6.20），不作为当前验证基准。
-- 上游 EFF Blender addon 参考源码：`reference/upstream/EFF-blender/eiem_blender_addon.py`；实际运行/验证使用 Blender 已安装的 `C:\Users\26537\AppData\Roaming\Blender Foundation\Blender\5.2\scripts\addons\EFF_Blender\`，二者版本可能不同，行为以安装版实测为准。
-- AnimeStudio：`reference/AnimeStudio_v1.9.7_net10.0-windows/AnimeStudio.GUI.exe`。
-- CLI 现在可自动解析/下载 Blender 5.2.5 portable、EFF_Blender addon、AnimeStudio 和 EFF shared native tools；下载缓存和索引在 `dependencies/`，不提交。
-- `bpy-module` backend 已在项目 `.venv` 中验证可完整导出；发行 CLI 默认仍用外部 `blender.exe`。
+- Python: 3.13.x.
+- Preferred Blender: `C:/Program Files/Blender Foundation/Blender 5.2/blender.exe` (5.2.5 LTS).
+- Fallback Blender: `E:/Software/Blender/blender.exe` (3.6.20); not used as the current verification baseline.
+- Upstream EFF Blender add-on reference source: `reference/upstream/EFF-blender/eiem_blender_addon.py`; actual runs/verification use the Blender-installed `C:\Users\26537\AppData\Roaming\Blender Foundation\Blender\5.2\scripts\addons\EFF_Blender\`. The two versions may differ — trust the installed copy's measured behavior.
+- AnimeStudio: `reference/AnimeStudio_v1.9.7_net10.0-windows/AnimeStudio.GUI.exe`.
+- The CLI can now auto-resolve/download Blender 5.2.5 portable, the EFF_Blender add-on, AnimeStudio, and the EFF shared native tools; download caches and indexes live in `dependencies/` and are not committed.
+- The `bpy-module` backend has been verified to export fully in the project `.venv`; the release CLI still defaults to the external `blender.exe`.
 
-## Git 和内容边界
+## Git and content boundaries
 
-- `inputs/`、`outputs/`、`work/` 都是本地资料/生成物，不提交；取消跟踪时只动 git index，不删除本地文件。
-- `reference/upstream/*` 是 submodule；除非任务明确要改上游，否则只读。
-- `studio/` 是产品运行时代码；`tools/` 只保留 `convert_gui.py`、`convert_mod.py`、`dependency_manager.py` 三个兼容 shim，新功能不要写回 `tools/`。
+- `inputs/`, `outputs/` and `work/` are local material/artifacts and must not be committed; when untracking, touch only the git index — never delete local files.
+- `reference/upstream/*` are submodules; treat them as read-only unless the task explicitly requires upstream changes.
+- `studio/` holds the product runtime code; `tools/` keeps only the three compatibility shims `convert_gui.py`, `convert_mod.py` and `dependency_manager.py` — do not write new features back into `tools/`.
 
-## 当前可信结论
+## Currently trusted conclusions
 
-- `studio/pipeline/efmi/parser.py` 支持 `mod.ini`/角色专用 INI、`ref Resource_*` 绑定，以及 `R16_UINT`/`R32_UINT` index buffer。
-- EFMI merged skeleton 是全局槽位表；顶点组可能引用其他 Component palette 段的骨骼，导出 donor 必须按原始 slot 所属 Component 限定。
-- EFF exporter 默认会把共享骨架上所有 Mesh 的 `bone_source_candidates` 合并；这是 梨诺 运行时拉丝的已定位候选根因。`studio/pipeline/blender/export/entry.py` 已按对象 scope catalog 并清理 skin cache。
-- `studio/pipeline/blender/bone_names.py` 会写 `efmi_vertex_group_bone_slots_json` 和 `efmi_vertex_group_bone_components_json`；这组元数据是后续审计所必需。
-- `plugin\mods\_disabled` 不是可靠禁用目录；EFF 仍会扫描。禁用包应移到 `plugin\disabled_mods\`。
-- Blender 5.2 已移除 `mesh.create_normals_split()`；EFMI custom normals 必须用 `normals_split_custom_set_from_vertices()` 写入。写入失败会导致 exporter 按 corner 全部拆点，游戏里表现为硬边/低模四边形。
+- `studio/pipeline/efmi/parser.py` supports `mod.ini`/character-specific INIs, `ref Resource_*` bindings, and `R16_UINT`/`R32_UINT` index buffers.
+- The EFMI merged skeleton is a global slot table; vertex groups may reference bones from other Component palette segments, so export donors must be constrained to the Component that owns the original slot.
+- The EFF exporter merges `bone_source_candidates` across all meshes on a shared armature by default; this is the identified candidate root cause of 梨诺's runtime stretching. `studio/pipeline/blender/export/entry.py` already scopes catalogs per object and cleans the skin cache.
+- `studio/pipeline/blender/bone_names.py` writes `efmi_vertex_group_bone_slots_json` and `efmi_vertex_group_bone_components_json`; this metadata is required by downstream audits.
+- `plugin\mods\_disabled` is not a reliable disable directory; EFF still scans it. Disabled packages must go to `plugin\disabled_mods\`.
+- Blender 5.2 removed `mesh.create_normals_split()`; EFMI custom normals must be written with `normals_split_custom_set_from_vertices()`. A failed write makes the exporter split every vertex by corner, which shows up in-game as hard edges / low-poly quads.
 
-## 样例状态
+## Sample status
 
-- 梨诺：当前测试包 `plugin\mods\梨诺-efmi-static-test` 已从 `outputs/exports/梨诺-efmi-static-test-v6-normals` 安装。离线 bone_sources/importer/geometry/INI 审计通过，材质实机已被用户确认可用。
-- 庄方宜：当前测试包 `plugin\mods\zhuangfangyi-efmi-static-test` 已从 `outputs/exports/zhuangfangyi-efmi-lod-debug2` 安装，包含静态材质、`$swapkey*`、颜色变体和 LOD0-for-all-LOD。详细状态以 `docs/sample-status.md` 为准。
-- `scripts/legacy/export_reconstructed_zhuangfy.py` 是庄方宜旧 prototype，包含 switch/material 实验；新工作优先用通用链路，不要把它当成格式事实来源。
+- 梨诺 (Lino): the current test package `plugin\mods\梨诺-efmi-static-test` was installed from `outputs/exports/梨诺-efmi-static-test-v6-normals`. Offline bone_sources/importer/geometry/INI audits pass, and the user has confirmed materials work in-game.
+- 庄方宜 (Zhuang Fangyi): the current test package `plugin\mods\zhuangfangyi-efmi-static-test` was installed from `outputs/exports/zhuangfangyi-efmi-lod-debug2`, including static materials, `$swapkey*`, colour variants and LOD0-for-all-LOD. See `docs/sample-status.md` for detailed status.
+- `scripts/legacy/export_reconstructed_zhuangfy.py` is the old Zhuang Fangyi prototype with switch/material experiments; prefer the generic pipeline for new work and never treat it as a source of format facts.
 
-## 验证要求
+## Verification requirements
 
-常规 Python/i18n 重构的最小门禁：
+Minimum gate for routine Python/i18n refactors:
 
 ```powershell
 python -m compileall -q studio scripts tests tools
@@ -49,7 +49,7 @@ python scripts/generate_switcher_i18n.py --check
 python scripts/generate_blender_preview_i18n.py --check
 ```
 
-修改 C++ 插件时运行 `cmd /c plugins\eff-mod-switcher\build.bat`；该脚本会编译 DLL/preview/test_core 并执行离线核心回归。普通参数/编排迭代不强制每次跑完整三件套；但修改骨骼、vertex group、buffer 解码、坐标转换、mesh/bone_sources 结构，或新角色首次接入时，应按需运行：
+When modifying the C++ plugin, run `cmd /c plugins\eff-mod-switcher\build.bat`; it compiles the DLL/preview/test_core and executes the offline core regression suite. Routine parameter/orchestration iterations do not require the full audit trio every time, but when modifying bones, vertex groups, buffer decoding, coordinate conversion, mesh/bone_sources structure, or onboarding a new character for the first time, run as needed:
 
 ```powershell
 blender -b -noaudio --python studio/pipeline/blender/audits/exported_bone_sources.py -- <slot_map> <package_dir> <report_json>
@@ -57,10 +57,10 @@ blender -b -noaudio --python studio/pipeline/blender/audits/verify_import.py -- 
 blender -b -noaudio --python studio/pipeline/blender/audits/import_geometry.py -- <package_dir> <report_json>
 ```
 
-注意：`audit_exported_bone_sources.py` 需要在已导入官方包并挂骨架的 conversion `.blend` 场景里运行；另外两个脚本用普通 `blender -b` 空场景启动。不要加 `--factory-startup`，它会卸掉 EFF importer operator。
+Note: `exported_bone_sources.py` must run inside a conversion `.blend` scene that already has the official package imported and the armature attached; the other two scripts start from a plain `blender -b` empty scene. Do not add `--factory-startup` — it unloads the EFF importer operator.
 
-## 文档维护
+## Documentation maintenance
 
-- 改管线行为时同步更新 `docs/conversion-pipeline.md`。
-- 改输入解析假设时同步更新 `docs/efmi-input-format.md`。
-- 游戏内测试结果同步更新 `docs/sample-status.md`。
+- When changing pipeline behavior, update `docs/conversion-pipeline.md` in sync.
+- When changing input parsing assumptions, update `docs/efmi-input-format.md` in sync.
+- Record in-game test results in `docs/sample-status.md`.

@@ -1,133 +1,161 @@
-﻿# Endfield EFF Studio v1.0.2
+# Endfield EFF Studio v1.0.2
 
-《明日方舟：终末地》一站式 **EFMI/XXMI → EFF Format 3 转换工作台、EFF Mod 库管理器、EFF 运行时依赖中心与游戏内角色换装插件套件**。
+**English** | [中文文档](README.zh-CN.md)
 
----
-
-## 功能总览
-
-### 1. 桌面工作台（`Endfield-EFF-Studio.exe` / `studio/gui/main.py`）
-- **首页（新手引导与更新中心）**：四步环境自检（国服/国际服注册表与 `Player.log` 自动定位游戏、EFF 与 F9 插件就绪态、5 项转换核心依赖、Mod 库健康度与冲突警告），内嵌多模块版本雷达（启动时 + 每 60 分钟自动检测 Studio 自身、EFF 框架、F9 切换器、EFF_Blender 与 AnimeStudio 更新，发现新版自动弹出提醒对话框并支持一键更新或跳过版本）。
-- **转换工作台**：单 Mod 拖入自动识别角色（网格索引指纹 + 目录/INI 匹配）、配置 LOD / 材质 / 透明布料 / 开关 / 物理、默认自动运行 Blender 三件套离线审查，并默认直接收录到 `<游戏目录>\plugin\mod_library\`。
-- **批量队列**：支持批量拖入多个 EFMI/XXMI Mod 顺序转换，实时展示阶段与进度。
-- **Mod 库管理**：
-  - 统一管理 `<游戏目录>\plugin\mods\`（生效中）与 `<游戏目录>\plugin\mod_library\`（待命库），带预览缩略图、角色分组、搜索、一键启用（同角色互斥）/停用/删除；
-  - **直接拖入 EFF 压缩包（`.zip` / `.7z` / `.rar`）或文件夹**自动校验并收录到 `mod_library`；
-  - **启动自动巡检 `plugin\mods\`**：发现已有 EFF 文件夹或同角色冲突时自动提示，一键归纳到 `mod_library`；
-  - **EFMI Mods 目录自动探测 & 一键批量转库**：自动扫描 XXMI Launcher / EFMI 的 `Mods` 路径，过滤非角色辅助包与已收录项，一键送入批量队列转化并收录到 `mod_library`；
-  - **原地按键与显示名编辑**：直接在 Mod 库中点击任意带开关 Mod 的「**按键**」按钮，支持快捷键录制与自定义中文显示名，直接写回 `mod.ini` / `mod.ini.off`（无需重新转换）；
-  - **可选贴图显存优化（VRAM 降压）**：支持在 Mod 库对单套或全库 Mod（以及在转换工作台/CLI 导出时通过 `--max-texture-size 2048|1024`）将 8K/4K 或未压缩 RGBA8 DDS 按 `mod.ini` 的 `linear` 标记安全缩放到 2K/1K BC7/BC5，大幅降低多 Mod 同屏显存占用（防止 Unity 显存超限把其他角色压成低模 LOD），并支持可选备份与一键还原原图。
-- **依赖与下载中心**：
-  - 一键检测与安装/更新 **Blender 5.2.5 Portable**、**EFF_Blender 插件**、**EFF Shared Native Tools**、**AnimeStudio**、**Endfield 资产索引（云端预建 / 本地增量 / 本地包导入）**；
-  - 一键从 GitHub `ssice-a/EFF` 安装/更新/卸载 **EFF 运行时框架 (`eff.dll` + 代理加载器)**（更新自动备份原版 `d3dcompiler_47.dll` 并保留用户 `eff.ini` 与 Mod）；
-  - 一键安装/更新/卸载内置的 **EFF Mod Switcher 游戏内角色切换器 (`eff_mod_switcher.dll` + 43 位角色头像)**。
-- **任务日志**：实时彩色控制台输出与产物目录直达。
-- **中英双语界面与角色显示名**：Studio GUI、CLI 进度、Blender 预览插件与游戏内切换器均内置 `zh-CN` / `en-US` catalog；GUI 语言在「依赖与下载」页偏好设置中切换（重启后完全生效），CLI 可用 `--lang` 或 `EFMI2EFF_LANG` 对单次运行覆盖。
-
-### 2. 转换管线核心能力（CLI：`efmi2eff-cli.exe` / `studio/cli/convert.py`）
-- **双输入路线**：完整支持 EFMI object-framework（含 Alpha-7/8、MergedSkeleton LOD0、VELO CrossIB、ShapeKeys）以及 raw XXMI / SSMT CrossIB 直写包。
-- **单会话高速管线**：内置官方角色 `.blend` 缓存，重建、骨骼命名、挂接、导出与三件套审查在单次 Blender 会话内完成。
-- **自动预览图提取**：导出时自动将源 Mod 的 `preview.*` / `1.*` / `cover.*` 缩放为 `preview.jpg` 写入导出包。
-- **传统按键 + UI 驱动开关统一解析**：
-  - 支持 `[Key*]` 与无 `[Key*]` 的屏幕菜单/轮盘 UI 变量（如 `$\ns\ui_show_*`、`$zfgui_show_*`、`$draw_component_*` 及 `[CommandListProcessToggles]` 单变量/复合 `&&`/`||`/`!=` 别名折叠）；
-  - 自动清理开关名称，按 Mod 哈希偏移分配安全组合键，避开所有 EFF 全局保留键。
-- **材质与渲染修复**：自动区分 `_BaseMap` / 纯黑 `_EmissionMap` / 透明表情叠加层（`9750205d`）、自动经 `texconv` 转码 BC1/BC3 为 BC7、自动处理头发 `_DrawUnderBrow`、自动检测 EFMITTL 半透明布料 donor 并分渲染队列。
-
-### 3. 游戏内角色切换器插件（`plugins/eff-mod-switcher/`）
-- 游戏内按 **`F9`** 呼出 3 列大图卡片面板，支持点击放大预览、同角色互斥换皮热重载、生效卡片内联部件开关以及默认开启的全局热键冲突屏蔽。
-- 完整说明见 **[EFF Mod Switcher 插件文档](plugins/eff-mod-switcher/README.md)**。
+An all-in-one workbench for *Arknights: Endfield* mods: convert **EFMI/XXMI mods to EFF Format 3**, manage your EFF mod library, install runtime dependencies, and switch character skins in-game with the bundled F9 overlay plugin.
 
 ---
 
-## 快速开始
+## Screenshots
 
-### 方式一：下载 Release 发行包（推荐）
+### Home — environment check and update center
+![Home](docs/screenshots/01-home.png)
 
-从 GitHub Releases 下载当前版本的 `Endfield-EFF-Studio-v<version>-win64.zip`，解压后直接双击 **`Endfield-EFF-Studio.exe`**，在「**依赖与下载**」页一键补全依赖并安装 EFF 框架与游戏内切换器即可使用。
+### Conversion workspace — mod inspection, character detection, pipeline stages
+![Conversion workspace](docs/screenshots/02-workspace.png)
 
-### 方式二：从源码运行
+### Batch queue — convert multiple EFMI/XXMI mods in order
+![Batch queue](docs/screenshots/03-batch-queue.png)
+
+### Mod library — previews, per-character grouping, one-click enable/disable
+![Mod library](docs/screenshots/04-mod-library.png)
+
+### Dependencies and downloads — Blender, EFF_Blender, AnimeStudio, EFF runtime, switcher
+![Dependencies](docs/screenshots/05-dependencies.png)
+
+### Task logs — real-time colored console output
+![Logs](docs/screenshots/06-logs.png)
+
+### Character picker — all 40+ official characters with source readiness
+![Character picker](docs/screenshots/07-character-picker.png)
+
+---
+
+## Features
+
+### 1. Desktop Studio (`Endfield-EFF-Studio.exe` / `studio/gui/main.py`)
+- **Home (onboarding & update center)**: four-step environment self-check (auto-detects CN/global game installs via registry and `Player.log`, EFF + F9 plugin readiness, 5 conversion core dependencies, mod library health and conflict warnings), plus a multi-module version radar (checks Studio, EFF framework, F9 switcher, EFF_Blender and AnimeStudio on startup and every 60 minutes, with one-click update or version skipping).
+- **Conversion workspace**: drop in a mod for automatic character detection (mesh index fingerprint + folder/INI matching); configure LODs, materials, transparent cloth, switches and physics; runs the offline Blender audit trio by default; installs straight into `<game>\plugin\mod_library\` by default.
+- **Batch queue**: drop multiple EFMI/XXMI mods to convert them sequentially with live stage and progress display.
+- **Mod library**:
+  - Unified management of `<game>\plugin\mods\` (active) and `<game>\plugin\mod_library\` (standby), with preview thumbnails, character grouping, search, one-click enable (mutually exclusive per character) / disable / delete;
+  - **Drop EFF archives (`.zip` / `.7z` / `.rar`) or folders** to validate and import them into the library;
+  - **Startup scan of `plugin\mods\`**: prompts when unmanaged EFF folders or same-character conflicts are found, with one-click consolidation into the library;
+  - **EFMI mods folder auto-detection & batch conversion**: scans XXMI Launcher / EFMI `Mods` paths, filters non-character helper packs and already-imported items, and sends the rest to the batch queue;
+  - **In-place hotkey and display-name editing**: click the **Keys** button on any mod with switches to record hotkeys or rename switches, written directly back to `mod.ini` / `mod.ini.off` without reconversion;
+  - **Optional texture VRAM optimization**: downscale 8K/4K or uncompressed RGBA8 DDS textures to 2K/1K BC7/BC5 per mod or library-wide (also available in workspace/CLI via `--max-texture-size 2048|1024`), with optional backup and one-click restore.
+- **Dependencies & downloads**:
+  - One-click detection and install/update of **Blender 5.2.5 Portable**, **EFF_Blender add-on**, **EFF Shared Native Tools**, **AnimeStudio**, and the **Endfield asset index** (prebuilt cloud / local incremental / local package import);
+  - One-click install/update/uninstall of the **EFF runtime framework (`eff.dll` + proxy loader)** from GitHub `ssice-a/EFF` (updates back up the original `d3dcompiler_47.dll` and preserve user `eff.ini` and mods);
+  - One-click install/update/uninstall of the bundled **EFF Mod Switcher (`eff_mod_switcher.dll` + 43 character avatars)**.
+- **Task logs**: real-time colored console output with direct links to output folders.
+- **Bilingual UI**: Studio GUI, CLI progress, the Blender preview add-on and the in-game switcher all ship with `zh-CN` / `en-US` catalogs; the GUI language is selectable in the Dependencies page preferences (takes full effect after restart), and the CLI supports `--lang` / `EFMI2EFF_LANG` overrides per run.
+
+### 2. Conversion core (CLI: `efmi2eff-cli.exe` / `studio/cli/convert.py`)
+- **Dual input routes**: full support for EFMI object-framework (including Alpha-7/8, MergedSkeleton LOD0, VELO CrossIB, ShapeKeys) and raw XXMI / SSMT CrossIB direct-write packs.
+- **Single-session fast pipeline**: cached official character `.blend` files; reconstruction, bone naming, attachment, export and the audit trio all complete in one Blender session.
+- **Automatic preview extraction**: scales the source mod's `preview.*` / `1.*` / `cover.*` into `preview.jpg` in the exported package.
+- **Unified parsing of classic hotkeys + UI-driven switches**:
+  - Supports `[Key*]` sections and key-less on-screen menu/wheel UI variables (e.g. `$\ns\ui_show_*`, `$zfgui_show_*`, `$draw_component_*`, plus single-variable and compound `&&`/`||`/`!=` alias folding in `[CommandListProcessToggles]`);
+  - Automatic switch-name cleanup and safe combo-key assignment by mod hash offset, avoiding all EFF global reserved keys.
+- **Material and rendering fixes**: automatic `_BaseMap` vs pure-black `_EmissionMap` detection, transparent face overlay (`9750205d`), BC1/BC3 → BC7 transcoding via `texconv`, hair `_DrawUnderBrow` handling, EFMITTL translucent-cloth donor detection and render-queue separation.
+
+### 3. In-game mod switcher (`plugins/eff-mod-switcher/`)
+- Press **`F9`** in-game for a 3-column card panel with click-to-zoom previews, mutually-exclusive per-character skin switching with hot reload, inline per-part switches on the active card, and global hotkey conflict blocking enabled by default.
+- Full documentation: **[EFF Mod Switcher plugin docs](plugins/eff-mod-switcher/README.md)**.
+
+---
+
+## Quick start
+
+### Option 1: Download the release package (recommended)
+
+Download `Endfield-EFF-Studio-v<version>-win64.zip` from GitHub Releases, extract it, and double-click **`Endfield-EFF-Studio.exe`**. Open the **Dependencies** page to install dependencies, the EFF framework, and the in-game switcher with one click.
+
+### Option 2: Run from source
 
 ```powershell
-# 1. 安装 Python 依赖（Python 3.12 / 3.13）
+# 1. Install Python dependencies (Python 3.12 / 3.13)
 pip install -r requirements.txt
 
-# 2. 启动桌面 Studio
+# 2. Start the desktop Studio
 python studio/gui/main.py
 
-# 3. 或使用 CLI 单包转换并开启三件套审查
+# 3. Or convert one mod via CLI with the full audit trio
 python studio/cli/convert.py `
-  --mod inputs/efmi-mods/<mod目录> `
+  --mod inputs/efmi-mods/<mod-folder> `
   --install "E:\Games\GRYPHLINK\games\Arknights Endfield\plugin\mod_library" `
   --audit --yes --non-interactive
 ```
 
-### CLI 常用参数
+### Common CLI arguments
 
 ```text
---mod <path>                 EFMI/XXMI 源 Mod 目录（必填）
---character <id>             目标角色 ID（缺省时自动按网格指纹/目录识别）
---eff <path>                 官方 .eff 源包；缺省时由 AnimeStudio 自动生成
---out <path>                 输出包目录（默认 outputs/exports/<name>）
---install <path>             转换后复制到指定目录；目标名为 mod_library 时自动置为 mod.ini.off
---lods 0,1,2,3               发布到哪些官方 LOD target
---audit                      导出后运行 Blender 三件套审查 + mod.ini 热键与贴图门禁
---physics off|inherit        实验性官方物理继承
---no-switches / --no-colors  禁用按键开关 / 颜色变体
---no-ttl                     禁用自动 TTL 半透明材质检测
---switch-key '$var=KEY'      覆盖指定变量热键（可重复）
---switch-label '$var=名称'   覆盖指定变量显示名（可重复）
---yes --non-interactive      自动确认依赖下载并不再交互询问
---lang system|zh-CN|en-US    覆盖本次 CLI 进度/提示语言
+--mod <path>                 EFMI/XXMI source mod directory (required)
+--character <id>             target character id (auto-detected from mesh fingerprint/name when omitted)
+--eff <path>                 official .eff source package; generated with AnimeStudio when missing
+--out <path>                 output package directory (default outputs/exports/<name>)
+--install <path>             copy result into this directory; targets named mod_library are written as mod.ini.off
+--lods 0,1,2,3               official LOD targets to publish to
+--audit                      run the Blender audit trio + mod.ini hotkey/texture checks after export
+--physics off|inherit        experimental official physics inheritance
+--no-switches / --no-colors  disable hotkey switches / colour variants
+--no-ttl                     disable automatic TTL translucent material detection
+--switch-key '$var=KEY'      override a switch hotkey (repeatable)
+--switch-label '$var=Name'   override a switch display name (repeatable)
+--yes --non-interactive      auto-confirm dependency downloads and never prompt
+--lang system|zh-CN|en-US    override CLI progress/prompt language for this run
 ```
 
 ---
 
-## 多语言与仓库结构
+## Internationalization and repository layout
 
-- Studio GUI/CLI catalog 位于 `locales/studio/`；游戏内切换器 catalog 位于 `locales/eff-mod-switcher/`；Blender 材质预览插件 catalog 位于 `locales/blender-preview/`。
-- 新增或修改用户可见文案时，使用小写点分层 key 和 `{name}` 形式的命名参数；必须写完整句子并按英文单复数需要拆成 `key.one` / `key.other`，不要拼接半句。
-- 同一 key 必须同步更新 `zh-CN` 与 `en-US`；提交前运行 `python scripts/check_i18n.py`。C++ 与 Blender 生成块的 freshness 由单元测试覆盖，也可手动运行 `python scripts/generate_switcher_i18n.py --check` 和 `python scripts/generate_blender_preview_i18n.py --check`。
-- `studio/` 是产品运行时代码；`scripts/` 是研发、批量、审计和历史 prototype；`blender_addons/` 是独立 Blender 预览插件；`plugins/eff-mod-switcher/` 是 C++ 游戏内插件。
-- `tools/convert_gui.py`、`tools/convert_mod.py`、`tools/dependency_manager.py` 只是过渡期兼容 shim，至少保留一个正式版本；新功能不得写回 `tools/`。
+- Studio GUI/CLI catalogs live in `locales/studio/`; the in-game switcher catalog lives in `locales/eff-mod-switcher/`; the Blender material preview add-on catalog lives in `locales/blender-preview/`.
+- When adding or editing user-visible text, use lowercase dotted keys and named `{name}` placeholders; write complete sentences and split `key.one` / `key.other` for English plurals — never concatenate half-sentences.
+- Keep `zh-CN` and `en-US` in sync for every key and run `python scripts/check_i18n.py` before committing. C++ and Blender generated blocks are covered by unit tests, or check manually with `python scripts/generate_switcher_i18n.py --check` and `python scripts/generate_blender_preview_i18n.py --check`.
+- `studio/` contains the product runtime; `scripts/` holds research, batch, audit and legacy prototypes; `blender_addons/` is the standalone Blender preview add-on; `plugins/eff-mod-switcher/` is the C++ in-game plugin.
+- `tools/convert_gui.py`, `tools/convert_mod.py` and `tools/dependency_manager.py` are transitional compatibility shims kept for at least one release; new features must not be added under `tools/`.
 
 ---
 
-## 本地构建与 CI 发布
+## Building and CI
 
-### 编译游戏内插件（需 Visual Studio 2022/2026 C++ 工具链）
+### Build the in-game plugin (requires Visual Studio 2022/2026 C++ toolchain)
 
 ```powershell
 cmd /c plugins\eff-mod-switcher\build.bat
 ```
 
-### 打包完整 Windows 发行版 ZIP
+### Package the full Windows release zip
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip
 ```
 
-产物输出至 `release/Endfield-EFF-Studio-v<version>-win64.zip`；打包脚本会从 `blender_addons/eff_preview_materials.py` 现场生成 `eff_preview_materials_addon.zip`，不再提交该二进制 zip。
+Output: `release/Endfield-EFF-Studio-v<version>-win64.zip`. The packaging script generates `eff_preview_materials_addon.zip` from `blender_addons/eff_preview_materials.py` on the fly; the binary zip is no longer committed.
 
 ### GitHub Actions CI
 
-工作流分为三条职责清晰的流水线：
-- **日常检查**（[`.github/workflows/check.yml`](.github/workflows/check.yml)）：每次推送 `main` 或 PR 自动执行（不打包 PyInstaller 发行包，极速完成）—— 编译 `eff_mod_switcher` 并运行 C++ 离线单元测试 + Python 语法/单元测试 + i18n catalog 校验 + Qt 无头 GUI 冒烟测试；
-- **正式发布**（[`.github/workflows/release.yml`](.github/workflows/release.yml)）：仅在推送 `v*` 标签（如 `v1.0.0`）或手动触发时打包 Studio 完整发行包与独立插件包并发布 GitHub Release；发布说明自动提取 [`CHANGELOG.md`](CHANGELOG.md) 中对应版本的章节，因此每次升版本前需要同步更新该文件；
-- **每日 Nightly 构建**（[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml)）：每日 02:00（UTC+8）检查 `main` 是否有新提交，自动打包并滚动更新 `nightly` Pre-release。
+Three pipelines with clear responsibilities:
+- **Everyday checks** ([`.github/workflows/check.yml`](.github/workflows/check.yml)): runs on every push to `main` and every PR (no PyInstaller packaging, fast) — compiles `eff_mod_switcher` and runs the C++ offline unit tests + Python syntax/unit tests + i18n catalog validation + headless Qt GUI smoke tests;
+- **Official release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): only on `v*` tags (e.g. `v1.0.0`) or manual dispatch; packages the full Studio release plus the standalone plugin package; release notes are extracted from the matching [`CHANGELOG.md`](CHANGELOG.md) section, so update it before every version bump;
+- **Nightly** ([`.github/workflows/nightly.yml`](.github/workflows/nightly.yml)): checks `main` for new commits daily at 02:00 (UTC+8), packages and rolls the `nightly` pre-release.
 
 ---
 
-## 文档导航
+## Documentation
 
-- [EFF Mod Switcher 游戏内插件使用与开发文档](plugins/eff-mod-switcher/README.md)
-- [EFMI/XXMI → EFF 转换管线技术说明](docs/conversion-pipeline.md)
-- [EFMI/XXMI 输入格式解析事实表](docs/efmi-input-format.md)
-- [样例实机验证与批次审查状态](docs/sample-status.md)
+- [EFF Mod Switcher in-game plugin usage and development docs](plugins/eff-mod-switcher/README.md)
+- [EFMI/XXMI → EFF conversion pipeline technical notes](docs/conversion-pipeline.md)
+- [EFMI/XXMI input format facts](docs/efmi-input-format.md)
+- [Sample in-game verification and batch audit status](docs/sample-status.md)
+- UI screenshots are captured with `scripts/dev/capture_gui_screenshots.py` (offscreen Qt, English UI).
 
 ---
 
-## 开源协议与致谢
+## License and credits
 
-本项目基于 **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** 开源发布。
+This project is released under the **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)**.
 
-本项目依赖并参考了上游开源工具生态：[EFF](https://github.com/ssice-a/EFF)、[EFF-blender](https://github.com/ssice-a/EFF-blender)、[AnimeStudio](https://github.com/ssice-a/AnimeStudio)、[EFMI-Package](https://github.com/SpectrumQT/EFMI-Package)、[XXMITools](https://github.com/leotorrez/XXMITools)。游戏资产版权归鹰角网络所有，本仓库不包含任何游戏本体资产。
+It builds on the open-source upstream toolchain: [EFF](https://github.com/ssice-a/EFF), [EFF-blender](https://github.com/ssice-a/EFF-blender), [AnimeStudio](https://github.com/ssice-a/AnimeStudio), [EFMI-Package](https://github.com/SpectrumQT/EFMI-Package), [XXMITools](https://github.com/leotorrez/XXMITools). Game assets are the property of Hypergryph; this repository does not contain any game assets.
