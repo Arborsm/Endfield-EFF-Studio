@@ -18,7 +18,7 @@ namespace {
 HMODULE               g_module = nullptr;
 std::atomic<bool>     g_enabled{ true };
 std::atomic<bool>     g_stopping{ false };
-std::atomic<int>      g_toggleVK{ VK_F9 };
+std::atomic<int>      g_toggleVK{ VK_END };
 SwitcherCore::Manager g_manager;
 SwitcherUI::OverlayWindow g_ui;
 
@@ -39,7 +39,7 @@ int ParseVKName(std::string s) {
     if (s.size() == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= '0' && s[0] <= '9'))) {
         return std::toupper(static_cast<unsigned char>(s[0]));
     }
-    return VK_F9;
+    return VK_END;
 }
 
 fs::path GetPluginDir() {
@@ -58,12 +58,12 @@ void LoadConfig(const fs::path& pluginDir) {
                 << "; 同角色互斥：每个角色最多一个生效 Mod。生效 Mod 在 plugin\\mods\\ 且 mod.ini 存活，\r\n"
                 << "; 备用 Mod 放在 plugin\\mod_library\\（停用通过重命名 mod.ini 为 mod.ini.off 实现，不受文件占用影响）\r\n"
                 << "[gui]\r\n"
-                << "; 游戏内呼出/收起面板热键（默认 F9，支持 F1-F24 / HOME / END / PAGEUP / PAGEDOWN）\r\n"
-                << "toggle_key=F9\r\n"
+                << "; 游戏内呼出/收起面板热键（默认 END，支持 F1-F24 / HOME / END / PAGEUP / PAGEDOWN）\r\n"
+                << "toggle_key=END\r\n"
                 << "; 界面语言（auto / zh-CN / en-US；auto 依次跟随宿主 AP_SetLanguage 与系统 UI 语言）\r\n"
                 << "language=auto\r\n";
         }
-        g_toggleVK.store(VK_F9);
+        g_toggleVK.store(VK_END);
         SwitcherI18n::SetConfiguredLanguage("auto");
         return;
     }
@@ -74,6 +74,7 @@ void LoadConfig(const fs::path& pluginDir) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.rfind("toggle_key=", 0) == 0) {
             g_toggleVK.store(ParseVKName(line.substr(11)));
+            { std::string kn = line.substr(11); while (!kn.empty() && (kn.back() == ' ' || kn.back() == '\t')) kn.pop_back(); for (auto& ch : kn) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch))); SwitcherCore::g_toggleKeyName = std::wstring(kn.begin(), kn.end()); }
         } else if (line.rfind("language=", 0) == 0) {
             language = line.substr(9);
         }

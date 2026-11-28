@@ -58,7 +58,7 @@
     "overlay.restore_all": "恢复全部 Mod",
     "overlay.state.enabled": "（已启用）",
     "overlay.state.original": "（原皮）",
-    "overlay.subtitle": "F9 呼出/隐藏",
+    "overlay.subtitle": "{key} 呼出/隐藏",
     "overlay.suspend_all": "临时关闭全部",
     "overlay.switch_count": "{count} 开关",
     "overlay.switch_meta": "{size} MB  ·  {count} 个部件开关",

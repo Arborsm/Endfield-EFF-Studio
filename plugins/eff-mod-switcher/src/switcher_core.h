@@ -22,6 +22,10 @@ namespace fs = std::filesystem;
 
 namespace SwitcherCore {
 
+// Display name of the configured overlay toggle hotkey (host sets it after INI parsing).
+extern std::wstring g_toggleKeyName;
+
+
 struct SwitchEntry {
     std::string      section;       // e.g. "KeySwitch1"
     std::string      keyExpr;       // e.g. "CTRL+5"

@@ -58,7 +58,7 @@
     "overlay.restore_all": "Restore All Mods",
     "overlay.state.enabled": " (enabled)",
     "overlay.state.original": " (official skin)",
-    "overlay.subtitle": "Press F9 to show/hide",
+    "overlay.subtitle": "Press {key} to show/hide",
     "overlay.suspend_all": "Temporarily Disable All",
     "overlay.switch_count": "{count} switches",
     "overlay.switch_meta": "{size} MB  ·  {count} part switches",

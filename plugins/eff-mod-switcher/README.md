@@ -1,6 +1,6 @@
-# EFF Mod Switcher (`eff_mod_switcher.dll` v1.0.2)
+﻿# EFF Mod Switcher (`eff_mod_switcher.dll` v1.0.2)
 
-《明日方舟：终末地》EFF 框架配套的游戏内角色换装与部件切换插件（ApplePie Plugin API）。按下 **`F9`** 即可在游戏内呼出悬浮面板，支持 3 列大图卡片预览、同角色互斥换皮热重载、卡片内联部件开关以及默认开启的防冲突键盘热键屏蔽。
+《明日方舟：终末地》EFF 框架配套的游戏内角色换装与部件切换插件（ApplePie Plugin API）。按下 **`END`** 即可在游戏内呼出悬浮面板，支持 3 列大图卡片预览、同角色互斥换皮热重载、卡片内联部件开关以及默认开启的防冲突键盘热键屏蔽。
 
 > 推荐使用 **Endfield EFF Studio** 的「依赖与下载」页一键安装/更新，无需手动复制文件。
 
@@ -58,8 +58,8 @@
 
 ```ini
 [gui]
-; 游戏内呼出/收起面板热键（默认 F9，支持 F1-F24 / HOME / END / PAGEUP / PAGEDOWN）
-toggle_key=F9
+; 游戏内呼出/收起面板热键（默认 END，支持 F1-F24 / HOME / END / PAGEUP / PAGEDOWN）
+toggle_key=END
 ; 面板语言：auto 跟随宿主/系统，也可固定 zh-CN 或 en-US
 language=auto
 ```
@@ -89,7 +89,7 @@ cmd /c plugins\eff-mod-switcher\build.bat
 
 | 文件 | 职责 |
 | :--- | :--- |
-| `src/eff_mod_switcher.cpp` | ApplePie 插件入口、`F9` 热键监听、UI 线程与 Hook 生命周期 |
+| `src/eff_mod_switcher.cpp` | ApplePie 插件入口、`END` 热键监听、UI 线程与 Hook 生命周期 |
 | `src/switcher_core.h` | core 类型、helper 与 `Manager` 声明 |
 | `src/switcher_manager_*.cpp` | `Manager` 实现，按 scan / ini / files / control / activation 分编译单元 |
 | `src/switcher_ui.h` | overlay 类型声明与轻量布局 helper |

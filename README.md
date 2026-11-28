@@ -2,13 +2,13 @@
 
 **English** | [中文文档](README.zh-CN.md)
 
-An all-in-one workbench for *Arknights: Endfield* mods: convert **EFMI/XXMI mods to EFF Format 3**, manage your EFF mod library, install runtime dependencies, and switch character skins in-game with the bundled F9 overlay plugin.
+An all-in-one workbench for *Arknights: Endfield* mods: convert **EFMI/XXMI mods to EFF Format 3**, manage your EFF mod library, install runtime dependencies, and switch character skins in-game with the bundled END-key overlay plugin.
 
 ---
 
 ## In-game mod switcher
 
-Press **`F9`** in-game: pick a skin per character with one click, hot reload applies instantly, and per-part switches toggle right on the active card.
+Press **`END`** in-game (rebindable in eff_mod_switcher.ini): pick a skin per character with one click, hot reload applies instantly, and per-part switches toggle right on the active card.
 
 <table>
 <tr>

@@ -2,6 +2,9 @@
 
 namespace SwitcherCore {
 
+std::wstring g_toggleKeyName = L"END";
+
+
 void Manager::Init(const fs::path& dir) {
     std::lock_guard<std::mutex> lk(mtx);
     pluginDir  = dir;

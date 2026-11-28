@@ -57,7 +57,7 @@
     { "overlay.restore_all", "\346\201\242\345\244\215\345\205\250\351\203\250 Mod", "Restore All Mods" },
     { "overlay.state.enabled", "\357\274\210\345\267\262\345\220\257\347\224\250\357\274\211", " (enabled)" },
     { "overlay.state.original", "\357\274\210\345\216\237\347\232\256\357\274\211", " (official skin)" },
-    { "overlay.subtitle", "F9 \345\221\274\345\207\272/\351\232\220\350\227\217", "Press F9 to show/hide" },
+    { "overlay.subtitle", "{key} \345\221\274\345\207\272/\351\232\220\350\227\217", "Press {key} to show/hide" },
     { "overlay.suspend_all", "\344\270\264\346\227\266\345\205\263\351\227\255\345\205\250\351\203\250", "Temporarily Disable All" },
     { "overlay.switch_count", "{count} \345\274\200\345\205\263", "{count} switches" },
     { "overlay.switch_meta", "{size} MB  \302\267  {count} \344\270\252\351\203\250\344\273\266\345\274\200\345\205\263", "{size} MB  \302\267  {count} part switches" },

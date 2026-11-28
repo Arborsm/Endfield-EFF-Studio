@@ -101,7 +101,7 @@ void OverlayWindow::Render() {
         SolidBrush txtLight(Color(255, 241, 245, 249));
         SolidBrush txtMuted(Color(255, 148, 163, 184));
         g.DrawString(SwitcherI18n::tr("overlay.title").c_str(), -1, &fTitle, RectF(18, 7, 260, 22), &fmtLeft, &txtLight);
-        g.DrawString(SwitcherI18n::tr("overlay.subtitle").c_str(), -1, &fSub, RectF(18, 30, 200, 18), &fmtLeft, &txtMuted);
+        g.DrawString(SwitcherI18n::trf("overlay.subtitle", {{L"key", SwitcherCore::g_toggleKeyName.empty() ? std::wstring(L"END") : SwitcherCore::g_toggleKeyName}}).c_str(), -1, &fSub, RectF(18, 30, 240, 18), &fmtLeft, &txtMuted);
 
         auto addBtn = [&](float x, float y, float w, float h, const wchar_t* label, int kind, Color bg, Color fg, Color bd) {
             int idx = static_cast<int>(hits.size());
@@ -120,21 +120,33 @@ void OverlayWindow::Render() {
             g.DrawString(label, -1, &fBtn, r, &fmtCenter, &fb);
         };
 
-        // Header action buttons (right aligned)
-        addBtn(kW - 40.0f,  13.0f, 28.0f,  28.0f, L"×",     1, Color(255, 40, 46, 60), Color(255, 226, 232, 240), Color(255, 58, 66, 86));
-        addBtn(kW - 114.0f, 13.0f, 66.0f,  28.0f, SwitcherI18n::tr("overlay.reload").c_str(), 4, Color(255, 34, 42, 58), Color(255, 226, 232, 240), Color(255, 58, 70, 94));
-        addBtn(kW - 174.0f, 13.0f, 52.0f,  28.0f, SwitcherI18n::tr("overlay.refresh").c_str(),   3, Color(255, 34, 42, 58), Color(255, 226, 232, 240), Color(255, 58, 70, 94));
+        // Header action buttons (right aligned, width measured per label so long translations never clip)
+        auto measureBtn = [&](const wchar_t* label) -> float {
+            RectF bb;
+            g.MeasureString(label, -1, &fBtn, RectF(0.0f, 0.0f, 1024.0f, 40.0f), &bb);
+            return bb.Width + 24.0f;
+        };
+        float bx = static_cast<float>(kW) - 12.0f;
+        auto placeBtn = [&](const wchar_t* label, int kind, Color bg, Color fg, Color bd, float fixedW) {
+            float w = fixedW > 0.0f ? fixedW : measureBtn(label);
+            bx -= w;
+            addBtn(bx, 13.0f, w, 28.0f, label, kind, bg, fg, bd);
+            bx -= 8.0f;
+        };
+        placeBtn(L"×", 1, Color(255, 40, 46, 60), Color(255, 226, 232, 240), Color(255, 58, 66, 86), 28.0f);
+        placeBtn(SwitcherI18n::tr("overlay.reload").c_str(), 4, Color(255, 34, 42, 58), Color(255, 226, 232, 240), Color(255, 58, 70, 94), 0.0f);
+        placeBtn(SwitcherI18n::tr("overlay.refresh").c_str(), 3, Color(255, 34, 42, 58), Color(255, 226, 232, 240), Color(255, 58, 70, 94), 0.0f);
         if (suspended) {
-            addBtn(kW - 300.0f, 13.0f, 118.0f, 28.0f, SwitcherI18n::tr("overlay.restore_all").c_str(), 2, Color(255, 22, 163, 74), Color(255, 255, 255, 255), Color(255, 34, 197, 94));
+            placeBtn(SwitcherI18n::tr("overlay.restore_all").c_str(), 2, Color(255, 22, 163, 74), Color(255, 255, 255, 255), Color(255, 34, 197, 94), 0.0f);
         } else {
-            addBtn(kW - 300.0f, 13.0f, 118.0f, 28.0f, SwitcherI18n::tr("overlay.suspend_all").c_str(), 2, Color(255, 185, 28, 28), Color(255, 255, 255, 255), Color(255, 239, 68, 68));
+            placeBtn(SwitcherI18n::tr("overlay.suspend_all").c_str(), 2, Color(255, 185, 28, 28), Color(255, 255, 255, 255), Color(255, 239, 68, 68), 0.0f);
         }
         if (blockHotkeys) {
-            addBtn(kW - 456.0f, 13.0f, 148.0f, 28.0f, SwitcherI18n::tr("overlay.hotkeys.blocked").c_str(), 8,
-                   Color(255, 18, 56, 46), Color(255, 110, 231, 183), Color(255, 16, 185, 129));
+            placeBtn(SwitcherI18n::tr("overlay.hotkeys.blocked").c_str(), 8,
+                     Color(255, 18, 56, 46), Color(255, 110, 231, 183), Color(255, 16, 185, 129), 0.0f);
         } else {
-            addBtn(kW - 456.0f, 13.0f, 148.0f, 28.0f, SwitcherI18n::tr("overlay.hotkeys.native").c_str(), 8,
-                   Color(255, 66, 45, 18), Color(255, 253, 224, 71), Color(255, 234, 179, 8));
+            placeBtn(SwitcherI18n::tr("overlay.hotkeys.native").c_str(), 8,
+                     Color(255, 66, 45, 18), Color(255, 253, 224, 71), Color(255, 234, 179, 8), 0.0f);
         }
 
         // Body region
