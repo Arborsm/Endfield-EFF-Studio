@@ -133,6 +133,23 @@ class TextureHelperTracer:
 
 
 
+_VAR_ASSIGN_RE = re.compile(r'^\$(\w+)\s*=\s*(-?\d+)\s*$')
+_VAR_TOKEN_RE = re.compile(r'\$(\w+)')
+
+
+def _substitute_draw_vars(line: str, variables: dict[str, int]) -> str:
+    """Replace `$name` tokens inside a drawindexed line with tracked int assignments.
+
+    Hand-authored mods (e.g. `drawindexedinstanced = $count,1,0,0,0` with a separate
+    `$count = 81654` line) hide the draw counts behind variables. Unknown variables
+    are left untouched so the draw regex simply fails to match them.
+    """
+    return _VAR_TOKEN_RE.sub(
+        lambda m: str(variables[m.group(1)]) if m.group(1) in variables else m.group(0),
+        line,
+    )
+
+
 def collect_component_draws(
     sections,
     draw_section_to_cids,
@@ -187,12 +204,17 @@ def collect_component_draws(
         pending_ttl_mask_channel: int | None = None
         current_resources: dict[str, str] = {}
         current_texture_refs: dict[str, str] = {}
+        variables: dict[str, int] = {}
         seen_draws: set[tuple] = set()
 
         for raw in section.lines:
             stripped = raw.strip()
             if not stripped:
                 continue
+
+            var_assign = _VAR_ASSIGN_RE.match(stripped)
+            if var_assign:
+                variables[var_assign.group(1)] = int(var_assign.group(2))
 
             mm = mesh_comment_re.search(stripped)
             if mm:
@@ -214,7 +236,7 @@ def collect_component_draws(
             # branches (e.g. $lod_level == 1) are prevented from overwriting LOD0 state;
             # $lod_level == 0 branches MUST update current_resources when switching
             # buffers mid-section.
-            bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
+            bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource[^\s,]+)', stripped)
             if bind:
                 key, resource_name = bind.group(1), bind.group(2)
                 if key not in comp.resources:
@@ -388,7 +410,7 @@ def collect_component_draws(
                     continue
                 if stripped.startswith(';') and not is_ttl_draw:
                     continue
-                dm = draw_re.search(stripped)
+                dm = draw_re.search(_substitute_draw_vars(stripped, variables))
                 if not dm:
                     continue
                 count = int(dm.group(1) or dm.group(3))
@@ -430,9 +452,27 @@ def collect_component_draws(
 
 
 def is_non_lod0_branch(stack: list[str]) -> bool:
+    """A branch is non-LOD0 when it can only execute at a reduced LOD.
+
+    Handles both `$lod_level` (XXMI) and `$lod_detected` (EFMI Coral-Coast-style)
+    guards, including the negated `!($lod_detected == 0)` form produced by `else`:
+    that branch only runs for reduced-LOD draws, so buffer bindings inside it (e.g.
+    `vb2 = Resource_ComponentN_VB2_LOD`) must not overwrite the LOD0 state.
+    """
     for cond in stack:
-        if 'lod_level' in cond.lower() and not re.search(r'\$lod_level\s*==\s*0\b', cond, re.IGNORECASE):
-            return True
+        text = cond.strip()
+        if 'lod_level' not in text.lower() and 'lod_detected' not in text.lower():
+            continue
+        negated = False
+        inner = text
+        wrap = re.fullmatch(r'!\((.+)\)', inner)
+        if wrap:
+            inner = wrap.group(1).strip()
+            negated = True
+        positive_zero = re.search(r'\$lod_(?:level|detected)\s*==\s*0\b', inner, re.IGNORECASE)
+        if positive_zero and not negated:
+            continue  # explicit LOD0 branch
+        return True
     return False
 
 
@@ -459,12 +499,19 @@ def replay_external_draws(
         caller_component: int,
         inherited_resources: dict[str, str],
         inherited_textures: dict[str, str],
+        depth: int = 0,
+        inherited_variables: dict[str, int] | None = None,
     ) -> None:
+        if depth >= 8:
+            return
         target = section_map.get(section_name)
         if target is None or re.fullmatch(r'CommandList_Draw_Component\d+', target.name):
             return
         has_draw = any(
-            draw_re.search(raw.strip()) or ttl_run_re.match(raw.strip())
+            draw_re.search(raw.strip())
+            or 'drawindexed' in raw.lower()
+            or re.match(r'\s*run\s*=', raw)
+            or ttl_run_re.match(raw.strip())
             for raw in target.lines
         )
         if not has_draw:
@@ -484,17 +531,21 @@ def replay_external_draws(
         pending_ttl_count: int | None = None
         pending_ttl_alpha: float | None = None
         pending_ttl_mask_channel: int | None = None
+        local_variables: dict[str, int] = dict(inherited_variables or {})
 
         for raw in target.lines:
             stripped = raw.strip()
             if not stripped:
                 continue
+            var_assign = _VAR_ASSIGN_RE.match(stripped)
+            if var_assign:
+                local_variables[var_assign.group(1)] = int(var_assign.group(2))
             mm = mesh_comment_re.search(stripped)
             if mm:
                 pending_name = mm.group(1)
                 pending_vertex_count = int(mm.group(2))
                 continue
-            bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
+            bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource[^\s,]+)', stripped)
             if bind:
                 key, resource_name = bind.group(1), bind.group(2)
                 target_comp.resources.setdefault(key, resource_name)
@@ -539,6 +590,24 @@ def replay_external_draws(
                     local_conditions.pop()
                 continue
 
+            # Nested `run = <helper>` inside a replayed section (e.g. Pieces lists that
+            # delegate to ClothDraw/CutDraw with the previously-bound buffers). The
+            # caller's bind/condition state carries into the helper.
+            nested_run = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
+            if nested_run and not ttl_run_re.match(stripped):
+                nested_name = nested_run.group(1)
+                if nested_name in section_map:
+                    append_external_draws(
+                        nested_name,
+                        prefix_conditions + local_conditions,
+                        target_component,
+                        dict(target_resources),
+                        dict(target_texture_refs),
+                        depth + 1,
+                        local_variables,
+                    )
+                continue
+
             ttl_value = ttl_value_re.match(stripped)
             if ttl_value:
                 if ttl_value.group(1).lower() == 'first':
@@ -572,7 +641,7 @@ def replay_external_draws(
             else:
                 if stripped.startswith(';') and not is_ttl_draw:
                     continue
-                dm = draw_re.search(stripped)
+                dm = draw_re.search(_substitute_draw_vars(stripped, local_variables))
                 if not dm:
                     continue
                 count = int(dm.group(1) or dm.group(3))
