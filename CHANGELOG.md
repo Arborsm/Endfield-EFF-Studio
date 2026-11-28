@@ -2,6 +2,20 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
+## [Unreleased]
+
+### 新增
+- Studio GUI/CLI、Blender 材质预览插件与 EFF Mod Switcher 增加 `zh-CN` / `en-US` 双语 catalog；CLI 支持 `--lang` / `EFMI2EFF_LANG` 单次覆盖，Switcher 支持 `language=auto|zh-CN|en-US` 与宿主 `AP_SetLanguage()`。
+- `config/characters.json` 升级为 v3，统一维护角色的中英文显示名，并同步生成游戏内切换器角色表。
+
+### 变更
+- 产品运行时代码重组到 `studio/`，研发/批量/审计/历史脚本迁移到 `scripts/`；`tools/` 仅保留三个过渡期兼容入口。
+- 拆分 GUI、EFMI parser、依赖管理、Mod 库、Blender export、Switcher core 与 overlay 的长文件实现，保持入口兼容并补充行为基线。
+- Release 包包含运行时 `studio/`、`locales/` 与 `blender_addons/`；`eff_preview_materials_addon.zip` 改为打包时从源码现场生成，不再跟踪二进制副本。
+
+### 修复
+- 修复依赖安装/更新 mixin 拆分后缺少 `emit_progress` 导入，实际安装流程可能触发 `NameError` 的问题。
+
 ## [1.0.2] - 2026-11-28
 
 ### 新增
