@@ -23,6 +23,10 @@
 
 namespace SwitcherUI {
 
+// Dev-only: when set, the next Render() also writes the frame to this PNG path.
+extern std::wstring g_devScreenshotPath;
+
+
 using namespace Gdiplus;
 
 struct HitRect {

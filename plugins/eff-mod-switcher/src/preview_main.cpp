@@ -13,12 +13,17 @@ int wmain(int argc, wchar_t** argv) {
     fs::path pluginDir = (argc >= 2) ? fs::path(argv[1]) : fs::current_path();
     bool autoTest = false;
     std::string language;
+    fs::path shotPath, shotLightbox;
     for (int i = 2; i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"--self-test") {
             autoTest = true;
         } else if (arg == L"--lang" && i + 1 < argc) {
             language = SwitcherCore::WideToUtf8(argv[++i]);
+        } else if (arg == L"--screenshot" && i + 1 < argc) {
+            shotPath = argv[++i];
+        } else if (arg == L"--shot-lightbox" && i + 1 < argc) {
+            shotLightbox = argv[++i];
         }
     }
     if (!language.empty()) SwitcherI18n::SetConfiguredLanguage(language.c_str());
@@ -57,6 +62,47 @@ int wmain(int argc, wchar_t** argv) {
         }
         ui.Destroy();
         return mgr.groups.empty() ? 2 : 0;
+    }
+
+    if (!shotPath.empty()) {
+        SwitcherUI::OverlayWindow ui;
+        if (!ui.Create(&mgr, false)) {
+            std::fprintf(stderr, "SHOT: Create failed\n");
+            return 3;
+        }
+        // Prefer a character with an active mod that has a preview (richest card + switch drawer).
+        std::string chosenChar;
+        std::wstring chosenFolder;
+        for (const auto& g : mgr.groups) {
+            if (g.activeCount <= 0) continue;
+            for (const auto& m : g.mods) {
+                if (!m.previewPath.empty()) { chosenChar = g.charKey; chosenFolder = m.folderName; break; }
+            }
+            if (!chosenChar.empty()) break;
+        }
+        if (chosenChar.empty()) {
+            for (const auto& g : mgr.groups) {
+                for (const auto& m : g.mods) {
+                    if (!m.previewPath.empty()) { chosenChar = g.charKey; chosenFolder = m.folderName; break; }
+                }
+                if (!chosenChar.empty()) break;
+            }
+        }
+        if (!chosenChar.empty()) ui.selectedCharKey = chosenChar;
+        SwitcherUI::g_devScreenshotPath = shotPath.wstring();
+        ui.Render();
+        bool ok = fs::exists(shotPath);
+        std::printf("SHOT_MAIN=%d\n", ok ? 1 : 0);
+        bool ok2 = true;
+        if (!shotLightbox.empty() && !chosenFolder.empty()) {
+            ui.OpenLightboxForMod(chosenChar, chosenFolder);
+            SwitcherUI::g_devScreenshotPath = shotLightbox.wstring();
+            ui.Render();
+            ok2 = fs::exists(shotLightbox);
+            std::printf("SHOT_LIGHTBOX=%d\n", ok2 ? 1 : 0);
+        }
+        ui.Destroy();
+        return (ok && ok2) ? 0 : 5;
     }
 
     SwitcherUI::OverlayWindow ui;

@@ -2,6 +2,21 @@
 
 namespace SwitcherUI {
 
+std::wstring g_devScreenshotPath;
+
+static int FindEncoderClsid(const WCHAR* format, CLSID* clsid) {
+    UINT num = 0, size = 0;
+    GetImageEncodersSize(&num, &size);
+    if (size == 0) return -1;
+    std::vector<BYTE> buf(size);
+    auto* info = reinterpret_cast<ImageCodecInfo*>(buf.data());
+    GetImageEncoders(num, size, info);
+    for (UINT i = 0; i < num; ++i) {
+        if (wcscmp(info[i].MimeType, format) == 0) { *clsid = info[i].Clsid; return 0; }
+    }
+    return -1;
+}
+
 void OverlayWindow::Render() {
     if (!hwnd) return;
 
@@ -485,6 +500,15 @@ void OverlayWindow::Render() {
     bf.SourceConstantAlpha = 255;
     bf.AlphaFormat = AC_SRC_ALPHA;
     UpdateLayeredWindow(hwnd, screenDC, nullptr, &sz, memDC, &ptSrc, 0, &bf, ULW_ALPHA);
+
+    if (!g_devScreenshotPath.empty()) {
+        CLSID pngClsid;
+        if (FindEncoderClsid(L"image/png", &pngClsid) == 0) {
+            Bitmap bmp(kW, kH, kW * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
+            bmp.Save(g_devScreenshotPath.c_str(), &pngClsid, nullptr);
+        }
+        g_devScreenshotPath.clear();
+    }
 
     SelectObject(memDC, oldBmp);
     DeleteObject(dib);
