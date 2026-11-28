@@ -264,9 +264,12 @@ void OverlayWindow::Render() {
                 rb.endIdx = std::min(nMods, i + static_cast<size_t>(kCardCols));
                 for (size_t k = rb.startIdx; k < rb.endIdx; ++k) {
                     const auto& m = selGroup->mods[k];
-                    if (m.active && !m.switches.empty() && rb.activeModIdx < 0) {
+                    if (m.active && (!m.switches.empty() || !m.sliders.empty()) && rb.activeModIdx < 0) {
                         rb.activeModIdx = static_cast<int>(k);
-                        rb.drawerH = LayoutSwitchChips(g, fChip, fBadge, m, !blockHotkeys, rw - 24.0f, rb.chips);
+                        float chipsH = LayoutSwitchChips(g, fChip, fBadge, m, !blockHotkeys, rw - 24.0f, rb.chips);
+                        float base = chipsH > 0.0f ? chipsH : 42.0f; // caption 30 + bottom 12 when slider-only
+                        float slidersH = m.sliders.empty() ? 0.0f : (22.0f + static_cast<float>(m.sliders.size()) * 30.0f);
+                        rb.drawerH = base + slidersH;
                     }
                 }
                 totalContentH += kCardH + 12.0f;
@@ -437,6 +440,67 @@ void OverlayWindow::Render() {
                             SolidBrush tFg(cl.isOn ? Color(255, 236, 253, 245) : Color(255, 203, 213, 225));
                             g.DrawString(cl.title.c_str(), -1, &fChip,
                                          RectF(cr.X + 17.0f, cr.Y, cr.Width - badgeW - 24.0f, cr.Height), &fmtLeft, &tFg);
+                        }
+
+                        // Continuous shape sliders (EFF ShapeControl declarations) below the chips
+                        if (!am.sliders.empty()) {
+                            float chipsBodyH = rb.chips.empty() ? 0.0f :
+                                (rb.chips.back().relY + rb.chips.back().h + 7.0f);
+                            float slTitleY = drawerRect.Y + 30.0f + chipsBodyH;
+                            bool captured = EffControlHook::HasCapturedPackage(am.runtimeInstanceId);
+                            std::wstring slCap = captured
+                                ? SwitcherI18n::tr("overlay.sliders_title")
+                                : SwitcherI18n::tr("overlay.sliders_waiting");
+                            SolidBrush slCapFg(captured ? Color(255, 134, 239, 172) : Color(255, 253, 224, 71));
+                            g.DrawString(slCap.c_str(), -1, &fSub,
+                                         RectF(drawerRect.X + 12.0f, slTitleY, drawerRect.Width - 24.0f, 18.0f), &fmtLeft, &slCapFg);
+
+                            float rowY = slTitleY + 22.0f;
+                            float labelW = 150.0f;
+                            float valueW = 52.0f;
+                            float trackX = drawerRect.X + 12.0f + labelW + 8.0f;
+                            float trackW = drawerRect.Width - 24.0f - labelW - 8.0f - valueW - 8.0f;
+                            for (size_t si = 0; si < am.sliders.size(); ++si) {
+                                const auto& sl = am.sliders[si];
+                                float ry = rowY + static_cast<float>(si) * 30.0f;
+
+                                g.DrawString(sl.label.c_str(), -1, &fChip,
+                                             RectF(drawerRect.X + 12.0f, ry, labelW, 24.0f), &fmtLeft, &txtLight);
+
+                                // Track hit rect (kind=12) spans the full row height for easy grabbing
+                                RectF trackHit(trackX, ry, trackW, 24.0f);
+                                RectF clippedT = ClipRectVert(trackHit, galleryY, galleryY + galleryH);
+                                bool trHov = false;
+                                if (clippedT.Height > 0.0f) {
+                                    int tHit = static_cast<int>(hits.size());
+                                    hits.push_back({ clippedT, 12, static_cast<int>(si), selGroup->charKey, am.folderName });
+                                    trHov = (hoverHitIdx == tHit && lightboxPath.empty());
+                                }
+
+                                float range = static_cast<float>(sl.maximum - sl.minimum);
+                                float frac = range > 0.0f
+                                    ? static_cast<float>((sl.currentVal - sl.minimum) / range) : 0.0f;
+                                frac = std::clamp(frac, 0.0f, 1.0f);
+
+                                float barY = ry + 8.0f;
+                                SolidBrush trackBr(Color(255, 30, 36, 48));
+                                Pen trackPen(trHov ? Color(255, 96, 165, 250) : Color(255, 58, 68, 86), 1.0f);
+                                FillRoundRect(g, trackBr, trackX, barY, trackW, 8.0f, 4.0f);
+                                DrawRoundRect(g, trackPen, trackX, barY, trackW, 8.0f, 4.0f);
+                                if (frac > 0.0f) {
+                                    SolidBrush fillBr(Color(255, 52, 211, 153));
+                                    FillRoundRect(g, fillBr, trackX, barY, trackW * frac, 8.0f, 4.0f);
+                                }
+                                float knobX = trackX + trackW * frac;
+                                SolidBrush knobBr(trHov ? Color(255, 250, 204, 21) : Color(255, 241, 245, 249));
+                                g.FillEllipse(&knobBr, knobX - 6.0f, barY - 3.0f, 12.0f, 14.0f);
+
+                                wchar_t valText[32];
+                                std::swprintf(valText, 32, L"%.2f", sl.currentVal);
+                                SolidBrush valFg(Color(255, 203, 213, 225));
+                                g.DrawString(valText, -1, &fSub,
+                                             RectF(trackX + trackW + 8.0f, ry, valueW, 24.0f), &fmtLeft, &valFg);
+                            }
                         }
                     }
                 }

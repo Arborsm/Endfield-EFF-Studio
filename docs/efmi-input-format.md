@@ -21,11 +21,16 @@
 
 如果一个 root 中有多个 INI，解析器会自动过滤 `DISABLED*` 和辅助插件 INI（`IBSkip`、`HairOutlineSkip`、`CrossIBClassifier`、`ChestDrag`、`RabbitFX`、`LensTransparency`、`ColorPanel` 等），按内容评分自动选择包含主角色 `TextureOverride` 与 `drawindexed` 的主 INI；转换器会把高质量重建几何发布到所有官方 LOD target，而不是分别转换 XXMI 的 LOD INI。仍无法唯一判断时会显式报错。
 
+选定主 INI 后，解析器还会把 mod 目录树（递归）里所有其他 `*.ini` 的 section 并入命名空间——3dmigoto 会加载整个目录树的 ini，入口 INI 里的 `run = <section>` 经常指向兄弟文件中的命令列表。典型布局如 Kay：`mod.ini` 只有 `[Constants]` + `TextureOverride_EntryPoint_*` 入口和 `[Resource*]` 网格缓冲声明，真正的 `drawindexed` 段在 `Main/Main.ini`、贴图 `Resource` 定义在 `Main/Resources.ini`、按键/toggle 常量在 `UI_*.ini`。合并规则：组件入口发现只扫主 INI（避免兄弟 INI 的 `TextureOverride_IB_*` 段产生重复组件）；资源、`copy_desc`、key/toggle 常量、`run =` 目标查找、draw 段遍历覆盖全部 INI；同名 section/资源以主 INI 为准；`disabled*`/`backup*` 文件名跳过；非主 INI 中的 `filename =` 相对该 ini 所在目录解析（自动改写成根相对路径）。
+
 当前已支持的入口与绘制格式包括：
 - EFMI 标准 / Alpha-7 / Alpha-8：`TextureOverride_EntryPoint_Component<N>`、`TextureOverride_EntryPoint_Component<N>_LOD0`、`TextureOverride_Component<N>`（优先采用 section 内显式 `$\EFMIv1\component_id = N` 与 `Callback_Component_DrawCustom` / `run = CommandList_Draw_*` 映射）；
-- EFMI MergedSkeleton LOD0 EntryPoint：`TextureOverride_EntryPoint_LOD0.<hash>_<count>_<first>` + `CommandList_Draw_LOD0...`；
+- EFMI MergedSkeleton LOD EntryPoint：`TextureOverride_EntryPoint_LOD<n>.<hash>_<count>_<first>` + `CommandList_Draw_LOD<n>...`；LOD1+/LOD2+ 入口用 section 内 `$draw_component_id`（或 `$\EFMIv1\component_id`）声明组件号、用 `$draw_lod_level` 声明档位——只携带 LOD1/LOD2 档位的 mod（如赛希）按最佳可用档位转换，index count 匹配负责找到对应官方 LOD mesh；
+- 手写 EFMI 包装：`TextureOverrideEntry<tier>_<idx>`（component_id 写在 section 内 `$\EFMIv1\component_id`）；同一 component_id 的多个 tier 组是 LOD0/LOD1 几何变体，只保留最低 tier 的 draw 与 match 信息（管线会把重建几何发布到所有 LOD）；
+- 动态分发：`TextureOverride<N>` + `post run = CommandListD<N>`（真组件配置在 post 执行的命令列表里；支持 `CommandList450 = ref CommandList002` 变量间接与 `run =` 一层嵌套解析，如 Si_Ink_Mist）；
 - 原生 XXMI / SSMT CrossIB 直写：`TextureOverride_<hash>_<count>` 与 `TextureOverride_LOD0.<hash>_<count>_<first>`（按局部骨骼调色板映射）；
-- 绘制语句同时支持 `drawindexed = <count>, <first>, 0` 与 `drawindexedinstanced = <count>, INSTANCE_COUNT, <first>, ...`；
+- 手写 TextureOverride 直写：`TextureOverride_IB_<hash>_<名称>_Component1`（hash/计数在 section 内 `hash =`、`match_index_count =`），以及任何直接包含 `drawindexed` 行的 `TextureOverride*` 段（如 `TextureOverrideEndministratorNear`、`TextureOverrideUpper_LOD0`）；
+- 绘制语句同时支持 `drawindexed = <count>, <first>, 0` 与 `drawindexedinstanced = <count>, INSTANCE_COUNT, <first>, ...`，其中 count/first 可以是先行赋值的 `$var` 整数变量（如 `$count = 81654` + `drawindexedinstanced = $count,1,0,0,0`）；回放目标 section 内的 `run = <helper>` 会携带调用方的 buffer 绑定、条件栈与变量表递归展开；
 - 贴图绑定除 `Resource\EFMITTL\*` / `Resource\RabbitFx\*` 外，也兼容单层/多层辅助贴图 CommandList（`run = CommandListSetTextures*`、`CommandListZfModifiedTextureSlotsApply_*`、`CommandList*Material*`）、资源别名间接引用（`ResourceSelectedDiffuse = ref Resource_Texture_*`）、`ps-t*->Format == DXGI_FORMAT_*` 格式提示、DDS 文件头 DXGI 格式探测，以及 `[TextureOverride_Texture*]` 的组件范围回退；
 - 同目录下非 `DISABLED*` 的 `IBSkip*.ini` 中的 `handling = skip` 节会自动吸收为空绘制隐藏组件，确保原皮中被跳过但未在主 INI 重绘的子部件（例如 `cloth_02`/`cloth_05`）同步隐藏。
 
@@ -51,6 +56,8 @@ Component 由 EFMI command list 定义，常见字段：
 - `vb0 = ref Resource_X`
 - `ib = Resource_X`
 - `ib = ref Resource_X`
+- 资源名只要求 `Resource` 前缀（`Resource87ef5d44Position`、`Resource-CH_...` 都合法，不限定 `Resource_` 下划线形式）；
+- `post <Resource> = copy_desc <Source>` 运行时别名（如 Fadmin 的 `post Resource_X = copy_desc Resource_X_0`）：解析期把源的 filename/stride 继承到别名上，使 buffer 解码能直接找到磁盘文件。
 
 不要把 `ref` 当成已经解开的别名；它只是资源引用语法。
 
@@ -105,6 +112,34 @@ stride 声明有两种语义：`2`/`4` 为单索引字节宽（新版工具）�
 
 具体 stride/layout 由 Resource 定义和解析器判断。新样例接入时必须先写 summary/audit，不能直接假定同 stride。
 
+### 已验证的字节级布局（与 nahida-desktop 逆向独立互证，2026-11-29）
+
+以下布局同时经本仓库样例与 nahida-desktop 模型查看器（对 EFMI 计算着色器
+蒙皮管线的逆向）验证，两处实现一致：
+
+- **VB0 基础顶点（t110），stride 16**：byte 0-11 为 float3 位置；byte 12-15
+  为 uint32 打包法线——**10-bit 八面体编码**：x = bits[0:10]、y = bits[10:20]
+  （各按 10 位有符号展开后除以 511），z = `1-|x|-|y|` 并做八面体折叠，最后归一化。
+- **VB2 typed blend（t111），stride 16**：byte 0-7 为 4×u16 归一化权重
+  （÷65535），byte 8-15 为 4×u16 骨骼索引。
+- **VB2 compact blend，stride 12**：byte 0-7 同上权重；byte 8-11 为一个 u32
+  内按字节打包的 4 个骨骼索引（`indices & 0xff` 等），因此 compact 的每顶点
+  骨骼空间 ≤256。注意 typed 与 compact 两种 compute shader 变体的法线
+  swizzle 方向相反（`(x,-z,y)` vs `(x,z,-y)`）。
+- **pose 缓冲（t112），每骨骼每帧 stride 56**：float3 scale + float3 平移 +
+  float4 qr（实部四元数）+ float4 qd（对偶四元数），即带缩放的对偶四元数
+  蒙皮。缓冲布局为 `frameCount × boneCount` 个 entry，帧间线性插值
+  （`frame`/`frame+1` 两个 pose 按时间小数混合，四元数点积为负时先翻号）。
+  蒙皮在 compute shader 内完成，输入坐标 swizzle 为 `(x,z,-y)`，输出
+  `(x,-z,y)`。本解析器目前不消费 pose 缓冲（静态重建用 bind pose），
+  记录格式事实备交叉验证与动画研究。
+
+merged skeleton 的 pose 侧语义（nahida 逆向，与本仓库全局槽位表结论互证）：
+组件各自持有 pose 缓冲时，游戏侧按组件顺序把各缓冲**拼接进单一调色板**，
+组件 boneOffset 为前序所有组件骨骼数之和；因此 VB2 中的组件局部骨骼索引
+加上所属组件的 boneOffset 才是全局槽位。**参与合并的所有 pose 缓冲帧数
+必须一致**，否则整套蒙皮不成立（nahida 实现中直接放弃变形器）。
+
 ## 条件表达式
 
 样例中已见到的默认状态表达形式：
@@ -136,6 +171,25 @@ EFF blendshape 的后续增强方向。伴随资源通常还有
 注意 bind 解析：此类行不匹配 `Resource_` 前缀，vertex buffer 键会缺失，
 重建时必须回退到 `Resource_ComponentN_VB0`，而不是按"数据缺失"丢弃组件。
 
+### 稀疏增量字节格式（nahida-desktop 逆向，2026-11-29 记录）
+
+shape key 形变是**稀疏顶点增量**，三个伴随缓冲的布局：
+
+- `ShapeKeyBatchConfigs.buf`：固定 **(2+33)×16 = 560 字节**。byte 32 处的 u32
+  是 batchStart 基址；byte 48 起是 128 个 u32 的范围表（按 shape key id 索引，
+  上限 127 个 key + 末尾哨兵）。key N 的 entry 区间为
+  `[batchStart + table[N], batchStart + table[N+1])`。
+- `ShapeKeyVertexIds.buf`：每 entry 一个 u32 顶点索引（stride 4）。
+- `ShapeKeyVertexOffsets.buf`：每 entry 三个 float16（xyz 位置增量），
+  共 6 字节；entry 总数 = ids 数，要求 `offsets 字节数 == ids 条目数 × 6`。
+- 应用方式：蒙皮**之前**对基础位置按 id 稀疏累加增量；同一 key 可跨多个
+  component 的段合并。
+
+驱动语义：shape key 值由 `(sin($var+phase)+1)/2` 形式的正弦表达式驱动
+（`phase` 可省略），即自动循环形变（呼吸、摆动类），非按键切换；`$var`
+是随时间累加的变量，速率与环绕点由 INI 中的 accumulator 赋值决定。
+本解析器目前只利用 bind pose，尚未提取增量数据与驱动参数。
+
 ## merged skeleton 与非合并骨架（Non-Merged-Skeleton / CrossIB）
 
 `[CommandListInitializeMergedSkeleton]` 不是每个 Component 的私有 palette，而是全局共享槽位表。关键字段：
@@ -145,6 +199,8 @@ $component_id = <cid>
 $Pool_MergedSkeleton_Component_VertexGroupOffsets[$component_id] = <offset>
 $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 ```
+
+手写包（如赛希）也可以直接写字面量下标 `$Pool_MergedSkeleton_Component_VertexGroupOffsets[0] = 0`，此时方括号内的数字即组件号。
 
 语义：
 
@@ -160,7 +216,7 @@ $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 - 跨组件借用 buffer（例如 VELO CrossIB 中 Consumer `Component 3` 绑定 `vb2 = ref Resource_Component0_VB2`）在非合并骨架模式下必须按 `vb2` 源组件 ID（`src_cid * 4096`）加偏置，而不是按调用方 `cid * 4096`；
 - VELO CrossIB 的 Provider 组件在 `vs == 200 || vs == 201 || vs == 204 || vs == 205`（或 `$slot_pass` / `$efmi_guard_*_pass` 同等非主色 pass）中绘制被借用 submesh，而 Consumer 组件在 `vs == 202 || vs == 203`（主色 pass）重绘同一几何；转换器过滤纯非主色 pass 的重复绘制，避免衣服与皮肤在主色 pass 叠模 z-fighting，并在默认可见性/开关提取时忽略 `$slot_pass`/`$efmi_guard_*_pass`/`vs`/`$lod_level` 等运行时 pass 守卫变量。
 
-`studio/pipeline/blender/bone_slots.py` 负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path，并硬性校验各组件全局 slot 不可冲突。官方 mesh 匹配必须包含 `*_lod0*.mesh`，不能只匹配严格的 `*_lod0.mesh`；Ardelia 的高质量 fur mesh 文件名是 `S_actor_ardelia_fur_01_lod0_20.mesh`，component12/13 分别对应它内部两个 submesh。
+`studio/pipeline/blender/bone_slots.py` 负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path，并硬性校验各组件全局 slot 不可冲突。官方 mesh 匹配必须包含 `*_lod0*.mesh`，不能只匹配严格的 `*_lod0.mesh`；Ardelia 的高质量 fur mesh 文件名是 `S_actor_ardelia_fur_01_lod0_20.mesh`，component12/13 分别对应它内部两个 submesh。匹配按 lod0→lod4 全档扫描（先整 mesh、再 submesh），因此只携带 LOD1/LOD2 入口的 mod 仍能绑定到正确档位的官方 mesh 并取其 palette；若同一 mesh 族（去 `_lodN` 后缀）被多个组件分别匹配到不同 LOD 文件，保留最低 LOD 档位的组件、丢弃其余（重建几何本来就发布到全部 LOD，重复绑定会双重覆盖）。
 
 同一骨骼 path 可能重复出现在多个 Component palette。`apply_bone_names.py` 会在同一个 mesh object 内合并这些完全同 path 的重复 vertex group；否则 Blender 会自动生成 `<bone>.001` 名称，导出器会把它误当成不存在的骨骼。不同 path 但 leaf 相同的骨骼仍保留确定性后缀。
 
@@ -183,6 +239,37 @@ $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 4. `audit_exported_bone_sources.py`：导出后逐 vertex group 审计。
 
 ## 贴图资源语义
+
+### 官方贴图后缀体系（解包 `.mat` 权威映射，2026-11-29 挖掘）
+
+终末地官方贴图命名是系统化的：`T_actor_<角色>_<部位>_<序号>_<后缀>`。
+以下「后缀 → 材质槽」映射从 `inputs/eff-character-sources` 全部角色的 `.mat`
+文件统计得出（`.mat` 是权威来源，直接写明每个槽位绑定的贴图）：
+
+| 后缀 | 材质槽 | 用途 |
+|---|---|---|
+| `_D` | `_BaseMap`（另有 `_ShadowLutTex`/`_EmotionMap` 特例） | 漫反射 albedo |
+| `_RD` | `_DiffRampMap` | diffuse ramp（窄条，alpha 为受光覆盖率） |
+| `_RS` | `_SpecRampMap` | specular ramp（2D，alpha 全不透明） |
+| `_N` | `_BumpMap` | 法线 |
+| `_HN` | `_SplitNormalMap` | 拆分法线（发型等） |
+| `_P` | `_MetallicGlossMap` | 金属度/光泽打包图（社区惯称 "lightmap"） |
+| `_ST` | `_OutlineMask` / `_StrokeMap` | 描边遮罩/笔触 |
+| `_E` | `_EmissionMap` | 自发光 |
+| `_lut_D` | `_ShadowLutTex` | 阴影色阶 LUT |
+| `_cm_M` | `_SDFMask` | 面部 SDF 遮罩 |
+| `_SDF` | `_SDFLightmap` | 面部 SDF 光照图 |
+| `_hl_M` | `_HighlightMap` | 高光（面部等） |
+| `_sw_M` | `_HairBrowMask` | 眉发遮罩 |
+| `_MRO` | `_MROMap` | 金属/粗糙度/遮罩打包 |
+| `_M` | 多用途（`_LineMap`/mask/`_MainTex` 等） | **歧义后缀**，不能仅凭名字分类 |
+
+mod 贴图常沿用官方命名，该表是分类器的第一优先级依据；`_M` 歧义与命名
+不合规的自定义贴图才需要像素内容启发式兜底。`.mat` 还带有完整 shader 参数
+（`float._AlphaClipThreshold`、`_BlendMode`、各向异性参数等）与
+`texture_scale/offset`，是 donor 材质参数校正的权威输入。
+
+### mod 内的两类贴图机制
 
 当前样例里至少有两类贴图机制，不能混为一谈：
 

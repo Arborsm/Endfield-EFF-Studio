@@ -117,6 +117,25 @@ bool Manager::InvokeModSwitch(const std::string& charKey, const std::wstring& fo
     return false;
 }
 
+bool Manager::SetSliderValue(const std::string& charKey, const std::wstring& folderName, int sliderIdx, double value) {
+    std::lock_guard<std::mutex> lk(mtx);
+    for (auto& grp : groups) {
+        if (grp.charKey != charKey) continue;
+        for (auto& m : grp.mods) {
+            if (m.folderName != folderName) continue;
+            if (!m.active) return false;
+            if (sliderIdx < 0 || sliderIdx >= static_cast<int>(m.sliders.size())) return false;
+            auto& sl = m.sliders[static_cast<size_t>(sliderIdx)];
+            double clamped = (std::max)(sl.minimum, (std::min)(sl.maximum, value));
+            sl.currentVal = clamped;
+            if (m.runtimeInstanceId.empty()) return false;
+            EffControlHook::EnqueueSliderValue(m.runtimeInstanceId, sl.variable, clamped);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Manager::PollSwitchStateSync() {
     std::lock_guard<std::mutex> lk(mtx);
     if (pendingStateSyncTick == 0) return false;

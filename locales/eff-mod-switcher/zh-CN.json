@@ -64,6 +64,8 @@
     "overlay.switch_meta": "{size} MB  ·  {count} 个部件开关",
     "overlay.switch_meta_none": "{size} MB  ·  无部件开关",
     "overlay.title": "EFF Mod 角色切换器",
-    "overlay.zoom": "放大"
+    "overlay.zoom": "放大",
+    "overlay.sliders_title": "体型滑条",
+    "overlay.sliders_waiting": "滑条通道未激活：先切换一次该模组的部件或服装"
   }
 }

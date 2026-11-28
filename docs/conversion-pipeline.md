@@ -23,6 +23,9 @@
 - `match_index_count` 是官方 mesh 匹配特征，不是该 Component 全部 draw 的总 index 数；
 - `global $draw_* = 1` 只是初值，默认可见性必须由 `CommandListProcessToggles` 等命令重新计算；
 - 嵌套/外部 CommandList 也要展开，否则会漏 draw；外部 draw 继承调用点的 Component、buffer 和 texture state；
+- 跨 ini 的 namespace 引用（`run = CommandList\<namespace>\<Rest>`，KatTheDev/KatModular 框架的全部 draw 都走这个间接层）按 `CommandList<Rest>` 归一化解析；entry point 发现在全量 section（主 INI + 次级 INI）上进行，run 间接层无 drawindexed 时递归内联解析至 3 层（2026-11-29 修复，Fangyi 样本 1 draw→45 draw）；
+- vb0/vb3 绑定到无 filename 的运行时 RW 缓冲（`Pool_*` shape key 池、KatTheDev `*_Morphed` compute 输出，含跨 namespace 引用形式）时回退组件基础 VB0——RW 缓冲由 compute 初始化为基础拷贝，bind pose 正确；
+- 3dmigoto 会加载 mod 目录树里全部 `*.ini`，主 INI 的 `run =` 目标、`Resource` 定义、`[Key*]`/`Constants` 可能在兄弟 ini（如 `Main/Main.ini`、`Resources.ini`、`UI_*.ini`）；解析器合并全部 ini 的 section（主 INI 同名优先，组件入口发现在全量 section 上进行），兄弟 ini 里的 `filename =` 相对其自身目录解析；
 - 同一 Component 内可以在两条 draw 之间重新绑定 buffer/texture，解析和重建必须按 draw 使用 snapshot；
 - `drawindexed=0` 是空绘制，`count<=3` 在角色样例中是隐藏原组件的退化占位；
 - 被 EFMI 拦截但没有重绘的 Component 应输出 `handling=skip`，不能凭空保留官方 mesh；
@@ -37,7 +40,7 @@
 - EFMI buffer 的 position/normal 已是游戏 Unity 左手系；导入 Blender 时必须做 X 镜像，导出后才会和官方 `.mesh` 对齐；
 - UV 需要按 Blender/EFF 方向翻转 `v = 1 - v`；
 - Blender 5.2 已移除 `mesh.create_normals_split()`；custom normals 必须用 `mesh.normals_split_custom_set_from_vertices()` 写入；
-- `studio/pipeline/blender/reconstruct.py` 会在重建阶段自动清洗退化法线、剔除零面积 3D 退化三角形、并对零面积塌陷 UV0 三角形做极小偏移，防止上游 `EFF_Blender` 切线/法线校验崩溃。
+- `studio/pipeline/blender/reconstruct.py` 会在重建阶段自动清洗退化法线、剔除零面积 3D 退化三角形、并对零面积塌陷 UV0 三角形做极小偏移，防止上游 `EFF_Blender` 切线/法线校验崩溃；`studio/pipeline/blender/export/transfer.py::repair_degenerate_triangles` 再在导出前兜底——对仍残留的退化 UV0 三角形按 loop 做 1e-4 UV 偏移、对零面积 3D 三角形做 1e-5 顶点偏移（如 SnowShine/YV 的 UV0 三角化退化会让上游 MikkTSpace 产生零切线并报 `cannot generate a usable tangent`）。
 
 如果 custom normals 写入失败，Blender 会退化为面法线/自动法线，EFF exporter 会把三角形 corner 全部拆成独立顶点，游戏里表现为硬边、低模四边形。庄方宜脸部修复前导出约 11538 顶点，修复后约 2263 顶点。
 
@@ -57,12 +60,13 @@
 
 `--efmi-materials` 启用当前材质链路：
 
+- 贴图语义分类（`studio/pipeline/efmi/texture_heuristics.py` + `texture_pixels.py`）分三层：①官方后缀体系优先——`_D→Diffuse`、`_N/_HN→NormalMap`、`_P→LightMap`、`_E→Emissive`、`_RD→DiffRamp`、`_RS→SpecRamp`、`_ST→OutlineMask`、`cm_M→SDFMask`、`hl_M→Highlight`、`sw_M→HairBrowMask`、`*_lut*_D→ShadowLut`、`_MRO→MRO`，裸 `_M` 模糊不落定论（对 995 个官方 `.mat` 的 1011 张去重贴图验证，名字层精确率 92.7%，其余主要是官方命名噪声与 `_M` 模糊类）；②linear 容器（`BC7_UNORM`/dxgi 98/bc7-linear 文件名）内用移植自 nahida-desktop 的像素裁决——ramp 形状（宽≥64、高≤8、alpha 左暗右亮）→`DiffRamp`，法线圆盘投票（≥85% 采样落在单位圆盘、平均半径≤0.5）→`NormalMap`，近纯灰（≥98% 像素通道极差≤8）→`Mask`，其余→`LightMap`；像素投票只在 linear 容器内有效，sRGB diffuse 在同样投票下噪声太大（官方 `_D` 语料上 40% 假阳性），不能当无条件分类器；③sRGB 容器走 `_classify_srgb_dds` 的 diffuse/emission/透明 overlay 裁决。验证脚本：`scripts/research/validate_texture_classifier.py`（名字层）、`tests/test_texture_pixels.py`（像素层，用官方 PNG 语料）；
 - 每个 draw 的 polygon `material_index` 使用命中的官方 submesh/material slot，不能统一写 0；
 - `Diffuse → _BaseMap`；
 - `NormalMap → _BumpMap`；donor 无 `_BumpMap` 但有 `_SplitNormalMap` 时使用后者；两者都没有则跳过 normal override 并写 warning；
 - `LightMap → _MetallicGlossMap`，这是当前近似；
 - EFMI DDS 直接传给上游 exporter，干净的 RGBA8/BC5/BC7 DDS 会字节级 passthrough；若源 Mod 包含 `EFF_Blender` 不接受的 BC1/BC3 (DXT1/DXT5) 等格式，导出前会自动经 `texconv.exe` 转码为 `BC7_UNORM_SRGB`（`_BaseMap`）或 `BC7_UNORM`（法线/光照图）；
-- 导出前会自动过滤未命中当前角色 slot map 的冗余/旧版 Component（仅在全部组件均未命中时报错），并清理共享骨架中不存在的越界/未映射 `vg_*` 顶点组。
+- 导出前会自动过滤未命中当前角色 slot map 的冗余/旧版 Component（仅在全部组件均未命中时报错），并清理共享骨架中不存在的越界/未映射 `vg_*` 顶点组；若过滤后 `bound+hidden_targets` 为空（如 chen_to_enterprise151 这类组件全部未映射或全部判定为未修改），导出阶段直接报 `no exportable EFMI objects` 明确错误，而不是把空对象列表交给上游 exporter 抛 `请选择要导出的 EFF Mesh 或特效`。
 - 自定义头发替换官方双材质 `hair_01 + hairt_01` 目标（且 `M_actor_*_hair_01` 开启 `_DrawUnderBrow=1`）时，会自动克隆材质并关闭 `_DrawUnderBrow=0`，防止官方 `_HairBrowMask` 在自定义 UV 上引发眉毛/额头穿透刘海；对于同一发型开关内未修改的原皮头发状态，自动补回配对的 `material_slot=1`（`hairt_01`）以保留原生半透明刘海。
 - 没有自定义贴图的 Component 不强行克隆材质，继续继承官方 target material。
 

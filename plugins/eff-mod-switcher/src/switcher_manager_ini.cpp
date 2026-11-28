@@ -29,7 +29,41 @@ bool Manager::LoadModStateIni(const fs::path& stateIniPath, ModEntry& out) {
             any = true;
         }
     }
+    for (auto& sl : out.sliders) {
+        auto it = vals.find(sl.variable);
+        if (it != vals.end()) {
+            // Re-read as float: sliders are continuous, the int map above only
+            // exists for discrete switches, so parse the raw file once more.
+        }
+    }
     return any;
+}
+
+// state.ini stores raw floating point values; the int-cast map in
+// LoadModStateIni is only correct for discrete switches.
+inline void LoadSliderStateIni(const fs::path& stateIniPath, ModEntry& out) {
+    if (out.sliders.empty()) return;
+    std::ifstream ifs(stateIniPath, std::ios::binary);
+    if (!ifs) return;
+    std::string line;
+    bool inValues = false;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line == "[Values]") { inValues = true; continue; }
+        if (!inValues || line.empty() || line[0] == ';') continue;
+        if (line[0] == '[') { inValues = false; continue; }
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string var = line.substr(0, eq);
+        std::string val = line.substr(eq + 1);
+        while (!var.empty() && (var.back() == ' ' || var.back() == '\t')) var.pop_back();
+        while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.erase(val.begin());
+        for (auto& sl : out.sliders) {
+            if (sl.variable == var) {
+                sl.currentVal = std::strtod(val.c_str(), nullptr);
+            }
+        }
+    }
 }
 
 void Manager::ParseModIni(const fs::path& iniPath, const std::wstring& folderName, ModEntry& out) {
@@ -51,10 +85,26 @@ void Manager::ParseModIni(const fs::path& iniPath, const std::wstring& folderNam
     std::map<std::string, int> sourceVotes;
     std::map<std::string, std::wstring> srcDisplay;
     std::map<std::string, int> constDefaults;
+    std::map<std::string, double> constFloatDefaults;
 
     std::string curSec;
     SwitchEntry curSw;
     bool inKeySwitch = false;
+    bool inShapeControl = false;
+    SliderEntry curSl;
+    auto flushSlider = [&]() {
+        if (!inShapeControl) return;
+        inShapeControl = false;
+        if (curSl.variable.empty()) { curSl = SliderEntry{}; return; }
+        if (curSl.label.empty()) curSl.label = Utf8ToWide(curSl.variable);
+        if (!(curSl.minimum < curSl.maximum)) { curSl = SliderEntry{}; return; }
+        auto defIt = constFloatDefaults.find(curSl.variable);
+        if (defIt != constFloatDefaults.end()) curSl.defaultVal = defIt->second;
+        curSl.defaultVal = (std::max)(curSl.minimum, (std::min)(curSl.maximum, curSl.defaultVal));
+        curSl.currentVal = curSl.defaultVal;
+        out.sliders.push_back(curSl);
+        curSl = SliderEntry{};
+    };
     auto flushSwitch = [&]() {
         if (!inKeySwitch) return;
         inKeySwitch = false;
@@ -79,6 +129,7 @@ void Manager::ParseModIni(const fs::path& iniPath, const std::wstring& folderNam
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (!line.empty() && line[0] == '[') {
             flushSwitch();
+            flushSlider();
             size_t rb = line.find(']');
             curSec = (rb != std::string::npos) ? line.substr(1, rb - 1) : line.substr(1);
             if (curSec.rfind("KeySwitch", 0) == 0) {
@@ -86,6 +137,9 @@ void Manager::ParseModIni(const fs::path& iniPath, const std::wstring& folderNam
                 inKeySwitch = true;
                 curSw = SwitchEntry{};
                 curSw.section = curSec;
+            } else if (curSec.rfind("ShapeControl", 0) == 0) {
+                inShapeControl = true;
+                curSl = SliderEntry{};
             }
             continue;
         }
@@ -101,9 +155,29 @@ void Manager::ParseModIni(const fs::path& iniPath, const std::wstring& folderNam
             if (d != std::string::npos && eq != std::string::npos) {
                 std::string var = line.substr(d, eq - d);
                 while (!var.empty() && (var.back() == ' ' || var.back() == '\t')) var.pop_back();
-                int val = static_cast<int>(std::strtod(line.c_str() + eq + 1, nullptr));
-                constDefaults[var] = val;
+                double rawVal = std::strtod(line.c_str() + eq + 1, nullptr);
+                constDefaults[var] = static_cast<int>(rawVal);
+                constFloatDefaults[var] = rawVal;
             }
+        } else if (inShapeControl) {
+            size_t eq = line.find('=');
+            if (eq != std::string::npos) {
+                std::string k = line.substr(0, eq);
+                std::string v = line.substr(eq + 1);
+                while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
+                while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.erase(v.begin());
+                if (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
+                if (k == "variable") curSl.variable = v;
+                else if (k == "label") {
+                    std::string lbl = v;
+                    if (lbl.rfind("EFMI_", 0) == 0) lbl = lbl.substr(5);
+                    curSl.label = Utf8ToWide(lbl);
+                }
+                else if (k == "min") curSl.minimum = std::strtod(v.c_str(), nullptr);
+                else if (k == "max") curSl.maximum = std::strtod(v.c_str(), nullptr);
+                else if (k == "default") curSl.defaultVal = std::strtod(v.c_str(), nullptr);
+            }
+            continue;
         } else if (inKeySwitch) {
             size_t eq = line.find('=');
             if (eq != std::string::npos) {
@@ -149,12 +223,14 @@ void Manager::ParseModIni(const fs::path& iniPath, const std::wstring& folderNam
         }
     }
     flushSwitch();
+    flushSlider();
     out.runtimeInstanceId = EffControlHook::InstalledInstanceId(out.modId, iniPath.parent_path());
 
     // Populate live persisted switch values from EFF's state.ini if present
     if (!out.switches.empty()) {
         LoadModStateIni(iniPath.parent_path() / L"state.ini", out);
     }
+    LoadSliderStateIni(iniPath.parent_path() / L"state.ini", out);
 
     const auto& chosenVotes = !targetVotes.empty() ? targetVotes : sourceVotes;
     const auto& chosenDisp  = !targetVotes.empty() ? voteDisplay : srcDisplay;

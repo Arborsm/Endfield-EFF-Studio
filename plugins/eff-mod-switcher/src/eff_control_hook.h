@@ -6,9 +6,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <deque>
 #include <filesystem>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "MinHook.h"
 
@@ -74,6 +79,30 @@ inline std::atomic<ULONGLONG>  g_filterEndTick{ 0 };
 inline std::atomic<ULONGLONG>  g_suppressedCount{ 0 };
 inline std::atomic<unsigned>   g_scanHits{ 0 };
 
+// ---- Slider injection state ----
+// Captured runtime package objects, keyed by the instance id string read from
+// package+0x20. Written on the game thread inside HookedSubmitValues, read by
+// the UI thread to decide whether injection is possible for a given mod.
+using EffVariables = std::unordered_map<std::string, double>;
+struct CapturedPackage {
+    const void* ptr = nullptr;
+    ULONGLONG   tick = 0;
+};
+inline std::mutex                                    g_captureMtx;
+inline std::map<std::string, CapturedPackage>        g_captured;
+inline std::map<std::string, std::map<std::string, double>> g_shadowValues;
+inline std::atomic<unsigned>                         g_captureCount{ 0 };
+
+struct InjectRequest {
+    std::string packageId;
+    std::string variable;
+    double      value = 0.0;
+};
+inline std::mutex                  g_injectMtx;
+inline std::deque<InjectRequest>   g_injectQueue;
+inline std::atomic<ULONGLONG>      g_injectDoneCount{ 0 };
+inline std::atomic<ULONGLONG>      g_injectDropCount{ 0 };
+
 inline void CopyCapped(char* dst, size_t cap, const std::string& src) {
     if (!dst || !cap) return;
     size_t n = src.size() < cap - 1 ? src.size() : cap - 1;
@@ -107,11 +136,61 @@ inline bool TryReadMsvcString(const void* obj, char* out, size_t outCap) {
     }
 }
 
+// SEH-protected primitives with no RAII locals (C2712: __try cannot coexist
+// with objects requiring unwinding, so every use lives in its own leaf helper).
+inline bool MirrorValuesSeh(const void* updates, std::map<std::string, double>* shadow) {
+    __try {
+        const auto& vars = *reinterpret_cast<const std::unordered_map<std::string, double>*>(updates);
+        for (const auto& kv : vars) (*shadow)[kv.first] = kv.second;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+inline bool ProbePackageIdSeh(const void* package, char* out, size_t outCap) {
+    __try {
+        return TryReadMsvcString(static_cast<const char*>(package) + 0x20, out, outCap);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (outCap) out[0] = '\0';
+        return false;
+    }
+}
+
+inline bool InvokeOriginalSeh(const void* package, const void* updates, const void* commands, void* changed, const void* input) {
+    __try {
+        return g_original ? g_original(package, updates, commands, changed, input) : false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 inline bool StartsWithKeyBinding(const char* s) {
     return s && s[0] == 'K' && s[1] == 'e' && s[2] == 'y';
 }
 
+inline void CaptureSubmission(const void* package, const void* updates) {
+    if (!package) return;
+    char packageText[448];
+    if (!TryReadMsvcString(static_cast<const char*>(package) + 0x20, packageText, sizeof(packageText))) return;
+    if (!packageText[0]) return;
+    {
+        std::lock_guard<std::mutex> lk(g_captureMtx);
+        auto& slot = g_captured[packageText];
+        if (slot.ptr != package) ++g_captureCount;
+        slot.ptr = package;
+        slot.tick = GetTickCount64();
+        // Mirror submitted values so the UI can display a best-effort current
+        // position for each variable. The map is read-only here and its nodes
+        // are owned by eff.dll; iteration never allocates or frees.
+        if (updates) {
+            MirrorValuesSeh(updates, &g_shadowValues[packageText]);
+        }
+    }
+}
+
 inline bool HookedSubmitValues(const void* package, const void* updates, const void* commands, void* changed, const void* input) {
+    CaptureSubmission(package, updates);
     if (g_filterActive.load(std::memory_order_acquire)) {
         ULONGLONG now = GetTickCount64();
         if (now >= g_filterEndTick.load(std::memory_order_relaxed)) {
@@ -196,6 +275,101 @@ inline void ArmTarget(const std::string& packageInstanceId, const std::string& b
 
 inline void DisarmTarget() {
     Detail::g_filterActive.store(false, std::memory_order_release);
+}
+
+// ---- Slider injection public API ----
+
+// Queue one slider value write. Executed on the game thread from inside the
+// GetAsyncKeyState hook (same call stack context EFF itself submits values in),
+// so no runtime state is touched concurrently.
+inline void EnqueueSliderValue(const std::string& packageInstanceId, const std::string& variable, double value) {
+    if (packageInstanceId.empty() || variable.empty()) return;
+    std::lock_guard<std::mutex> lk(Detail::g_injectMtx);
+    if (Detail::g_injectQueue.size() > 512) Detail::g_injectQueue.pop_front();
+    Detail::g_injectQueue.push_back({packageInstanceId, variable, value});
+}
+
+// True when the runtime package object for this instance id has been observed
+// at least once (i.e. injection is possible).
+inline bool HasCapturedPackage(const std::string& packageInstanceId) {
+    std::lock_guard<std::mutex> lk(Detail::g_captureMtx);
+    return Detail::g_captured.find(packageInstanceId) != Detail::g_captured.end();
+}
+
+// Best-effort current value mirror; falls back to false when never observed.
+inline bool ShadowValue(const std::string& packageInstanceId, const std::string& variable, double& out) {
+    std::lock_guard<std::mutex> lk(Detail::g_captureMtx);
+    auto pkg = Detail::g_shadowValues.find(packageInstanceId);
+    if (pkg == Detail::g_shadowValues.end()) return false;
+    auto it = pkg->second.find(variable);
+    if (it == pkg->second.end()) return false;
+    out = it->second;
+    return true;
+}
+
+inline unsigned CaptureCount() {
+    return Detail::g_captureCount.load(std::memory_order_relaxed);
+}
+
+inline ULONGLONG InjectDoneCount() {
+    return Detail::g_injectDoneCount.load(std::memory_order_relaxed);
+}
+
+inline ULONGLONG InjectDropCount() {
+    return Detail::g_injectDropCount.load(std::memory_order_relaxed);
+}
+
+// Must run on the EFF game thread (called from the GetAsyncKeyState hook).
+// Drains queued slider writes by invoking the original SubmitValues with the
+// same argument shapes the control panel uses.
+//
+// CRT safety invariants (both DLLs are /MT static CRT — separate heaps):
+//  - `updates`/`input` are built and destroyed entirely inside this CRT and are
+//    only read by eff.dll for the duration of the call — never stored.
+//  - `commands` stays empty, so its element type is never materialised.
+//  - `changed` is a leaked static set: eff.dll allocates nodes with its own CRT
+//    when inserting, and they are never freed, so no cross-heap free can occur.
+//    Insertions are idempotent per package id, so growth is bounded.
+inline void DrainSliderInjections() {
+    if (!Detail::g_original) return;
+    for (;;) {
+        Detail::InjectRequest req;
+        {
+            std::lock_guard<std::mutex> lk(Detail::g_injectMtx);
+            if (Detail::g_injectQueue.empty()) return;
+            req = Detail::g_injectQueue.front();
+            Detail::g_injectQueue.pop_front();
+        }
+        const void* pkg = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(Detail::g_captureMtx);
+            auto it = Detail::g_captured.find(req.packageId);
+            if (it != Detail::g_captured.end()) pkg = it->second.ptr;
+        }
+        if (!pkg) {
+            ++Detail::g_injectDropCount;
+            continue;
+        }
+        // Reject stale pointers: after an EFF reload the graph is rebuilt
+        // and old Package objects die. The id string at +0x20 must still
+        // match; a dangling or reused object almost surely fails this.
+        char probe[448];
+        if (!Detail::ProbePackageIdSeh(pkg, probe, sizeof(probe)) ||
+            req.packageId != probe) {
+            ++Detail::g_injectDropCount;
+            continue;
+        }
+        Detail::EffVariables updates;
+        updates[req.variable] = req.value;
+        std::vector<std::pair<int, std::string>> commands; // always empty
+        static std::set<std::string>* leakedChanged = new std::set<std::string>();
+        std::string input = "EffModSwitcher.Slider";
+        if (Detail::InvokeOriginalSeh(pkg, &updates, &commands, leakedChanged, &input)) {
+            ++Detail::g_injectDoneCount;
+        } else {
+            ++Detail::g_injectDropCount;
+        }
+    }
 }
 
 inline bool Install() {

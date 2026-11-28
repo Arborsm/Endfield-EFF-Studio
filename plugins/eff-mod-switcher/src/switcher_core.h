@@ -37,6 +37,15 @@ struct SwitchEntry {
     int              currentVal = 0;
 };
 
+struct SliderEntry {
+    std::string  variable;      // e.g. "$shape_xxx_yyy"
+    std::wstring label;         // display label from [ShapeControl*]
+    double       minimum = 0.0;
+    double       maximum = 1.0;
+    double       defaultVal = 0.0;
+    double       currentVal = 0.0;  // state.ini / shadow / default fallback
+};
+
 struct ModEntry {
     std::wstring folderName;      // top-level folder name inside mods/ or mod_library/
     std::wstring displayName;     // clean UI label
@@ -53,6 +62,7 @@ struct ModEntry {
     fs::path     iniPath;
     fs::path     previewPath;     // optional preview.jpg / preview.png / 1.png
     std::vector<SwitchEntry> switches;
+    std::vector<SliderEntry> sliders;
 };
 
 struct CharacterGroup {
@@ -182,6 +192,7 @@ public:
     bool EnsureModKeySwitchEnabledLocked(const fs::path& iniPath);
 
     bool InvokeModSwitch(const std::string& charKey, const std::wstring& folderName, int switchIdx);
+    bool SetSliderValue(const std::string& charKey, const std::wstring& folderName, int sliderIdx, double value);
 
     // Re-read state.ini for active mods after EFF finishes its 250ms preference flush.
     bool PollSwitchStateSync();

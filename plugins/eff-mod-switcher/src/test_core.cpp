@@ -183,6 +183,7 @@ int wmain() {
         ini += "[Constants]\n";
         ini += "$sw_ears=1\n";
         ini += "$sw_pants=0\n";
+        ini += "persist $shape_mesh_ab12=0.25\n";
         ini += "[KeySwitch1]\n";
         ini += "key=CTRL+SHIFT+F4\n";
         ini += "type=cycle\n";
@@ -193,10 +194,22 @@ int wmain() {
         ini += "type=cycle\n";
         ini += "label=Pants Style\n";
         ini += "$sw_pants=0,1,2\n";
+        ini += "[ShapeControl1]\n";
+        ini += "variable=$shape_mesh_ab12\n";
+        ini += "label=Thigh\n";
+        ini += "min=0\n";
+        ini += "max=1\n";
+        ini += "[ShapeControl2]\n";
+        ini += "variable=$shape_mesh_cd34\n";
+        ini += "label=EFMI_Boobs\n";
+        ini += "min=0\n";
+        ini += "max=1.5\n";
+        ini += "[PartBody]\n";
+        ini += "shape.Thigh=$shape_mesh_ab12\n";
         ini += "[TextureOverride_Test]\n";
         ini += "target.path=assets/beyond/dynamicassets/gameplay/actors/actor_akekuri_body/mesh.fbx\n";
         WriteFile(modDir / L"mod.ini", ini);
-        WriteFile(modDir / L"state.ini", "[Values]\n$sw_pants=2\n");
+        WriteFile(modDir / L"state.ini", "[Values]\n$sw_pants=2\n$shape_mesh_cd34=1.25\n");
         WriteFile(modDir / L"preview.jpg", "fakejpeg");
 
         SwitcherCore::Manager mgr3;
@@ -222,6 +235,17 @@ int wmain() {
                 CHECK(found->switches[0].label == L"Ears", "stripped EFMI_ prefix from label");
                 CHECK(found->switches[0].currentVal == 1, "loaded default from [Constants]");
                 CHECK(found->switches[1].currentVal == 2, "overrode currentVal from state.ini");
+            }
+            CHECK(found->sliders.size() == 2, "parsed 2 ShapeControl sections");
+            if (found->sliders.size() == 2) {
+                CHECK(found->sliders[0].variable == "$shape_mesh_ab12", "slider variable name");
+                CHECK(found->sliders[0].label == L"Thigh", "slider label");
+                CHECK(found->sliders[0].minimum == 0.0 && found->sliders[0].maximum == 1.0, "slider range");
+                CHECK(found->sliders[0].defaultVal == 0.25, "slider default from persist constant");
+                CHECK(found->sliders[0].currentVal == 0.25, "slider current falls back to default");
+                CHECK(found->sliders[1].label == L"Boobs", "stripped EFMI_ prefix from slider label");
+                CHECK(found->sliders[1].currentVal == 1.25, "slider current overridden by state.ini float");
+                CHECK(found->sliders[1].maximum == 1.5, "slider fractional maximum");
             }
         }
 

@@ -81,6 +81,14 @@ public:
     POINT       dragStartScreen{};
     RECT        dragStartWin{};
 
+    // Slider dragging state: track rect snapshot + target identity so hit list
+    // rebuilds during re-render cannot break an in-progress drag.
+    bool        sliderDragging = false;
+    RectF       sliderTrackRect{};
+    std::string sliderCharKey;
+    std::wstring sliderFolderName;
+    int         sliderIdx = -1;
+
     ULONG_PTR   gdipToken = 0;
     std::map<std::string, Bitmap*>  avatarCache;
     std::map<std::wstring, Bitmap*> previewCache;

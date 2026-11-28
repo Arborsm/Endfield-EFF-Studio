@@ -140,6 +140,9 @@ inline bool IsGlobalKeyOrActiveMod(int vKey) {
 }
 
 inline SHORT WINAPI HookedGetAsyncKeyState(int vKey) {
+    // We run on the EFF polling thread here — drain queued slider writes with
+    // the exact calling context the runtime itself uses for value submission.
+    EffControlHook::DrainSliderInjections();
     if (g_pulseActive.load(std::memory_order_acquire)) {
         int pvk = g_pulseVk.load(std::memory_order_relaxed);
         int pmods = g_pulseMods.load(std::memory_order_relaxed);

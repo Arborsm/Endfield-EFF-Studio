@@ -128,10 +128,33 @@ def load_mesh_buffers(root: Path, parsed: ParsedMod, resource_names: dict[str, s
             cid_hint = m.group(1)
             break
 
+    def lookup(name: str) -> ResourceDef | None:
+        rd = parsed.resources.get(name)
+        if rd is not None:
+            return rd
+        if '\\' in name:
+            # Namespaced refs (Resource\<namespace>\<key>) refer to resources
+            # declared in a namespaced ini; the resource map keys carry no
+            # namespace. KatTheDev-style mangles them as 'Resource'+key, so try
+            # exact suffix matches against the last segment.
+            tail = name.rsplit('\\', 1)[-1]
+            for candidate in (f'Resource{tail}', tail):
+                rd = parsed.resources.get(candidate)
+                if rd is not None:
+                    return rd
+            matches = [r for rn, r in parsed.resources.items() if rn.lower().endswith(tail.lower())]
+            if len(matches) == 1:
+                return matches[0]
+        return None
+
     def res(key: str) -> ResourceDef:
         name = str(resource_names.get(key, '') or '')
-        rd = parsed.resources.get(name) if name else None
-        if rd is not None and 'Pool_' not in name:
+        rd = lookup(name) if name else None
+        # Runtime RW buffers (Pool_* shape-key pools, *_Morphed compute outputs)
+        # are initialised from the component's base VB0, which is the correct
+        # bind-pose input for a static reconstruction.
+        rw_buffer = rd is not None and ('Pool_' in name or not rd.filename)
+        if rd is not None and not rw_buffer:
             return rd
         if cid_hint is not None and key in ('vb0', 'vb3'):
             fallback = parsed.resources.get(f'Resource_Component{cid_hint}_{key.upper()}')

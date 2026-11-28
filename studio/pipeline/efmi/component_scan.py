@@ -6,6 +6,31 @@ import re  # noqa: F401  (used by moved block)
 from studio.pipeline.efmi.model import ComponentDef, IniSection
 
 
+def resolve_section_name(section_map: dict[str, IniSection], name: str) -> IniSection | None:
+    """Resolve a run/ref target, including namespaced forms.
+
+    3dmigoto qualifies cross-ini references as `CommandList\\<namespace>\\<Rest>`;
+    the target section itself is declared as `[CommandList<Rest>]` (no namespace in
+    the header). KatTheDev-style frameworks rely on this indirection for all draws.
+    """
+    sec = section_map.get(name)
+    if sec is not None:
+        return sec
+    if '\\' not in name:
+        return None
+    parts = [p for p in name.split('\\') if p]
+    if len(parts) >= 2:
+        tail = parts[-1]
+        for candidate in ((parts[0] + tail), tail, ''.join(parts)):
+            sec = section_map.get(candidate)
+            if sec is not None:
+                return sec
+        matches = [s for key, s in section_map.items() if key.lower().endswith(tail.lower())]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
 def discover_component_entrypoints(sections: list[IniSection]) -> tuple[dict[int, ComponentDef], dict[str, list[int]]]:
     components: dict[int, ComponentDef] = {}
     draw_section_to_cids: dict[str, list[int]] = {}
@@ -51,16 +76,18 @@ def discover_component_entrypoints(sections: list[IniSection]) -> tuple[dict[int
             # Dynamic-dispatch mods (e.g. `Callback_Component_DrawCustom = ref CommandList451`
             # where CommandList451 only does `run = CommandList450`, a variable bound per
             # component). Resolve one level of run-indirection to the concrete draw section.
-            target_sec = section_map.get(target_name)
-            if var_refs and target_sec is not None and depth < 3 and not has_draw_lines(target_sec):
+            target_sec = resolve_section_name(section_map, target_name)
+            if target_sec is not None and depth < 3 and not has_draw_lines(target_sec):
                 run_targets = [run_line_re.match(r.strip()) for r in target_sec.lines]
                 run_targets = [m.group(1) for m in run_targets if m]
-                if run_targets:
-                    for resolved in run_targets:
-                        resolved = (var_refs or {}).get(resolved, resolved)
-                        resolved_sec = section_map.get(resolved)
-                        if resolved_sec is not None and resolved_sec is not target_sec:
-                            register_draw_sections_inlined(resolved_sec, resolved, cid, depth + 1)
+                resolved_any = False
+                for resolved in run_targets:
+                    resolved = (var_refs or {}).get(resolved, resolved)
+                    resolved_sec = resolve_section_name(section_map, resolved)
+                    if resolved_sec is not None and resolved_sec is not target_sec:
+                        register_draw_sections_inlined(resolved_sec, resolved_sec.name, cid, depth + 1)
+                        resolved_any = True
+                if resolved_any:
                     continue
             lst = draw_section_to_cids.setdefault(target_name, [])
             if cid not in lst:
@@ -78,9 +105,9 @@ def discover_component_entrypoints(sections: list[IniSection]) -> tuple[dict[int
             rm = run_line_re.match(raw.strip())
             if not rm:
                 continue
-            target = section_map.get(rm.group(1))
+            target = resolve_section_name(section_map, rm.group(1))
             if target is not None and target is not sec:
-                register_draw_sections_inlined(target, rm.group(1), cid, depth + 1)
+                register_draw_sections_inlined(target, target.name, cid, depth + 1)
 
     cid_tier: dict[int, int] = {}
 

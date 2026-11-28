@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from studio.pipeline.efmi.deformers import extract_linear_delta, scan_linear_shape_keys  # noqa: E402
 from studio.pipeline.efmi.parser import (  # noqa: E402
     parse_mod,
     load_mesh_buffers,
@@ -157,7 +158,43 @@ def add_vertex_groups(obj, weights, blend_indices):
     obj['efmi_vertex_group_count'] = len(groups)
 
 
-def build_mesh_object(draw, comp, buffers, collection, material, defaults, parsed=None):
+def add_linear_shape_keys(obj, positions, src_ids, shape_keys):
+    """Attach GIMI-style linear morph targets as relative Blender shape keys.
+
+    `positions` is the compacted, X-flipped vertex array exactly as written to the
+    mesh; `src_ids` maps compact vertices back to the component VB0 index space the
+    dense deltas live in. The upstream EFF exporter turns every user shape key into
+    a blend-shape channel and sparsifies zero deltas automatically, so no metadata
+    JSON is required.
+    """
+    added = []
+    if not shape_keys:
+        return added
+    if obj.data.shape_keys is None:
+        obj.shape_key_add(name='Basis', from_mix=False)
+    for part, variable, dense_delta in shape_keys:
+        if len(dense_delta) <= int(src_ids.max()):
+            continue
+        local = dense_delta[src_ids].astype(np.float32).copy()
+        # Same authoring-space X mirror as the base positions (vector mirror,
+        # no translation): the exporter converts both back consistently.
+        local[:, 0] *= -1.0
+        if not np.any(np.abs(local) > 1e-7):
+            continue
+        key = obj.shape_key_add(name=str(part), from_mix=False)
+        co = positions + local
+        flat = np.empty(len(co) * 3, dtype=np.float32)
+        flat[:] = co.reshape(-1)
+        key.data.foreach_set('co', flat)
+        key.slider_min = 0.0
+        key.slider_max = 1.0
+        key.value = 0.0
+        obj[f'efmi_shapekey_{part}_variable'] = variable
+        added.append(str(part))
+    return added
+
+
+def build_mesh_object(draw, comp, buffers, collection, material, defaults, parsed=None, shape_keys=None):
     compact = compact_range(
         buffers['positions'], buffers['uv'], buffers['normals'],
         buffers['weights'], buffers['blend_indices'], buffers['ib'],
@@ -322,6 +359,10 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
     if effective_bone_offset:
         blend_indices = blend_indices.astype(np.uint32) + effective_bone_offset
     add_vertex_groups(obj, compact['weights'], blend_indices)
+    if shape_keys:
+        added = add_linear_shape_keys(obj, positions, src_ids, shape_keys)
+        if added:
+            obj['efmi_shape_keys'] = ','.join(added)
     set_custom_props(obj, draw, comp, str(buffers['blend_mode']), len(src_ids))
     collection.objects.link(obj)
     if not default_condition_visible(draw.conditions, defaults):
@@ -336,6 +377,23 @@ def main():
     start = time.time()
     scene = reset_scene()
     parsed = parse_mod(mod_root)
+
+    # GIMI-style linear shape keys (KatTheDev/KatModular framework): scan the whole
+    # INI namespace once, extract dense per-component position deltas (blend minus
+    # base VB0). Morph targets attach to every draw object of their component.
+    shape_keys_by_comp: dict[int, list] = {}
+    linear_keys = scan_linear_shape_keys(getattr(parsed, 'all_sections', None) or parsed.sections, parsed.resources)
+    for lk in linear_keys:
+        if lk.component is None or not lk.blend_filename or not lk.base_filename:
+            continue
+        try:
+            delta = extract_linear_delta(mod_root / lk.base_filename, mod_root / lk.blend_filename)
+        except Exception as exc:
+            print(f'WARNING shape key {lk.part} comp{lk.component}: {exc}')
+            continue
+        shape_keys_by_comp.setdefault(lk.component, []).append((lk.part, lk.variable, delta))
+    if shape_keys_by_comp:
+        print('LINEAR_SHAPE_KEYS', {cid: [part for part, _v, _d in keys] for cid, keys in shape_keys_by_comp.items()})
 
     root_col = new_collection('Zhuangfangyi Summer Collection - reconstructed')
     manifest = {
@@ -381,6 +439,7 @@ def main():
             try:
                 obj, unique_vertices, triangle_count = build_mesh_object(
                     draw, comp, buffers_for_draw(draw), comp_col, material, parsed.defaults, parsed=parsed,
+                    shape_keys=shape_keys_by_comp.get(cid),
                 )
                 texture_meta = {}
                 if any_draw_has_tex:

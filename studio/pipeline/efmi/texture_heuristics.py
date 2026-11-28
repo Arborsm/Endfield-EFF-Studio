@@ -8,6 +8,62 @@ import numpy as np
 
 from studio.paths import app_root
 from studio.pipeline.efmi.model import ResourceDef
+from studio.pipeline.efmi.texture_pixels import (
+    DIFF_RAMP_MAX_HEIGHT,
+    DIFF_RAMP_MIN_WIDTH,
+    DIFF_RAMP_MAX_DARK_ALPHA,
+    DIFF_RAMP_MIN_LIT_ALPHA,
+    GRAY_CHANNEL_SPREAD,
+    GRAY_FRACTION,
+    NORMAL_DISK_FRACTION,
+    NORMAL_MAX_RADIUS,
+)
+
+
+# Official Endfield texture suffix taxonomy, mined from inputs/eff-character-sources .mat files.
+# Single-letter/multi-letter suffixes at the end of the texture stem (optionally followed by a
+# numeric resource id like `_33`). Case-sensitive on purpose: official asset naming is consistent.
+_OFFICIAL_SUFFIX_RE = re.compile(r'_(RD|RS|HN|MRO|SDF|ST|D|N|P|E|M)(?:_\d+)?$')
+_COMPOUND_MASK_RE = re.compile(r'_(cm|hl|sw)_M(?:_\d+)?$')
+_OFFICIAL_SUFFIX_ROLES = {
+    'RD': 'DiffRamp',
+    'RS': 'SpecRamp',
+    'HN': 'NormalMap',
+    'MRO': 'MRO',
+    'SDF': 'SDFLightmap',
+    'ST': 'OutlineMask',
+    'D': 'Diffuse',
+    'N': 'NormalMap',
+    'P': 'LightMap',
+    'E': 'Emissive',
+    # bare `_M` is ambiguous in official data (LineMap/_BaseMap/_MainTex); fall through.
+}
+_COMPOUND_MASK_ROLES = {'cm': 'SDFMask', 'hl': 'Highlight', 'sw': 'HairBrowMask'}
+
+
+def official_suffix_role(name: str) -> str | None:
+    """Classify a texture stem/resource name by the official Endfield suffix system.
+
+    Returns the semantic role, or None when the name carries no official suffix or the
+    suffix is ambiguous. Compound masks (`cm_M`/`hl_M`/`sw_M`) and shadow LUTs (`*_lut*_D`)
+    are resolved before single-letter suffixes.
+    """
+    stem = name.replace('\\', '/').rsplit('/', 1)[-1]
+    for ext in ('.dds', '.png', '.tga', '.tex'):
+        if stem.lower().endswith(ext):
+            stem = stem[: -len(ext)]
+    if not stem:
+        return None
+    comp = _COMPOUND_MASK_RE.search(stem)
+    if comp:
+        return _COMPOUND_MASK_ROLES[comp.group(1)]
+    m = _OFFICIAL_SUFFIX_RE.search(stem)
+    if not m:
+        return None
+    suffix = m.group(1)
+    if suffix == 'D' and '_lut' in stem.lower():
+        return 'ShadowLut'
+    return _OFFICIAL_SUFFIX_ROLES.get(suffix)
 
 
 class TextureKindInference:
@@ -18,6 +74,7 @@ class TextureKindInference:
         self.resources = resources
         self._texconv_bin: list[Path | None] = []
         self._srgb_stats_cache: dict[str, tuple[float, float, float, float] | None] = {}
+        self._pixels_cache: dict[str, tuple[int, int, np.ndarray] | None] = {}
 
     def dds_dims(self, path: Path) -> tuple[int, int]:
         try:
@@ -76,6 +133,82 @@ class TextureKindInference:
         self._srgb_stats_cache[key] = res_stats
         return res_stats
 
+    def sample_dds_pixels(self, path: Path) -> tuple[int, int, np.ndarray] | None:
+        """Decode a DDS to a 32x32 RGBA uint8 probe. Returns (orig_width, orig_height, pixels)."""
+        key = str(path)
+        if key in self._pixels_cache:
+            return self._pixels_cache[key]
+        result: tuple[int, int, np.ndarray] | None = None
+        tc = self._get_texconv()
+        if tc is not None and path.is_file():
+            try:
+                hdr = path.open('rb').read(148)
+            except Exception:
+                hdr = b''
+            if len(hdr) >= 128 and hdr[:4] == b'DDS ':
+                orig_w = int.from_bytes(hdr[16:20], 'little')
+                orig_h = int.from_bytes(hdr[12:16], 'little')
+                import subprocess, tempfile
+                try:
+                    with tempfile.TemporaryDirectory() as td:
+                        subprocess.run(
+                            [str(tc), '-ft', 'dds', '-f', 'R8G8B8A8_UNORM', '-dx10', '-m', '1', '-w', '32', '-h', '32', '-y', '-nologo', '-o', td, str(path)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+                        )
+                        out_dds = Path(td) / (path.stem + '.dds')
+                        if out_dds.is_file():
+                            raw = out_dds.read_bytes()
+                            hdr_len = 148 if raw[84:88] == b'DX10' else 128
+                            if len(raw) >= hdr_len + 32 * 32 * 4 and raw[:4] == b'DDS ':
+                                px = np.frombuffer(raw[hdr_len:hdr_len + 32 * 32 * 4], dtype=np.uint8).reshape((32, 32, 4)).copy()
+                                result = (orig_w, orig_h, px)
+                except Exception:
+                    result = None
+        self._pixels_cache[key] = result
+        return result
+
+    def _classify_linear_dds(self, fpath: Path | None) -> str:
+        """Arbitrate roles inside non-sRGB (linear) containers.
+
+        Follows nahida-desktop's constraint: the material-map pixel vote is only valid
+        for linear containers, where diffuse/emission (sRGB) cannot appear. Within that
+        gate: ramp shape -> DiffRamp, normal-disk vote -> NormalMap (split normals `_HN`
+        also ship in linear containers), near-pure gray -> Mask, otherwise LightMap.
+        """
+        if fpath is None or not fpath.is_file() or fpath.suffix.lower() != '.dds':
+            return 'LightMap'
+        probe = self.sample_dds_pixels(fpath)
+        if probe is None:
+            return 'LightMap'
+        orig_w, orig_h, px = probe
+        # Diffuse ramp: original is a wide low strip; the resampled alpha keeps the
+        # dark->lit endpoint gradient.
+        if orig_w >= DIFF_RAMP_MIN_WIDTH and orig_h <= DIFF_RAMP_MAX_HEIGHT:
+            row = px[px.shape[0] // 2]
+            if int(row[0, 3]) <= DIFF_RAMP_MAX_DARK_ALPHA and int(row[-1, 3]) >= DIFF_RAMP_MIN_LIT_ALPHA:
+                return 'DiffRamp'
+        red = px[:, :, 0].astype(np.int32).ravel()
+        green = px[:, :, 1].astype(np.int32).ravel()
+        blue = px[:, :, 2].astype(np.int32).ravel()
+        samples = len(red)
+        spread = np.maximum.reduce([red, green, blue]) - np.minimum.reduce([red, green, blue])
+        gray = int(np.sum(spread <= GRAY_CHANNEL_SPREAD))
+        filler = ((red <= 5) & (green <= 5)) | ((red >= 250) & (green >= 250))
+        used = int(np.sum(~filler))
+        if used:
+            nx = red[~filler] / 127.5 - 1.0
+            ny = green[~filler] / 127.5 - 1.0
+            radius = np.hypot(nx, ny)
+            in_disk = radius <= 1.02
+            n_in = int(np.sum(in_disk))
+            if (n_in > 0 and n_in >= NORMAL_DISK_FRACTION * used
+                    and float(radius[in_disk].mean()) <= NORMAL_MAX_RADIUS
+                    and gray < GRAY_FRACTION * samples):
+                return 'NormalMap'
+        if gray >= GRAY_FRACTION * samples:
+            return 'Mask'
+        return 'LightMap'
+
     def _classify_srgb_dds(self, fpath: Path) -> str | None:
         """Separate Endfield BC7-sRGB `_BaseMap`, `_EmissionMap` (pure black), and transparent overlays (e.g. `9750205d` face expression atlas)."""
         low_fn = fpath.name.lower()
@@ -98,6 +231,14 @@ class TextureKindInference:
         low = resource_name.lower()
         if any(tok in low for tok in ('backup', 'saved', 'slotbackup', 'togglepanel', 'linogui', 'slothover', 'background', 'button', '9750205d')):
             return None
+        # Official Endfield suffix taxonomy is authoritative when present; check both the
+        # resource name and the on-disk filename stem before falling back to fuzzy matching.
+        res_obj0 = self.resources.get(resource_name)
+        fname0 = (res_obj0.normalized_filename or '') if res_obj0 else ''
+        for candidate in (resource_name, fname0):
+            role = official_suffix_role(candidate)
+            if role:
+                return role
         if 'noemission' in low or 'emissive' in low or 'emission' in low:
             return 'Emissive'
         if 'diffuse' in low or 'albedo' in low or low.endswith(('_d', '-d', '_d1', '_d2')):
@@ -122,7 +263,7 @@ class TextureKindInference:
             if 'BC5_' in fh:
                 return 'NormalMap'
             if 'BC7_UNORM' in fh:
-                return 'LightMap'
+                return self._classify_linear_dds(fpath)
         if fname:
             if any(bad in fname for bad in ('togglepanel', 'slothover', '/res/', 'background', 'button', 'logo')):
                 return None
@@ -137,7 +278,7 @@ class TextureKindInference:
                 comp_m = re.search(r'components-([\d-]+)', fname)
                 if comp_m and len(comp_m.group(1).split('-')) >= 4:
                     return None
-                return 'LightMap'
+                return self._classify_linear_dds(fpath)
             # Peek actual DDS DXGI header when filename lacks format tags
             if fpath and fpath.is_file() and fpath.suffix.lower() == '.dds':
                 try:
@@ -155,7 +296,7 @@ class TextureKindInference:
                             if dxgi_fmt == 98:
                                 comp_m = re.search(r'components-([\d-]+)', fname)
                                 if not (comp_m and len(comp_m.group(1).split('-')) >= 4):
-                                    return 'LightMap'
+                                    return self._classify_linear_dds(fpath)
                 except Exception:
                     pass
         return None

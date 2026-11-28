@@ -112,6 +112,13 @@ int OverlayWindow::HitTest(float x, float y) const {
     return -1;
 }
 
+static double SliderValueFromX(const RectF& track, float x, double minimum, double maximum) {
+    if (track.Width <= 0.0f) return minimum;
+    float frac = (x - track.X) / track.Width;
+    frac = std::clamp(frac, 0.0f, 1.0f);
+    return minimum + static_cast<double>(frac) * (maximum - minimum);
+}
+
 LRESULT CALLBACK OverlayWindow::StaticWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     OverlayWindow* self = nullptr;
     if (msg == WM_NCCREATE) {
@@ -137,6 +144,31 @@ LRESULT OverlayWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                          dragStartWin.left + (cur.x - dragStartScreen.x),
                          dragStartWin.top + (cur.y - dragStartScreen.y),
                          0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            return 0;
+        }
+        if (sliderDragging) {
+            double minimum = 0.0, maximum = 1.0;
+            bool found = false;
+            {
+                std::lock_guard<std::mutex> lk(mgr->mtx);
+                for (const auto& grp : mgr->groups) {
+                    if (grp.charKey != sliderCharKey) continue;
+                    for (const auto& m : grp.mods) {
+                        if (m.folderName != sliderFolderName) continue;
+                        if (sliderIdx >= 0 && sliderIdx < static_cast<int>(m.sliders.size())) {
+                            const auto& sl = m.sliders[static_cast<size_t>(sliderIdx)];
+                            minimum = sl.minimum;
+                            maximum = sl.maximum;
+                            found = true;
+                        }
+                    }
+                }
+            }
+            if (found) {
+                double v = SliderValueFromX(sliderTrackRect, x, minimum, maximum);
+                mgr->SetSliderValue(sliderCharKey, sliderFolderName, sliderIdx, v);
+                Render();
+            }
             return 0;
         }
         int idx = HitTest(x, y);
@@ -193,6 +225,34 @@ LRESULT OverlayWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (hr.kind == 10) {
                 mgr->InvokeModSwitch(hr.charKey, hr.folderName, hr.index);
                 Render();
+            } else if (hr.kind == 12) {
+                // Begin slider drag: snapshot the track rect, apply the value at once
+                sliderDragging = true;
+                sliderTrackRect = hr.rect;
+                sliderCharKey = hr.charKey;
+                sliderFolderName = hr.folderName;
+                sliderIdx = hr.index;
+                SetCapture(h);
+                double v = 0.0;
+                bool found = false;
+                {
+                    std::lock_guard<std::mutex> lk(mgr->mtx);
+                    for (const auto& grp : mgr->groups) {
+                        if (grp.charKey != hr.charKey) continue;
+                        for (const auto& m : grp.mods) {
+                            if (m.folderName != hr.folderName) continue;
+                            if (hr.index >= 0 && hr.index < static_cast<int>(m.sliders.size())) {
+                                const auto& sl = m.sliders[static_cast<size_t>(hr.index)];
+                                v = SliderValueFromX(hr.rect, x, sl.minimum, sl.maximum);
+                                found = true;
+                            }
+                        }
+                    }
+                }
+                if (found) {
+                    mgr->SetSliderValue(hr.charKey, hr.folderName, hr.index, v);
+                }
+                Render();
             }
             return 0;
         }
@@ -208,6 +268,11 @@ LRESULT OverlayWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP: {
         if (dragging) {
             dragging = false;
+            ReleaseCapture();
+        }
+        if (sliderDragging) {
+            sliderDragging = false;
+            sliderIdx = -1;
             ReleaseCapture();
         }
         return 0;

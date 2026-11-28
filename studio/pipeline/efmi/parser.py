@@ -155,7 +155,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
 
     defaults, toggle_aliases = collect_defaults_and_toggle_aliases(pre_kv, all_sections)
 
-    components, draw_section_to_cids = discover_component_entrypoints(sections)
+    components, draw_section_to_cids = discover_component_entrypoints(all_sections)
 
     mesh_comment_re = re.compile(r';\s*\[mesh:([^\]]+)\]\s*\[vertex_count:(\d+)\]')
     alpha_draw_comment_re = re.compile(r';\s*Draw\s+Component\s+\d+\s+(.+)', re.IGNORECASE)
@@ -246,4 +246,4 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     return ParsedMod(root=root, ini_path=ini_path, pre_kv=pre_kv, sections=sections,
                      resources=resources, components=components, defaults=defaults,
                      key_swaps=key_swaps, has_merged_skeleton=has_merged_skeleton,
-                     toggle_aliases=toggle_aliases)
+                     toggle_aliases=toggle_aliases, all_sections=all_sections)

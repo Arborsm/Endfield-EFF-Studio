@@ -5,6 +5,14 @@
 ## [Unreleased]
 
 ### 新增
+- EFMI Mod 的 GIMI 风格 shape key（体型滑条）端到端转换：解析 `AdvShapeKey`/`position_shape_linear` 顶点对插值（KatTheDev/KatModular 框架），dense delta 经 Blender shape keys 由上游导出为 EFF ShapeControl 通道。
+- EFF Mod Switcher 面板新增体型滑条：激活 Mod 的抽屉内渲染 `[ShapeControl*]` 连续滑条（点击/拖动即时生效），经 MinHook 捕获运行时包实例并在游戏线程上下文直写控制变量，无需打开 EFF F10 面板；值域/默认值取自 mod.ini 明文声明与 state.ini。
+- 贴图分类器升级为三层体系：官方后缀权威映射（`_RD/_RS/_HN/_hl_M` 等复合后缀优先）+ XXMI 语义名 + 线性容器内像素投票仲裁（法线圆盘/灰度/DiffRamp 形状检测，纯哈希文件名贴图不再一律误判 LightMap）。
+- EFMI pose（t112 双四元数帧缓冲）与原生稀疏 shape key 增量的解析层实现（测试集暂无真实样本，待样本接入导出链路）。
+- 新增 `scripts/research/validate_texture_classifier.py`：以解包 `.mat` 槽位为 ground truth 验证贴图分类（基线 92.7%）。
+
+### 修复
+- 修复 KatTheDev/EFMIv1 框架 Mod 解析几乎全空的问题：跨 namespace `run = CommandList\<ns>\<name>` 引用归一化、入口点发现覆盖全部次级 INI、`*_Morphed` 无文件名 RW 缓冲回退组件基础 VB0——以 Fangyi 为例可解析 draw 数从 1 提升至 45，惠及所有该框架 Mod。
 - Studio GUI/CLI、Blender 材质预览插件与 EFF Mod Switcher 增加 `zh-CN` / `en-US` 双语 catalog；CLI 支持 `--lang` / `EFMI2EFF_LANG` 单次覆盖，Switcher 支持 `language=auto|zh-CN|en-US` 与宿主 `AP_SetLanguage()`。
 - `config/characters.json` 升级为 v3，统一维护角色的中英文显示名，并同步生成游戏内切换器角色表。
 

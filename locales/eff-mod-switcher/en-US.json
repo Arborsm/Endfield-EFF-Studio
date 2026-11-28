@@ -64,6 +64,8 @@
     "overlay.switch_meta": "{size} MB  ·  {count} part switches",
     "overlay.switch_meta_none": "{size} MB  ·  No part switches",
     "overlay.title": "EFF Mod Switcher",
-    "overlay.zoom": "Zoom"
+    "overlay.zoom": "Zoom",
+    "overlay.sliders_title": "Shape sliders",
+    "overlay.sliders_waiting": "Slider channel inactive: trigger any part switch of this mod first"
   }
 }
