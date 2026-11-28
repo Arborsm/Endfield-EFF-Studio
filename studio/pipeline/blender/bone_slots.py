@@ -53,41 +53,58 @@ def parse_merged_skeleton_ranges(parsed):
         return {}
     cid=None; out={}
     assign_re=re.compile(r'^\$(\w+)\s*=\s*(\d+)$')
-    off_re=re.compile(r'^\$Pool_MergedSkeleton_Component_VertexGroupOffsets\[\$(\w+)\]\s*=\s*(\d+)')
-    cnt_re=re.compile(r'^\$Pool_MergedSkeleton_Component_VertexGroupCounts\[\$(\w+)\]\s*=\s*(\d+)')
+    off_re=re.compile(r'^\$Pool_MergedSkeleton_Component_VertexGroupOffsets\[\$?(\w+)\]\s*=\s*(\d+)')
+    cnt_re=re.compile(r'^\$Pool_MergedSkeleton_Component_VertexGroupCounts\[\$?(\w+)\]\s*=\s*(\d+)')
     for raw in sec.lines:
         s=raw.strip()
         m=assign_re.match(s)
         if m and m.group(1) in ('component_id','cmp_id'):
             cid=int(m.group(2)); continue
+        # Index may be a literal component id `[0]` (hand-authored inis) or a
+        # `$component_id` variable resolved via the tracked assignment.
         m=off_re.match(s)
-        if m and cid is not None:
-            out.setdefault(cid,{})['offset']=int(m.group(2)); continue
+        if m:
+            idx=int(m.group(1)) if m.group(1).isdigit() else cid
+            if idx is not None:
+                out.setdefault(idx,{})['offset']=int(m.group(2))
+            continue
         m=cnt_re.match(s)
-        if m and cid is not None:
-            out.setdefault(cid,{})['count']=int(m.group(2)); continue
+        if m:
+            idx=int(m.group(1)) if m.group(1).isdigit() else cid
+            if idx is not None:
+                out.setdefault(idx,{})['count']=int(m.group(2))
+            continue
     return {cid:(v['offset'],v['count']) for cid,v in out.items() if 'offset' in v and 'count' in v}
 
 ranges=parse_merged_skeleton_ranges(parsed)
+lod_token_re=re.compile(r'_lod(\d+)',re.IGNORECASE)
 meshes=[]
-for p in sorted((PKG/'meshes').glob('*_lod0*.mesh')):
+for p in sorted((PKG/'meshes').glob('*_lod*.mesh')):
+    lm=lod_token_re.search(p.stem)
+    lod=int(lm.group(1)) if lm else 0
     m=eiem_format.read_mesh(p)
-    meshes.append({'file':p.name,'path':p,'name':m['name'],'index_count':m['index_count'],
+    meshes.append({'file':p.name,'path':p,'name':m['name'],'lod':lod,'index_count':m['index_count'],
                    'vertex_count':m['vertex_count'],'submeshes':m['submeshes'],
                    'bone_paths':m['bone_paths'],'bone_index_paths':m['bone_index_paths']})
 
 def match_mesh(comp):
+    # Mods that only ship LOD1+/LOD2+ entry points still bind against the official
+    # package's per-LOD meshes; prefer lower LODs, whole-mesh matches before submeshes.
     want=comp.match_index_count
-    exact=[m for m in meshes if m['index_count']==want]
-    if exact:
-        return exact[0],None,0 if len(exact[0]['submeshes'])==1 else None
-    subs=[]
-    for m in meshes:
-        for index,sub in enumerate(m['submeshes']):
-            _topo,start,count,base,firstv,vcount=sub
-            if count==want:
-                subs.append((m,sub,index))
-    if subs: return subs[0]
+    for lod in range(5):
+        exact=[m for m in meshes if m['lod']==lod and m['index_count']==want]
+        if exact:
+            return exact[0],None,0 if len(exact[0]['submeshes'])==1 else None
+    for lod in range(5):
+        subs=[]
+        for m in meshes:
+            if m['lod']!=lod:
+                continue
+            for index,sub in enumerate(m['submeshes']):
+                _topo,start,count,base,firstv,vcount=sub
+                if count==want:
+                    subs.append((m,sub,index))
+        if subs: return subs[0]
     return None,None,None
 
 result={'mod_root':str(MOD),'source_package':str(PKG),'has_merged_skeleton':bool(getattr(parsed,'has_merged_skeleton',bool(ranges))),'components':{},'total_slots':0,'warnings':[]}
@@ -126,7 +143,8 @@ for cid,off,count in range_items:
         if resource and resource.normalized_filename:
             textures[kind]={'resource':resource_name,'path':resource.normalized_filename}
     entry={
-        'offset':off,'count':count,'mesh':mesh['file'],'official_name':mesh['name'],
+        'offset':off,'count':count,'mesh':mesh['file'],'matched_lod':mesh['lod'],
+        'official_name':mesh['name'],
         'official_vertex_count':mesh['vertex_count'],'official_index_count':mesh['index_count'],
         'official_submeshes':mesh.get('submeshes',[]),
         'matched_submesh':sub,'material_slot':material_slot,
@@ -142,6 +160,27 @@ for cid,off,count in range_items:
         seen_global_slots[gs]=cid
         entry['slots'][gs]={'local_index':local,'path':path,'leaf':path.rsplit('/',1)[-1] or 'root'}
     result['components'][str(cid)]=entry
+
+# A mod may override several LOD tiers of the same official mesh (e.g. separate
+# LOD1/LOD2 draw entry points). Our pipeline re-emits one object at every LOD, so
+# keeping higher-LOD duplicates would double-cover the same family. Drop
+# components that matched a higher-LOD file of the same mesh family.
+family_re=re.compile(r'_lod\d+$',re.IGNORECASE)
+families={}
+for cid,entry in result['components'].items():
+    fam=family_re.sub('',Path(entry['mesh']).stem)
+    families.setdefault(fam,[]).append((int(cid),entry))
+for fam,members in families.items():
+    distinct_lods={e['matched_lod'] for _cid,e in members}
+    if len(members)<2 or len(distinct_lods)<2:
+        continue
+    best=min(distinct_lods)
+    for cid,entry in members:
+        if entry['matched_lod']>best:
+            result['warnings'].append(
+                f"component {cid}: dropped duplicate LOD{entry['matched_lod']} replacement for mesh family {fam} (lod{best} tier kept)")
+            del result['components'][str(cid)]
+
 result['total_slots']=max(
     (int(slot) + 1 for entry in result['components'].values() for slot in entry['slots']),
     default=0,

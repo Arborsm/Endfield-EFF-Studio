@@ -62,10 +62,19 @@ def _choose_primary_ini(root: Path, candidates: list[Path]) -> Path:
             score += 80
         if '[commandlistinitializemergedskeleton]' in low:
             score += 50
+        if '[textureoverride_ib_' in low:
+            score += 80
+        if '[textureoverrideentry' in low:
+            score += 60
+        if '[textureoverride_entrypoint_lod' in low:
+            score += 45
         if ('drawindexed' in low) and ('match_index_count' in low):
             score += 45
         if '[textureoverride_lod0.' in low or re.search(r'\[textureoverride_[0-9a-f]{8}_\d+', low):
             score += 35
+        # The primary ini describes the bulk of the mod; supplementary inis
+        # (e.g. 隐藏透明 toggles) carry only a handful of draw calls.
+        score += 4 * min(low.count('drawindexed'), 20)
         if 'ibskip' in stem or 'lod' in stem:
             score -= 60
         if any(tok in stem for tok in helper_tokens):

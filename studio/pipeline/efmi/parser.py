@@ -61,6 +61,40 @@ from studio.pipeline.efmi.postprocess import (  # noqa: E402,F401
 )
 
 
+def _collect_secondary_ini_sections(root: Path, ini_path: Path) -> list[IniSection]:
+    """Sections from every other *.ini in the mod tree.
+
+    3dmigoto loads all ini files of a mod into one namespace, so `run =`
+    targets, Resource sections and key/toggle constants may live in sibling
+    files (e.g. Kay's Main/Main.ini + Main/Resources.ini). Filenames inside a
+    secondary ini are relative to that ini's directory, so they are rewritten
+    to be root-relative.
+    """
+    extra: list[IniSection] = []
+    ini_path = ini_path.resolve()
+    for path in sorted(root.rglob('*.ini')):
+        if path.resolve() == ini_path:
+            continue
+        if path.stem.lower().startswith(('disabled', 'backup')):
+            continue
+        try:
+            _pk, secs = parse_ini(path)
+        except Exception:
+            continue
+        try:
+            rel_dir = path.parent.relative_to(root)
+        except ValueError:
+            rel_dir = None
+        if rel_dir is not None and rel_dir.parts:
+            prefix = rel_dir.as_posix() + '/'
+            for sec in secs:
+                fname = sec.kv.get('filename')
+                if fname and not re.match(r'^(?:[a-zA-Z]:[\\/]|[\\/])', fname.strip()):
+                    sec.kv['filename'] = prefix + fname.replace('\\', '/')
+        extra.extend(secs)
+    return extra
+
+
 def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     if ini_name:
         ini_path = root / ini_name
@@ -74,6 +108,11 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             raise ValueError(f'{root}: no .ini file found')
         ini_path = _choose_primary_ini(root, candidates)
     pre_kv, sections = parse_ini(ini_path)
+    secondary_sections = _collect_secondary_ini_sections(root, ini_path)
+    # Secondary first so the primary ini wins same-name collisions.
+    all_sections = secondary_sections + sections
+    primary_names = {section.name for section in sections}
+    draw_sections = sections + [s for s in secondary_sections if s.name not in primary_names]
     ttl_alpha_globals: dict[str, float] = {}
     for raw in ini_path.read_text(encoding='utf-8', errors='replace').splitlines():
         match = re.fullmatch(r'global\s+(?:persist\s+)?(\$ttl_alpha_\w+)\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))', raw.strip())
@@ -87,11 +126,34 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         except ValueError:
             return ttl_alpha_globals.get(value)
 
-    resources = collect_resources(sections)
+    resources = collect_resources(all_sections)
 
-    key_swaps = collect_key_swaps(sections)
+    # `post <Resource> = copy_desc <Source>` creates a runtime alias whose data
+    # comes from the source buffer file (e.g. Fadmin's Position = copy_desc
+    # Position_0). Copy the source's file binding so buffer decoding resolves it.
+    copy_desc_re = re.compile(r'^post\s+(\S+)\s*=\s*copy_desc\s+(\S+)', re.IGNORECASE)
+    for section in all_sections:
+        for raw in section.lines:
+            cdm = copy_desc_re.match(raw.strip())
+            if not cdm:
+                continue
+            src = resources.get(cdm.group(2))
+            if src is None or not src.filename:
+                continue
+            dst = resources.get(cdm.group(1))
+            if dst is None:
+                resources[cdm.group(1)] = ResourceDef(
+                    name=cdm.group(1), filename=src.filename,
+                    stride=src.stride, format=src.format, type=src.type,
+                )
+            elif not dst.filename:
+                dst.filename = src.filename
+                if dst.stride is None:
+                    dst.stride = src.stride
 
-    defaults, toggle_aliases = collect_defaults_and_toggle_aliases(pre_kv, sections)
+    key_swaps = collect_key_swaps(all_sections)
+
+    defaults, toggle_aliases = collect_defaults_and_toggle_aliases(pre_kv, all_sections)
 
     components, draw_section_to_cids = discover_component_entrypoints(sections)
 
@@ -125,10 +187,10 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 return True
         return False
 
-    section_map = {section.name: section for section in sections}
+    section_map = {section.name: section for section in all_sections}
 
     var_dispatch_textures, var_dispatch_all = harvest_variable_dispatch_textures(
-        sections, resources, defaults, infer_texture_kind,
+        all_sections, resources, defaults, infer_texture_kind,
     )
 
     ttl_value_re = re.compile(r'^\$\\EFMITTL\\(first|count)\s*=\s*(\d+)\s*$', re.IGNORECASE)
@@ -140,7 +202,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     _extract_slot_format_hints = texture_helper_tracer.extract_slot_format_hints
     _trace_texture_helper = texture_helper_tracer._trace_texture_helper
     external_invocations = collect_component_draws(
-        sections, draw_section_to_cids, components,
+        draw_sections, draw_section_to_cids, components,
         mesh_comment_re, alpha_draw_comment_re, draw_re, texture_bind_re, ps_tex_bind_re,
         texture_kind_names, resources, defaults, infer_texture_kind, resolve_ttl_alpha,
         ttl_value_re, ttl_run_re, _trace_texture_helper,
@@ -160,7 +222,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     )
 
     texture_begin_re = re.compile(r'^CommandList.*TexturesBeginC(\d+)$')
-    for section in sections:
+    for section in all_sections:
         match = texture_begin_re.fullmatch(section.name)
         if not match:
             continue
@@ -172,12 +234,12 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 comp.texture_refs.setdefault(kind, tex.group(2))
 
     harvest_fallback_component_textures(
-        sections, resources, components, root, infer_texture_kind, _dds_dims, _sample_dds_rgb_stats,
+        all_sections, resources, components, root, infer_texture_kind, _dds_dims, _sample_dds_rgb_stats,
     )
 
     apply_ib_skip_components(root, ini_path, sections, components)
 
-    has_merged_skeleton = resolve_skeleton_layout(sections, components)
+    has_merged_skeleton = resolve_skeleton_layout(all_sections, components)
 
     filter_non_color_pass_draws(components)
 

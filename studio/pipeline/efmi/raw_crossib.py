@@ -25,8 +25,33 @@ def parse_raw_crossib_components(
         # the rest of the pipeline can keep treating vertex groups as global
         # numeric slots.
         raw_section_re = re.compile(r'TextureOverride_(?:LOD0\.)?([0-9A-Fa-f]{8})_(\d+)(?:_\d+)?')
+        raw_ib_re = re.compile(r'TextureOverride_IB_([0-9A-Fa-f]{8})_\S+', re.IGNORECASE)
+        raw_draw_probe_re = re.compile(r'drawindexed', re.IGNORECASE)
         raw_draw_re = re.compile(r'(?:drawindexedinstanced\s*=\s*(\d+)\s*,\s*[^,\s]+\s*,\s*(\d+)\s*,|drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0)', re.IGNORECASE)
         raw_tex_re = re.compile(r'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*(?:ref\s+)?(Resource\S+)', re.IGNORECASE)
+
+        def _raw_section_match(section: IniSection) -> tuple[str | None, int | None] | None:
+            """Identify a raw texture-override section that directly owns draws."""
+            m = raw_section_re.fullmatch(section.name)
+            if m:
+                return m.group(1), int(m.group(2))
+            m = raw_ib_re.fullmatch(section.name)
+            if m:
+                try:
+                    return m.group(1), int(section.kv.get('match_index_count', ''))
+                except ValueError:
+                    return m.group(1), None
+            # Hand-authored sections (e.g. TextureOverrideUpper_LOD0) carry their
+            # hash / match_index_count as keys instead of encoding them in the name.
+            if (section.name.startswith('TextureOverride')
+                    and 'VertexLimitRaise' not in section.name
+                    and any(raw_draw_probe_re.search(raw) for raw in section.lines)):
+                try:
+                    count = int(section.kv.get('match_index_count', ''))
+                except ValueError:
+                    count = None
+                return section.kv.get('hash'), count
+            return None
 
         def raw_texture_kind(resource_name: str, slot_tok: str = '') -> str | None:
             for candidate in (resource_name, slot_tok):
@@ -54,14 +79,15 @@ def parse_raw_crossib_components(
             ))
 
         for section in sections:
-            raw_match = raw_section_re.fullmatch(section.name)
-            if not raw_match:
+            raw_match = _raw_section_match(section)
+            if raw_match is None:
                 continue
+            raw_hash, raw_count = raw_match
             cid = len(components)
             comp = ComponentDef(
                 cid,
-                hash=raw_match.group(1),
-                match_index_count=int(raw_match.group(2)),
+                hash=raw_hash,
+                match_index_count=raw_count,
                 bone_index_offset=cid * 4096,
             )
             components[cid] = comp
@@ -154,7 +180,7 @@ def parse_raw_crossib_components(
                                     current_resources.update(saved_res)
                             continue
 
-                        bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource_\S+)', stripped)
+                        bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource[^\s,]+)', stripped)
                         if bind:
                             bkey, bres = bind.group(1), bind.group(2)
                             comp.resources.setdefault(bkey, bres)
@@ -196,7 +222,8 @@ def parse_raw_crossib_components(
                                     continue
                             h_tex: dict[str, str] = {}
                             h_cols: list[dict] = []
-                            _trace_texture_helper(target_name, h_tex, h_cols)
+                            if trace_texture_helper is not None:
+                                trace_texture_helper(target_name, h_tex, h_cols)
                             if h_tex:
                                 for hk, hv in h_tex.items():
                                     current_raw_tex[hk] = hv

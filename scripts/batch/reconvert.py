@@ -33,6 +33,38 @@ SUMMARY = ROOT / 'work' / 'reconvert' / 'summary.json'
 
 HASH_RE = re.compile(r'-([0-9A-Fa-f]{6})-eff$')
 
+# Archive-source mapping for library packages whose names carry no -hash6
+# suffix: package name -> (archive stem, optional subdirectory inside the
+# extracted tree holding the mod; None = auto-detect shallowest ini dir).
+ARCHIVE_SOURCES = {
+    'Kay-eff': ('8507537864F20E808742B5D45DE261878ECF6422', 'Kay'),
+    'Mifu-eff': ('0B781ACEF39561ACA7B10A3CF028AA9F4A2E1C79', 'Mifu'),
+    'Arcane-eff': ('52B3DD39BA4F5B2325790C865115A4E7763CD232', 'Arcane'),
+    'Arcane_Midnight_Brocade_v0-eff': ('BA14F324', 'Arcane_Midnight Brocade_v0'),
+    'Arclight-Lasyusha-v1.4-NSFW-eff': ('3C34769E1B407EAB6254C728A04B0C102E0AC4FC', None),
+    'Arclight-Noshiro_fix1.5-eff': ('C36920D585A42AF0953B48F5307BE720FFAAA754', None),
+    'Avywenna_Gothic_Lolita-eff': ('635917E80A86A3AC50C9E34CF16DA7AA0DD1FDC2', None),
+    'DannTheMannTangtangMod-eff': ('764BE8910B5AFFC58A8A4F3DA471207B9DDB0B67', None),
+    'Endmin-eff': ('B99FC8FE6470A1F1E7E967A042C2902DB79B457D', None),
+    'Fangyi-eff': ('2226991E3E29B1D90DF1AB010DBF1214401AD694', 'Fangyi'),
+    'Female_Endmin_Thicc_1.6_Fixed_←↑→↓-eff': ('E19E0747', None),
+    'Gilbelta-eff': ('EA408C61F11D1F8BB353AA7546BB2BBFCC93660E', None),
+    'GilbertaMod-eff': ('D477A2442140DDBE9D3B749904058C9CC241ECC4', 'GilbertaMod'),
+    'Laevatain-Cheshire_slot15-eff': ('C78851E0975D756F2C49E03F8415D92BB1B3AA69', None),
+    'Laevatain-Coral_Coast_CW03-v1.7-NSFW-eff': ('93588B8B37DBF835E836DBCD944ADEC7714557F4', None),
+    'Laevateinn_Twin_Flames_Attire_1.2_-_EFMI修复测试版-eff': ('2DD0453B', None),
+    'Laevateinn Twin Flames Attire 1.2 - EFMI修复测试版-2DD045-eff': ('2DD0453B', None),
+    'LastRite_writing_v0701-eff': ('2EF4D0AB823A80E9B565E7C2F226EB9A5DFF4D00', None),
+    'LastRiteMod-eff': ('E9DFE0F25892A943F4076A6F6D833C95836B2EF5', 'LastRiteMod'),
+    'Lifeng_Femme_1.6_Fixed-eff': ('894A5E4ECA1D45FFD834D9D929C9293738BCEB51', None),
+    'Liino-eff': ('55ACEB746429C5364549C49CF3A560A12DA48A1D', 'Liino'),
+    'Si_SideHair_Optimized-eff': ('B1ABA76DD7AA7FBFED12DB65A541D09ADB2A0D4F', None),
+    'Yvonne_maid_v1.6fix-eff': ('583AAC120359906C467629EFD187CBC58FAA348A', None),
+    'Yvonne_Summer_NSFW-eff': ('94DBD5FF2F5DCE2CCDF9E9D51C4D9E8B5F81961F', None),
+    'Zhuang_Fangyi-eff': ('C7A5A309', 'Zhuang Fangyi&Ultimate -yyzj- 1.6Fix/Zhuang Fangyi'),
+    'Zhuang_Fangyi_Ultimate-eff': ('C7A5A309', 'Zhuang Fangyi&Ultimate -yyzj- 1.6Fix/Zhuang Fangyi Ultimate'),
+}
+
 # Loose-source mapping: library package name -> inputs/efmi-mods directory name.
 LOOSE_SOURCES = {
     'Last_Rite_Curtain_Bikini_v2-eff': 'Last Rite Curtain Bikini v2',
@@ -69,8 +101,33 @@ def find_ini_dir(base: Path) -> Path | None:
     return best.parent
 
 
+def extract_archive(archive: str, h6: str) -> tuple[Path | None, str | None]:
+    dest = EXTRACT_ROOT / h6
+    if not (dest / '.extracted').exists():
+        dest.mkdir(parents=True, exist_ok=True)
+        cp = subprocess.run(['7z', 'x', '-y', f'-o{dest}', archive],
+                            capture_output=True, text=True, encoding='utf-8', errors='replace')
+        if cp.returncode != 0:
+            return None, (cp.stdout or '')[-400:]
+        (dest / '.extracted').write_text('ok', encoding='utf-8')
+    return dest, None
+
+
 def resolve_source(pkg_name: str, dl_index: dict[str, str]) -> dict:
     """Return {status, mod_dir, note} for one library package."""
+    if pkg_name in ARCHIVE_SOURCES:
+        stem, sub = ARCHIVE_SOURCES[pkg_name]
+        archive = dl_index.get(stem[:6].upper())
+        if not archive:
+            return {'status': 'missing-archive', 'note': f'no archive starting with {stem[:6]}'}
+        dest, err = extract_archive(archive, stem[:8].upper())
+        if dest is None:
+            return {'status': 'extract-fail', 'note': err}
+        base = dest / sub if sub else dest
+        ini_dir = find_ini_dir(base)
+        if not ini_dir:
+            return {'status': 'no-ini', 'note': f'archive {stem[:6]} has no ini under {sub or "/"}'}
+        return {'status': 'ok', 'mod_dir': str(ini_dir), 'origin': f'archive:{stem[:8]}'}
     if pkg_name in LOOSE_SOURCES:
         src = ROOT / 'inputs' / 'efmi-mods' / LOOSE_SOURCES[pkg_name]
         if src.is_dir() and (src / 'mod.ini').is_file():
@@ -82,27 +139,47 @@ def resolve_source(pkg_name: str, dl_index: dict[str, str]) -> dict:
         return {'status': 'missing-source', 'note': f'loose dir not found: {src}'}
 
     m = HASH_RE.search(pkg_name)
-    if not m:
+    h6 = None
+    if m:
+        h6 = m.group(1).upper()
+    else:
+        bare = pkg_name[:-4]  # strip '-eff'
+        full = re.fullmatch(r'(?:mod-)?([0-9A-Fa-f]{40}|[0-9A-Fa-f]{6})', bare)
+        if full:
+            h6 = full.group(1)[:6].upper()
+    if not h6:
         return {'status': 'no-hash', 'note': 'no hash suffix and no loose mapping'}
-    h6 = m.group(1).upper()
     archive = dl_index.get(h6)
     if not archive:
         return {'status': 'missing-archive', 'note': f'no archive starting with {h6}'}
-    dest = EXTRACT_ROOT / h6
-    if not (dest / '.extracted').exists():
-        dest.mkdir(parents=True, exist_ok=True)
-        cp = subprocess.run(['7z', 'x', '-y', f'-o{dest}', archive],
-                            capture_output=True, text=True, encoding='utf-8', errors='replace')
-        if cp.returncode != 0:
-            return {'status': 'extract-fail', 'note': (cp.stdout or '')[-400:]}
-        (dest / '.extracted').write_text('ok', encoding='utf-8')
+    dest, err = extract_archive(archive, h6)
+    if dest is None:
+        return {'status': 'extract-fail', 'note': err}
     ini_dir = find_ini_dir(dest)
     if not ini_dir:
         return {'status': 'no-ini', 'note': 'archive has no mod.ini (texture-only or unsupported layout)'}
     return {'status': 'ok', 'mod_dir': str(ini_dir), 'origin': f'archive:{h6}'}
 
 
-def convert_one(pkg_name: str, mod_dir: str, do_install: bool) -> dict:
+def character_key(pkg_name: str) -> str:
+    """Character identity from the installed package's generated mod.ini.off.
+
+    Same-character conversions take an exclusive read lock on the official
+    source package; grouping by character lets them run serially on one worker
+    (no lock contention) and hit the official .blend FAST-CACHE.
+    """
+    ini = MOD_LIBRARY / pkg_name / 'mod.ini.off'
+    try:
+        for line in ini.read_text(encoding='utf-8', errors='replace').splitlines():
+            m = re.match(r'target\.path=.*?/actor/([^/]+/[^/]+)/', line.strip())
+            if m:
+                return m.group(1).lower()
+    except OSError:
+        pass
+    return pkg_name.lower()
+
+
+def convert_one(pkg_name: str, mod_dir: str, do_install: bool, backend: str) -> dict:
     t0 = time.time()
     out_dir = OUT_ROOT / pkg_name  # pkg name already ends with -eff; install uses out dir name
     work_dir = WORK_ROOT / pkg_name
@@ -116,6 +193,7 @@ def convert_one(pkg_name: str, mod_dir: str, do_install: bool) -> dict:
         '--work', str(work_dir),
         '--audit',
         '--lods', '0,1,2,3',
+        '--backend', backend,
         '--non-interactive',
     ]
     if do_install:
@@ -162,13 +240,14 @@ def main():
     ap.add_argument('--only', help='comma separated hash6 prefixes or package substrings')
     ap.add_argument('--no-install', action='store_true')
     ap.add_argument('--sequential', action='store_true')
+    ap.add_argument('--backend', choices=['blender-exe', 'bpy-module'], default='blender-exe')
     args = ap.parse_args()
 
     dl_index = {}
     if DOWNLOADS.is_dir():
         for f in DOWNLOADS.iterdir():
-            if f.is_file() and len(f.name) == 40 and re.fullmatch(r'[0-9A-Fa-f]+', f.name):
-                dl_index[f.name[:6].upper()] = str(f)
+            if f.is_file() and len(f.stem) == 40 and re.fullmatch(r'[0-9A-Fa-f]+', f.stem):
+                dl_index[f.stem[:6].upper()] = str(f)
 
     pkgs = sorted(p.name for p in MOD_LIBRARY.iterdir() if p.is_dir() and p.name.endswith('-eff'))
     if args.only:
@@ -193,17 +272,30 @@ def main():
 
     def job(item):
         print(f"[batch] START {item['package']}", flush=True)
-        res = convert_one(item['package'], item['mod_dir'], do_install)
+        res = convert_one(item['package'], item['mod_dir'], do_install, args.backend)
         tag = 'OK' if res['ok'] else 'FAIL'
         print(f"[batch] {tag} {item['package']} in {res['seconds']}s (audit_warn={res['audit_warnings']})", flush=True)
         return res
 
+    # Same-character jobs share the official source lock — run them serially on
+    # one worker; different characters still run in parallel.
+    groups: dict[str, list] = {}
+    for item in plan:
+        groups.setdefault(character_key(item['package']), []).append(item)
+    multi = sum(1 for g in groups.values() if len(g) > 1)
+    if multi:
+        print(f'[batch] {len(groups)} character groups ({multi} with multiple packages)', flush=True)
+
+    def run_group(items):
+        return [job(item) for item in items]
+
     if args.sequential or args.workers <= 1:
-        for item in plan:
-            results.append(job(item))
+        for items in groups.values():
+            results.extend(run_group(items))
     else:
         with cf.ThreadPoolExecutor(max_workers=args.workers) as pool:
-            results = list(pool.map(job, plan))
+            for res in pool.map(run_group, groups.values()):
+                results.extend(res)
 
     summary = {
         'total': len(pkgs),

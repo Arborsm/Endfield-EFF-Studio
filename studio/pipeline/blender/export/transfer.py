@@ -107,3 +107,97 @@ def collect_hidden_targets(mapped_cids, recon_cids, components, failed_cids, fin
         obj.hide_render=True
         hidden_targets.append(obj)
     return hidden_targets
+
+
+def repair_degenerate_triangles(objects):
+    """Nudge degenerate triangles so MikkTSpace tangent generation never sees a
+    zero UV or zero area triangle (upstream raises `cannot generate a usable
+    tangent`). UV nudges are per-loop (1e-4) and position nudges per-vertex
+    (1e-5), invisible in-game."""
+    import numpy as np
+    reports=[]
+    for obj in objects:
+        mesh=obj.data
+        if not mesh.loop_triangles:
+            mesh.calc_loop_triangles()
+        ntris=len(mesh.loop_triangles)
+        if not ntris:
+            continue
+        tri_loops=np.empty(ntris*3,dtype=np.int32)
+        mesh.loop_triangles.foreach_get('loops',tri_loops)
+        tri_loops=tri_loops.reshape(-1,3)
+        tri_verts=np.empty(ntris*3,dtype=np.int32)
+        mesh.loop_triangles.foreach_get('vertices',tri_verts)
+        tri_verts=tri_verts.reshape(-1,3)
+        pos=np.empty(len(mesh.vertices)*3,dtype=np.float32)
+        mesh.vertices.foreach_get('co',pos)
+        pos=pos.reshape(-1,3)
+        uv_layer=mesh.uv_layers.get('UV0') if hasattr(mesh.uv_layers,'get') else None
+        if uv_layer is None and len(mesh.uv_layers):
+            uv_layer=mesh.uv_layers[0]
+        uv=None; uv_det=None
+        if uv_layer is not None:
+            uv=np.empty(len(mesh.loops)*2,dtype=np.float32)
+            uv_layer.data.foreach_get('uv',uv)
+            uv=uv.reshape(-1,2)
+            ua=uv[tri_loops[:,0]]; ub=uv[tri_loops[:,1]]; uc=uv[tri_loops[:,2]]
+            uv_det=(ub[:,0]-ua[:,0])*(uc[:,1]-ua[:,1])-(ub[:,1]-ua[:,1])*(uc[:,0]-ua[:,0])
+        e1=pos[tri_verts[:,1]]-pos[tri_verts[:,0]]
+        e2=pos[tri_verts[:,2]]-pos[tri_verts[:,0]]
+        cross=np.cross(e1,e2)
+        pos_area=np.einsum('ij,ij->i',cross,cross)
+        uv_bad=np.zeros(ntris,dtype=bool) if uv_det is None else ((~np.isfinite(uv_det))|(np.abs(uv_det)<1e-8))
+        pos_bad=(~np.isfinite(pos_area))|(pos_area<1e-14)
+        bad=np.flatnonzero(uv_bad|pos_bad)
+        uv_fixed=0; pos_fixed=0; normal_fixed=0
+        if len(bad):
+            for t in bad:
+                if uv is not None and uv_bad[t]:
+                    # Non-finite corner UVs stay broken when only neighbours are nudged;
+                    # sanitise them first, then spread the triangle open.
+                    for li in tri_loops[t]:
+                        if not np.isfinite(uv[li]).all():
+                            uv[li]=(0.0,0.0)
+                    uv[tri_loops[t,1]]+=np.array([1e-4,0.0],dtype=np.float32)
+                    uv[tri_loops[t,2]]+=np.array([0.0,1e-4],dtype=np.float32)
+                    uv_fixed+=1
+                if pos_bad[t]:
+                    for vi in tri_verts[t]:
+                        if not np.isfinite(pos[vi]).all():
+                            pos[vi]=(0.0,0.0,0.0)
+                    pos[tri_verts[t,1]]+=np.array([1e-5,0.0,0.0],dtype=np.float32)
+                    pos[tri_verts[t,2]]+=np.array([0.0,1e-5,0.0],dtype=np.float32)
+                    pos_fixed+=1
+            if uv is not None and uv_fixed:
+                uv_layer.data.foreach_set('uv',uv.reshape(-1))
+            if pos_fixed:
+                mesh.vertices.foreach_set('co',pos.reshape(-1))
+        # Zero / non-finite custom normals leave the corner unrecoverable in
+        # upstream tangent generation (`normal_length == 0`). Replace them with
+        # the face normal, preserving every other authored split normal.
+        if getattr(mesh,'has_custom_normals',False):
+            nloops=len(mesh.loops)
+            cn=np.empty(nloops*3,dtype=np.float32)
+            mesh.corner_normals.foreach_get('vector',cn)
+            cn=cn.reshape(-1,3)
+            bad_n=(~np.isfinite(cn).all(axis=1))|((cn*cn).sum(axis=1)<1e-12)
+            if bad_n.any():
+                npolys=len(mesh.polygons)
+                pn=np.empty(npolys*3,dtype=np.float32)
+                mesh.polygons.foreach_get('normal',pn)
+                pn=pn.reshape(-1,3)
+                lstart=np.empty(npolys,dtype=np.int32)
+                ltot=np.empty(npolys,dtype=np.int32)
+                mesh.polygons.foreach_get('loop_start',lstart)
+                mesh.polygons.foreach_get('loop_total',ltot)
+                loop_poly=np.empty(nloops,dtype=np.int32)
+                for pi in range(npolys):
+                    loop_poly[lstart[pi]:lstart[pi]+ltot[pi]]=pi
+                cn[bad_n]=pn[loop_poly[bad_n]]
+                mesh.normals_split_custom_set([tuple(v) for v in cn])
+                normal_fixed=int(bad_n.sum())
+        if not (uv_fixed or pos_fixed or normal_fixed):
+            continue
+        reports.append({'object':obj.name,'uv_triangles_repaired':uv_fixed,'position_triangles_repaired':pos_fixed,'normals_repaired':normal_fixed})
+        print('DEGENERATE_TRIANGLES_REPAIRED',obj.name,'uv=%d position=%d normals=%d'%(uv_fixed,pos_fixed,normal_fixed))
+    return reports

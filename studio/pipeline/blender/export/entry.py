@@ -19,6 +19,7 @@ from studio.pipeline.blender.export.switches import create_efmi_switch_collectio
 from studio.pipeline.blender.export.transfer import (
     collect_hidden_targets,
     filter_unmodified_targets,
+    repair_degenerate_triangles,
     restore_vanilla_hairt_passes,
     sanitize_vertex_groups,
 )
@@ -411,6 +412,11 @@ switch_info=create_efmi_switch_collections(
 # never fails on stray unmapped groups.
 skin_sanitized_reports=sanitize_vertex_groups(bound, arm, official_by_component)
 
+# Nudge degenerate UV0 / zero-area triangles so upstream MikkTSpace tangent
+# generation can always produce a usable tangent (see SnowShine / YV mods whose
+# UV0 repeats identical coordinates on some corners).
+degenerate_triangle_reports=repair_degenerate_triangles(bound)
+
 # Components intercepted by EFMI but never redrawn are hidden replacements,
 # EXCEPT CPU-posed pass-through components: those redraw the vanilla mesh
 # unchanged (draw = from_caller) with only texture overrides, so hiding them
@@ -419,6 +425,8 @@ skin_sanitized_reports=sanitize_vertex_groups(bound, arm, official_by_component)
 failed_cids=set(int(x) for x in json_prop(bpy.context.scene,'efmi_failed_components_json',[]) if isinstance(x,(int,float)))
 hidden_targets=collect_hidden_targets(mapped_cids, recon_cids, components, failed_cids, find_official)
 export_objects=bound+hidden_targets
+if not export_objects:
+    raise RuntimeError('no exportable EFMI objects: every reconstructed component was unmapped (%s) or filtered as unmodified (%s)'%(skipped_unmapped_components,[x['target_token'] for x in skipped_unmodified_targets]))
 print('EXPORT_START objects=%d visible=%d hidden=%d hidden_targets=%d lods=%s'%(len(export_objects),sum(not o.hide_render for o in export_objects),sum(o.hide_render for o in export_objects),len(hidden_targets),lod_levels))
 # LOD expansion is handled by the upstream exporter after metadata binding.
 if out.exists(): shutil.rmtree(out)
@@ -468,7 +476,7 @@ finally:
     if original_inherited_material_slot is not None:
         addon.native_export.inherited_source_material_slot=original_inherited_material_slot
 print('EXPORT_RESULT',{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')})
-report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'transcoded_dds':_TRANSCODED_REPORT,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'skipped_unmapped_components':skipped_unmapped_components,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
+report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'transcoded_dds':_TRANSCODED_REPORT,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'skipped_unmapped_components':skipped_unmapped_components,'degenerate_triangles_repaired':degenerate_triangle_reports,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
 if report_path:
     report_path.parent.mkdir(parents=True,exist_ok=True)
     report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
