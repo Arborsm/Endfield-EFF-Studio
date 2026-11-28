@@ -11,12 +11,23 @@ namespace fs = std::filesystem;
 
 int wmain(int argc, wchar_t** argv) {
     fs::path pluginDir = (argc >= 2) ? fs::path(argv[1]) : fs::current_path();
-    bool autoTest = (argc >= 3 && std::wstring(argv[2]) == L"--self-test");
+    bool autoTest = false;
+    std::string language;
+    for (int i = 2; i < argc; ++i) {
+        const std::wstring arg = argv[i];
+        if (arg == L"--self-test") {
+            autoTest = true;
+        } else if (arg == L"--lang" && i + 1 < argc) {
+            language = SwitcherCore::WideToUtf8(argv[++i]);
+        }
+    }
+    if (!language.empty()) SwitcherI18n::SetConfiguredLanguage(language.c_str());
 
     SwitcherCore::Manager mgr;
     mgr.Init(pluginDir);
 
     if (autoTest) {
+        std::printf("OVERLAY_TITLE=%s\n", SwitcherCore::WideToUtf8(SwitcherI18n::tr("overlay.title")).c_str());
         std::printf("GROUPS=%zu\n", mgr.groups.size());
         for (const auto& g : mgr.groups) {
             std::printf("  char=%s mods=%zu active=%d\n", g.charKey.c_str(), g.mods.size(), g.activeCount);

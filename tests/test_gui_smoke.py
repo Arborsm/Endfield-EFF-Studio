@@ -24,6 +24,27 @@ class GuiSmokeTests(unittest.TestCase):
             win.close()
             win.deleteLater()
 
+    def test_main_window_constructs_in_zh_and_en(self):
+        import convert_gui
+        old_language = set_language('en-US')
+        try:
+            win_en = convert_gui.ConverterStudioWindow()
+            try:
+                self.assertEqual(win_en.deps_page.language_combo.itemText(0), 'Follow system')
+            finally:
+                win_en.close()
+                win_en.deleteLater()
+
+            set_language('zh-CN')
+            win_zh = convert_gui.ConverterStudioWindow()
+            try:
+                self.assertEqual(win_zh.deps_page.language_combo.itemText(0), '跟随系统')
+            finally:
+                win_zh.close()
+                win_zh.deleteLater()
+        finally:
+            set_language(old_language)
+
     def test_update_and_changelog_dialogs_construct(self):
         from studio.gui.pages.home import ChangelogDialog, UpdateNoticeDialog
         old_language = set_language('zh-CN')

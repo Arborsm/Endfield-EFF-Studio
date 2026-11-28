@@ -261,6 +261,44 @@ int wmain() {
               std::string(readBuf) == longString, "reads MSVC heap-string layout");
     }
 
+    std::printf("== I18n normalization, priority, placeholders, and character names ==\n");
+    CHECK(SwitcherI18n::NormalizeLanguageCode("zh_CN") == static_cast<int>(SwitcherI18n::Language::ZhCN),
+          "normalizes zh_CN to zh-CN");
+    CHECK(SwitcherI18n::NormalizeLanguageCode("en-us") == static_cast<int>(SwitcherI18n::Language::EnUS),
+          "normalizes en-us to en-US");
+    CHECK(SwitcherI18n::NormalizeLanguageCode("auto") == 0, "auto language means no explicit override");
+
+    SwitcherI18n::SetConfiguredLanguage("en-US");
+    SwitcherI18n::SetHostLanguage("zh-CN");
+    CHECK(SwitcherI18n::CurrentLanguage() == SwitcherI18n::Language::EnUS,
+          "INI explicit language wins over host AP_SetLanguage");
+    SwitcherI18n::SetConfiguredLanguage("auto");
+    CHECK(SwitcherI18n::CurrentLanguage() == SwitcherI18n::Language::ZhCN,
+          "host AP_SetLanguage is used when INI language is auto");
+
+    SwitcherI18n::SetConfiguredLanguage("en-US");
+    CHECK(SwitcherI18n::tr("overlay.refresh") == L"Refresh", "English catalog lookup");
+    SwitcherI18n::SetConfiguredLanguage("zh-CN");
+    CHECK(SwitcherI18n::tr("overlay.refresh") == L"刷新", "Chinese catalog lookup");
+    CHECK(SwitcherI18n::tr("missing.test.key") == L"missing.test.key", "missing key falls back to key text");
+
+    SwitcherI18n::SetConfiguredLanguage("en-US");
+    const std::wstring formatted = SwitcherI18n::trf("core.refresh_summary", {
+        {L"characters", L"2"}, {L"mods", L"3"}, {L"active", L"1"},
+    });
+    CHECK(formatted == L"Refreshed: 2 characters · 3 mods (1 active)", "named placeholders substitute in order-independent form");
+
+    std::string charKey;
+    std::wstring charDisplay;
+    CHECK(SwitcherChars::MatchTokenInPath("assets/beyond/dynamicassets/gameplay/actors/actor_zhuangfy_body/mesh.fbx", charKey, charDisplay),
+          "character token matches zhuangfy path");
+    CHECK(charKey == "zhuangfangyi" && charDisplay == L"Zhuang Fangyi", "English character display name");
+    SwitcherI18n::SetConfiguredLanguage("zh-CN");
+    CHECK(SwitcherChars::MatchTokenInPath("assets/beyond/dynamicassets/gameplay/actors/actor_zhuangfy_body/mesh.fbx", charKey, charDisplay) &&
+          charDisplay == L"庄方宜", "Chinese character display name");
+    SwitcherI18n::SetConfiguredLanguage("auto");
+    SwitcherI18n::SetHostLanguage("auto");
+
     std::printf("\n==== %d passed, %d failed ====\n", g_pass, g_fail);
     fs::remove_all(sandbox, ec);
     return g_fail == 0 ? 0 : 1;

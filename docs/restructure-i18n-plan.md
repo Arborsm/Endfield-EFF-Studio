@@ -750,7 +750,7 @@ language=auto   ; auto / zh-CN / en-US
 所有权：`plugins/eff-mod-switcher/src/test_core.cpp`、`build.bat`
 
 - 增加语言规范化、fallback、placeholder、角色显示名、INI language priority 测试。
-- 保持现有核心断言不回归（当前基线为 45 条）。
+- 保持现有核心断言不回归；首轮基线为 45 条，补齐语言/角色测试后的验收基线为 57 条。
 
 **Wave gate**：
 

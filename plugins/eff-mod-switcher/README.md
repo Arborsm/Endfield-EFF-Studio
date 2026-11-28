@@ -82,8 +82,8 @@ cmd /c plugins\eff-mod-switcher\build.bat
 脚本会自动通过 `vswhere.exe` 定位 `vcvars64.bat`，编译：
 
 - `bin\eff_mod_switcher.dll` — 游戏内插件 DLL
-- `bin\eff_mod_switcher_preview.exe` — 桌面离线预览器（可传游戏 `plugin` 目录直接预览界面，加 `--self-test` 可执行自动化扫描与放大浮层自检）
-- `bin\test_core.exe` — 离线核心回归测试套件（45 项断言，覆盖互斥冲突、文件锁停用、状态持久化、`[KeySwitchN]` 解析、`state.ini` 同步、预览图检测与默认热键屏蔽）
+- `bin\eff_mod_switcher_preview.exe` — 桌面离线预览器（可传游戏 `plugin` 目录直接预览界面，加 `--self-test` 可执行自动化扫描与放大浮层自检，加 `--lang zh-CN|en-US` 可验证指定语言界面）
+- `bin\test_core.exe` — 离线核心回归测试套件（57 项断言，覆盖互斥冲突、文件锁停用、状态持久化、`[KeySwitchN]` 解析、`state.ini` 同步、预览图检测、默认热键屏蔽、语言优先级与角色显示名）
 
 ### 源码结构
 
