@@ -35,6 +35,10 @@ class QueuePage(QWidget):
         btn_add.clicked.connect(self._browse_add)
         bar.addWidget(btn_add)
 
+        btn_add_arc = PushButton(FIF.ZIP_FOLDER, tr('queue.btn_add_archive.text'), self)
+        btn_add_arc.clicked.connect(self._browse_add_archive)
+        bar.addWidget(btn_add_arc)
+
         btn_rm = PushButton(FIF.DELETE, tr('queue.btn_rm.text'), self)
         btn_rm.clicked.connect(self._remove_selected)
         bar.addWidget(btn_rm)
@@ -93,6 +97,20 @@ class QueuePage(QWidget):
         lay.addWidget(foot)
 
     def add_mod(self, mod_dir: str, char_id: str | None = None) -> None:
+        src = Path(mod_dir)
+        if src.is_file() and src.suffix.lower() in ('.zip', '.7z', '.rar'):
+            from studio.core.mod_library.drop import classify_and_prepare_drop
+            try:
+                kind, resolved = classify_and_prepare_drop(src, ROOT / 'work' / 'dropped-efmi')
+            except Exception:
+                kind, resolved = 'unknown', []
+            if kind == 'efmi' and resolved:
+                for d in resolved:
+                    self.add_mod(str(d), char_id)
+            else:
+                InfoBar.warning(tr('queue.archive_unknown.title'), tr('queue.archive_unknown.content', p0=src.name),
+                                duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            return
         p = str(Path(mod_dir).resolve())
         if any(x['mod_dir'] == p for x in self._items):
             return
@@ -146,7 +164,7 @@ class QueuePage(QWidget):
             return
         added = 0
         for p in sorted(base.iterdir()):
-            if p.is_dir() and not p.name.startswith('.'):
+            if (p.is_dir() or p.suffix.lower() in ('.zip', '.7z', '.rar')) and not p.name.startswith('.'):
                 before = len(self._items)
                 self.add_mod(str(p))
                 if len(self._items) > before:
@@ -157,6 +175,13 @@ class QueuePage(QWidget):
         picked = QFileDialog.getExistingDirectory(self, tr('queue.qfile_dialog.title'), str(ROOT / 'inputs' / 'efmi-mods'))
         if picked:
             self.add_mod(picked)
+
+    def _browse_add_archive(self) -> None:
+        picked, _flt = QFileDialog.getOpenFileNames(
+            self, tr('queue.archive_dialog.title'), str(ROOT / 'inputs' / 'efmi-mods'),
+            'Mod archives (*.zip *.7z *.rar)')
+        for one in picked:
+            self.add_mod(one)
 
     def _remove_selected(self) -> None:
         if self._running:
