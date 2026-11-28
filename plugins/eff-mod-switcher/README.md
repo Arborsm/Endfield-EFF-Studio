@@ -1,4 +1,4 @@
-# EFF Mod Switcher (`eff_mod_switcher.dll` v1.0.0)
+# EFF Mod Switcher (`eff_mod_switcher.dll` v1.0.2)
 
 《明日方舟：终末地》EFF 框架配套的游戏内角色换装与部件切换插件（ApplePie Plugin API）。按下 **`F9`** 即可在游戏内呼出悬浮面板，支持 3 列大图卡片预览、同角色互斥换皮热重载、卡片内联部件开关以及默认开启的防冲突键盘热键屏蔽。
 
@@ -24,6 +24,9 @@
    - 顶部栏提供「**`● 热键已屏蔽 · 仅GUI`**」按钮（**默认开启**，持久化在 `eff_mod_switcher_state.ini` 的 `block_hotkeys=1/0`）；
    - 通过安全 Hook `eff.dll` 的 `user32.dll!GetAsyncKeyState` IAT 槽位拦截所有物理键盘触发的 Mod 开关（自动放行 `eff.ini` 中配置的全局热重载 `F10` 与 EFF 面板 `INSERT`）；
    - 仍习惯使用键盘快捷键的玩家可随时点按顶部按钮切换为「**`○ 原生热键已开启`**」，胶囊按钮也会同步显示快捷键提示。
+5. **中英双语界面与角色显示名**：
+   - 面板标题、按钮、状态、空列表提示、部件开关与角色名均由嵌入式 catalog 提供 `zh-CN` / `en-US` 文案；
+   - 语言优先级为 `eff_mod_switcher.ini` 显式设置 > 宿主 `AP_SetLanguage()` > Windows UI 语言 > `zh-CN`。
 
 ---
 
@@ -57,6 +60,8 @@
 [gui]
 ; 游戏内呼出/收起面板热键（默认 F9，支持 F1-F24 / HOME / END / PAGEUP / PAGEDOWN）
 toggle_key=F9
+; 面板语言：auto 跟随宿主/系统，也可固定 zh-CN 或 en-US
+language=auto
 ```
 
 ### 自动维护的状态与日志
@@ -78,16 +83,19 @@ cmd /c plugins\eff-mod-switcher\build.bat
 
 - `bin\eff_mod_switcher.dll` — 游戏内插件 DLL
 - `bin\eff_mod_switcher_preview.exe` — 桌面离线预览器（可传游戏 `plugin` 目录直接预览界面，加 `--self-test` 可执行自动化扫描与放大浮层自检）
-- `bin\test_core.exe` — 离线核心回归测试套件（40 项断言，覆盖互斥冲突、文件锁停用、状态持久化、`[KeySwitchN]` 解析、`state.ini` 同步、预览图检测与默认热键屏蔽）
+- `bin\test_core.exe` — 离线核心回归测试套件（45 项断言，覆盖互斥冲突、文件锁停用、状态持久化、`[KeySwitchN]` 解析、`state.ini` 同步、预览图检测与默认热键屏蔽）
 
 ### 源码结构
 
 | 文件 | 职责 |
 | :--- | :--- |
 | `src/eff_mod_switcher.cpp` | ApplePie 插件入口、`F9` 热键监听、UI 线程与 Hook 生命周期 |
-| `src/switcher_core.h` | 目录扫描、角色归类、互斥与 `mod.ini.off` 切换、热重载调度、开关解析 |
-| `src/switcher_ui.h` | GDI+ 分层透明窗口、3 列卡片网格、内存流图片缓存、放大浮层、内联开关抽屉 |
-| `src/eff_hotkey_bridge.h` | `eff.dll` IAT `GetAsyncKeyState` Hook、物理热键屏蔽与虚拟组合键脉冲队列 |
-| `src/character_table.h` | 终末地角色内部代号与中文显示名映射表 |
+| `src/switcher_core.h` | core 类型、helper 与 `Manager` 声明 |
+| `src/switcher_manager_*.cpp` | `Manager` 实现，按 scan / ini / files / control / activation 分编译单元 |
+| `src/switcher_ui.h` | overlay 类型声明与轻量布局 helper |
+| `src/switcher_ui_*.cpp` | overlay 图片/绘制、Render、窗口过程与输入命中 |
+| `src/eff_control_hook.h` / `src/eff_hotkey_bridge.h` | EFF control hook、`GetAsyncKeyState` IAT Hook、热键屏蔽与虚拟组合键脉冲 |
+| `src/i18n/switcher_i18n.h` + `src/i18n/generated/` | 嵌入式中英 catalog、语言解析与运行时优先级；由 `scripts/generate_switcher_i18n.py` 生成并校验 |
+| `src/character_table.h` | 终末地角色 token 与中英显示名映射；表数据由 `config/characters.json` 生成 |
 | `src/preview_main.cpp` | 离线桌面预览与 `--self-test` 回归入口 |
 | `src/test_core.cpp` | 沙箱化核心逻辑单元测试 |

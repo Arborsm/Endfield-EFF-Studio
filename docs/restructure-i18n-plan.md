@@ -586,7 +586,7 @@ language=auto   ; auto / zh-CN / en-US
    - 更新命令、路径、验证三件套位置。
 7. `.gitignore` / packaging规则
    - 避免把 `__pycache__`、生成 zip、临时 log 当作源码复制。
-   - `tools/blender_addons/eff_preview_materials_addon.zip` 目前被跟踪，后续应改为 release build 时生成，不手工提交二进制 zip；删除前需单独确认。
+   - `blender_addons/eff_preview_materials_addon.zip` 曾作为源码副本的二进制 zip 被跟踪；Wave 5 的决策是 release build 时从 `eff_preview_materials.py` 现场生成，不再提交该 zip。
 
 ## 9. 分阶段执行计划
 
@@ -784,9 +784,9 @@ language=auto   ; auto / zh-CN / en-US
 **WP5.4 杂项清理**
 所有权：根目录、binary artifacts
 
-- 评估 `tools/blender_addons/eff_preview_materials_addon.zip` 是否改为构建产物。
-- 评估根目录误生成日志文件的清理方式。
-- 删除任何文件前单独确认，不在重构中顺手删除。
+- `blender_addons/eff_preview_materials_addon.zip` 改为 release build 现场生成；已跟踪副本经确认后移除。
+- 根目录误生成构建日志 `pluginseff-mod-switcherbuild_output.log` 经确认后移除。
+- 后续删除任何历史文件仍需单独确认，不在重构中顺手删除。
 
 ## 10. 每阶段验证命令基线
 

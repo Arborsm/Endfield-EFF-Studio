@@ -20,6 +20,7 @@
 
 - `inputs/`、`outputs/`、`work/` 都是本地资料/生成物，不提交；取消跟踪时只动 git index，不删除本地文件。
 - `reference/upstream/*` 是 submodule；除非任务明确要改上游，否则只读。
+- `studio/` 是产品运行时代码；`tools/` 只保留 `convert_gui.py`、`convert_mod.py`、`dependency_manager.py` 三个兼容 shim，新功能不要写回 `tools/`。
 
 ## 当前可信结论
 
@@ -38,7 +39,17 @@
 
 ## 验证要求
 
-普通参数/编排迭代不强制每次跑完整三件套；但修改骨骼、vertex group、buffer 解码、坐标转换、mesh/bone_sources 结构，或新角色首次接入时，应按需运行：
+常规 Python/i18n 重构的最小门禁：
+
+```powershell
+python -m compileall -q studio scripts tests tools
+python -m unittest discover -s tests -v
+python scripts/check_i18n.py
+python scripts/generate_switcher_i18n.py --check
+python scripts/generate_blender_preview_i18n.py --check
+```
+
+修改 C++ 插件时运行 `cmd /c plugins\eff-mod-switcher\build.bat`；该脚本会编译 DLL/preview/test_core 并执行离线核心回归。普通参数/编排迭代不强制每次跑完整三件套；但修改骨骼、vertex group、buffer 解码、坐标转换、mesh/bone_sources 结构，或新角色首次接入时，应按需运行：
 
 ```powershell
 blender -b -noaudio --python studio/pipeline/blender/audits/exported_bone_sources.py -- <slot_map> <package_dir> <report_json>

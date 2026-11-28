@@ -1,4 +1,4 @@
-﻿# Endfield EFF Studio v1.0.0
+﻿# Endfield EFF Studio v1.0.2
 
 《明日方舟：终末地》一站式 **EFMI/XXMI → EFF Format 3 转换工作台、EFF Mod 库管理器、EFF 运行时依赖中心与游戏内角色换装插件套件**。
 
@@ -22,6 +22,7 @@
   - 一键从 GitHub `ssice-a/EFF` 安装/更新/卸载 **EFF 运行时框架 (`eff.dll` + 代理加载器)**（更新自动备份原版 `d3dcompiler_47.dll` 并保留用户 `eff.ini` 与 Mod）；
   - 一键安装/更新/卸载内置的 **EFF Mod Switcher 游戏内角色切换器 (`eff_mod_switcher.dll` + 43 位角色头像)**。
 - **任务日志**：实时彩色控制台输出与产物目录直达。
+- **中英双语界面与角色显示名**：Studio GUI、CLI 进度、Blender 预览插件与游戏内切换器均内置 `zh-CN` / `en-US` catalog；GUI 语言在「依赖与下载」页偏好设置中切换（重启后完全生效），CLI 可用 `--lang` 或 `EFMI2EFF_LANG` 对单次运行覆盖。
 
 ### 2. 转换管线核心能力（CLI：`efmi2eff-cli.exe` / `studio/cli/convert.py`）
 - **双输入路线**：完整支持 EFMI object-framework（含 Alpha-7/8、MergedSkeleton LOD0、VELO CrossIB、ShapeKeys）以及 raw XXMI / SSMT CrossIB 直写包。
@@ -42,7 +43,7 @@
 
 ### 方式一：下载 Release 发行包（推荐）
 
-从 GitHub Releases 下载 `Endfield-EFF-Studio-v1.0.0-win64.zip`，解压后直接双击 **`Endfield-EFF-Studio.exe`**，在「**依赖与下载**」页一键补全依赖并安装 EFF 框架与游戏内切换器即可使用。
+从 GitHub Releases 下载当前版本的 `Endfield-EFF-Studio-v<version>-win64.zip`，解压后直接双击 **`Endfield-EFF-Studio.exe`**，在「**依赖与下载**」页一键补全依赖并安装 EFF 框架与游戏内切换器即可使用。
 
 ### 方式二：从源码运行
 
@@ -76,7 +77,18 @@ python studio/cli/convert.py `
 --switch-key '$var=KEY'      覆盖指定变量热键（可重复）
 --switch-label '$var=名称'   覆盖指定变量显示名（可重复）
 --yes --non-interactive      自动确认依赖下载并不再交互询问
+--lang system|zh-CN|en-US    覆盖本次 CLI 进度/提示语言
 ```
+
+---
+
+## 多语言与仓库结构
+
+- Studio GUI/CLI catalog 位于 `locales/studio/`；游戏内切换器 catalog 位于 `locales/eff-mod-switcher/`；Blender 材质预览插件 catalog 位于 `locales/blender-preview/`。
+- 新增或修改用户可见文案时，使用小写点分层 key 和 `{name}` 形式的命名参数；必须写完整句子并按英文单复数需要拆成 `key.one` / `key.other`，不要拼接半句。
+- 同一 key 必须同步更新 `zh-CN` 与 `en-US`；提交前运行 `python scripts/check_i18n.py`。C++ 与 Blender 生成块的 freshness 由单元测试覆盖，也可手动运行 `python scripts/generate_switcher_i18n.py --check` 和 `python scripts/generate_blender_preview_i18n.py --check`。
+- `studio/` 是产品运行时代码；`scripts/` 是研发、批量、审计和历史 prototype；`blender_addons/` 是独立 Blender 预览插件；`plugins/eff-mod-switcher/` 是 C++ 游戏内插件。
+- `tools/convert_gui.py`、`tools/convert_mod.py`、`tools/dependency_manager.py` 只是过渡期兼容 shim，至少保留一个正式版本；新功能不得写回 `tools/`。
 
 ---
 
@@ -94,12 +106,12 @@ cmd /c plugins\eff-mod-switcher\build.bat
 powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip
 ```
 
-产物输出至 `release/Endfield-EFF-Studio-v1.0.0-win64.zip`。
+产物输出至 `release/Endfield-EFF-Studio-v<version>-win64.zip`；打包脚本会从 `blender_addons/eff_preview_materials.py` 现场生成 `eff_preview_materials_addon.zip`，不再提交该二进制 zip。
 
 ### GitHub Actions CI
 
 工作流分为三条职责清晰的流水线：
-- **日常检查**（[`.github/workflows/check.yml`](.github/workflows/check.yml)）：每次推送 `main` 或 PR 自动执行（不打包 PyInstaller 发行包，极速完成）—— 编译 `eff_mod_switcher` 并跑完 40 项 C++ 单元测试 + Python 语法/单元测试 + Qt 无头 GUI 冒烟测试；
+- **日常检查**（[`.github/workflows/check.yml`](.github/workflows/check.yml)）：每次推送 `main` 或 PR 自动执行（不打包 PyInstaller 发行包，极速完成）—— 编译 `eff_mod_switcher` 并运行 C++ 离线单元测试 + Python 语法/单元测试 + i18n catalog 校验 + Qt 无头 GUI 冒烟测试；
 - **正式发布**（[`.github/workflows/release.yml`](.github/workflows/release.yml)）：仅在推送 `v*` 标签（如 `v1.0.0`）或手动触发时打包 Studio 完整发行包与独立插件包并发布 GitHub Release；发布说明自动提取 [`CHANGELOG.md`](CHANGELOG.md) 中对应版本的章节，因此每次升版本前需要同步更新该文件；
 - **每日 Nightly 构建**（[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml)）：每日 02:00（UTC+8）检查 `main` 是否有新提交，自动打包并滚动更新 `nightly` Pre-release。
 

@@ -74,9 +74,16 @@ try {
   $global:LASTEXITCODE = 0
 
   if (Test-Path "blender_addons") {
-    robocopy blender_addons "$Output/blender_addons" /E /XD __pycache__ /XF *.pyc | Out-Host
+    robocopy blender_addons "$Output/blender_addons" /E /XD __pycache__ /XF *.pyc *.zip | Out-Host
     if ($LASTEXITCODE -ge 8) { throw "robocopy blender_addons failed with exit code $LASTEXITCODE" }
     $global:LASTEXITCODE = 0
+
+    $previewAddonSource = "blender_addons/eff_preview_materials.py"
+    if (Test-Path $previewAddonSource) {
+      $previewZip = "$Output/blender_addons/eff_preview_materials_addon.zip"
+      if (Test-Path $previewZip) { Remove-Item -Force $previewZip }
+      Compress-Archive -Path $previewAddonSource -DestinationPath $previewZip -CompressionLevel Optimal
+    }
   }
   if (Test-Path "locales") {
     robocopy locales "$Output/locales" /E /XD __pycache__ /XF *.pyc | Out-Host
