@@ -518,6 +518,7 @@
     "queue.headers.target_character": "目标角色（自动识别 / 可修改）",
     "queue.import_inputs_folder.content": "新增 {p0} 个 Mod 到批量队列",
     "queue.btn_add_archive.text": "添加压缩包",
+    "queue.ingest_progress.text": "正在扫描 {p0}/{p1}…",
     "queue.archive_dialog.title": "选择 Mod 压缩包",
     "queue.archive_unknown.title": "未找到 Mod",
     "queue.archive_unknown.content": "压缩包 {p0} 中未找到可转换的 EFMI 角色 Mod。",

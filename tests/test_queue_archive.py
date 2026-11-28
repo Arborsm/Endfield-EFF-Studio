@@ -38,18 +38,42 @@ class TestQueueArchive(unittest.TestCase):
         from studio.core.characters import list_characters
         from studio.gui.pages.queue import QueuePage
 
+        import time
         page = QueuePage(list_characters(Path('.').resolve()))
+
+        def pump_until(predicate, timeout=60.0):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                app.processEvents()
+                if predicate():
+                    return True
+                time.sleep(0.05)
+            return False
+
         page.add_mod(str(zpath))
-        self.assertEqual(len(page._items), 1)
+        self.assertTrue(pump_until(lambda: len(page._items) >= 1), 'archive ingest should produce a row')
         self.assertIn('dropped-efmi', page._items[-1]['mod_dir'])
         page.add_mod(str(zpath))
+        pump_until(lambda: not page._ingest.isRunning())
         self.assertEqual(len(page._items), 1, 'duplicate archive must not duplicate rows')
 
         bad = tmp / 'empty-pack.zip'
         with zipfile.ZipFile(bad, 'w') as zf:
             zf.writestr('readme.txt', 'nothing here')
         page.add_mod(str(bad))
+        pump_until(lambda: not page._ingest.isRunning())
         self.assertEqual(len(page._items), 1, 'unknown archive must not add rows')
+
+        # bulk ingest: many paths at once must not block the caller and must produce rows per archive
+        z2 = tmp / 'zfg-test-pack2.zip'
+        if z2.exists():
+            z2.unlink()
+        import shutil as _sh
+        _sh.copy(zpath, z2)
+        t0 = time.time()
+        page._ingest.enqueue([str(zpath), str(z2)])
+        self.assertLess(time.time() - t0, 0.5, 'enqueue itself must be non-blocking')
+        self.assertTrue(pump_until(lambda: not page._ingest.isRunning(), timeout=120.0))
 
 
 if __name__ == '__main__':

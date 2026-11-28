@@ -518,6 +518,7 @@
     "queue.headers.target_character": "Target character (auto-detected / editable)",
     "queue.import_inputs_folder.content": "Added {p0} mods to the batch queue",
     "queue.btn_add_archive.text": "Add archive",
+    "queue.ingest_progress.text": "Scanning {p0}/{p1}…",
     "queue.archive_dialog.title": "Select mod archives",
     "queue.archive_unknown.title": "No mod found",
     "queue.archive_unknown.content": "No convertible EFMI character mod found in {p0}.",

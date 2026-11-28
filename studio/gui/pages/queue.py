@@ -1,5 +1,57 @@
 """Batch conversion queue page."""
 from studio.i18n import tr
+from PySide6.QtCore import QThread, Signal as _QtSignal
+
+
+class IngestWorker(QThread):
+    """Background drop/archive ingest: extraction + character detection off the UI thread."""
+
+    item_ready = _QtSignal(str, str, str)   # mod_dir, char_id, detection reason
+    bad_archive = _QtSignal(str)            # archive file name with nothing convertible inside
+    progress = _QtSignal(int, int)          # done, total
+    finished_all = _QtSignal()
+
+    def __init__(self, characters, parent=None):
+        super().__init__(parent)
+        self.characters = characters
+        self._pending: list[str] = []
+
+    def enqueue(self, paths) -> None:
+        self._pending.extend(str(p) for p in paths)
+        if not self.isRunning():
+            self.start()
+
+    def run(self) -> None:
+        from studio.core.characters import auto_detect_character
+        from studio.core.mod_library.drop import classify_and_prepare_drop
+        total0 = len(self._pending)
+        done = 0
+        while self._pending:
+            raw = self._pending.pop(0)
+            done += 1
+            self.progress.emit(done, max(total0, done))
+            p = Path(raw)
+            dirs: list[Path] = []
+            if p.is_file() and p.suffix.lower() in ('.zip', '.7z', '.rar'):
+                try:
+                    kind, resolved = classify_and_prepare_drop(p, ROOT / 'work' / 'dropped-efmi')
+                except Exception:
+                    kind, resolved = 'unknown', []
+                if kind == 'efmi' and resolved:
+                    dirs = list(resolved)
+                else:
+                    self.bad_archive.emit(p.name)
+            elif p.is_dir():
+                dirs = [p]
+            for d in dirs:
+                try:
+                    det, det_reason = auto_detect_character(ROOT, Path(d))
+                except Exception:
+                    det, det_reason = None, ''
+                cid = det or (self.characters[0]['id'] if self.characters else '')
+                self.item_ready.emit(str(d), cid, det_reason or tr('queue.reason.unmatched'))
+        self.finished_all.emit()
+
 from studio.gui.common import *  # noqa: F401,F403
 from studio.gui.settings import load_settings
 from studio.gui.ui_helpers import disable_smooth_scroll
@@ -90,31 +142,44 @@ class QueuePage(QWidget):
         self.batch_prog.setValue(0)
         f_lay.addWidget(self.batch_prog, 1)
 
+        self._ingest = IngestWorker(self.characters, self)
+        self._ingest.item_ready.connect(self._on_ingest_item)
+        self._ingest.bad_archive.connect(self._on_bad_archive)
+        self._ingest.progress.connect(self._on_ingest_progress)
+        self._ingest.finished_all.connect(self._on_ingest_finished)
+
         self.batch_lbl = CaptionLabel(tr('queue.batch_lbl.text'), foot)
         self.batch_lbl.setMinimumWidth(150)
         self.batch_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         f_lay.addWidget(self.batch_lbl)
         lay.addWidget(foot)
 
-    def add_mod(self, mod_dir: str, char_id: str | None = None) -> None:
+    def enqueue_paths(self, paths) -> None:
+        """Async ingest entry point for drops/browse/import-all — never blocks the UI thread."""
+        self._ingest.enqueue(paths)
+
+    def _on_ingest_item(self, mod_dir: str, char_id: str, det_reason: str) -> None:
+        self.add_mod(mod_dir, char_id, det_reason=det_reason or None)
+
+    def _on_bad_archive(self, name: str) -> None:
+        InfoBar.warning(tr('queue.archive_unknown.title'), tr('queue.archive_unknown.content', p0=name),
+                        duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+
+    def _on_ingest_progress(self, done: int, total: int) -> None:
+        self.batch_lbl.setText(tr('queue.ingest_progress.text', p0=done, p1=total))
+
+    def _on_ingest_finished(self) -> None:
+        self.batch_lbl.setText(tr('queue.batch_lbl.text_e5e51a', p0=(len(self._items))))
+
+    def add_mod(self, mod_dir: str, char_id: str | None = None, det_reason: str | None = None) -> None:
         src = Path(mod_dir)
         if src.is_file() and src.suffix.lower() in ('.zip', '.7z', '.rar'):
-            from studio.core.mod_library.drop import classify_and_prepare_drop
-            try:
-                kind, resolved = classify_and_prepare_drop(src, ROOT / 'work' / 'dropped-efmi')
-            except Exception:
-                kind, resolved = 'unknown', []
-            if kind == 'efmi' and resolved:
-                for d in resolved:
-                    self.add_mod(str(d), char_id)
-            else:
-                InfoBar.warning(tr('queue.archive_unknown.title'), tr('queue.archive_unknown.content', p0=src.name),
-                                duration=3000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+            self._ingest.enqueue([str(src)])
             return
         p = str(Path(mod_dir).resolve())
         if any(x['mod_dir'] == p for x in self._items):
             return
-        reason = tr('queue.reason.manual')
+        reason = det_reason or tr('queue.reason.manual')
         if not char_id:
             det, det_reason = auto_detect_character(ROOT, Path(p))
             char_id = det or (self.characters[0]['id'] if self.characters else '')
@@ -163,25 +228,21 @@ class QueuePage(QWidget):
             InfoBar.warning(tr('queue.import_inputs_folder.title_90adcd'), str(base), duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
         added = 0
-        for p in sorted(base.iterdir()):
-            if (p.is_dir() or p.suffix.lower() in ('.zip', '.7z', '.rar')) and not p.name.startswith('.'):
-                before = len(self._items)
-                self.add_mod(str(p))
-                if len(self._items) > before:
-                    added += 1
-        InfoBar.success(tr('queue.import_inputs_folder.title'), tr('queue.import_inputs_folder.content', p0=(added)), duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
+        entries = [p for p in sorted(base.iterdir())
+                   if (p.is_dir() or p.suffix.lower() in ('.zip', '.7z', '.rar')) and not p.name.startswith('.')]
+        self._ingest.enqueue([str(p) for p in entries])
+        InfoBar.success(tr('queue.import_inputs_folder.title'), tr('queue.import_inputs_folder.content', p0=(len(entries))), duration=2500, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
 
     def _browse_add(self) -> None:
         picked = QFileDialog.getExistingDirectory(self, tr('queue.qfile_dialog.title'), str(ROOT / 'inputs' / 'efmi-mods'))
         if picked:
-            self.add_mod(picked)
+            self._ingest.enqueue([picked])
 
     def _browse_add_archive(self) -> None:
         picked, _flt = QFileDialog.getOpenFileNames(
             self, tr('queue.archive_dialog.title'), str(ROOT / 'inputs' / 'efmi-mods'),
             'Mod archives (*.zip *.7z *.rar)')
-        for one in picked:
-            self.add_mod(one)
+        self._ingest.enqueue(list(picked))
 
     def _remove_selected(self) -> None:
         if self._running:
@@ -239,9 +300,9 @@ class QueuePage(QWidget):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        for url in event.mimeData().urls():
-            if url.isLocalFile() and Path(url.toLocalFile()).is_dir():
-                self.add_mod(url.toLocalFile())
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            self._ingest.enqueue(paths)
 
     def refresh_theme(self) -> None:
         for c in self.cards:
