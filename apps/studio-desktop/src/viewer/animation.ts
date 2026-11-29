@@ -50,19 +50,85 @@ export async function loadClip(url: string): Promise<LoadedClip> {
     });
 }
 
-const GLB_TO_EFF_BASIS = new THREE.Matrix4().set(
-    -1, 0, 0, 0,
-    0, 1, 0, 0,
-    0, 0, 1, 0,
-    0, 0, 0, 1,
-);
-const GLB_TO_EFF_BASIS_INV = GLB_TO_EFF_BASIS.clone().invert();
+/** Fill channels omitted by a same-rig companion clip with the source rig's
+ * rest TRS. Warfarin clips often animate rotation but omit translation for
+ * leaf/detail chains (notably ears); three.js would otherwise keep those
+ * channels at the viewer-space EFF rest pose. EFFSKEL rest data has already
+ * been mirror-X converted into viewer space, so the fallback must be mirrored
+ * back into the source GLB/Unity rig space before direct same-rig playback.
+ *
+ * The companion branch is inferred from the shallowest driven bones, avoiding
+ * character bones when both packages share one root.
+ */
+export function fillMissingSameRigRestTracks(
+    clip: THREE.AnimationClip,
+    skeletonRoot: THREE.Object3D,
+): THREE.AnimationClip {
+    const boneByName = new Map<string, THREE.Object3D>();
+    skeletonRoot.traverse((node) => {
+        if ((node as THREE.Bone).isBone && !boneByName.has(node.name)) boneByName.set(node.name, node);
+    });
+
+    const drivenNames = new Set(
+        clip.tracks
+            .map((track) => track.name.split('.')[0])
+            .filter((name) => name && name !== 'Root' && boneByName.has(name)),
+    );
+    if (!drivenNames.size) return clip;
+
+    const hasDrivenAncestor = (bone: THREE.Object3D): boolean => {
+        let parent = bone.parent;
+        while (parent) {
+            if (drivenNames.has(parent.name)) return true;
+            if (parent === skeletonRoot) break;
+            parent = parent.parent;
+        }
+        return false;
+    };
+    const branchRoots = [...drivenNames]
+        .map((name) => boneByName.get(name)!)
+        .filter((bone) => !hasDrivenAncestor(bone));
+    if (!branchRoots.length) return clip;
+
+    const branchBones = new Set<string>();
+    for (const branchRoot of branchRoots) {
+        branchRoot.traverse((node) => {
+            if ((node as THREE.Bone).isBone && node.name !== 'Root') branchBones.add(node.name);
+        });
+    }
+
+    const existing = new Set(clip.tracks.map((track) => track.name));
+    const tracks = [...clip.tracks];
+    const times = clip.duration > 0 ? [0, clip.duration] : [0];
+    const repeat = (values: number[]) => clip.duration > 0 ? [...values, ...values] : values;
+    const pushStatic = (boneName: string, suffix: 'position' | 'quaternion' | 'scale', values: number[]) => {
+        const trackName = `${boneName}.${suffix}`;
+        if (existing.has(trackName)) return;
+        if (suffix === 'quaternion') {
+            tracks.push(new THREE.QuaternionKeyframeTrack(trackName, times, repeat(values)));
+        } else {
+            tracks.push(new THREE.VectorKeyframeTrack(trackName, times, repeat(values)));
+        }
+    };
+
+    for (const boneName of branchBones) {
+        const bone = boneByName.get(boneName);
+        const rest = bone?.userData?.effRest as
+            | { p: THREE.Vector3; q: THREE.Quaternion; s: THREE.Vector3 }
+            | undefined;
+        if (!rest) continue;
+        // Mirror-X is self-inverse: viewer (-x,qx,-qy,-qz) -> source (x,qx,qy,qz).
+        pushStatic(boneName, 'position', [-rest.p.x, rest.p.y, rest.p.z]);
+        pushStatic(boneName, 'quaternion', [rest.q.x, -rest.q.y, -rest.q.z, rest.q.w]);
+        pushStatic(boneName, 'scale', [rest.s.x, rest.s.y, rest.s.z]);
+    }
+    return new THREE.AnimationClip(`${clip.name}:same-rig-rest`, clip.duration, tracks);
+}
 
 export function bakeClipForSkeleton(
     loaded: LoadedClip,
     effRoot: THREE.Bone,
     fps = 30,
-    convertGlbBasis = false,
 ): { clip: THREE.AnimationClip; resolved: number; unresolved: string[] } {
     const { clip, nodes } = loaded;
 
@@ -170,11 +236,7 @@ export function bakeClipForSkeleton(
             const glbNode = nodes.getObjectByName(bone.name);
             const adapter = boneAdapters.get(bone);
             if (!glbNode || !adapter) continue;
-            if (convertGlbBasis) {
-                effWorld.copy(GLB_TO_EFF_BASIS).multiply(glbNode.matrixWorld).multiply(GLB_TO_EFF_BASIS_INV);
-            } else {
-                effWorld.copy(glbNode.matrixWorld).multiply(adapter);
-            }
+            effWorld.copy(glbNode.matrixWorld).multiply(adapter);
             effWorlds.set(bone, effWorld.clone());
         }
 

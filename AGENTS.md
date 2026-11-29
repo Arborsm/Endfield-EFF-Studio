@@ -38,6 +38,8 @@
 - `scripts/legacy/export_reconstructed_zhuangfy.py` is the old Zhuang Fangyi prototype with switch/material experiments; prefer the generic pipeline for new work and never treat it as a source of format facts.
 
 - Studio viewer (V2) verified facts: EFFMESH `bindposes` are inverse bind matrices in row-vector layout — reinterpret as column-major once, never transpose twice. Inverse binds are per-mesh private, never merge across meshes. three.js skeletons must be explicitly parented into the scene graph or `matrixWorld` stays identity. Official `.eff` and Warfarin GLB share the exact `+Y` up / `+Z` forward world frame (`err = 0.00000` across rest bones); world-space clip baking uses per-bone rest adapter `glbRestWorld^-1 * effRestWorld` (local TRS transplant remains mathematically invalid across these rigs).
+
+- Viewer companion/ability-entity evidence (Ardelia sheep, 2026-03): companion EFFMESH vertex arrays and inverse-bind matrices match the Warfarin prop GLB exactly after mirror-X conversion `(-x,y,z)`. Character and companion packages must use independent skeletons because detail bone names collide (`L_ear_01_jnt`). Current viewer keeps character meshes on the legacy z-up conversion used by world-space retargeting, while companion packages use mirror-X plus direct same-rig clip playback; this split is empirical and should be revisited before further global coordinate cleanup.
 - GameBanana apiv13 has no anonymous text search; `Mod/Index` requires `_aFilters[Generic_Category]`. Thumbnails live at `_aPreviewContent.screenshot` (`_sBaseUrl` + `_sFile530`).
 
 - Viewer V3 facts:

@@ -28,6 +28,8 @@ export interface ScenePart {
     materials?: THREE.Material[];
     skeleton?: THREE.Skeleton;
     skeletonRoot?: THREE.Bone;
+    /** 0 is the character package; positive indices are companion packages. */
+    packageIndex?: number;
     morphNames?: string[];
     defaultVisible?: boolean;
 }
@@ -166,6 +168,7 @@ export function EffScene({
         eyeOverlays: Map<string, THREE.Mesh>;
         partVisibility: Map<string, boolean>;
         skeletonRootRef?: THREE.Bone;
+        companionSkeletonRootRef?: THREE.Bone;
         faceAxes: {
             bone: THREE.Bone;
             restInverse: THREE.Matrix4;
@@ -648,15 +651,15 @@ export function EffScene({
                 companionMixer = null;
                 companionAction = null;
                 companionLoop = loop;
-                if (!st || !clip || !st.skeletonRootRef) return;
-                // The shared skeleton uses one `Root` for both the character and
-                // companion branches. Warfarin companion clips animate that root
-                // as well; applying it here would drag the character along, so
-                // only the companion branch below Root is transplanted.
+                const companionRoot = st?.companionSkeletonRootRef;
+                if (!st || !clip || !companionRoot) return;
+                // Companion packages have their own skeleton root. Warfarin clips
+                // also contain a `Root` node, but that transform is identity for
+                // the ability-entity rigs and is filtered defensively.
                 const tracks = clip.tracks.filter((track) => !track.name.startsWith('Root.'));
                 if (!tracks.length) return;
                 const branchClip = new THREE.AnimationClip(`${clip.name}:companion`, clip.duration, tracks);
-                companionMixer = new THREE.AnimationMixer(st.skeletonRootRef);
+                companionMixer = new THREE.AnimationMixer(companionRoot);
                 companionAction = companionMixer.clipAction(branchClip);
                 companionAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
                 companionAction.clampWhenFinished = true;
@@ -717,8 +720,9 @@ export function EffScene({
         st.faceRig?.dispose();
         st.faceRig = null;
         st.skeletonRootRef = undefined;
+        st.companionSkeletonRootRef = undefined;
         st.faceAxes = null;
-        let skeletonRoot: THREE.Bone | null = null;
+        const addedSkeletonRoots = new Set<THREE.Bone>();
 
         for (const part of parts) {
             const partMats = part.materials ?? materials;
@@ -726,11 +730,15 @@ export function EffScene({
             if (part.skeleton) {
                 const skinned = new THREE.SkinnedMesh(part.geometry, partMats);
                 const root = part.skeletonRoot;
-                if (root && skeletonRoot == null) {
+                if (root && !addedSkeletonRoots.has(root)) {
                     if (root.parent) root.parent.remove(root);
                     st.scene.add(root);
-                    skeletonRoot = root;
-                    st.skeletonRootRef = root;
+                    addedSkeletonRoots.add(root);
+                    if ((part.packageIndex ?? 0) === 0) {
+                        st.skeletonRootRef ??= root;
+                    } else {
+                        st.companionSkeletonRootRef ??= root;
+                    }
                 }
                 skinned.bind(part.skeleton, new THREE.Matrix4());
                 mesh = skinned;

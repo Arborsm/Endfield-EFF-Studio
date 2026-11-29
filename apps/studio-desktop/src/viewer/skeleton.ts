@@ -22,12 +22,16 @@
  * three.js column-vector storage also requires a transpose.
  */
 import * as THREE from 'three';
+import type { MeshConversionMode } from './coords';
 
-// Change-of-basis matrix C for (x,y,z) -> (-x,z,-y), column-vector form.
+// Change-of-basis matrix for the verified mesh conversion (x,y,z) -> (-x,y,z).
+// Official EFFMESH vertex arrays and inverse binds match Warfarin GLB exactly
+// after this mirror-X handedness conversion; the older Z-up permutation was an
+// incorrect inference from intermediate export data.
 const C = new THREE.Matrix4().set(
     -1, 0, 0, 0,
+    0, 1, 0, 0,
     0, 0, 1, 0,
-    0, -1, 0, 0,
     0, 0, 0, 1,
 );
 const C_INV = C.clone().invert();
@@ -49,7 +53,7 @@ const UNITY_TO_VIEWER_INV = UNITY_TO_VIEWER.clone().invert();
  * row-major) into a three.js column-vector Matrix4 in converted space.
  * The same change-of-basis applies to inverse binds: v_bone = M*v_world in
  * game space becomes C*M*C^-1 in viewer space. */
-export function convertBindMatrix(rowMajor16: ArrayLike<number>): THREE.Matrix4 {
+export function convertBindMatrix(rowMajor16: ArrayLike<number>, mode: MeshConversionMode = 'legacy-z-up'): THREE.Matrix4 {
     // The source array is row-major for a row-vector matrix (translation in
     // the last row). Reinterpreting the same flat array as column-major
     // storage IS the transpose into the column-vector convention: element
@@ -58,7 +62,15 @@ export function convertBindMatrix(rowMajor16: ArrayLike<number>): THREE.Matrix4 
     const gameSpace = new THREE.Matrix4();
     gameSpace.elements = Array.from(rowMajor16) as unknown as THREE.Matrix4Tuple;
     // Change of basis into viewer space.
-    return new THREE.Matrix4().multiplyMatrices(C, gameSpace).multiply(C_INV);
+    if (mode === 'mirror-x') return new THREE.Matrix4().multiplyMatrices(C, gameSpace).multiply(C_INV);
+    const legacy = new THREE.Matrix4().set(
+        -1, 0, 0, 0,
+        0, 0, 1, 0,
+        0, -1, 0, 0,
+        0, 0, 0, 1,
+    );
+    const legacyInv = legacy.clone().invert();
+    return new THREE.Matrix4().multiplyMatrices(legacy, gameSpace).multiply(legacyInv);
 }
 
 export interface RebuiltSkeleton {
@@ -174,6 +186,7 @@ export function parseEffSkeleton(buffer: ArrayBuffer): EffSkeletonRestNode[] {
 export function rebuildSkeleton(
     palettes: Array<{ bonePaths: string[]; bindposes: ArrayLike<number>[] }>,
     restNodes: EffSkeletonRestNode[] = [],
+    conversionMode: MeshConversionMode = 'legacy-z-up',
 ): RebuiltSkeleton {
     // Collect inverse bind matrices (viewer space) by path. First writer
     // wins; meshes sharing the skeleton agree on shared bones in practice.
@@ -183,7 +196,7 @@ export function rebuildSkeleton(
             const path = palette.bonePaths[i];
             const bind = palette.bindposes[i];
             if (!invBindByPath.has(path) && bind && bind.length === 16) {
-                invBindByPath.set(path, convertBindMatrix(bind));
+                invBindByPath.set(path, convertBindMatrix(bind, conversionMode));
             }
         }
     }
@@ -235,10 +248,10 @@ export function rebuildSkeleton(
     const inverseBinds: THREE.Matrix4[] = [];
 
     const worldOf = (path: string): THREE.Matrix4 => {
-        const rest = restWorldByPath.get(path);
-        if (rest) return rest;
         const direct = worldByPath.get(path);
         if (direct) return direct;
+        const rest = restWorldByPath.get(path);
+        if (rest) return rest;
         // Pass-through containers (e.g. `face_Head` under `Bip001_Head`) have
         // no inverse-bind matrix in mesh palettes; inherit the nearest bound
         // ancestor's world transform so child facial joints keep game-accurate
@@ -271,7 +284,7 @@ export function rebuildSkeleton(
         if (parent) {
             parent.add(bone);
             const rest = restByPath.get(path);
-            if (rest) {
+            if (rest && !worldByPath.has(path)) {
                 bone.position.copy(rest.position);
                 bone.quaternion.copy(rest.quaternion);
                 bone.scale.copy(rest.scale);
@@ -311,6 +324,7 @@ export function skeletonForMesh(
     shared: RebuiltSkeleton,
     bonePaths: string[],
     bindposes?: ArrayLike<number>[],
+    conversionMode: MeshConversionMode = 'legacy-z-up',
 ): THREE.Skeleton {
     // Inverse binds are a property of the MESH/armature binding, never of
     // the shared skeleton (upstream: "belongs to the Mesh/armature binding,
@@ -329,7 +343,7 @@ export function skeletonForMesh(
         }
         meshBones.push(shared.bones[index]);
         const own = bindposes?.[i];
-        meshInverses.push(own && own.length === 16 ? convertBindMatrix(own) : shared.inverseBinds[index].clone());
+        meshInverses.push(own && own.length === 16 ? convertBindMatrix(own, conversionMode) : shared.inverseBinds[index].clone());
     }
     return new THREE.Skeleton(meshBones, meshInverses);
 }

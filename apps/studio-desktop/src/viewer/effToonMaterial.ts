@@ -577,7 +577,7 @@ void main() {
         toon += emissive * emissionColor * emissionBrightness * emissionStrength;
     }
 
-    float outAlpha = roleHairt > 0.5 ? roleOpacity * clamp(diffuseAlpha * 1.4, 0.15, 0.85) : roleOpacity;
+    float outAlpha = roleHairt > 0.5 ? roleOpacity * clamp(diffuseAlpha * 1.4, 0.15, 0.85) : roleOpacity * diffuseAlpha;
     gl_FragColor = vec4(finishDisplay(toon), outAlpha);
 }
 `;
@@ -754,6 +754,7 @@ export interface EffToonMaterialOptions {
     matcap?: THREE.Texture | null;
     alphaCutoff?: number;
     transparent?: boolean;
+    depthWrite?: boolean;
     side?: THREE.Side;
     noCast?: boolean;
     role: ToonRole;
@@ -800,7 +801,7 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
         rimCone[i].set(cosOuter, 1 / Math.max(cosInner - cosOuter, 0.001), r.albedo, 0);
     }
 
-    const isHairt = opts.role === 'hairt' || Boolean(opts.transparent);
+    const isTransparent = opts.role === 'hairt' || Boolean(opts.transparent);
     const hasEmission = Boolean(opts.emissionMap) && opts.useEmission !== false;
     const bc = unityColor4ToLinear(opts.baseColor ?? [1, 1, 1, 1]);
     const ec = unityColor4ToLinear(opts.emissionColor ?? [1, 1, 1, 1]);
@@ -814,8 +815,8 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
         vertexShader,
         fragmentShader,
         side: opts.side ?? THREE.DoubleSide,
-        transparent: isHairt,
-        depthWrite: !isHairt,
+        transparent: isTransparent,
+        depthWrite: opts.depthWrite ?? !isTransparent,
         uniforms: {
             diffuseMap: { value: opts.diffuse },
             rampMap: { value: opts.ramp },
@@ -852,7 +853,7 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
             lineMapST: { value: new THREE.Vector4(lms[0], lms[1], lmo[0], lmo[1]) },
             useMatcap: { value: opts.matcap ? 1 : 0 },
             alphaTestCutoff: { value: opts.alphaCutoff ?? 0 },
-            roleOpacity: { value: isHairt ? Math.min(0.78, bc[3] || 0.72) : 1.0 },
+            roleOpacity: { value: opts.role === 'hairt' ? Math.min(0.78, bc[3] || 0.72) : bc[3] },
             baseColor: { value: new THREE.Vector4(bc[0], bc[1], bc[2], bc[3]) },
             bumpScale: { value: opts.bumpScale ?? 1.0 },
             matShadowBrightness: { value: opts.shadowBrightness ?? 1.0 },

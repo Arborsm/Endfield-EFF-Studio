@@ -25,7 +25,7 @@ import {
 import { resolveCharacterLighting } from '../../viewer/data/efmiLighting';
 import type { WarfarinFaceRigData } from '../../viewer/faceRig';
 import { parseEffSkeleton, rebuildSkeleton, skeletonForMesh } from '../../viewer/skeleton';
-import { loadClip, bakeClipForSkeleton, type ClipInfo, type PlaybackState } from '../../viewer/animation';
+import { loadClip, bakeClipForSkeleton, fillMissingSameRigRestTracks, type ClipInfo, type PlaybackState } from '../../viewer/animation';
 import { studioFileUrl } from '../../files/studioFileUrl';
 import type { EffMesh } from '../../viewer/effmesh';
 import { evaluateVisibility } from '../../viewer/expression';
@@ -333,6 +333,7 @@ export function ViewerPage() {
                     mesh: EffMesh;
                     part: PartEntry;
                     pkg: PackageModel;
+                    packageIndex: number;
                     factory: MaterialFactory;
                 };
                 let done = 0;
@@ -357,7 +358,7 @@ export function ViewerPage() {
                             };
                             const mesh = await loadEffMesh(ref);
                             const loadedName = packageIndex === 0 ? partName : `companion${packageIndex - 1}_${partName}`;
-                            decoded.set(loadedName, { mesh, part, pkg, factory: factories[packageIndex] });
+                            decoded.set(loadedName, { mesh, part, pkg, packageIndex, factory: factories[packageIndex] });
                         } catch (err) {
                             setError((prev) => prev || `mesh decode failed for ${partName}: ${String(err).slice(0, 100)}`);
                         }
@@ -366,9 +367,6 @@ export function ViewerPage() {
                     }),
                 );
 
-                const palettes = [...decoded.values()]
-                    .filter((d) => d.mesh.bonePaths.length && d.mesh.bindposes.length)
-                    .map((d) => ({ bonePaths: d.mesh.bonePaths, bindposes: d.mesh.bindposes }));
                 const skeletonRestGroups = await Promise.all(
                     packageModels.map(async (pkg) => {
                         const entries = Object.values(pkg.skeletons ?? {}).filter((item) => item.path);
@@ -385,12 +383,25 @@ export function ViewerPage() {
                         return groups.flat();
                     }),
                 );
-                const skeletonRestNodes = skeletonRestGroups.flat();
-                const shared = palettes.length ? rebuildSkeleton(palettes, skeletonRestNodes) : null;
+                // Character and companion packages must not share one skeleton:
+                // several rigs reuse detail bone names such as `L_ear_01_jnt`,
+                // and three.js name-based animation binding cannot disambiguate
+                // them in a merged hierarchy. Build one independent skeleton per
+                // package instead.
+                const packageSkeletons = new Map<number, NonNullable<ReturnType<typeof rebuildSkeleton>>>();
+                packageModels.forEach((_pkg, packageIndex) => {
+                    const palettes = [...decoded.values()]
+                        .filter((d) => d.packageIndex === packageIndex && d.mesh.bonePaths.length && d.mesh.bindposes.length)
+                        .map((d) => ({ bonePaths: d.mesh.bonePaths, bindposes: d.mesh.bindposes }));
+                    const rebuilt = palettes.length
+                        ? rebuildSkeleton(palettes, skeletonRestGroups[packageIndex] ?? [], packageIndex > 0 ? 'mirror-x' : 'legacy-z-up')
+                        : null;
+                    if (rebuilt) packageSkeletons.set(packageIndex, rebuilt);
+                });
 
                 const loaded: ScenePart[] = [];
                 await Promise.all(
-                    [...decoded.entries()].map(async ([partName, { mesh, part, pkg, factory }]) => {
+                    [...decoded.entries()].map(async ([partName, { mesh, part, pkg, packageIndex, factory }]) => {
                         const slots = Math.max(1, mesh.submeshes.length);
                         let partMaterials: THREE.Material[];
                         if (part.materials && part.materials.length > 1) {
@@ -414,14 +425,15 @@ export function ViewerPage() {
                                 slots,
                             );
                         }
-                        const geometry = buildGeometry(mesh);
+                        const geometry = buildGeometry(mesh, packageIndex > 0 ? 'mirror-x' : 'legacy-z-up');
+                        const shared = packageSkeletons.get(packageIndex) ?? null;
                         let skeleton: THREE.Skeleton | undefined;
                         const skinningEnabled = window.localStorage.getItem('viewer.skin') !== '0';
                         const skinAttrs = skinningEnabled && shared ? buildSkinAttributes(mesh) : null;
                         if (shared && skinAttrs && mesh.bonePaths.length) {
                             geometry.setAttribute('skinIndex', skinAttrs.skinIndex);
                             geometry.setAttribute('skinWeight', skinAttrs.skinWeight);
-                            skeleton = skeletonForMesh(shared, mesh.bonePaths, mesh.bindposes);
+                            skeleton = skeletonForMesh(shared, mesh.bonePaths, mesh.bindposes, packageIndex > 0 ? 'mirror-x' : 'legacy-z-up');
                         }
                         for (const mat of partMaterials) {
                             const shaderMat = mat as THREE.ShaderMaterial;
@@ -446,6 +458,7 @@ export function ViewerPage() {
                             materials: partMaterials,
                             skeleton,
                             skeletonRoot: shared?.root,
+                            packageIndex,
                             morphNames,
                             defaultVisible: part.defaultVisible,
                         });
@@ -494,8 +507,9 @@ export function ViewerPage() {
                                     fetched.find((c) => c.name.includes('idle_loop')) ||
                                     fetched[0];
                                 setSelectedClip(initialClip.file);
-                                if (shouldAutoPlay && shared?.root) {
-                                    void playClipFileRef.current?.(initialClip.file, fetched, matched, shared.root);
+                                const characterRoot = packageSkeletons.get(0)?.root;
+                                if (shouldAutoPlay && characterRoot) {
+                                    void playClipFileRef.current?.(initialClip.file, fetched, matched, characterRoot);
                                 }
                             }
                         }
@@ -605,7 +619,7 @@ export function ViewerPage() {
                 setClipStatus(t('viewer.loadingClip', '正在烘焙骨骼动作…'));
                 const url = studioFileUrl(rootId, relPath);
                 const loadedClip = await loadClip(url);
-                const root = skeletonRootOverride ?? parts.find((part) => part.skeletonRoot)?.skeletonRoot;
+                const root = skeletonRootOverride ?? parts.find((part) => (part.packageIndex ?? 0) === 0 && part.skeletonRoot)?.skeletonRoot;
                 if (!root) {
                     setClipStatus(t('viewer.noSkeleton', '该包不含骨架'));
                     return;
@@ -628,8 +642,12 @@ export function ViewerPage() {
                     }
                     const loadedCompanion = await loadClip(studioFileUrl(companion.rootId, companion.relativePath));
                     if (companionRequest === companionRequestRef.current) {
-                        const bakedCompanion = bakeClipForSkeleton(loadedCompanion, root, 30, true);
-                        sceneHandle.current.setCompanionClip(bakedCompanion.clip, companion.loop !== false);
+                        const companionRoot = parts.find((part) => (part.packageIndex ?? 0) > 0 && part.skeletonRoot)?.skeletonRoot;
+                        if (!companionRoot) {
+                            sceneHandle.current.setCompanionClip(null);
+                            return;
+                        }
+                        sceneHandle.current.setCompanionClip(fillMissingSameRigRestTracks(loadedCompanion.clip, companionRoot), companion.loop !== false);
                     }
                 })().catch(() => {
                     if (companionRequest === companionRequestRef.current) sceneHandle.current?.setCompanionClip(null);

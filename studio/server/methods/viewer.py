@@ -252,9 +252,11 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
             props['alphaPremultiply'] = floats['_AlphaPremultiply'] > 0.5
         if '_Cull' in floats:
             props['cull'] = int(round(floats['_Cull']))
+        if '_ZWrite' in floats:
+            props['depthWrite'] = floats['_ZWrite'] > 0.5
 
         if (
-            ('_Surface' in floats and floats['_Surface'] > 0.5)
+            (('_Surface' in floats and floats['_Surface'] > 0.5) or ('_SurfaceType' in floats and floats['_SurfaceType'] > 0.5))
             or floats.get('_BlendMode', 0.0) >= 3.5
             or (floats.get('_SrcBlend', 1.0) == 5.0 and floats.get('_DstBlend', 0.0) == 10.0)
             or any('ALPHABLEND' in kw.upper() or 'TRANSPARENT' in kw.upper() for kw in keywords)

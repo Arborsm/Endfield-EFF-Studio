@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { studioFileUrl } from '../files/studioFileUrl';
 import { decodeEffMesh, type EffMesh } from './effmesh';
-import { convertVec3Attribute, reverseWinding } from './coords';
+import { convertVec3Attribute, reverseWinding, type MeshConversionMode } from './coords';
 
 export interface MeshRef {
     rootId: string;
@@ -88,17 +88,17 @@ export function computeSmoothedOutlineNormals(
  * Build a three.js BufferGeometry from a decoded mesh. Coordinate conversion
  * and winding reversal happen exactly once, here.
  */
-export function buildGeometry(mesh: EffMesh): THREE.BufferGeometry {
+export function buildGeometry(mesh: EffMesh, conversionMode: MeshConversionMode = 'legacy-z-up'): THREE.BufferGeometry {
     const geometry = new THREE.BufferGeometry();
 
     const positions = mesh.vertices.slice();
-    convertVec3Attribute(positions, 3);
+    convertVec3Attribute(positions, 3, conversionMode);
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 
     let normals: Float32Array | undefined;
     if (mesh.normals.length >= positions.length) {
         normals = mesh.normals.slice();
-        convertVec3Attribute(normals, 3);
+        convertVec3Attribute(normals, 3, conversionMode);
         geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     }
     geometry.setAttribute(
@@ -113,8 +113,13 @@ export function buildGeometry(mesh: EffMesh): THREE.BufferGeometry {
             const y = tangents[i + 1];
             const z = tangents[i + 2];
             tangents[i] = -x;
-            tangents[i + 1] = z;
-            tangents[i + 2] = -y;
+            if (conversionMode === 'mirror-x') {
+                tangents[i + 1] = y;
+                tangents[i + 2] = z;
+            } else {
+                tangents[i + 1] = z;
+                tangents[i + 2] = -y;
+            }
             tangents[i + 3] = -tangents[i + 3];
         }
         geometry.setAttribute('tangent', new THREE.BufferAttribute(tangents, 4));

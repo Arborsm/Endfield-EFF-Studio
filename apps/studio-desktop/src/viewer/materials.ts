@@ -41,6 +41,7 @@ export interface MaterialProps {
     cutoff?: number;
     alphaClip?: boolean;
     blendMode?: number;
+    depthWrite?: boolean;
     cull?: number;
     transparent?: boolean;
     useGrayAsAlpha?: boolean;
@@ -371,6 +372,7 @@ export class MaterialFactory {
             matcap: matcapInfo?.texture ?? null,
             alphaCutoff,
             transparent,
+            depthWrite: props.depthWrite,
             side,
             noCast: rule?.noCast,
             role,

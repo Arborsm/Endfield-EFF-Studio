@@ -13,19 +13,26 @@
  */
 
 /** Convert one xyz triple in-place at `offset` in `array`. */
-export function convertTriple(array: Float32Array, offset: number): void {
+export type MeshConversionMode = 'legacy-z-up' | 'mirror-x';
+
+export function convertTriple(array: Float32Array, offset: number, mode: MeshConversionMode = 'legacy-z-up'): void {
     const x = array[offset];
     const y = array[offset + 1];
     const z = array[offset + 2];
     array[offset] = -x;
-    array[offset + 1] = z;
-    array[offset + 2] = -y;
+    if (mode === 'mirror-x') {
+        array[offset + 1] = y;
+        array[offset + 2] = z;
+    } else {
+        array[offset + 1] = z;
+        array[offset + 2] = -y;
+    }
 }
 
 /** Convert an interleaved vec3/vec4 attribute in place. */
-export function convertVec3Attribute(array: Float32Array, stride: number): void {
+export function convertVec3Attribute(array: Float32Array, stride: number, mode: MeshConversionMode = 'legacy-z-up'): void {
     for (let i = 0; i + 2 < array.length; i += stride) {
-        convertTriple(array, i);
+        convertTriple(array, i, mode);
     }
 }
 
