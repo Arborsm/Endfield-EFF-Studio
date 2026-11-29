@@ -5,6 +5,7 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { ViewerAnimator } from './animation';
 
 export interface ScenePart {
     name: string;
@@ -20,6 +21,8 @@ export interface EffSceneHandle {
     setPartVisible: (name: string, visible: boolean) => void;
     screenshot: () => string | null;
     fitView: () => void;
+    playClip: (clip: THREE.AnimationClip, loop: boolean) => void;
+    stopClip: () => void;
 }
 
 export function EffScene({
@@ -38,6 +41,7 @@ export function EffScene({
         renderer: THREE.WebGLRenderer;
         controls: OrbitControls;
         meshes: Map<string, THREE.Mesh>;
+        skeletonRootRef?: THREE.Bone;
     } | null>(null);
 
     useEffect(() => {
@@ -69,7 +73,9 @@ export function EffScene({
         scene.add(grid);
 
         const meshes = new Map<string, THREE.Mesh>();
+        const animator = new ViewerAnimator();
         const disposeScene = () => {
+            animator.stop();
             for (const mesh of meshes.values()) {
                 scene.remove(mesh);
                 mesh.geometry.dispose();
@@ -93,6 +99,7 @@ export function EffScene({
 
         let raf = 0;
         const tick = () => {
+            animator.update();
             controls.update();
             renderer.render(scene, camera);
             raf = requestAnimationFrame(tick);
@@ -112,6 +119,14 @@ export function EffScene({
                     return null;
                 }
             },
+            playClip: (clip, loop) => {
+                const state = stateRef.current;
+                if (!state) return;
+                const rootBone = state.skeletonRootRef ?? scene;
+                animator.attach(rootBone);
+                animator.play(clip, loop);
+            },
+            stopClip: () => animator.stop(),
             fitView: () => {
                 const box = new THREE.Box3();
                 for (const mesh of meshes.values()) {
@@ -163,6 +178,7 @@ export function EffScene({
                     if (root.parent) root.parent.remove(root);
                     state.scene.add(root);
                     skeletonRoot = root;
+                    stateRef.current!.skeletonRootRef = root;
                 }
                 skinned.bind(part.skeleton, new THREE.Matrix4());
                 mesh = skinned;

@@ -322,5 +322,43 @@ def register(registry: dict) -> None:
         root_id = ctx.register_dynamic_root('viewer-texcache', cache_dir)
         return {'rootId': root_id, 'relativePath': out.name, 'cached': True}
 
+    def viewer_clips(ctx: ServerContext, params):
+        """List Warfarin animation clips for a character.
+
+        Warfarin clip .bin files are GLB containers (verified upstream); the
+        frontend consumes them with GLTFLoader over studiofs. Character keys
+        look like chr_0035_liino — the caller passes the character hint from
+        the package's source assets and we match the key suffix.
+        """
+        if not isinstance(params, dict):
+            raise invalid_params('viewer.clips expects an object')
+        character = str(params.get('character') or '').strip().lower()
+        root = ctx.resource_root / 'inputs' / 'warfarin'
+        if not root.is_dir():
+            return {'characters': [], 'clips': [], 'rootId': None}
+        characters = sorted(p.name for p in root.iterdir() if p.is_dir() and (p / 'clips.json').is_file())
+        if not character:
+            return {'characters': characters, 'clips': [], 'rootId': None}
+        match = next((c for c in characters if c.lower().endswith('_' + character) or character in c.lower()), None)
+        if not match:
+            return {'characters': characters, 'clips': [], 'rootId': None, 'matched': None}
+        import json as jsonlib
+        entries = jsonlib.loads((root / match / 'clips.json').read_text(encoding='utf-8'))
+        clips_dir = root / match / 'clips'
+        root_id = ctx.register_dynamic_root('warfarin-clips', clips_dir) if clips_dir.is_dir() else None
+        clips = [
+            {
+                'file': c.get('file', ''),
+                'name': c.get('name', ''),
+                'source': c.get('source', ''),
+                'duration': c.get('duration', 0),
+                'loop': bool(c.get('loop')),
+                'rootId': root_id,
+            }
+            for c in entries
+        ]
+        return {'characters': characters, 'matched': match, 'clips': clips, 'rootId': root_id}
+
     registry['viewer.describe'] = viewer_describe
     registry['viewer.texture'] = viewer_texture
+    registry['viewer.clips'] = viewer_clips

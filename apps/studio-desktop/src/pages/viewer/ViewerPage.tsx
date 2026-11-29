@@ -19,6 +19,8 @@ import { loadEffMesh, buildGeometry, type MeshRef } from '../../viewer/EffLoader
 import { MaterialFactory } from '../../viewer/materials';
 import { rebuildSkeleton, skeletonForMesh } from '../../viewer/skeleton';
 import { buildSkinAttributes, buildMorphTargets } from '../../viewer/EffLoader';
+import { loadClip, bakeClipForSkeleton, type ClipInfo } from '../../viewer/animation';
+import { studioFileUrl } from '../../files/studioFileUrl';
 import type { EffMesh } from '../../viewer/effmesh';
 import { evaluateVisibility } from '../../viewer/expression';
 import { EffScene, type EffSceneHandle, type ScenePart } from '../../viewer/EffScene';
@@ -57,7 +59,7 @@ interface PackageModel {
         error?: string;
     }>;
     textures: Record<string, { dds: string; linear: boolean }>;
-    materials: Record<string, { path: string; textureBindings: Record<string, string> }>;
+    materials: Record<string, { path: string; sourcePath?: string; textureBindings: Record<string, string> }>;
     materialPayloads: Record<string, string>;
     keySwitches: Array<{
         section: string;
@@ -80,6 +82,10 @@ export function ViewerPage() {
     const [variables, setVariables] = useState<Record<string, number>>({});
     const [parts, setParts] = useState<ScenePart[]>([]);
     const [loadProgress, setLoadProgress] = useState('');
+    const [clips, setClips] = useState<ClipInfo[]>([]);
+    const [selectedClip, setSelectedClip] = useState('');
+    const [clipStatus, setClipStatus] = useState('');
+    const [playingClip, setPlayingClip] = useState(false);
     const [firstRenderMs, setFirstRenderMs] = useState<number | null>(null);
     const sceneHandle = useRef<EffSceneHandle | null>(null);
     const [partVisibility, setPartVisibility] = useState<Record<string, boolean>>({});
@@ -212,6 +218,26 @@ export function ViewerPage() {
                 }),
             );
             setParts(loaded);
+
+            // Fetch animation clips for the character, if identifiable.
+            try {
+                const assets = Object.values(result.materials ?? {}).map((m) => m.sourcePath ?? '');
+                const actorMatch = assets.join(' ').match(/actor\/(?:girl|boy)\/([a-z0-9_]+)/i);
+                if (actorMatch) {
+                    const clipResult = await call<{
+                        clips: ClipInfo[];
+                        rootId: string | null;
+                        matched?: string;
+                    }>('viewer.clips', { character: actorMatch[1] });
+                    setClips(clipResult.clips ?? []);
+                    if (clipResult.clips?.length) {
+                        const idle = clipResult.clips.find((c) => c.name.includes('idle_loop'));
+                        if (idle) setSelectedClip(idle.file);
+                    }
+                }
+            } catch {
+                // animation is optional; absence of warfarin data is not an error
+            }
             setFirstRenderMs(performance.now() - startedAt);
             evaluateAll(initialVars, result);
             requestAnimationFrame(() => sceneHandle.current?.fitView());
@@ -242,6 +268,27 @@ export function ViewerPage() {
         link.click();
     };
 
+    const playSelected = async () => {
+        const clip = clips.find((c) => c.file === selectedClip);
+        if (!clip || !clip.rootId || !sceneHandle.current) return;
+        try {
+            setClipStatus('loading…');
+            const url = studioFileUrl(clip.rootId, clip.file);
+            const loadedClip = await loadClip(url);
+            const root = parts.find((part) => part.skeletonRoot)?.skeletonRoot;
+            if (!root) {
+                setClipStatus('no skeleton in package');
+                return;
+            }
+            const { clip: baked, resolved, unresolved } = bakeClipForSkeleton(loadedClip, root);
+            setClipStatus(`${resolved} bones baked, ${unresolved.length} unresolved`);
+            sceneHandle.current.playClip(baked, clip.loop);
+            setPlayingClip(true);
+        } catch (err) {
+            setClipStatus(`clip error: ${String(err).slice(0, 80)}`);
+        }
+    };
+
     return (
         <div>
             <Text as="h1" size={600} weight="semibold">{t('nav.viewer', 'Viewer')}</Text>
@@ -264,7 +311,38 @@ export function ViewerPage() {
                     </Badge>
                 ) : null}
                 {model ? (
+                    <>
                     <Button size="small" onClick={shoot}>{t('viewer.screenshot', 'Screenshot')}</Button>
+                    {clips.length > 0 && (
+                        <>
+                            <select
+                                value={selectedClip}
+                                onChange={(e) => setSelectedClip(e.target.value)}
+                                style={{ maxWidth: 200, marginLeft: 8 }}
+                            >
+                                {clips.map((c) => (
+                                    <option key={c.file} value={c.file}>
+                                        {c.name}
+                                    </option>
+                                ))}
+                            </select>
+                            <Button
+                                size="small"
+                                onClick={() => {
+                                    if (playingClip) {
+                                        sceneHandle.current?.stopClip();
+                                        setPlayingClip(false);
+                                    } else {
+                                        void playSelected();
+                                    }
+                                }}
+                            >
+                                {playingClip ? 'Stop' : 'Play'}
+                            </Button>
+                            <span style={{ opacity: 0.7, fontSize: 12 }}>{clipStatus}</span>
+                        </>
+                    )}
+                    </>
                 ) : null}
             </div>
             {error ? (
