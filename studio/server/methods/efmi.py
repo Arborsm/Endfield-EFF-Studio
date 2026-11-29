@@ -45,6 +45,12 @@ def build_convert_command(ctx: ServerContext, opts: dict) -> list[str]:
         cmd += ['--blender', str(blender)]
     if game:
         cmd += ['--game', str(game)]
+    animestudio = opts.get('animestudio') or settings.get('animestudio_path')
+    eff_addon = opts.get('eff_addon') or settings.get('eff_addon_path')
+    if animestudio:
+        cmd += ['--animestudio', str(animestudio)]
+    if eff_addon:
+        cmd += ['--eff-addon', str(eff_addon)]
     if opts.get('switches') is False:
         cmd.append('--no-switches')
     if opts.get('colors') is False:

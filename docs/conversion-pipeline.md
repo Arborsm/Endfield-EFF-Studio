@@ -158,12 +158,14 @@ python studio/cli/convert.py `
 
 orchestrator 按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出，并输出结构化 `[PROGRESS]` JSON 事件供 GUI（`studio/gui/main.py`，基于 PySide6 + PySide6-Fluent-Widgets）实时展示下载速率/解压进度、索引构建进度与阶段进度。
 
+依赖目录（`dependencies/`，含 Blender portable、AnimeStudio、EFF_Blender 副本、资产索引 workspace，体积可达数 GB）默认在数据根目录下，可通过桌面端依赖页的「依赖目录」卡片、`dependencies_dir` 设置项或 `EFMI2EFF_DEPS_DIR` 环境变量改到任意位置；已有全套依赖的用户直接指向现有目录即可，探测/安装/转换全链路统一走 `studio.paths.resolve_deps_dir()`。
+
 CLI 依赖解析规则：
 
 - Blender 5.2：`--blender` → `EFMI_BLENDER` → `dependencies/blender/blender.exe` → 本机安装；缺失时先提示，确认后下载 Blender 5.2.5 portable 并校验 SHA256。
-- EFF_Blender addon：`--eff-addon`/`EFMI_EFF_ADDON`、依赖目录或本机 addon；缺失时确认后下载 v0.50.38。
-- EFF shared native tools：使用 addon 自带 `ensure_native_tools()`；缺少时先提示再下载准备。
-- AnimeStudio：只在需要生成官方 source 时解析；缺失时确认后下载 v1.9.7。
+- EFF_Blender addon：`--eff-addon`/`EFMI_EFF_ADDON`、依赖目录或本机 addon；缺失时确认后通过上游 continuous update feed 下载 main-channel 构建（当前 v0.50.39/`91eddf2`，按 SHA256 校验）。
+- EFF shared native tools：使用 addon 自带 `ensure_native_tools()`；缺少时先提示再下载准备，且应与 EFF runtime v2.0.20+ 配套更新。
+- AnimeStudio：只在需要生成官方 source 时解析；缺失时确认后下载 v1.9.9。
 - 游戏目录：`--game`/`EFMI_GAME`，再扫描常见 GRYPHLINK 安装路径；仍找不到则交互输入。
 
 如果官方 `.eff` source 不存在，CLI 使用 AnimeStudio：
@@ -174,6 +176,14 @@ CLI 依赖解析规则：
 4. 再用 `--export-eff-prefab` 生成 source。
 
 首次本地索引构建很慢且会产生数百 MB 缓存；缓存固定在 `dependencies/animestudio-workspace`，后续角色/重复生成会复用。`--animestudio-workspace` 可覆盖。
+
+### Source 与产物的版本追踪
+
+- 每个 AnimeStudio 导出的 `.eff` source 包写入 `.eff-source-info.json`（AnimeStudio 版本、prefab、导出时间）；批量导出结束后 `inputs/eff-character-sources/.sources-manifest.json` 汇总批次结果。
+- 转换时自动校验 source 版本：缺失标记或 AnimeStudio 版本落后于 `studio/core/source_versions.py` 的最低要求版本视为过期。注意 v1.9.9 的面部 morphMapping 走独立的 `--export-eff-animations` 导出 `.eanim`，不包含在 prefab source 包内；此处的版本门槛是为 source 格式演进准备的防线。CLI 交互模式询问是否重建（默认是），`--yes`/`--non-interactive`（GUI 路径）自动重建；无法定位 prefab 时仅警告并继续使用旧包。`--regenerate-source` 仍可随时强制重建。
+- `scripts/batch/export_characters.py` 是全量维护入口：默认只重建缺失或过期的包，`--force` 强制全量；覆盖 `outputs/reports/character-postmodel-prefabs.json` 清单与本地已有的全部 `.eff`（含 `abilityentity_*` 伴生实体），逐包日志在 `inputs/eff-character-sources/_logs/`。
+- Blender 官方包 `.blend` 缓存（`work/official-blend-cache/<eff>_<mod.ini-mtime>.blend`）随 source 重建自然失效，同名旧缓存会被自动清理。
+- 转换产物根目录写入 `.eff-studio-export.json`（Studio 版本、`export_format_version`、source 包与其 AnimeStudio 版本、工具链版本）。Mod 库扫描据此评估每个包：导出格式版本落后为「需重建」(critical)，source 工具版本落后为「建议重建」(info)，桌面端 Mod 库以徽标展示。导出格式出现不兼容变更时递增 `studio/core/export_manifest.py` 的 `EXPORT_FORMAT_VERSION`。
 
 `--work` 保留中间 `.blend`、贴图预览和阶段日志；`--reports` 控制 JSON 报告目录。结束输出 `DONE/WORK/LOGS/REPORTS`。自动化可用 `--yes --non-interactive`；禁止下载用 `--no-download`。
 

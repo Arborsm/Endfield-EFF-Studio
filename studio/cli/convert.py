@@ -15,9 +15,11 @@ import argparse, contextlib, json, os, runpy, shutil, subprocess, sys, threading
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from studio.paths import DATA_ROOT_ENV, app_root, data_file, data_root, export_data_root_env
+from studio.paths import DATA_ROOT_ENV, app_root, data_file, data_root, export_data_root_env, resolve_deps_dir
 from studio.deps.resolver import DependencyResolver, _ensure_utf8_stdio, emit_progress, run_index_update_streamed
 from studio.i18n import set_language, tr
+from studio.core.source_versions import source_stale_reason, write_source_info
+from studio.deps.constants import ANIMESTUDIO_VERSION
 from studio.core.characters import (
     PIPELINE_DEFAULTS,
     auto_detect_character,
@@ -229,7 +231,7 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
         raise RuntimeError(f'source target exists but is not a valid unpacked .eff directory: {target}')
     stem = Path(prefab).stem
     staging = Path(work).resolve() / 'source-generation' / stem
-    workspace = Path(workspace).resolve() if workspace else data_file('dependencies', 'animestudio-workspace').resolve()
+    workspace = Path(workspace).resolve() if workspace else (resolve_deps_dir(DATA) / 'animestudio-workspace').resolve()
     expected = staging / 'assets/beyond/dynamicassets/gameplay/actors/postmodels/characters' / (stem + '.eff')
     if staging.exists() and not dry:
         shutil.rmtree(staging)
@@ -291,6 +293,10 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
         shutil.move(str(target), str(backup))
         print('[source] previous source moved to', backup, flush=True)
     shutil.move(str(expected), str(target))
+    try:
+        write_source_info(target, prefab)
+    except Exception as exc:
+        print('[source] WARNING failed to write source version marker:', exc, flush=True)
     emit_progress(stage='source', name=tr('cli.progress.official_source_ready', stem=stem), percent=100)
     print('[source] generated', target, flush=True)
     return target
@@ -410,6 +416,24 @@ def main():
         eff = (DATA / 'inputs' / 'eff-character-sources' / (Path(prefab).stem + '.eff')).resolve()
 
     needs_source = args.regenerate_source or not (eff / 'mod.ini').is_file()
+    if not needs_source:
+        stale_reason = source_stale_reason(eff)
+        if stale_reason:
+            print(f'[source] WARNING official source is stale ({stale_reason}): {eff}', flush=True)
+            print(f'[source] current AnimeStudio is v{ANIMESTUDIO_VERSION}; rebuilding keeps the package in sync with the current toolchain', flush=True)
+            if prefab:
+                if args.yes or args.non_interactive:
+                    regen = True
+                else:
+                    regen = resolver.confirm(f'official source is stale ({stale_reason}); regenerate with AnimeStudio v{ANIMESTUDIO_VERSION}?', default=True)
+                if regen:
+                    print('[source] auto-regenerating stale official source', flush=True)
+                    args.regenerate_source = True
+                    needs_source = True
+                else:
+                    print('[source] continuing with stale source at user request', flush=True)
+            else:
+                print('[source] no prefab known for this package; cannot auto-regenerate, continuing with stale data', flush=True)
     if needs_source:
         if not prefab:
             raise SystemExit(f'official source missing at {eff}; provide --prefab or --character to generate it with AnimeStudio')
@@ -635,6 +659,18 @@ def main():
             for e in audit_errors:
                 print(f'[audit] FAIL: {e}', file=sys.stderr, flush=True)
             raise SystemExit('Post-export Blender audit failed: ' + '; '.join(audit_errors))
+
+    if not args.dry_run:
+        try:
+            from studio.core.export_manifest import write_export_manifest
+            write_export_manifest(
+                out,
+                character=str(char_info.get('id') or char_key or ''),
+                source_eff=eff,
+                pipeline='fast' if use_fast_single_session else 'legacy',
+            )
+        except Exception as exc:
+            print('[export] WARNING failed to write export manifest:', exc, flush=True)
 
     if args.install:
         target_root = rel_or_abs(args.install).resolve()

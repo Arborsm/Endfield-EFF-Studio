@@ -73,7 +73,7 @@ def register(registry: dict) -> None:
         """Expose how data_root was resolved so the first-run wizard can
         offer migration when the user is falling back to a fresh default."""
         import os
-        from studio.paths import DATA_ROOT_ENV, is_frozen, read_launcher_config
+        from studio.paths import DATA_ROOT_ENV, is_frozen, read_launcher_config, resolve_deps_dir
         configured = read_launcher_config()
         source = 'unknown'
         if os.environ.get(DATA_ROOT_ENV):
@@ -89,7 +89,7 @@ def register(registry: dict) -> None:
         else:
             source = 'source-checkout'
         inherited = {
-            'dependencies': (ctx.data_root / 'dependencies').is_dir(),
+            'dependencies': resolve_deps_dir(ctx.data_root).is_dir(),
             'work': (ctx.data_root / 'work').is_dir(),
             'inputs': (ctx.data_root / 'inputs').is_dir(),
             'settings': (ctx.data_root / 'work' / 'gui-settings.json').is_file(),

@@ -2,7 +2,22 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
-## [Unreleased]
+## [1.0.3] - 2026-11-29
+
+### 新增
+- 依赖路径可自定义：Blender（已有）、AnimeStudio、EFF_Blender 插件卡片均支持「浏览…/自定义路径」，设置项 `animestudio_path`/`eff_addon_path`/`blender_path` 贯穿探测、安装动作与转换命令；`EFMI2EFF_DEPS_DIR`/`dependencies_dir` 可整体重定向依赖目录。依赖卡片按游戏环境→转换工具链重排，按钮排布统一。
+- 官方解包 source 与转换产物的全链路版本追踪：
+  - AnimeStudio 导出的每个 `.eff` source 包写入 `.eff-source-info.json`（导出工具版本/时间/prefab），`inputs/eff-character-sources/.sources-manifest.json` 汇总批次状态；`scripts/batch/export_characters.py` 默认只重建缺失或版本过期的包（`--force` 强制全量），并覆盖羊驼等伴生实体。
+  - 转换时自动检测 source 版本：落后于当前要求的最低版本时 CLI 交互式询问、GUI/非交互模式自动重新导出，保证 source 与当前工具链数据格式一致。
+  - 转换产物写入 `.eff-studio-export.json`（Studio 版本/导出格式版本/source 版本/工具链版本）；Mod 库扫描自动评估每个包，桌面端 Mod 库以「需重建/建议重建」徽标提示关键更新后未重建的包。注：v1.9.9 的面部 morphMapping 由独立的 `--export-eff-animations` 命令导出为 `.eanim`（动画制作链路），不属于 prefab source 包。
+  - 依赖探测新增 `eff_sources` 条目汇总 source 新鲜度；Blender 官方 `.blend` 缓存在 source 重建后自动清理过期副本。
+
+### 变更
+- 上游适配：EFF runtime/Shared Native Tools v2.0.20、AnimeStudio v1.9.9、EFF_Blender continuous v0.50.39（revision 91eddf29）；EFF_Blender 更新链路改用上游 continuous feed（按 revision 比较，不再被滞后的 formal release 误导）。
+- 兼容 EFF_Blender v0.50.39 的 `export_skin_binding(independent=...)` 新签名，新旧版本均可运行。
+
+### 修复
+- 3D 查看器 EFFSKEL 解析重写为 AnimeStudio 权威布局（magic/version/coordinate/节点表），修正坐标转换（rest skeleton 已是 Y-up，仅需 mirror-X，误差从米级降至约 0.05mm），并合并包内全部 `[Skeleton*]` section 而非只取第一个。
 
 ### 新增
 - Studio Tauri 桌面端（`apps/studio-desktop/`）完整界面对齐与功能补齐：无边框自定义标题栏（侧栏收起与窗口控制）、Rust 原生 DDS 解码（`src-tauri/src/dds.rs`）与本地工具命令（`native.rs`）、首页/工作台/批量队列/Mod 库（含一键跳转查看器）/依赖管理/日志页全量对齐，以及 GameBanana 模组站自适应布局、角色/分类筛选与成人内容（NSFW）开关。

@@ -80,7 +80,11 @@
     "cancel": "Cancel",
     "installing": "Installing",
     "path": "Path",
-    "status": "Status",
+    "status": {
+      "updateAvailable": "Update available",
+      "notInstalled": "Not installed",
+      "notReady": "Not ready"
+    },
     "customPath": "Custom path",
     "blender": "Blender",
     "addon": "EFF Blender add-on",
@@ -96,11 +100,6 @@
     "prefsTitle": "Preferences",
     "allowDownload": "Auto-download missing tools",
     "statusText": "Status",
-    "status": {
-      "updateAvailable": "Update available",
-      "notInstalled": "Not installed",
-      "notReady": "Not ready"
-    },
     "action": {
       "downloadInstall": "Download & Install",
       "installUpdate": "Install / Update",
@@ -113,7 +112,8 @@
       "updatePlugin": "Update plugin",
       "reinstall": "Reinstall",
       "checkUpdate": "Check updates"
-    }
+    },
+    "depsDir": "Dependencies directory"
   },
   "logs": {
     "title": "Logs",
@@ -182,7 +182,9 @@
     "search": "Search mods…",
     "texopt": "Optimize textures",
     "texoptNone": "no mods in the active folder to optimize",
-    "texoptStarted": "texture optimization started for {{count}} mod(s) ({{job}})"
+    "texoptStarted": "texture optimization started for {{count}} mod(s) ({{job}})",
+    "exportStaleCritical": "Rebuild required",
+    "exportStaleInfo": "Rebuild recommended"
   },
   "queue": {
     "empty": "Queue is empty — add conversions from the workspace page",

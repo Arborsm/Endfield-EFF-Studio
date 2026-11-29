@@ -44,7 +44,9 @@ class DependencyResolver(
         self.interactive = interactive
         self.assume_yes = assume_yes
         self.allow_download = allow_download
-        self.downloads = self.root / 'dependencies' / '_downloads'
+        from studio.paths import resolve_deps_dir
+        self.deps_dir = resolve_deps_dir(self.root)
+        self.downloads = self.deps_dir / '_downloads'
     def log(self, message):
         print('[deps]', message, flush=True)
     def confirm(self, message, default=False):

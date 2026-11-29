@@ -31,7 +31,7 @@ class BlenderMixin:
         env = os.environ.get('EFMI_BLENDER')
         candidates.extend([
             Path(env).expanduser() if env else None,
-            self.root / 'dependencies' / 'blender' / 'blender.exe',
+            self.deps_dir / 'blender' / 'blender.exe',
             self.root / 'blender' / 'blender.exe',
             Path('C:/Program Files/Blender Foundation/Blender 5.2/blender.exe'),
         ])
@@ -48,6 +48,6 @@ class BlenderMixin:
                 return typed.resolve()
             self.log(tr('deps.errors.invalid_blender_path', path=typed))
         archive = self.download('Blender 5.2.5 portable', BLENDER_URL, BLENDER_SHA256)
-        install = self.root / 'dependencies' / 'blender'
+        install = self.deps_dir / 'blender'
         self.install_archive('Blender', archive, install, 'blender.exe')
         return (install / 'blender.exe').resolve()

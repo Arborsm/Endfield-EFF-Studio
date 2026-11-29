@@ -14,6 +14,8 @@ def register(registry: dict) -> None:
         info = resolver.probe_all(
             explicit_game=params.get('game') or settings.get('game_dir') or None,
             explicit_blender=params.get('blender') or settings.get('blender_path') or None,
+            explicit_animestudio=params.get('animestudio') or settings.get('animestudio_path') or None,
+            explicit_addon=params.get('eff_addon') or settings.get('eff_addon_path') or None,
         )
         return {'env': info}
 

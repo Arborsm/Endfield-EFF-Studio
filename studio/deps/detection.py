@@ -81,7 +81,7 @@ class DetectionMixin:
                     return Path(value).expanduser().resolve()
             except Exception:
                 pass
-        return (self.root / 'dependencies' / 'eff-resources').resolve()
+        return (self.deps_dir / 'eff-resources').resolve()
     def find_eff_native_tools(self):
         override = os.environ.get('EFF_NATIVE_TOOLS_DIR')
         candidates = []
@@ -324,7 +324,7 @@ class DetectionMixin:
         for cand in (
             Path(explicit_blender).expanduser() if explicit_blender else None,
             Path(env_b).expanduser() if env_b else None,
-            self.root / 'dependencies' / 'blender' / 'blender.exe',
+            self.deps_dir / 'blender' / 'blender.exe',
             self.root / 'blender' / 'blender.exe',
             Path('C:/Program Files/Blender Foundation/Blender 5.2/blender.exe'),
         ):
@@ -348,11 +348,13 @@ class DetectionMixin:
         # EFF_Blender addon
         a_found = None
         a_ver = ''
+        a_rev = ''
+        a_channel = ''
         env_a = os.environ.get('EFMI_EFF_ADDON')
         for cand in (
             self.addon_parent(explicit_addon) if explicit_addon else None,
             self.addon_parent(env_a) if env_a else None,
-            self.root / 'dependencies' / 'addon-scripts' / 'addons',
+            self.deps_dir / 'addon-scripts' / 'addons',
             self.root / 'addon-scripts' / 'addons',
             Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons',
         ):
@@ -362,7 +364,17 @@ class DetectionMixin:
                 vf = ad / '.version.json'
                 if vf.is_file():
                     try:
-                        a_ver = str(json.loads(vf.read_text(encoding='utf-8-sig')).get('tag') or '').lstrip('v')
+                        meta = json.loads(vf.read_text(encoding='utf-8-sig'))
+                        a_ver = str(meta.get('tag') or '').lstrip('v')
+                        a_rev = str(meta.get('revision') or '')
+                        a_channel = str(meta.get('channel') or '')
+                    except Exception:
+                        pass
+                build_file = ad / 'eff-build.json'
+                if build_file.is_file():
+                    try:
+                        build = json.loads(build_file.read_text(encoding='utf-8-sig'))
+                        a_rev = a_rev or str(build.get('revision') or '')
                     except Exception:
                         pass
                 if not a_ver:
@@ -381,6 +393,8 @@ class DetectionMixin:
             'name': tr('deps.name.eff_addon_version', version=(a_ver or EFF_ADDON_VERSION)),
             'ok': bool(a_found),
             'version': a_ver if a_found else '',
+            'revision': a_rev if a_found else '',
+            'channel': a_channel if a_found else '',
             'path': a_found or '',
             'hint': tr('deps.hint.ready_version', version=a_ver) if a_found else tr('deps.hint.addon_missing'),
             'installable': True,
@@ -404,8 +418,8 @@ class DetectionMixin:
         for cand in (
             self.animestudio_exe(explicit_animestudio) if explicit_animestudio else None,
             self.animestudio_exe(env_as) if env_as else None,
-            self.root / 'dependencies' / 'animestudio' / 'AnimeStudio.GUI.exe',
-            self.root / 'reference' / 'AnimeStudio_v1.9.7_net10.0-windows' / 'AnimeStudio.GUI.exe',
+            self.deps_dir / 'animestudio' / 'AnimeStudio.GUI.exe',
+            self.root / 'reference' / f'AnimeStudio_v{ANIMESTUDIO_VERSION}_net10.0-windows' / 'AnimeStudio.GUI.exe',
         ):
             if self.valid_animestudio(cand):
                 exe_p = self.animestudio_exe(cand)
@@ -430,7 +444,7 @@ class DetectionMixin:
         }
 
         # Endfield asset index
-        ws = (self.root / 'dependencies' / 'animestudio-workspace').resolve()
+        ws = (self.deps_dir / 'animestudio-workspace').resolve()
         idx_file = ws / 'index' / 'endfield_assets.eidx'
         manifest_file = ws / 'index' / 'endfield-index-manifest.json'
         idx_ok = idx_file.is_file()
@@ -459,6 +473,48 @@ class DetectionMixin:
             'path': str(idx_file) if idx_ok else str(ws),
             'hint': tr('deps.hint.index_cached', detail=idx_detail) if idx_ok else tr('deps.hint.index_missing'),
             'installable': True,
+        }
+
+        # Dependencies directory itself (user-selectable; some users already
+        # have the multi-GB toolchain elsewhere and only need to point at it)
+        try:
+            from studio.paths import resolve_deps_dir
+            deps_dir = resolve_deps_dir(self.root)
+        except Exception:
+            deps_dir = (self.root / 'dependencies').resolve()
+        from studio.core.settings import load_settings as _ls
+        custom_deps = bool(str((_ls().get('dependencies_dir') or '')).strip())
+        out['dependencies_dir'] = {
+            'name': tr('deps.name.dependencies_dir') if tr('deps.name.dependencies_dir') != 'deps.name.dependencies_dir' else 'Dependencies directory',
+            'ok': deps_dir.is_dir(),
+            'version': '',
+            'path': str(deps_dir),
+            'hint': ('custom location' if custom_deps else 'default location') + ' — pick a folder containing or to receive blender/animestudio/addon-scripts/animestudio-workspace',
+            'installable': False,
+        }
+
+        # Official character .eff sources freshness (per-package AnimeStudio version markers)
+        try:
+            from studio.core.source_versions import scan_source_tree
+            scan = scan_source_tree(self.root / 'inputs' / 'eff-character-sources')
+        except Exception:
+            scan = {'total': 0, 'current': 0, 'stale': 0, 'expected_version': ANIMESTUDIO_VERSION, 'packages': []}
+        src_ok = bool(scan['total']) and not scan['stale']
+        if not scan['total']:
+            src_hint = f"no official .eff sources yet (target AnimeStudio v{scan['expected_version']})"
+        elif scan['stale']:
+            src_hint = f"{scan['stale']}/{scan['total']} packages stale — regenerated automatically on next conversion or via scripts/batch/export_characters.py"
+        else:
+            src_hint = f"{scan['current']}/{scan['total']} packages current (AnimeStudio v{scan['expected_version']})"
+        out['eff_sources'] = {
+            'name': f"Official .eff character sources (v{scan['expected_version']})",
+            'ok': src_ok,
+            'version': f"{scan['current']}/{scan['total']}" if scan['total'] else '',
+            'path': scan.get('root', ''),
+            'hint': src_hint,
+            'installable': False,
+            'stale_count': scan['stale'],
+            'packages': scan['packages'],
         }
 
         # Game directory (explicit -> EFMI_GAME -> Player.log / Registry / Epic / default paths)

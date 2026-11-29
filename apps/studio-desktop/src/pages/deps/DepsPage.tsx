@@ -93,55 +93,6 @@ interface DepCardSpec {
 
 const DEP_CARDS: DepCardSpec[] = [
     {
-        key: 'blender',
-        labelKey: 'deps.blender',
-        fallbackTitle: 'Blender 5.2.5 Portable',
-        canBrowse: 'file',
-        browseFilter: 'Blender (blender.exe)|blender.exe|All files (*.*)|*.*',
-        settingKey: 'blender_path',
-        installAllAction: 'install-blender',
-        actions: [
-            { action: 'install-blender', labelKey: 'deps.action.downloadInstall', fallback: '下载安装', primary: true },
-        ],
-    },
-    {
-        key: 'eff_addon',
-        labelKey: 'deps.addon',
-        fallbackTitle: 'EFF Blender 插件',
-        installAllAction: 'update-addon',
-        actions: [
-            { action: 'update-addon', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
-        ],
-    },
-    {
-        key: 'shared_tools',
-        labelKey: 'deps.sharedTools',
-        fallbackTitle: 'EFF Shared Native Tools',
-        installAllAction: 'install-shared-tools',
-        actions: [
-            { action: 'install-shared-tools', labelKey: 'deps.action.autoPrepare', fallback: '自动准备', primary: true },
-        ],
-    },
-    {
-        key: 'animestudio',
-        labelKey: 'deps.animestudio',
-        fallbackTitle: 'AnimeStudio',
-        installAllAction: 'update-animestudio',
-        actions: [
-            { action: 'update-animestudio', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
-        ],
-    },
-    {
-        key: 'eff_index',
-        labelKey: 'deps.index',
-        fallbackTitle: 'Endfield 资产索引 (eidx)',
-        actions: [
-            { action: 'import-index', labelKey: 'deps.action.importLocal', fallback: '导入本地包' },
-            { action: 'download-index', labelKey: 'deps.action.downloadPrebuilt', fallback: '下载预构建索引' },
-            { action: 'update-index', labelKey: 'deps.action.updateIndex', fallback: '本地增量更新', primary: true },
-        ],
-    },
-    {
         key: 'game_dir',
         labelKey: 'deps.gameDir',
         fallbackTitle: '终末地游戏目录 (Endfield.exe)',
@@ -165,6 +116,60 @@ const DEP_CARDS: DepCardSpec[] = [
         actions: [
             { action: 'uninstall-switcher', labelKey: 'deps.action.uninstall', fallback: '卸载', destructive: true },
             { action: 'install-switcher', labelKey: 'deps.action.install', fallback: '安装 / 更新', primary: true },
+        ],
+    },
+    {
+        key: 'blender',
+        labelKey: 'deps.blender',
+        fallbackTitle: 'Blender 5.2.5 Portable',
+        canBrowse: 'file',
+        browseFilter: 'Blender (blender.exe)|blender.exe|All files (*.*)|*.*',
+        settingKey: 'blender_path',
+        installAllAction: 'install-blender',
+        actions: [
+            { action: 'install-blender', labelKey: 'deps.action.downloadInstall', fallback: '下载安装', primary: true },
+        ],
+    },
+    {
+        key: 'eff_addon',
+        labelKey: 'deps.addon',
+        fallbackTitle: 'EFF Blender 插件',
+        canBrowse: 'dir',
+        settingKey: 'eff_addon_path',
+        installAllAction: 'update-addon',
+        actions: [
+            { action: 'update-addon', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
+        ],
+    },
+    {
+        key: 'shared_tools',
+        labelKey: 'deps.sharedTools',
+        fallbackTitle: 'EFF Shared Native Tools',
+        installAllAction: 'install-shared-tools',
+        actions: [
+            { action: 'install-shared-tools', labelKey: 'deps.action.autoPrepare', fallback: '自动准备', primary: true },
+        ],
+    },
+    {
+        key: 'animestudio',
+        labelKey: 'deps.animestudio',
+        fallbackTitle: 'AnimeStudio',
+        canBrowse: 'file',
+        browseFilter: 'AnimeStudio (AnimeStudio.GUI.exe)|AnimeStudio.GUI.exe|All files (*.*)|*.*',
+        settingKey: 'animestudio_path',
+        installAllAction: 'update-animestudio',
+        actions: [
+            { action: 'update-animestudio', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
+        ],
+    },
+    {
+        key: 'eff_index',
+        labelKey: 'deps.index',
+        fallbackTitle: 'Endfield 资产索引 (eidx)',
+        actions: [
+            { action: 'import-index', labelKey: 'deps.action.importLocal', fallback: '导入本地包' },
+            { action: 'download-index', labelKey: 'deps.action.downloadPrebuilt', fallback: '下载预构建索引' },
+            { action: 'update-index', labelKey: 'deps.action.updateIndex', fallback: '本地增量更新', primary: true },
         ],
     },
 ];
@@ -365,10 +370,20 @@ export function DepsPage() {
                                 <div style={{ flex: 1 }} />
 
                                 <div className={styles.actionsRow}>
+                                    <Button
+                                        size="small"
+                                        appearance="subtle"
+                                        icon={<ExternalLinkIcon size={13} />}
+                                        disabled={!entry?.path}
+                                        title={t('deps.openDir', '打开所在目录')}
+                                        onClick={() => void openDir(entry?.path || '')}
+                                    />
+
                                     {card.canBrowse && card.settingKey ? (
                                         <>
                                             <Button
                                                 size="small"
+                                                appearance="subtle"
                                                 icon={<FolderIcon size={13} />}
                                                 onClick={() => void browseForCard(card, String(settings[card.settingKey!] || entry?.path || ''))}
                                             >
@@ -389,15 +404,6 @@ export function DepsPage() {
                                             </Button>
                                         </>
                                     ) : null}
-
-                                    <Button
-                                        size="small"
-                                        appearance="subtle"
-                                        icon={<ExternalLinkIcon size={13} />}
-                                        disabled={!entry?.path}
-                                        title={t('deps.openDir', '打开所在目录')}
-                                        onClick={() => void openDir(entry?.path || '')}
-                                    />
 
                                     {running ? (
                                         <Button size="small" onClick={() => void cancel(card.key)}>

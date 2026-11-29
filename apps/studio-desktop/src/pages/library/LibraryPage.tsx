@@ -143,6 +143,33 @@ interface ModEntry {
     switch_count: number;
     size_mb: number;
     preview: { rootId: string; relativePath: string } | null;
+    export_state?: string;
+    export_stale_reason?: string;
+    export_severity?: string;
+    export_studio_version?: string;
+    exported_at?: string;
+}
+
+function ExportStaleBadge({ entry, t }: { entry: ModEntry; t: (key: string, fallback: string) => string }) {
+    if (!entry.export_severity) return null;
+    const critical = entry.export_severity === 'critical';
+    return (
+        <span
+            title={`${entry.export_stale_reason || ''}${entry.exported_at ? ` · exported ${entry.exported_at}` : ''}`}
+            style={{
+                background: critical ? 'rgba(185, 28, 28, 0.92)' : 'rgba(180, 83, 9, 0.92)',
+                color: '#FFF7ED',
+                borderRadius: 6,
+                padding: '2px 7px',
+                fontSize: 11,
+                fontWeight: 600,
+            }}
+        >
+            {critical
+                ? t('library.exportStaleCritical', '需重建')
+                : t('library.exportStaleInfo', '建议重建')}
+        </span>
+    );
 }
 
 interface ScanResult {
@@ -624,7 +651,8 @@ export function LibraryPage() {
                                                         : entry.in_mods
                                                           ? t('library.inMods', 'in mods')
                                                           : t('library.archived', 'archived')}
-                                                </StatusPill>
+                                                </StatusPill>{' '}
+                                                <ExportStaleBadge entry={entry} t={t} />
                                             </TableCell>
                                             <TableCell>{entry.switch_count || '—'}</TableCell>
                                             <TableCell>{entry.size_mb.toFixed(1)} MB</TableCell>
@@ -818,6 +846,7 @@ function ModCard({
                             {t('library.active', 'active')}
                         </span>
                     ) : null}
+                    <ExportStaleBadge entry={entry} t={t} />
                 </div>
             </div>
 

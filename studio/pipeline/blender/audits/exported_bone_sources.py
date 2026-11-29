@@ -6,6 +6,14 @@ blender -b scene.blend -noaudio --python studio/pipeline/blender/audits/exported
 import bpy, sys, json, configparser, os
 from pathlib import Path
 
+
+def _deps_dir(fallback):
+    try:
+        from studio.paths import resolve_deps_dir
+        return resolve_deps_dir(fallback)
+    except Exception:
+        return Path(fallback) / 'dependencies'
+
 ROOT=Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -23,7 +31,7 @@ except Exception:
     if _bus:
         _cands.append(Path(_bus) / 'addons' / 'EFF_Blender')
     _cands.extend([
-        _data_root() / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender',
+        _deps_dir(_data_root()) / 'addon-scripts' / 'addons' / 'EFF_Blender',
         ROOT / 'addon-scripts' / 'addons' / 'EFF_Blender',
         ROOT / 'reference' / 'upstream' / 'EFF-blender',
     ])

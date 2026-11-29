@@ -69,6 +69,33 @@ def _launcher_config_path() -> Path | None:
     return Path(roaming) / _LAUNCHER_CONFIG_DIR / _LAUNCHER_CONFIG_NAME
 
 
+DEPS_DIR_ENV = 'EFMI2EFF_DEPS_DIR'
+
+
+def resolve_deps_dir(fallback_root: Path | None = None) -> Path:
+    """Effective dependencies directory (blender/animestudio/addon/index caches).
+
+    Resolution order: ``EFMI2EFF_DEPS_DIR`` env var, then the
+    ``dependencies_dir`` key in gui-settings.json (users who already have the
+    multi-GB toolchain elsewhere can point Studio at it), finally
+    ``<fallback_root or data_root>/dependencies``.
+    """
+    raw = os.environ.get(DEPS_DIR_ENV)
+    if raw and raw.strip():
+        return Path(raw.strip()).expanduser().resolve()
+    try:
+        settings_file = data_root() / 'work' / 'gui-settings.json'
+        if settings_file.is_file():
+            data = json.loads(settings_file.read_text(encoding='utf-8-sig'))
+            custom = str(data.get('dependencies_dir') or '').strip()
+            if custom:
+                return Path(custom).expanduser().resolve()
+    except Exception:
+        pass
+    base = Path(fallback_root).resolve() if fallback_root else data_root()
+    return (base / 'dependencies').resolve()
+
+
 def read_launcher_config() -> dict:
     """Read the small fixed launcher config, tolerating every failure."""
     path = _launcher_config_path()

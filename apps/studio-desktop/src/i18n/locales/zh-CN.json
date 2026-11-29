@@ -80,7 +80,11 @@
     "cancel": "取消",
     "installing": "安装中",
     "path": "路径",
-    "status": "状态",
+    "status": {
+      "updateAvailable": "可更新",
+      "notInstalled": "未安装",
+      "notReady": "未就绪"
+    },
     "customPath": "自定义路径",
     "blender": "Blender",
     "addon": "EFF Blender 插件",
@@ -96,11 +100,6 @@
     "prefsTitle": "界面与偏好设置",
     "allowDownload": "缺少工具时自动下载",
     "statusText": "状态",
-    "status": {
-      "updateAvailable": "可更新",
-      "notInstalled": "未安装",
-      "notReady": "未就绪"
-    },
     "action": {
       "downloadInstall": "下载安装",
       "installUpdate": "安装 / 更新",
@@ -113,7 +112,8 @@
       "updatePlugin": "更新插件",
       "reinstall": "重装",
       "checkUpdate": "检查更新"
-    }
+    },
+    "depsDir": "依赖目录 (dependencies)"
   },
   "logs": {
     "title": "日志",
@@ -182,7 +182,9 @@
     "search": "搜索模组…",
     "texopt": "优化纹理",
     "texoptNone": "当前安装目录没有可优化的模组",
-    "texoptStarted": "纹理优化已启动，共 {{count}} 个模组（{{job}}）"
+    "texoptStarted": "纹理优化已启动，共 {{count}} 个模组（{{job}}）",
+    "exportStaleCritical": "需重建",
+    "exportStaleInfo": "建议重建"
   },
   "queue": {
     "empty": "队列为空 — 可从转换工作区添加任务",

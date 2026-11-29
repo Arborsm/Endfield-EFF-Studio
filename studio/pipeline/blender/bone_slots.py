@@ -1,6 +1,14 @@
 from pathlib import Path
 import sys, json, re, os
 
+
+def _deps_dir(fallback):
+    try:
+        from studio.paths import resolve_deps_dir
+        return resolve_deps_dir(fallback)
+    except Exception:
+        return Path(fallback) / 'dependencies'
+
 ROOT=Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -17,7 +25,7 @@ def _add_eiem_format_paths():
     if bus:
         candidates.append(Path(bus) / 'addons' / 'EFF_Blender')
     candidates.extend([
-        _data_root() / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender',
+        _deps_dir(_data_root()) / 'addon-scripts' / 'addons' / 'EFF_Blender',
         ROOT / 'addon-scripts' / 'addons' / 'EFF_Blender',
         ROOT / 'reference' / 'upstream' / 'EFF-blender',
     ])

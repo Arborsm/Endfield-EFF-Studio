@@ -29,7 +29,7 @@ class AddonMixin:
         env = os.environ.get('EFMI_EFF_ADDON')
         candidates = [
             self.addon_parent(env) if env else None,
-            self.root / 'dependencies' / 'addon-scripts' / 'addons',
+            self.deps_dir / 'addon-scripts' / 'addons',
             self.root / 'addon-scripts' / 'addons',
             Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons',
         ]
@@ -44,7 +44,7 @@ class AddonMixin:
         revision = str(feed['revision'])
         tag = 'v' + '.'.join(str(int(x)) for x in feed['version'])
         archive = self.download(f'EFF_Blender {tag} continuous {revision[:8]}', str(feed['url']), sha256=str(feed['sha256']))
-        addon_dir = self.root / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender'
+        addon_dir = self.deps_dir / 'addon-scripts' / 'addons' / 'EFF_Blender'
         self.install_archive('EFF_Blender', archive, addon_dir, '__init__.py')
         (addon_dir / '.version.json').write_text(
             json.dumps({'tag': tag, 'revision': revision, 'channel': 'continuous', 'asset': Path(str(feed['url'])).name, 'installed_at': time.strftime('%Y-%m-%d %H:%M:%S')}, ensure_ascii=False, indent=2),
@@ -76,7 +76,7 @@ class AddonMixin:
         tag = 'v' + '.'.join(str(int(x)) for x in feed['version'])
         asset_name = Path(str(feed['url'])).name
         archive = self.download(f'EFF_Blender {tag} continuous {revision[:8]}', str(feed['url']), sha256=str(feed['sha256']))
-        install_dir = self.root / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender'
+        install_dir = self.deps_dir / 'addon-scripts' / 'addons' / 'EFF_Blender'
         self.install_archive('EFF_Blender', archive, install_dir, '__init__.py')
         (install_dir / '.version.json').write_text(
             json.dumps({'tag': tag, 'revision': revision, 'channel': 'continuous', 'asset': asset_name, 'installed_at': time.strftime('%Y-%m-%d %H:%M:%S')}, ensure_ascii=False, indent=2),

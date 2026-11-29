@@ -29,7 +29,7 @@ class AnimeStudioMixin:
         env = os.environ.get('EFMI_ANIMESTUDIO')
         candidates = [
             self.animestudio_exe(env) if env else None,
-            self.root / 'dependencies' / 'animestudio' / 'AnimeStudio.GUI.exe',
+            self.deps_dir / 'animestudio' / 'AnimeStudio.GUI.exe',
             self.root / 'reference' / f'AnimeStudio_v{ANIMESTUDIO_VERSION}_net10.0-windows' / 'AnimeStudio.GUI.exe',
         ]
         for candidate in candidates:
@@ -41,14 +41,14 @@ class AnimeStudioMixin:
         if typed and self.valid_animestudio(typed):
             return self.animestudio_exe(typed)
         archive = self.download('AnimeStudio', ANIMESTUDIO_URL, ANIMESTUDIO_SHA256)
-        install = self.root / 'dependencies' / 'animestudio'
+        install = self.deps_dir / 'animestudio'
         self.install_archive('AnimeStudio', archive, install, 'AnimeStudio.GUI.exe')
         return (install / 'AnimeStudio.GUI.exe').resolve()
     def update_animestudio(self) -> tuple[Path, str]:
         emit_progress(stage='animestudio', name=tr('deps.progress.query_animestudio_latest'), percent=5)
         tag, asset_name, url = self.fetch_latest_github_asset('ssice-a/AnimeStudio', 'net10.0-windows.zip')
         archive = self.download(f'AnimeStudio {tag}', url, sha256=None)
-        install_dir = self.root / 'dependencies' / 'animestudio'
+        install_dir = self.deps_dir / 'animestudio'
         self.install_archive('AnimeStudio', archive, install_dir, 'AnimeStudio.GUI.exe')
         (install_dir / '.version.json').write_text(
             json.dumps({'tag': tag, 'asset': asset_name, 'installed_at': time.strftime('%Y-%m-%d %H:%M:%S')}, ensure_ascii=False, indent=2),

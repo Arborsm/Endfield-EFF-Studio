@@ -46,6 +46,16 @@ def _load_or_cache_official(eff_dir: Path, cache_dir: Path) -> Path:
     mod_ini = eff_dir / 'mod.ini'
     mtime_ns = mod_ini.stat().st_mtime_ns if mod_ini.is_file() else 0
     cache_file = cache_dir / f'{eff_dir.name}_{mtime_ns}.blend'
+    if not cache_file.is_file():
+        # source package changed (e.g. rebuilt with a newer AnimeStudio): drop
+        # superseded caches for the same package instead of accumulating them
+        for stale in cache_dir.glob(f'{eff_dir.name}_*.blend'):
+            if stale != cache_file:
+                try:
+                    stale.unlink()
+                    print(f'[FAST-CACHE] dropped superseded cache: {stale.name}', flush=True)
+                except OSError:
+                    pass
     if cache_file.is_file() and cache_file.stat().st_size > 4096:
         bpy.ops.wm.open_mainfile(filepath=str(cache_file))
         print(f'[FAST-CACHE] loaded official blend cache: {cache_file.name}', flush=True)

@@ -2,7 +2,7 @@
 from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
-from studio.paths import DATA_ROOT_ENV, app_root, data_root, export_data_root_env
+from studio.paths import DATA_ROOT_ENV, app_root, data_root, export_data_root_env, resolve_deps_dir
 from studio.deps.constants import ANIMESTUDIO_VERSION, BLENDER_VERSION, EFF_ADDON_VERSION
 from studio.deps.index import run_index_update_streamed
 from studio.deps.progress import _ensure_utf8_stdio, emit_progress
@@ -74,7 +74,7 @@ def _cli_main(argv=None):
     if args.action == 'download-index':
         animestudio = resolver.resolve_animestudio(args.animestudio)
         game = resolver.resolve_game_dir(args.game)
-        ws = (root / 'dependencies' / 'animestudio-workspace').resolve()
+        ws = (resolve_deps_dir(root) / 'animestudio-workspace').resolve()
         ws.mkdir(parents=True, exist_ok=True)
         emit_progress(stage='index', name=tr('deps.progress.query_prebuilt_index'), percent=-1)
         dl = resolver.download_prebuilt_eff_index()
@@ -104,7 +104,7 @@ def _cli_main(argv=None):
             raise SystemExit(tr('deps.errors.invalid_index_package'))
         animestudio = resolver.resolve_animestudio(args.animestudio)
         game = resolver.resolve_game_dir(args.game)
-        ws = (root / 'dependencies' / 'animestudio-workspace').resolve()
+        ws = (resolve_deps_dir(root) / 'animestudio-workspace').resolve()
         ws.mkdir(parents=True, exist_ok=True)
         emit_progress(stage='index', name=tr('deps.progress.importing_local_index', name=Path(args.index_file).name), percent=-1)
         cp = subprocess.run(
@@ -121,7 +121,7 @@ def _cli_main(argv=None):
     if args.action == 'update-index':
         animestudio = resolver.resolve_animestudio(args.animestudio)
         game = resolver.resolve_game_dir(args.game)
-        ws = (root / 'dependencies' / 'animestudio-workspace').resolve()
+        ws = (resolve_deps_dir(root) / 'animestudio-workspace').resolve()
         ws.mkdir(parents=True, exist_ok=True)
         idx_file = ws / 'index' / 'endfield_assets.eidx'
         rc = run_index_update_streamed(animestudio, game, ws, root)

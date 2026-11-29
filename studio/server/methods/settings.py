@@ -10,6 +10,8 @@ _KNOWN_KEYS = {
     'lods', 'switches', 'colors', 'ttl', 'physics', 'audit', 'allow_download',
     'efmi_mods_dir', 'max_texture_size', 'library_view_mode',
     'changelog_seen_version', 'ignored_updates', 'game_dir', 'blender_path',
+    'animestudio_path', 'eff_addon_path',
+    'dependencies_dir',
 }
 
 

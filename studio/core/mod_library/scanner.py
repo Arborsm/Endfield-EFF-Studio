@@ -181,6 +181,12 @@ def scan_eff_library(root: Path, plugin_dir: Path) -> dict[str, Any]:
             char_id, char_disp, sw_cnt = _match_char_from_ini(ini_for_parse, token_map)
             prev = _find_preview_in_dir(ent)
             is_managed = bool(in_mods and ((ent / MANAGED_MARKER).is_file() or (bool(live) and ent.name in switcher_selected)))
+            try:
+                from studio.core.export_manifest import mod_export_status
+                xp = mod_export_status(ent)
+            except Exception:
+                xp = {'state': 'unknown', 'reason': '', 'severity': '', 'manifest': None}
+            mf = xp.get('manifest') or {}
             entries.append({
                 'folder_name': ent.name,
                 'path': str(ent.resolve()),
@@ -193,6 +199,11 @@ def scan_eff_library(root: Path, plugin_dir: Path) -> dict[str, Any]:
                 'switch_count': sw_cnt,
                 'size_mb': _dir_size_mb(ent),
                 'preview_path': str(prev.resolve()) if prev else '',
+                'export_state': xp.get('state') or 'unknown',
+                'export_stale_reason': xp.get('reason') or '',
+                'export_severity': xp.get('severity') or '',
+                'export_studio_version': str(mf.get('studio_version') or ''),
+                'exported_at': str(mf.get('exported_at') or ''),
             })
 
     # Detect unmanaged folders sitting in plugin/mods/ and same-character conflicts
