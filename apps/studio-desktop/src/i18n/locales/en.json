@@ -6,7 +6,8 @@
     "library": "Library",
     "deps": "Dependencies",
     "logs": "Logs",
-    "viewer": "Viewer"
+    "viewer": "Viewer",
+    "gamebanana": "GameBanana"
   },
   "backend": {
     "connecting": "Connecting to backend…",
@@ -122,5 +123,21 @@
     "selectMod": "Select a mod on the left",
     "switches": "Switches",
     "textureSize": "Max texture size"
+  },
+  "gb": {
+    "total": "{{count}} total",
+    "files": "Files",
+    "noFiles": "This mod has no downloadable files",
+    "download": "Download",
+    "downloading": "Downloading…",
+    "importedEff": "Imported {{count}} EFF package(s) into the library",
+    "stagedEfmi": "Staged {{count}} EFMI mod(s) — enqueue from the Convert page",
+    "unknownKind": "Download finished but the content type is unrecognized",
+    "sort": {
+      "default": "Default",
+      "Generic_Newest": "Newest",
+      "Generic_MostLiked": "Most liked",
+      "Generic_MostDownloaded": "Most downloaded"
+    }
   }
 }

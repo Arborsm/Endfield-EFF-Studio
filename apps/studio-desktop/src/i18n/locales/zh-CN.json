@@ -6,7 +6,8 @@
     "library": "模组库",
     "deps": "依赖",
     "logs": "日志",
-    "viewer": "查看器"
+    "viewer": "查看器",
+    "gamebanana": "模组站"
   },
   "backend": {
     "connecting": "后端连接中…",
@@ -122,5 +123,21 @@
     "selectMod": "选择模组目录",
     "switches": "开关",
     "textureSize": "纹理尺寸"
+  },
+  "gb": {
+    "total": "共 {{count}} 个",
+    "files": "文件",
+    "noFiles": "该模组没有可下载文件",
+    "download": "下载",
+    "downloading": "下载中…",
+    "importedEff": "已导入 {{count}} 个 EFF 包到模组库",
+    "stagedEfmi": "已暂存 {{count}} 个 EFMI 模组，可在转换页入队",
+    "unknownKind": "下载完成，但内容类型无法识别",
+    "sort": {
+      "default": "默认排序",
+      "Generic_Newest": "最新",
+      "Generic_MostLiked": "最多点赞",
+      "Generic_MostDownloaded": "最多下载"
+    }
   }
 }

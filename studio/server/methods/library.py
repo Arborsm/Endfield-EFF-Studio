@@ -259,6 +259,16 @@ def register(registry: dict) -> None:
         return {'jobId': job.id, 'modCount': len(mod_dirs)}
 
 
+    def import_into_library(ctx: ServerContext, targets: list, params: dict) -> list[str]:
+        """Shared EFF import used by library.drop and gb.download."""
+        with _MUTATION_LOCK:
+            plugin = _plugin_dir(ctx, params)
+            imported = []
+            for target in targets:
+                imported.extend(import_eff_source(Path(target), plugin, overwrite=False))
+        _changed(ctx)
+        return [str(p) for p in imported]
+
     def library_drop(ctx: ServerContext, params):
         """Classify dropped paths: EFF packages import straight into the
         library; EFMI directories/archives stage under the EFMI mods area
@@ -280,12 +290,8 @@ def register(registry: dict) -> None:
                 outcomes.append({'path': str(src_path), 'kind': 'error', 'error': str(exc)[:200]})
                 continue
             if kind == 'eff':
-                with _MUTATION_LOCK:
-                    plugin = _plugin_dir(ctx, params)
-                    imported = []
-                    for target in targets or [src_path]:
-                        imported.extend(import_eff_source(Path(target), plugin, overwrite=False))
-                outcomes.append({'path': str(src_path), 'kind': 'eff', 'imported': [str(p) for p in imported]})
+                imported = import_into_library(ctx, targets or [src_path], params)
+                outcomes.append({'path': str(src_path), 'kind': 'eff', 'imported': imported})
             elif kind == 'efmi':
                 outcomes.append({
                     'path': str(src_path),
@@ -332,3 +338,14 @@ def register(registry: dict) -> None:
     registry['library.optimizeTextures'] = library_optimize_textures
     registry['library.drop'] = library_drop
     registry['library.efmiBatch'] = library_efmi_batch
+
+
+def import_into_library(ctx: ServerContext, targets: list, params: dict | None = None) -> list[str]:
+    """Module-level EFF import shared by library.drop and gb.download."""
+    with _MUTATION_LOCK:
+        plugin = _plugin_dir(ctx, params or {})
+        imported = []
+        for target in targets:
+            imported.extend(import_eff_source(Path(target), plugin, overwrite=False))
+    _changed(ctx)
+    return [str(p) for p in imported]
