@@ -30,7 +30,7 @@ class AnimeStudioMixin:
         candidates = [
             self.animestudio_exe(env) if env else None,
             self.root / 'dependencies' / 'animestudio' / 'AnimeStudio.GUI.exe',
-            self.root / 'reference' / 'AnimeStudio_v1.9.7_net10.0-windows' / 'AnimeStudio.GUI.exe',
+            self.root / 'reference' / f'AnimeStudio_v{ANIMESTUDIO_VERSION}_net10.0-windows' / 'AnimeStudio.GUI.exe',
         ]
         for candidate in candidates:
             if self.valid_animestudio(candidate):

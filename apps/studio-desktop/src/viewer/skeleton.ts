@@ -32,6 +32,19 @@ const C = new THREE.Matrix4().set(
 );
 const C_INV = C.clone().invert();
 
+// Unity world/object transforms are already Y-up; only handedness changes
+// when moving them into three.js. Do not reuse C here: C includes the extra
+// Y/Z permutation required by serialized mesh buffers. Verified against the
+// official Ardelia postmodel: mirror-X rest worlds agree with skinned inverse
+// binds to ~0.05 mm mean error.
+const UNITY_TO_VIEWER = new THREE.Matrix4().set(
+    -1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1,
+);
+const UNITY_TO_VIEWER_INV = UNITY_TO_VIEWER.clone().invert();
+
 /** Convert one row-vector game-space inverse-bind matrix (16 floats,
  * row-major) into a three.js column-vector Matrix4 in converted space.
  * The same change-of-basis applies to inverse binds: v_bone = M*v_world in
@@ -57,6 +70,99 @@ export interface RebuiltSkeleton {
     inverseBinds: THREE.Matrix4[];
 }
 
+export interface EffSkeletonRestNode {
+    path: string;
+    parentIndex: number;
+    position: THREE.Vector3;
+    quaternion: THREE.Quaternion;
+    scale: THREE.Vector3;
+}
+
+/** Parse AnimeStudio's binary EFFSKEL rest-hierarchy sidecar.
+ *
+ * Authoritative layout (AnimeStudio EiemPackageWriter.WriteSkeleton):
+ * `EFFSKEL\0 | int32 version=2 | string coordinateSpace | int32 nodeCount`,
+ * then `string path | int32 parentIndex | vec3 translation | quat rotation |
+ * vec3 scale` for each node.  BinaryWriter strings use unsigned LEB128 lengths.
+ * The trailing palette/provenance tables are intentionally not consumed here.
+ * The prefab-owner root is serialized as an empty path; the viewer's path-keyed
+ * skeleton does not use that synthetic node, so it is filtered out while the
+ * original parent indices are retained for diagnostics.
+ */
+export function parseEffSkeleton(buffer: ArrayBuffer): EffSkeletonRestNode[] {
+    const bytes = new Uint8Array(buffer);
+    if (bytes.length < 16 || String.fromCharCode(...bytes.slice(0, 7)) !== 'EFFSKEL') {
+        return [];
+    }
+
+    const view = new DataView(buffer);
+    const decoder = new TextDecoder('utf-8');
+    let pos = 8;
+    const readVarint = (): number => {
+        let value = 0;
+        let shift = 0;
+        for (;;) {
+            if (pos >= bytes.length) throw new Error('truncated EFFSKEL varint');
+            const b = bytes[pos++];
+            value |= (b & 0x7f) << shift;
+            if ((b & 0x80) === 0) break;
+            shift += 7;
+            if (shift > 28) throw new Error('invalid EFFSKEL varint');
+        }
+        return value;
+    };
+    const readString = (): string => {
+        const length = readVarint();
+        if (length < 0 || length > 65535 || pos + length > bytes.length) {
+            throw new Error('invalid EFFSKEL string');
+        }
+        const value = decoder.decode(bytes.slice(pos, pos + length));
+        pos += length;
+        return value;
+    };
+
+    try {
+        const version = view.getInt32(pos, true);
+        pos += 4;
+        const coordinate = readString();
+        if (version !== 2 || coordinate !== 'unity-y-up-left-handed') return [];
+        const count = view.getInt32(pos, true);
+        pos += 4;
+        if (count <= 0 || count > 16384) return [];
+
+        const nodes: EffSkeletonRestNode[] = [];
+        for (let index = 0; index < count; index++) {
+            const path = readString();
+            if (pos + 44 > bytes.length) throw new Error('truncated EFFSKEL node');
+            const parentIndex = view.getInt32(pos, true);
+            pos += 4;
+            const values: number[] = [];
+            for (let i = 0; i < 10; i++) {
+                values.push(view.getFloat32(pos, true));
+                pos += 4;
+            }
+            if (!path) continue;
+            const unityLocal = new THREE.Matrix4().compose(
+                new THREE.Vector3(values[0], values[1], values[2]),
+                new THREE.Quaternion(values[3], values[4], values[5], values[6]),
+                new THREE.Vector3(values[7], values[8], values[9]),
+            );
+            // EFFSKEL stores Unity-space local TRS. Unlike mesh buffers this
+            // data is already Y-up, so conversion to the viewer is mirror-X
+            // handedness only.
+            const viewerLocal = new THREE.Matrix4().multiplyMatrices(UNITY_TO_VIEWER, unityLocal).multiply(UNITY_TO_VIEWER_INV);
+            const position = new THREE.Vector3();
+            const quaternion = new THREE.Quaternion();
+            const scale = new THREE.Vector3();
+            viewerLocal.decompose(position, quaternion, scale);
+            nodes.push({ path, parentIndex, position, quaternion, scale });
+        }
+        return nodes;
+    } catch {
+        return [];
+    }
+}
+
 /**
  * Rebuild a shared skeleton from the union of one or more meshes' bone
  * palettes. Paths appearing in any mesh become bones; hierarchy is derived
@@ -65,7 +171,10 @@ export interface RebuiltSkeleton {
  * transforms derived from their first child — in practice `Root` is the
  * identity node.
  */
-export function rebuildSkeleton(palettes: Array<{ bonePaths: string[]; bindposes: ArrayLike<number>[] }>): RebuiltSkeleton {
+export function rebuildSkeleton(
+    palettes: Array<{ bonePaths: string[]; bindposes: ArrayLike<number>[] }>,
+    restNodes: EffSkeletonRestNode[] = [],
+): RebuiltSkeleton {
     // Collect inverse bind matrices (viewer space) by path. First writer
     // wins; meshes sharing the skeleton agree on shared bones in practice.
     const invBindByPath = new Map<string, THREE.Matrix4>();
@@ -84,8 +193,34 @@ export function rebuildSkeleton(palettes: Array<{ bonePaths: string[]; bindposes
         worldByPath.set(path, invBind.clone().invert());
     }
 
+    // AnimeStudio's EFFSKEL sidecar is the authoritative rest hierarchy;
+    // parseEffSkeleton has already converted its Unity-space TRS into viewer
+    // space. It is essential for animated nodes such as `scale_jnt` that
+    // have no skin weights and therefore no inverse-bind entry. First writer
+    // wins for shared roots when a character and companion package are merged.
+    const restByPath = new Map<string, EffSkeletonRestNode>();
+    for (const node of restNodes) {
+        if (!restByPath.has(node.path)) restByPath.set(node.path, node);
+    }
+    const restWorldByPath = new Map<string, THREE.Matrix4>();
+    const orderedRest = [...restByPath.entries()].sort(
+        (a, b) => a[0].split('/').length - b[0].split('/').length || a[0].localeCompare(b[0]),
+    );
+    for (const [path, node] of orderedRest) {
+        const slash = path.lastIndexOf('/');
+        const parentWorld = slash >= 0 ? restWorldByPath.get(path.slice(0, slash)) : undefined;
+        const local = new THREE.Matrix4().compose(node.position, node.quaternion, node.scale);
+        restWorldByPath.set(path, parentWorld ? parentWorld.clone().multiply(local) : local);
+    }
+
     // Build the full node set including intermediate hierarchy nodes.
     const allPaths = new Set<string>();
+    for (const path of restWorldByPath.keys()) {
+        const segments = path.split('/');
+        for (let i = 1; i <= segments.length; i++) {
+            allPaths.add(segments.slice(0, i).join('/'));
+        }
+    }
     for (const path of worldByPath.keys()) {
         const segments = path.split('/');
         for (let i = 1; i <= segments.length; i++) {
@@ -100,6 +235,8 @@ export function rebuildSkeleton(palettes: Array<{ bonePaths: string[]; bindposes
     const inverseBinds: THREE.Matrix4[] = [];
 
     const worldOf = (path: string): THREE.Matrix4 => {
+        const rest = restWorldByPath.get(path);
+        if (rest) return rest;
         const direct = worldByPath.get(path);
         if (direct) return direct;
         // Pass-through containers (e.g. `face_Head` under `Bip001_Head`) have
@@ -133,9 +270,16 @@ export function rebuildSkeleton(palettes: Array<{ bonePaths: string[]; bindposes
         const world = worldOf(path);
         if (parent) {
             parent.add(bone);
-            const parentWorld = worldOf(parentPath);
-            const local = new THREE.Matrix4().copy(parentWorld).invert().multiply(world);
-            local.decompose(bone.position, bone.quaternion, bone.scale);
+            const rest = restByPath.get(path);
+            if (rest) {
+                bone.position.copy(rest.position);
+                bone.quaternion.copy(rest.quaternion);
+                bone.scale.copy(rest.scale);
+            } else {
+                const parentWorld = worldOf(parentPath);
+                const local = new THREE.Matrix4().copy(parentWorld).invert().multiply(world);
+                local.decompose(bone.position, bone.quaternion, bone.scale);
+            }
         } else {
             localRootAttach(bone, world);
         }

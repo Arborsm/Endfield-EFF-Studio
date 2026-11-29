@@ -69,6 +69,54 @@ def _fetch_latest_github_release(repo: str, timeout: float = 10.0) -> dict[str, 
     }
 
 
+def _github_json(url: str, timeout: float = 10.0) -> dict[str, Any]:
+    req = urllib.request.Request(
+        url,
+        headers={
+            'User-Agent': f'Endfield-EFF-Studio/{APP_VERSION}',
+            'Accept': 'application/vnd.github+json',
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode('utf-8', errors='replace'))
+
+
+def _fetch_eff_addon_continuous(repo: str, timeout: float = 10.0) -> dict[str, Any]:
+    """Check the upstream continuous-main feed (the addon's default channel)."""
+    release = _github_json(f'https://api.github.com/repos/{repo}/releases/tags/continuous', timeout)
+    assets = [a for a in release.get('assets') or [] if a.get('name') == 'eff-blender-update.json']
+    if release.get('draft') or len(assets) != 1:
+        raise RuntimeError('continuous update feed is not ready')
+    asset = assets[0]
+    feed = _github_json(str(asset.get('browser_download_url') or ''), timeout)
+    revision = str(feed.get('revision') or '')
+    version = feed.get('version') or []
+    if (feed.get('format') != 'EFF_BLENDER_UPDATE/1' or not re.fullmatch(r'[0-9a-f]{40}', revision)
+            or len(version) != 3):
+        raise RuntimeError('continuous update feed is invalid')
+    tag = 'v' + '.'.join(str(int(x)) for x in version)
+    return {
+        'ok': True,
+        'repo': repo,
+        'tag': tag,
+        'revision': revision,
+        'sha256': str(feed.get('sha256') or ''),
+        'download_url': str(feed.get('url') or ''),
+        'url': f'https://github.com/{repo}/commit/{revision}',
+        'published_at': str(asset.get('updated_at') or '')[:10],
+        'notes': 'Continuous main-channel build used by the upstream Blender add-on updater.',
+        'error': '',
+    }
+
+
+def _compare_revisions(repo: str, base: str, head: str, timeout: float = 8.0) -> str:
+    try:
+        data = _github_json(f'https://api.github.com/repos/{repo}/compare/{base}...{head}', timeout)
+        return str(data.get('status') or '')
+    except Exception:
+        return ''
+
+
 def _load_cache(cache_path: Path) -> dict[str, Any]:
     try:
         if cache_path.is_file():
@@ -108,14 +156,18 @@ def check_all_updates(
     to_fetch: dict[str, str] = {}
     for key, repo in repos.items():
         c_entry = (cached.get('repos') or {}).get(key)
-        if not force and c_entry and c_entry.get('ok') and (now - float(cached.get('checked_at') or 0)) < CACHE_TTL_SECONDS:
+        cache_usable = bool(c_entry and c_entry.get('ok') and (key != 'eff_addon' or c_entry.get('revision')))
+        if not force and cache_usable and (now - float(cached.get('checked_at') or 0)) < CACHE_TTL_SECONDS:
             remote_results[key] = c_entry
         else:
             to_fetch[key] = repo
 
     if to_fetch:
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-            futs = {ex.submit(_fetch_latest_github_release, repo): key for key, repo in to_fetch.items()}
+            futs = {
+                ex.submit(_fetch_eff_addon_continuous if key == 'eff_addon' else _fetch_latest_github_release, repo): key
+                for key, repo in to_fetch.items()
+            }
             for fut, key in futs.items():
                 try:
                     remote_results[key] = fut.result()
@@ -211,12 +263,31 @@ def check_all_updates(
     ad_local = str(ad_info.get('version') or (EFF_ADDON_VERSION if ad_info.get('ok') else ''))
     ad_rem = remote_results.get('eff_addon') or {}
     ad_tag = ad_rem.get('tag') or ''
+    ad_revision = str(ad_info.get('revision') or '')
+    ad_remote_revision = str(ad_rem.get('revision') or '')
     ad_has = bool(ad_local and ad_rem.get('ok') and is_newer_version(ad_local, ad_tag))
+    if ad_local and ad_rem.get('ok') and ad_remote_revision:
+        if ad_revision == ad_remote_revision:
+            ad_has = False
+        elif not re.fullmatch(r'[0-9a-f]{40}', ad_revision):
+            ad_has = True
+        else:
+            relation = _compare_revisions('ssice-a/EFF-blender', ad_revision, ad_remote_revision)
+            if relation == 'ahead':
+                ad_has = True
+            elif relation == 'behind':
+                ad_has = False
+    ad_local_label = f'v{ad_local}' if ad_local else tr('updates.status.not_installed')
+    if ad_local and re.fullmatch(r'[0-9a-f]{40}', ad_revision):
+        ad_local_label += f' ({ad_revision[:8]})'
+    ad_remote_label = ad_tag or '-'
+    if ad_remote_revision:
+        ad_remote_label += f' ({ad_remote_revision[:8]})'
     modules.append({
         'key': 'eff_addon',
         'name': tr('updates.name.eff_addon'),
-        'local_version': f'v{ad_local}' if ad_local else tr('updates.status.not_installed'),
-        'remote_version': ad_tag or '-',
+        'local_version': ad_local_label,
+        'remote_version': ad_remote_label,
         'has_update': ad_has,
         'can_in_app_update': True,
         'action': 'update-addon',

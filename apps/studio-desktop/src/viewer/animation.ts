@@ -50,10 +50,19 @@ export async function loadClip(url: string): Promise<LoadedClip> {
     });
 }
 
+const GLB_TO_EFF_BASIS = new THREE.Matrix4().set(
+    -1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1,
+);
+const GLB_TO_EFF_BASIS_INV = GLB_TO_EFF_BASIS.clone().invert();
+
 export function bakeClipForSkeleton(
     loaded: LoadedClip,
     effRoot: THREE.Bone,
     fps = 30,
+    convertGlbBasis = false,
 ): { clip: THREE.AnimationClip; resolved: number; unresolved: string[] } {
     const { clip, nodes } = loaded;
 
@@ -161,7 +170,11 @@ export function bakeClipForSkeleton(
             const glbNode = nodes.getObjectByName(bone.name);
             const adapter = boneAdapters.get(bone);
             if (!glbNode || !adapter) continue;
-            effWorld.copy(glbNode.matrixWorld).multiply(adapter);
+            if (convertGlbBasis) {
+                effWorld.copy(GLB_TO_EFF_BASIS).multiply(glbNode.matrixWorld).multiply(GLB_TO_EFF_BASIS_INV);
+            } else {
+                effWorld.copy(glbNode.matrixWorld).multiply(adapter);
+            }
             effWorlds.set(bone, effWorld.clone());
         }
 

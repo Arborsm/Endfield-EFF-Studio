@@ -5,7 +5,7 @@ The scene must contain both reconstructed objects (with ``efmi_component`` and
 A bone-slot map produced by ``studio/pipeline/blender/bone_slots.py`` supplies the
 Component -> official Mesh binding targets.
 """
-import bpy, sys, shutil, json, re, struct, hashlib, subprocess
+import bpy, sys, shutil, json, re, struct, hashlib, subprocess, inspect
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 from studio.pipeline.blender.runtime import ensure_eff_addon
@@ -453,13 +453,16 @@ def scoped_shared_candidates(armature):
         return object_bone_source_catalog(current_source_object, arm, addon, slot_donors)
     return original_shared_candidates(armature)
 
-def scoped_export_skin_binding(obj,armature,source_vertices,skin_cache=None):
+def scoped_export_skin_binding(obj,armature,source_vertices,skin_cache=None,*,independent=False):
     global current_source_object
     context=addon._skin_export_context(armature,skin_cache)
     context.pop('candidates',None)
     current_source_object=obj
     try:
-        return original_export_skin_binding(obj,armature,source_vertices,skin_cache)
+        kwargs={}
+        if 'independent' in inspect.signature(original_export_skin_binding).parameters:
+            kwargs['independent']=independent
+        return original_export_skin_binding(obj,armature,source_vertices,skin_cache,**kwargs)
     finally:
         current_source_object=None
 

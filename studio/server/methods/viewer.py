@@ -451,6 +451,7 @@ def describe_package(pkg_dir: Path) -> dict:
     textures = {}
     materials = {}
     meshes = {}
+    skeletons = {}
     renders = {}
     parts = {}
     replaces = {}
@@ -478,6 +479,8 @@ def describe_package(pkg_dir: Path) -> dict:
             }
         elif section.startswith('Mesh'):
             meshes[section] = {'path': fields.get('path', '')}
+        elif section.startswith('Skeleton'):
+            skeletons[section] = {'path': fields.get('path', '')}
         elif section.startswith('Render'):
             mat_slots = []
             for idx in range(16):
@@ -647,6 +650,7 @@ def describe_package(pkg_dir: Path) -> dict:
         'materialPayloads': material_payloads,
         'materialProps': material_props,
         'meshes': meshes,
+        'skeletons': skeletons,
         'meshMeta': mesh_meta,
         'parts': parts,
         'partGroups': part_groups,

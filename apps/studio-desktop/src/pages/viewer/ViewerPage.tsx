@@ -24,7 +24,7 @@ import {
 } from '../../viewer/effToonMaterial';
 import { resolveCharacterLighting } from '../../viewer/data/efmiLighting';
 import type { WarfarinFaceRigData } from '../../viewer/faceRig';
-import { rebuildSkeleton, skeletonForMesh } from '../../viewer/skeleton';
+import { parseEffSkeleton, rebuildSkeleton, skeletonForMesh } from '../../viewer/skeleton';
 import { loadClip, bakeClipForSkeleton, type ClipInfo, type PlaybackState } from '../../viewer/animation';
 import { studioFileUrl } from '../../files/studioFileUrl';
 import type { EffMesh } from '../../viewer/effmesh';
@@ -369,7 +369,24 @@ export function ViewerPage() {
                 const palettes = [...decoded.values()]
                     .filter((d) => d.mesh.bonePaths.length && d.mesh.bindposes.length)
                     .map((d) => ({ bonePaths: d.mesh.bonePaths, bindposes: d.mesh.bindposes }));
-                const shared = palettes.length ? rebuildSkeleton(palettes) : null;
+                const skeletonRestGroups = await Promise.all(
+                    packageModels.map(async (pkg) => {
+                        const entries = Object.values(pkg.skeletons ?? {}).filter((item) => item.path);
+                        if (!entries.length || !pkg.rootId) return [];
+                        const groups = await Promise.all(entries.map(async (entry) => {
+                            try {
+                                const response = await fetch(studioFileUrl(pkg.rootId!, entry.path));
+                                if (!response.ok) return [];
+                                return parseEffSkeleton(await response.arrayBuffer());
+                            } catch {
+                                return [];
+                            }
+                        }));
+                        return groups.flat();
+                    }),
+                );
+                const skeletonRestNodes = skeletonRestGroups.flat();
+                const shared = palettes.length ? rebuildSkeleton(palettes, skeletonRestNodes) : null;
 
                 const loaded: ScenePart[] = [];
                 await Promise.all(
@@ -611,7 +628,7 @@ export function ViewerPage() {
                     }
                     const loadedCompanion = await loadClip(studioFileUrl(companion.rootId, companion.relativePath));
                     if (companionRequest === companionRequestRef.current) {
-                        const bakedCompanion = bakeClipForSkeleton(loadedCompanion, root);
+                        const bakedCompanion = bakeClipForSkeleton(loadedCompanion, root, 30, true);
                         sceneHandle.current.setCompanionClip(bakedCompanion.clip, companion.loop !== false);
                     }
                 })().catch(() => {

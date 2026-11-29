@@ -12,8 +12,8 @@
 - Preferred Blender: `C:/Program Files/Blender Foundation/Blender 5.2/blender.exe` (5.2.5 LTS).
 - Fallback Blender: `E:/Software/Blender/blender.exe` (3.6.20); not used as the current verification baseline.
 - Upstream EFF Blender add-on reference source: `reference/upstream/EFF-blender/eiem_blender_addon.py`; actual runs/verification use the Blender-installed `C:\Users\26537\AppData\Roaming\Blender Foundation\Blender\5.2\scripts\addons\EFF_Blender\`. The two versions may differ — trust the installed copy's measured behavior.
-- AnimeStudio: `reference/AnimeStudio_v1.9.7_net10.0-windows/AnimeStudio.GUI.exe`.
-- The CLI can now auto-resolve/download Blender 5.2.5 portable, the EFF_Blender add-on, AnimeStudio, and the EFF shared native tools; download caches and indexes live in `dependencies/` and are not committed.
+- AnimeStudio: `dependencies/animestudio/AnimeStudio.GUI.exe`（当前 v1.9.9；旧的 `reference/AnimeStudio_v1.9.7_net10.0-windows` 仅作历史参考）。
+- The CLI can now auto-resolve/download Blender 5.2.5 portable, the EFF_Blender add-on, AnimeStudio, and the EFF shared native tools; download caches and indexes live in `dependencies/` and are not committed. EFF_Blender must use the upstream continuous main-channel feed rather than the lagging formal release zip; installs record `.version.json` with `tag`, `revision` and `channel`.
 - The `bpy-module` backend has been verified to export fully in the project `.venv`; the release CLI still defaults to the external `blender.exe`.
 
 ## Git and content boundaries

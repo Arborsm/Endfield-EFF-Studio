@@ -72,6 +72,7 @@ export interface PackageModel {
     >;
     partGroups?: PartGroup[];
     meshes: Record<string, { path: string }>;
+    skeletons?: Record<string, { path: string }>;
     meshMeta: Record<
         string,
         {
