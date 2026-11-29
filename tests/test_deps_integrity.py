@@ -46,6 +46,50 @@ class BlenderIntegrityTests(unittest.TestCase):
             self.assertNotEqual(Path(cmd[0]), exe)
             self.assertLessEqual(run.call_args.kwargs['timeout'], 8)
 
+    def test_validate_blender_caches_deterministic_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            resolver = DependencyResolver(base, interactive=False, assume_yes=True, allow_download=False)
+            install = base / 'blender-cache-one'
+            install.mkdir()
+            _blender_tree(install)
+            exe = install / 'blender.exe'
+            with mock.patch.object(DependencyResolver, 'blender_version', return_value=(5, 2, 5)) as ver,                     mock.patch.object(DependencyResolver, 'blender_python_error', return_value=None) as smoke:
+                first = resolver.validate_blender(exe)
+                second = resolver.validate_blender(exe)
+            self.assertEqual(first, second)
+            self.assertEqual(first[0], (5, 2, 5))
+            self.assertEqual(ver.call_count, 1)
+            self.assertEqual(smoke.call_count, 1)
+
+    def test_validate_blender_cache_invalidates_on_file_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            resolver = DependencyResolver(base, interactive=False, assume_yes=True, allow_download=False)
+            install = base / 'blender-cache-two'
+            install.mkdir()
+            _blender_tree(install)
+            exe = install / 'blender.exe'
+            with mock.patch.object(DependencyResolver, 'blender_version', return_value=(5, 2, 5)) as ver,                     mock.patch.object(DependencyResolver, 'blender_python_error', return_value=None):
+                resolver.validate_blender(exe)
+                pyd = install / '5.2' / 'python' / 'DLLs' / 'unicodedata.pyd'
+                pyd.write_bytes(b'changed-payload')
+                resolver.validate_blender(exe)
+            self.assertEqual(ver.call_count, 2)
+
+    def test_validate_blender_does_not_cache_transient_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            resolver = DependencyResolver(base, interactive=False, assume_yes=True, allow_download=False)
+            install = base / 'blender-cache-three'
+            install.mkdir()
+            _blender_tree(install)
+            exe = install / 'blender.exe'
+            with mock.patch.object(DependencyResolver, 'blender_version', return_value=None) as ver:
+                resolver.validate_blender(exe)
+                resolver.validate_blender(exe)
+            self.assertEqual(ver.call_count, 2)
+
     def test_usable_blender_rejects_partial_portable_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

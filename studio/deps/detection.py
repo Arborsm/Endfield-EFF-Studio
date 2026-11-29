@@ -1,6 +1,6 @@
 """Local dependency and game installation detection."""
 from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, threading, time, urllib.request, zipfile
 
 from studio.paths import app_root
 from studio.i18n import tr
@@ -15,6 +15,32 @@ from studio.deps.constants import (
     EFF_ADDON_URL,
     EFF_ADDON_VERSION,
 )
+
+
+_BLENDER_CHECK_LOCK = threading.Lock()
+_BLENDER_CHECK_CACHE: dict = {}
+_BLENDER_KEY_FILES = (
+    'blender.exe',
+    '5.2/python/bin/python.exe',
+    '5.2/python/DLLs/unicodedata.pyd',
+    '5.2/scripts/modules/addon_utils.py',
+    '5.2/datafiles/fonts/Inter.woff2',
+)
+
+
+def _blender_fingerprint(path) -> tuple:
+    """Fingerprint the files that determine Blender validation outcome."""
+    exe = Path(path).expanduser().resolve()
+    root = exe.parent
+    parts = []
+    for rel in _BLENDER_KEY_FILES:
+        target = exe if rel == 'blender.exe' else root.joinpath(*rel.split('/'))
+        try:
+            st = target.stat()
+            parts.append((rel, st.st_mtime_ns, st.st_size))
+        except OSError:
+            parts.append((rel, 0, -1))
+    return tuple(parts)
 
 
 class DetectionMixin:
@@ -53,7 +79,8 @@ class DetectionMixin:
     def blender_version(path):
         try:
             cp = subprocess.run([str(path), '--version'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding='utf-8', errors='replace', timeout=15)
+                                text=True, encoding='utf-8', errors='replace', timeout=15,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except Exception:
             return None
         match = re.search(r'Blender\s+(\d+)\.(\d+)\.(\d+)', cp.stdout or '')
@@ -81,6 +108,7 @@ class DetectionMixin:
                 cmd,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding='utf-8', errors='replace', timeout=timeout,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
         except Exception as exc:
             return str(exc)
@@ -89,21 +117,45 @@ class DetectionMixin:
             tail = ' | '.join(line.strip() for line in output.splitlines() if line.strip())[-500:]
             return f'exit {cp.returncode}: {tail or "embedded Python smoke test produced no output"}'
         return None
+    def validate_blender(self, path):
+        """Return ``(version, missing, python_error)`` with process-wide caching.
+
+        Desktop pages each trigger dependency probes, and every uncached probe
+        spawns ``blender.exe --version`` plus an embedded-Python smoke process.
+        Under antivirus scanning those spawns can take seconds apiece and
+        occasionally time out, which made the Blender card flip-flop between
+        ready/not-ready. Validation outcomes are deterministic for a given
+        file tree, so cache them keyed by the fingerprints of every file that
+        can affect the result; any reinstall or repair invalidates the entry.
+        Outcomes that hint at transient subprocess failure are never cached.
+        """
+        key = str(Path(path).expanduser().resolve())
+        fp = _blender_fingerprint(path)
+        with _BLENDER_CHECK_LOCK:
+            cached = _BLENDER_CHECK_CACHE.get(key)
+            if cached and cached['fp'] == fp:
+                return cached['version'], list(cached['missing']), cached['python_error']
+            version = self.blender_version(path)
+            missing = self.blender_missing_support_files(path)
+            python_error = self.blender_python_error(path) if version and version[:2] == (5, 2) and not missing else None
+            transient = version is None or python_error is not None
+            if not transient:
+                _BLENDER_CHECK_CACHE[key] = {'fp': fp, 'version': version, 'missing': list(missing), 'python_error': python_error}
+            return version, missing, python_error
+
     def usable_blender(self, path):
         if not self.valid_blender(path):
             return False
-        version = self.blender_version(path)
+        version, missing, python_error = self.validate_blender(path)
         if version is None:
             self.log(f'ignoring Blender with unreadable version: {path}')
             return False
         if version[:2] != (5, 2):
             self.log(f'ignoring Blender {version}; need 5.2.x: {path}')
             return False
-        missing = self.blender_missing_support_files(path)
         if missing:
             self.log(f'ignoring incomplete Blender {path}; missing {", ".join(missing)}')
             return False
-        python_error = self.blender_python_error(path)
         if python_error:
             self.log(f'ignoring Blender with broken embedded Python {path}: {python_error}')
             return False
@@ -387,6 +439,7 @@ class DetectionMixin:
         # Blender 5.2
         b_found = None
         b_ver = None
+        b_reject_hint = ''
         env_b = os.environ.get('EFMI_BLENDER')
         for cand in (
             Path(explicit_blender).expanduser() if explicit_blender else None,
@@ -398,19 +451,25 @@ class DetectionMixin:
             if cand and cand.is_dir():
                 cand = cand / 'blender.exe'
             if self.valid_blender(cand):
-                ver = self.blender_version(cand)
-                missing = self.blender_missing_support_files(cand)
-                python_error = self.blender_python_error(cand) if ver and ver[:2] == (5, 2) and not missing else None
+                ver, missing, python_error = self.validate_blender(cand)
                 if ver and ver[:2] == (5, 2) and not missing and not python_error:
                     b_found = str(cand.resolve())
                     b_ver = '.'.join(map(str, ver))
                     break
+                if ver is None:
+                    b_reject_hint = tr('deps.hint.blender_version_unknown', path=cand)
+                elif ver[:2] != (5, 2):
+                    b_reject_hint = tr('deps.hint.blender_wrong_version', path=cand, version='.'.join(map(str, ver)))
+                elif missing:
+                    b_reject_hint = tr('deps.hint.blender_incomplete', path=cand, missing=', '.join(missing))
+                elif python_error:
+                    b_reject_hint = tr('deps.hint.blender_broken_python', path=cand, error=python_error)
         out['blender'] = {
             'name': f'Blender {BLENDER_VERSION} Portable',
             'ok': bool(b_found),
             'version': b_ver or '',
             'path': b_found or '',
-            'hint': f'v{b_ver}' if b_ver else tr('deps.hint.blender_missing', version=BLENDER_VERSION),
+            'hint': (f'v{b_ver}' if b_ver else (b_reject_hint or tr('deps.hint.blender_missing', version=BLENDER_VERSION))),
             'installable': True,
         }
 

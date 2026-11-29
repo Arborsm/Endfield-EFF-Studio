@@ -51,8 +51,7 @@ class BlenderMixin:
         install = self.deps_dir / 'blender'
         self.install_archive('Blender', archive, install, 'blender.exe')
         installed = (install / 'blender.exe').resolve()
-        missing = self.blender_missing_support_files(installed)
-        python_error = None if missing else self.blender_python_error(installed)
+        _ver, missing, python_error = self.validate_blender(installed)
         if missing or python_error:
             detail = ', '.join(missing) if missing else str(python_error)
             raise RuntimeError(tr('deps.errors.incomplete_blender_install', path=installed, detail=detail))
