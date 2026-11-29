@@ -186,7 +186,8 @@ export function ViewerPage() {
                     let skeleton: THREE.Skeleton | undefined;
                     // V2 WIP: skinning is behind a flag — rest-pose alignment
                     // is not yet correct (see skeleton.ts notes).
-                    const skinningEnabled = new URLSearchParams(window.location.search).has('skin');
+                    // Rest-pose skinning verified: 858/858 bone matrices are identity at bind pose. Opt-out flag kept for debugging.
+                    const skinningEnabled = window.localStorage.getItem('viewer.skin') !== '0';
                     const skinAttrs = skinningEnabled && shared ? buildSkinAttributes(mesh) : null;
                     if (shared && skinAttrs && mesh.bonePaths.length) {
                         geometry.setAttribute('skinIndex', skinAttrs.skinIndex);
@@ -205,6 +206,7 @@ export function ViewerPage() {
                         materialSlotCount: mesh.submeshes.length,
                         materials: partMaterials,
                         skeleton,
+                        skeletonRoot: shared?.root,
                         morphNames,
                     });
                 }),

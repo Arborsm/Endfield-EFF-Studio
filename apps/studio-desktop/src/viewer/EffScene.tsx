@@ -12,6 +12,7 @@ export interface ScenePart {
     materialSlotCount: number;
     materials?: THREE.Material[];
     skeleton?: THREE.Skeleton;
+    skeletonRoot?: THREE.Bone;
     morphNames?: string[];
 }
 
@@ -153,8 +154,13 @@ export function EffScene({
             let mesh: THREE.Mesh;
             if (part.skeleton) {
                 const skinned = new THREE.SkinnedMesh(part.geometry, part.materials ?? materials);
-                const root = part.skeleton.bones[0];
-                if (root && root.parent == null && skeletonRoot == null) {
+                // The skeleton root must enter the scene graph or bone
+                // matrixWorld never updates (bones stay at identity and the
+                // mesh renders mangled). bones[0] is a PALETTE bone — often a
+                // leaf — so the shared hierarchy root is passed separately.
+                const root = part.skeletonRoot;
+                if (root && skeletonRoot == null) {
+                    if (root.parent) root.parent.remove(root);
                     state.scene.add(root);
                     skeletonRoot = root;
                 }
