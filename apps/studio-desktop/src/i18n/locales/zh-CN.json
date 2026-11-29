@@ -1,0 +1,21 @@
+{
+  "nav": { "home": "主页", "workspace": "转换", "queue": "队列", "library": "模组库", "deps": "依赖", "logs": "日志" },
+  "backend": { "connecting": "后端连接中…", "ready": "后端就绪", "degraded": "后端异常" },
+  "home": {
+    "title": "环境摘要", "blender": "Blender", "addon": "EFF 插件", "sharedTools": "共享工具",
+    "animeStudio": "AnimeStudio", "gameDir": "游戏目录", "ok": "就绪", "missing": "缺失",
+    "goDeps": "前往依赖页", "version": "版本", "dataRoot": "数据根", "resourceRoot": "资源根"
+  },
+  "deps": {
+    "title": "依赖管理", "probe": "重新探测", "install": "安装", "installAll": "安装全部缺失",
+    "cancel": "取消", "installing": "安装中", "path": "路径", "status": "状态", "customPath": "自定义路径",
+    "blender": "Blender", "addon": "EFF Blender 插件", "animestudio": "AnimeStudio", "sharedTools": "EFF 共享原生工具",
+    "index": "EFF 索引", "gameDir": "游戏目录"
+  },
+  "logs": {
+    "title": "日志", "empty": "暂无日志", "clear": "清空", "autoscroll": "自动滚动",
+    "filterJob": "按任务过滤", "all": "全部任务"
+  },
+  "jobs": { "running": "运行中", "done": "完成", "error": "失败", "cancelled": "已取消" },
+  "common": { "confirm": "确认", "cancel": "取消", "close": "关闭", "language": "语言", "theme": "主题", "dark": "深色", "light": "浅色", "system": "跟随系统" }
+}

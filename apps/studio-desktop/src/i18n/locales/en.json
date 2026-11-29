@@ -1,0 +1,21 @@
+{
+  "nav": { "home": "Home", "workspace": "Convert", "queue": "Queue", "library": "Library", "deps": "Dependencies", "logs": "Logs" },
+  "backend": { "connecting": "Connecting to backend…", "ready": "Backend ready", "degraded": "Backend degraded" },
+  "home": {
+    "title": "Environment", "blender": "Blender", "addon": "EFF add-on", "sharedTools": "Shared tools",
+    "animeStudio": "AnimeStudio", "gameDir": "Game directory", "ok": "Ready", "missing": "Missing",
+    "goDeps": "Open dependencies", "version": "Version", "dataRoot": "Data root", "resourceRoot": "Resource root"
+  },
+  "deps": {
+    "title": "Dependencies", "probe": "Probe again", "install": "Install", "installAll": "Install all missing",
+    "cancel": "Cancel", "installing": "Installing", "path": "Path", "status": "Status", "customPath": "Custom path",
+    "blender": "Blender", "addon": "EFF Blender add-on", "animestudio": "AnimeStudio", "sharedTools": "EFF shared native tools",
+    "index": "EFF index", "gameDir": "Game directory"
+  },
+  "logs": {
+    "title": "Logs", "empty": "No logs yet", "clear": "Clear", "autoscroll": "Auto-scroll",
+    "filterJob": "Filter by job", "all": "All jobs"
+  },
+  "jobs": { "running": "Running", "done": "Done", "error": "Failed", "cancelled": "Cancelled" },
+  "common": { "confirm": "Confirm", "cancel": "Cancel", "close": "Close", "language": "Language", "theme": "Theme", "dark": "Dark", "light": "Light", "system": "System" }
+}
