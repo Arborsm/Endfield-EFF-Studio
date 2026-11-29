@@ -694,3 +694,25 @@ rim 灯每盏 4×float4：`position.xyz+1/range`、`color.rgb+falloff`、
 
 总量约 400 行 GLSL，集中在 `viewer/shaders/efmiToon.glsl.ts` 与 `EffToonMaterial`。
 V3 验收必须包含同 mod、同姿态、同相机截图 diff；不允许只凭“看起来像”。
+
+
+## 附录 D. 实施状态（2026-03 会话记录）
+
+| 波次 | 状态 | 关键提交 |
+|---|---|---|
+| W0–W6 P0 主线 | 完成 | `7a19385`…`a4871f2` |
+| V1 静态查看器 | 完成并验收 | `321c79b`（梨诺纹理渲染 869ms 首渲、KeySwitch 切换正确） |
+| V2 蒙皮/动画 | 核心验收达成 | `cca9c92`（858/858 骨骼恒等）、`54b9e39`（烘焙重定向 idle 播放） |
+| V2 形状滑条 | 管线就绪、无样本验收 | morph pipeline 已实现（morphTargetsRelative），但梨诺 blend frames=0 且无其他含 ShapeControl 的导出包；需先用管线转换一个带 shape 的角色（如庄方宜）再验收 |
+| V3 卡通着色 | 未开始 | 数据链缺口：包内只有 diffuse/normal/lightmap，ramp/SDF/cutout 在官方 `.mat` 与 `inputs/eff-character-sources`，需先解析 `.mat` 格式 |
+| V4 对比/审计 | 未开始 | 依赖 V3 |
+| G1 GameBanana | 完成并验收 | `5c04119`（feed 1320 mods、15/15 缩略图、下载→MD5→drop 分类 staging 实测） |
+
+### V2 实证事实（调查成本高，勿再重蹈）
+
+- EFFMESH `bindposes` 是 **inverse bind matrices**，行向量布局（平移在末行）；按列主序重解读即完成转置，不得二次转置。
+- inverse bind 是 **mesh 私有绑定**，跨 mesh 不得合并（上游注释实锤）。
+- three.js `skeleton.bones[0]` 可能是 palette 叶骨而非骨架根；骨架必须显式挂进 scene graph，否则 `matrixWorld` 永为 identity。
+- Warfarin GLB 动画轨道的局部 TRS **不可直接移植**（源/目标骨架 rest 分配与局部轴向不同）。实证转换是**世界空间** `world_eff = rotY(-90°) · world_glb`（跨骨骼偏差 <0.03）；正确管线是逐帧烘焙：源骨架采样→世界矩阵→转换→EFF 父链反解 local TRS→烘焙目标 clip。
+- clip 中 94 条 driven bones 里 59 条是 Nub/Twist/Finger 辅助骨、12 条是 IK/武器骨；关键骨（骨盆/脊柱/四肢/头）0 未解析。
+- GameBanana apiv13 **不支持匿名文本搜索**（Mod/Index 需要分类过滤，`_sName` 自由文本返回 400）—— 与 nahida parity 一致。

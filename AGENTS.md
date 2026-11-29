@@ -1,4 +1,4 @@
-﻿# Agent Notes
+# Agent Notes
 
 ## Working principles
 
@@ -36,6 +36,9 @@
 - 梨诺 (Lino): the current test package `plugin\mods\梨诺-efmi-static-test` was installed from `outputs/exports/梨诺-efmi-static-test-v6-normals`. Offline bone_sources/importer/geometry/INI audits pass, and the user has confirmed materials work in-game.
 - 庄方宜 (Zhuang Fangyi): the current test package `plugin\mods\zhuangfangyi-efmi-static-test` was installed from `outputs/exports/zhuangfangyi-efmi-lod-debug2`, including static materials, `$swapkey*`, colour variants and LOD0-for-all-LOD. See `docs/sample-status.md` for detailed status.
 - `scripts/legacy/export_reconstructed_zhuangfy.py` is the old Zhuang Fangyi prototype with switch/material experiments; prefer the generic pipeline for new work and never treat it as a source of format facts.
+
+- Studio viewer (V2) verified facts: EFFMESH `bindposes` are inverse bind matrices in row-vector layout — reinterpret as column-major once, never transpose twice. Inverse binds are per-mesh private, never merge across meshes. three.js skeletons must be explicitly parented into the scene graph or `matrixWorld` stays identity. Warfarin GLB clip retargeting only works as world-space baking (`world_eff = rotY(-90°) · world_glb`); local TRS transplant is mathematically impossible across these rigs.
+- GameBanana apiv13 has no anonymous text search; `Mod/Index` requires `_aFilters[Generic_Category]`. Thumbnails live at `_aPreviewContent.screenshot` (`_sBaseUrl` + `_sFile530`).
 
 ## Verification requirements
 
