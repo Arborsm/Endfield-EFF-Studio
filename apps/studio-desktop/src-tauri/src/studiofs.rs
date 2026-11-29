@@ -1,0 +1,299 @@
+//! `studiofs` custom protocol handler.
+//!
+//! URL shape: `studiofs://localhost/<rootId>/<percent-encoded-relative-path>`
+//! (in the WebView2 runtime this arrives as `http://studiofs.localhost/...`).
+//!
+//! Security rules:
+//! - only registered rootIds are served, everything else is 403;
+//! - each path segment is percent-decoded separately; decoded segments may
+//!   not be empty, `.`, `..` or contain `\` / control characters;
+//! - the joined path is canonicalized and must stay inside the canonical
+//!   root, so junction/symlink escapes are rejected with 403;
+//! - single-range `Range: bytes=a-b` requests are supported (206); invalid
+//!   or unsatisfiable ranges get 416.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+
+use tauri::http::{Method, Request, Response, StatusCode};
+use tauri::{AppHandle, Manager};
+
+use crate::roots::RootRegistry;
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 3 > bytes.len() {
+                return None;
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+fn decode_segment(segment: &str) -> Option<String> {
+    let raw = percent_decode(segment)?;
+    let text = String::from_utf8(raw).ok()?;
+    if text.is_empty()
+        || text == "."
+        || text == ".."
+        || text.chars().any(|c| c < '\u{20}' || c == '\\' || c == '\u{7f}')
+    {
+        return None;
+    }
+    // Reject drive/namespace injection in any segment position.
+    if text.contains(':') {
+        return None;
+    }
+    Some(text)
+}
+
+fn mime_for(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("json") => "application/json",
+        Some("glb") => "model/gltf-binary",
+        Some("txt") | Some("log") => "text/plain; charset=utf-8",
+        Some("ini") => "text/plain; charset=utf-8",
+        Some("html") => "text/html; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn build_response(
+    status: StatusCode,
+    mime: &str,
+    body: Vec<u8>,
+    extra_headers: &[(&str, String)],
+) -> Response<Vec<u8>> {
+    let mut builder = Response::builder()
+        .status(status)
+        .header("Content-Type", mime)
+        .header("Accept-Ranges", "bytes")
+        .header("Cache-Control", "no-cache")
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Expose-Headers", "*");
+    for (key, value) in extra_headers {
+        builder = builder.header(*key, value);
+    }
+    builder.body(body).unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+fn error_response(status: StatusCode) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Expose-Headers", "*")
+        .body(Vec::new())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+/// Parse a single-range `bytes=start-end` header value.
+/// Returns Ok(Some((start, end_inclusive))) for a valid satisfiable range
+/// against `len`, Ok(None) when no range header is present, and Err(())
+/// for malformed/unsatisfiable ranges.
+fn parse_range(header: Option<&str>, len: u64) -> Result<Option<(u64, u64)>, ()> {
+    let value = match header {
+        Some(v) => v.trim(),
+        None => return Ok(None),
+    };
+    let spec = match value.strip_prefix("bytes=") {
+        Some(s) => s,
+        None => return Err(()),
+    };
+    if spec.contains(',') {
+        // Multipart ranges are not supported.
+        return Err(());
+    }
+    let (start_s, end_s) = spec.split_once('-').ok_or(())?;
+    if len == 0 {
+        return Err(());
+    }
+    if start_s.is_empty() {
+        // Suffix range: last N bytes.
+        let suffix: u64 = end_s.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = len.saturating_sub(suffix);
+        return Ok(Some((start, len - 1)));
+    }
+    let start: u64 = start_s.parse().map_err(|_| ())?;
+    if start >= len {
+        return Err(());
+    }
+    let end = if end_s.is_empty() {
+        len - 1
+    } else {
+        end_s.parse::<u64>().map_err(|_| ())?.min(len - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok(Some((start, end)))
+}
+
+fn resolve_request(
+    app: &AppHandle,
+    uri_path: &str,
+) -> Result<(PathBuf, String), StatusCode> {
+    let trimmed = uri_path.trim_start_matches('/');
+    let mut segments = trimmed.split('/');
+    let root_id = segments.next().unwrap_or("");
+    let registry = app.state::<RootRegistry>();
+    let root = registry
+        .resolve(root_id)
+        .ok_or(StatusCode::FORBIDDEN)?;
+
+    let mut path = root.clone();
+    let mut rel_parts = Vec::new();
+    for raw_segment in segments {
+        if raw_segment.is_empty() {
+            continue;
+        }
+        let segment = decode_segment(raw_segment).ok_or(StatusCode::FORBIDDEN)?;
+        path.push(&segment);
+        rel_parts.push(segment);
+    }
+    if rel_parts.is_empty() {
+        // Root directory itself is never served.
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let canonical = std::fs::canonicalize(&path).map_err(|_| StatusCode::NOT_FOUND)?;
+    if !canonical.starts_with(&root) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !canonical.is_file() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok((canonical, rel_parts.join("/")))
+}
+
+pub fn handle_request(
+    app: &AppHandle,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    let method = request.method().clone();
+    if method != Method::GET && method != Method::HEAD {
+        return error_response(StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    let (path, _rel) = match resolve_request(app, request.uri().path()) {
+        Ok(v) => v,
+        Err(status) => return error_response(status),
+    };
+
+    let len = match std::fs::metadata(&path) {
+        Ok(m) => m.len(),
+        Err(_) => return error_response(StatusCode::NOT_FOUND),
+    };
+    let mime = mime_for(&path);
+
+    if len == 0 {
+        return build_response(
+            StatusCode::OK,
+            mime,
+            Vec::new(),
+            &[("Content-Length", "0".to_string())],
+        );
+    }
+
+    let range_header = request
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok());
+
+    let (status, start, end) = match parse_range(range_header, len) {
+        Ok(None) => (StatusCode::OK, 0u64, len.saturating_sub(1)),
+        Ok(Some((s, e))) => (StatusCode::PARTIAL_CONTENT, s, e),
+        Err(()) => {
+            return build_response(
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "text/plain; charset=utf-8",
+                Vec::new(),
+                &[("Content-Range", format!("bytes */{len}"))],
+            );
+        }
+    };
+
+    let body = if method == Method::HEAD {
+        Vec::new()
+    } else {
+        match read_range(&path, start, end) {
+            Some(bytes) => bytes,
+            None => return error_response(StatusCode::INTERNAL_SERVER_ERROR),
+        }
+    };
+
+    let content_len = if len == 0 { 0 } else { end - start + 1 };
+    let mut extra: Vec<(&str, String)> = vec![("Content-Length", content_len.to_string())];
+    if status == StatusCode::PARTIAL_CONTENT {
+        extra.push((
+            "Content-Range",
+            format!("bytes {start}-{end}/{len}"),
+        ));
+    }
+    build_response(status, mime, body, &extra)
+}
+
+fn read_range(path: &std::path::Path, start: u64, end: u64) -> Option<Vec<u8>> {
+    if end < start {
+        return Some(Vec::new());
+    }
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let count = end - start + 1;
+    let mut buf = vec![0u8; count as usize];
+    file.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// Debug/test command: expose how a studiofs-ish path resolves, so the
+/// frontend spike page can verify traversal rejection without screenshots.
+#[tauri::command]
+pub fn studiofs_check(
+    app: AppHandle,
+    root_id: String,
+    relative_path: String,
+) -> Result<String, String> {
+    let encoded = relative_path
+        .split('/')
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    let uri_path = format!("/{root_id}/{encoded}");
+    match resolve_request(&app, &uri_path) {
+        Ok((path, rel)) => Ok(format!("ok:{rel}:{}", path.display())),
+        Err(status) => Err(format!("status:{}", status.as_u16())),
+    }
+}

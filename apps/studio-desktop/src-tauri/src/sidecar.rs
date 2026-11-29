@@ -1,0 +1,255 @@
+//! Python backend sidecar lifecycle and JSON-RPC stdio forwarding.
+//!
+//! The frontend never touches stdio directly: it invokes `studio_invoke`
+//! with one JSON-RPC message object, this module appends the newline and
+//! writes it to the backend stdin. A reader thread parses stdout lines,
+//! updates the local root registry for `fs.roots` messages *before*
+//! re-emitting, and forwards everything to the webview as `studio-rpc`
+//! events.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Mutex;
+use std::thread;
+
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::roots::RootRegistry;
+
+pub struct SidecarState {
+    stdin: Mutex<Option<ChildStdin>>,
+    child: Mutex<Option<Child>>,
+}
+
+impl SidecarState {
+    pub fn new() -> Self {
+        Self {
+            stdin: Mutex::new(None),
+            child: Mutex::new(None),
+        }
+    }
+}
+
+impl Drop for SidecarState {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+            }
+        }
+    }
+}
+
+/// Compile-time source-tree root: `<repo>/apps/studio-desktop/src-tauri`
+/// is the manifest dir, so the repo root is three levels up. Only valid in
+/// development checkouts; release builds resolve the backend relative to
+/// the executable instead.
+fn dev_repo_root() -> Option<PathBuf> {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo = manifest.ancestors().nth(3)?.to_path_buf();
+    if repo.join("studio").join("server").join("__main__.py").is_file() {
+        Some(repo)
+    } else {
+        None
+    }
+}
+
+fn dev_python(repo: &std::path::Path) -> PathBuf {
+    let venv_python = repo.join(".venv").join("Scripts").join("python.exe");
+    if venv_python.is_file() {
+        venv_python
+    } else {
+        PathBuf::from("python")
+    }
+}
+
+struct BackendLaunch {
+    program: PathBuf,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+}
+
+fn resolve_backend_launch() -> Result<BackendLaunch, String> {
+    // 1. Explicit override for tests and development.
+    if let Ok(exe) = std::env::var("STUDIO_BACKEND_EXE") {
+        let resource = std::env::var("STUDIO_RESOURCE_ROOT").ok();
+        let data = std::env::var("STUDIO_DATA_ROOT").ok();
+        let mut args = Vec::new();
+        if let Some(r) = resource {
+            args.push("--resource-root".into());
+            args.push(r);
+        }
+        if let Some(d) = data {
+            args.push("--data-root".into());
+            args.push(d);
+        }
+        return Ok(BackendLaunch {
+            program: PathBuf::from(exe),
+            args,
+            cwd: None,
+        });
+    }
+
+    // 2. Development: run the Python module straight from the checkout.
+    if let Some(repo) = dev_repo_root() {
+        let root = repo.to_string_lossy().to_string();
+        return Ok(BackendLaunch {
+            program: dev_python(&repo),
+            args: vec![
+                "-m".into(),
+                "studio.server".into(),
+                "--resource-root".into(),
+                root.clone(),
+                "--data-root".into(),
+                root,
+            ],
+            cwd: Some(repo),
+        });
+    }
+
+    // 3. Release layout: frozen backend next to the host executable.
+    //    Full packaging resolution is completed in wave W6.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in [
+                "studio_backend-x86_64-pc-windows-msvc.exe",
+                "studio_backend.exe",
+            ] {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Ok(BackendLaunch {
+                        program: candidate,
+                        args: Vec::new(),
+                        cwd: None,
+                    });
+                }
+            }
+        }
+    }
+
+    Err("no usable studio backend found".into())
+}
+
+pub fn spawn_backend(app: &AppHandle) {
+    let launch = match resolve_backend_launch() {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = app.emit("studio-backend-error", err);
+            return;
+        }
+    };
+
+    let mut command = Command::new(&launch.program);
+    command
+        .args(&launch.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(cwd) = &launch.cwd {
+        command.current_dir(cwd);
+    }
+    // Avoid flashing a console window for the console-subsystem python.exe.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = match command.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = app.emit(
+                "studio-backend-error",
+                format!("failed to spawn backend: {err}"),
+            );
+            return;
+        }
+    };
+
+    let child_stdin = child.stdin.take();
+    let child_stdout = child.stdout.take();
+    let child_stderr = child.stderr.take();
+
+    {
+        let state = app.state::<SidecarState>();
+        if let Ok(mut guard) = state.stdin.lock() {
+            *guard = child_stdin;
+        }
+        if let Ok(mut guard) = state.child.lock() {
+            *guard = Some(child);
+        };
+    }
+
+    // stdout reader: the only protocol channel.
+    if let Some(stdout) = child_stdout {
+        let handle = app.clone();
+        thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                let line = match line {
+                    Ok(l) => l,
+                    Err(_) => break,
+                };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let parsed: serde_json::Value = match serde_json::from_str(trimmed) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                // Update the local root registry before the frontend can
+                // observe the roots, so studiofs never lags behind.
+                if parsed.get("method").and_then(|m| m.as_str()) == Some("fs.roots") {
+                    update_roots(&handle, &parsed);
+                }
+                let _ = handle.emit("studio-rpc", &parsed);
+            }
+            let _ = handle.emit("studio-backend-exit", serde_json::json!({}));
+        });
+    }
+
+    // stderr reader: free-form diagnostics, forwarded for the logs page.
+    if let Some(stderr) = child_stderr {
+        let handle = app.clone();
+        thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                let _ = handle.emit(
+                    "studio-backend-stderr",
+                    serde_json::json!({ "line": line }),
+                );
+            }
+        });
+    }
+}
+
+fn update_roots(app: &AppHandle, message: &serde_json::Value) {
+    let roots = message
+        .get("params")
+        .and_then(|p| p.get("roots"))
+        .and_then(|r| r.as_array());
+    let Some(roots) = roots else { return };
+    let registry = app.state::<RootRegistry>();
+    for entry in roots {
+        let id = entry.get("id").and_then(|v| v.as_str());
+        let path = entry.get("path").and_then(|v| v.as_str());
+        if let (Some(id), Some(path)) = (id, path) {
+            registry.register(id, std::path::Path::new(path));
+        }
+    }
+}
+
+#[tauri::command]
+pub fn studio_invoke(state: State<SidecarState>, message: serde_json::Value) -> Result<(), String> {
+    let line = serde_json::to_string(&message).map_err(|e| e.to_string())?;
+    let mut guard = state.stdin.lock().map_err(|_| "sidecar lock poisoned")?;
+    let stdin = guard.as_mut().ok_or("backend is not running")?;
+    stdin
+        .write_all(line.as_bytes())
+        .and_then(|_| stdin.write_all(b"\n"))
+        .and_then(|_| stdin.flush())
+        .map_err(|e| format!("failed to write to backend stdin: {e}"))
+}
