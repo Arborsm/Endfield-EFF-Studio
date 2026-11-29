@@ -98,8 +98,7 @@ DWORD WINAPI UiThreadProc(LPVOID) {
     bool hookOk = EffHotkeyBridge::Install(dir);
     g_manager.Log("Plugin started (toggleVK=" + std::to_string(g_toggleVK.load()) +
                   ", effKeyHook=" + std::string(hookOk ? "1" : "0") +
-                  ", effControlHook=" + std::string(EffControlHook::IsInstalled() ? "1" : "0") +
-                  ", scanHits=" + std::to_string(EffControlHook::ScanHitCount()) +
+                  ", effControlApi=" + std::string(EffControlApi::Available() ? "1" : "0") +
                   ", blockHotkeys=" + std::string(g_manager.blockModHotkeys ? "1" : "0") + ")");
 
     if (!g_ui.Create(&g_manager, false)) {
@@ -121,26 +120,20 @@ DWORD WINAPI UiThreadProc(LPVOID) {
         }
         if (g_stopping.load()) break;
 
-        // If eff.dll loaded slightly after us, retry both hooks quietly every 1s.
-        // The SubmitValues filter is mandatory for safe targeted clicks.
-        if (!EffHotkeyBridge::IsInstalled() || !EffControlHook::IsInstalled()) {
+        // If eff.dll loaded slightly after us, retry the key hook quietly every 1s.
+        if (!EffHotkeyBridge::IsInstalled()) {
             ULONGLONG now = GetTickCount64();
             if (now - lastHookRetry >= 1000) {
                 lastHookRetry = now;
                 bool keyBefore = EffHotkeyBridge::IsInstalled();
-                bool ctrlBefore = EffControlHook::IsInstalled();
                 EffHotkeyBridge::Install(dir);
                 if (!keyBefore && EffHotkeyBridge::IsInstalled()) {
                     g_manager.Log("EffHotkeyBridge attached to eff.dll (delayed)");
-                }
-                if (!ctrlBefore && EffControlHook::IsInstalled()) {
-                    g_manager.Log("EffControlHook attached to eff.dll SubmitValues (delayed)");
                 }
             }
         }
 
         // Drive queued virtual switch pulses and sync EFF state.ini back into UI.
-        EffHotkeyBridge::PollPulse();
         bool needRedraw = false;
         if (g_manager.PollReloadScheduler()) needRedraw = true;
         if (g_manager.PollSwitchStateSync()) needRedraw = true;

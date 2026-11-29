@@ -447,7 +447,7 @@ void OverlayWindow::Render() {
                             float chipsBodyH = rb.chips.empty() ? 0.0f :
                                 (rb.chips.back().relY + rb.chips.back().h + 7.0f);
                             float slTitleY = drawerRect.Y + 30.0f + chipsBodyH;
-                            bool captured = EffControlHook::HasCapturedPackage(am.runtimeInstanceId);
+                            bool captured = EffControlApi::Available();
                             std::wstring slCap = captured
                                 ? SwitcherI18n::tr("overlay.sliders_title")
                                 : SwitcherI18n::tr("overlay.sliders_waiting");

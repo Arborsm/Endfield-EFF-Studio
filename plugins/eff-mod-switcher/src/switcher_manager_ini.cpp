@@ -224,7 +224,7 @@ void Manager::ParseModIni(const fs::path& iniPath, const std::wstring& folderNam
     }
     flushSwitch();
     flushSlider();
-    out.runtimeInstanceId = EffControlHook::InstalledInstanceId(out.modId, iniPath.parent_path());
+    out.runtimeInstanceId = EffControlApi::InstalledInstanceId(out.modId, iniPath.parent_path());
 
     // Populate live persisted switch values from EFF's state.ini if present
     if (!out.switches.empty()) {

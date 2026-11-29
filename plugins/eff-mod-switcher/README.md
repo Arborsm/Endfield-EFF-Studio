@@ -17,9 +17,9 @@
    - 点击任意卡片自动停用同角色旧 Mod、启用目标 Mod，并通过 EFF 导出的 `AP_ReloadConfig` 触发异步热重载（带自动重试与 `eff_log.txt` 结果回读）；
    - **零文件锁停用机制**：停用通过重命名 `mod.ini` → `mod.ini.off` 实现，即使游戏正在读取贴图/网格也能稳定停用，热重载释放句柄后再静默整理回 `plugin\mod_library\`；
    - 支持单角色「**恢复官方原皮**」及顶部栏「**临时关闭全部 / 恢复全部 Mod**」。
-3. **生效卡片内联部件开关（无需打开第二个 EFF 面板）**：
-   - 当前生效中的 Mod 卡片行下方直接展开整宽「部件开关」抽屉，列出该 Mod 自身的全部 `[KeySwitchN]` 项及实时状态（`开`/`关` 或多档位 `2/4`，与 `<mod>/state.ini` 实时同步）；
-   - 点击胶囊按钮后通过虚拟组合键脉冲单帧即时切换，无需热重载。
+3. **生效卡片内联部件开关与体型滑条（无需打开第二个 EFF 面板）**：
+   - 当前生效中的 Mod 卡片行下方直接展开整宽抽屉，列出该 Mod 自身的全部 `[KeySwitchN]` 项及实时状态（`开`/`关` 或多档位 `2/4`，与 `<mod>/state.ini` 实时同步），以及 `[ShapeControlN]` 连续体型滑条（点击/拖动即时生效）；
+   - 切换与滑条写入均通过 EFF v2.0.19+ 官方控制 API（`EFF_InvokeModBinding` / `EFF_SetModControlValue`）提交，线程安全、无需热重载。**需要 EFF v2.0.19 或更新版本**。
 4. **默认开启的全局热键屏蔽（避免多 Mod 按键冲突）**：
    - 顶部栏提供「**`● 热键已屏蔽 · 仅GUI`**」按钮（**默认开启**，持久化在 `eff_mod_switcher_state.ini` 的 `block_hotkeys=1/0`）；
    - 通过安全 Hook `eff.dll` 的 `user32.dll!GetAsyncKeyState` IAT 槽位拦截所有物理键盘触发的 Mod 开关（自动放行 `eff.ini` 中配置的全局热重载 `F10` 与 EFF 面板 `INSERT`）；
@@ -83,7 +83,7 @@ cmd /c plugins\eff-mod-switcher\build.bat
 
 - `bin\eff_mod_switcher.dll` — 游戏内插件 DLL
 - `bin\eff_mod_switcher_preview.exe` — 桌面离线预览器（可传游戏 `plugin` 目录直接预览界面，加 `--self-test` 可执行自动化扫描与放大浮层自检，加 `--lang zh-CN|en-US` 可验证指定语言界面）
-- `bin\test_core.exe` — 离线核心回归测试套件（57 项断言，覆盖互斥冲突、文件锁停用、状态持久化、`[KeySwitchN]` 解析、`state.ini` 同步、预览图检测、默认热键屏蔽、语言优先级与角色显示名）
+- `bin\test_core.exe` — 离线核心回归测试套件（64 项断言，覆盖互斥冲突、文件锁停用、状态持久化、`[KeySwitchN]`/`[ShapeControlN]` 解析、`state.ini` 同步、预览图检测、默认热键屏蔽、语言优先级与角色显示名）
 
 ### 源码结构
 
@@ -94,7 +94,8 @@ cmd /c plugins\eff-mod-switcher\build.bat
 | `src/switcher_manager_*.cpp` | `Manager` 实现，按 scan / ini / files / control / activation 分编译单元 |
 | `src/switcher_ui.h` | overlay 类型声明与轻量布局 helper |
 | `src/switcher_ui_*.cpp` | overlay 图片/绘制、Render、窗口过程与输入命中 |
-| `src/eff_control_hook.h` / `src/eff_hotkey_bridge.h` | EFF control hook、`GetAsyncKeyState` IAT Hook、热键屏蔽与虚拟组合键脉冲 |
+| `src/eff_control_api.h` | EFF v2.0.19+ 官方控制 API 客户端（`EFF_InvokeModBinding` / `EFF_SetModControlValue`）与包实例 ID 算法 |
+| `src/eff_hotkey_bridge.h` | `GetAsyncKeyState` IAT Hook 与热键屏蔽 |
 | `src/i18n/switcher_i18n.h` + `src/i18n/generated/` | 嵌入式中英 catalog、语言解析与运行时优先级；由 `scripts/generate_switcher_i18n.py` 生成并校验 |
 | `src/character_table.h` | 终末地角色 token 与中英显示名映射；表数据由 `config/characters.json` 生成 |
 | `src/preview_main.cpp` | 离线桌面预览与 `--self-test` 回归入口 |

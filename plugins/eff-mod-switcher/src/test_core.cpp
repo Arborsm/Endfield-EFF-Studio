@@ -270,19 +270,11 @@ int wmain() {
         auto chord = EffHotkeyBridge::ParseKeyChord("CTRL+SHIFT+F4");
         CHECK(chord.vk == VK_F4 && chord.mods == (MOD_CONTROL | MOD_SHIFT), "ParseKeyChord parses CTRL+SHIFT+F4");
 
-        const std::string fixedInstance = EffControlHook::InstanceIdFromNormalizedPath(
+        const std::string fixedInstance = EffControlApi::InstanceIdFromNormalizedPath(
             "foo", "e:/test/plugin/mods/foo");
         CHECK(fixedInstance == "foo_INSTANCE_E1CECD5AC0717BED956B84297469DA4E8F28C0532DF2EFA16B42B6D8875F0B72",
               "runtime instance id matches independent SHA256 vector");
 
-        std::string smallString = "KeySwitch1";
-        std::string longString = "akekuri_gui_test_INSTANCE_0123456789ABCDEF0123456789ABCDEF";
-        char readBuf[256]{};
-        CHECK(EffControlHook::TestReadMsvcString(&smallString, readBuf, sizeof(readBuf)) &&
-              std::string(readBuf) == "KeySwitch1", "reads MSVC small-string layout");
-        memset(readBuf, 0, sizeof(readBuf));
-        CHECK(EffControlHook::TestReadMsvcString(&longString, readBuf, sizeof(readBuf)) &&
-              std::string(readBuf) == longString, "reads MSVC heap-string layout");
     }
 
     std::printf("== I18n normalization, priority, placeholders, and character names ==\n");

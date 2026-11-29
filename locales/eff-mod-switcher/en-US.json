@@ -35,7 +35,7 @@
     "core.switch.load_first": "Load and enable \"{name}\" before switching its parts",
     "core.switch.missing_runtime_id": "This mod lacks a usable [Mod] id; the part switch was blocked to avoid cross-mod key injection",
     "core.switch.preview_suffix": " (preview mode)",
-    "core.switch.unrecognized_eff": "Unrecognized EFF version; this part switch was blocked to avoid cross-mod key injection (see log)",
+    "core.switch.unrecognized_eff": "This action requires EFF v2.0.19 or newer (official control API missing)",
     "overlay.active": "Active",
     "overlay.character_count": "{count}",
     "overlay.character_header": "{name}  ·  {count} mods{state}",
@@ -66,6 +66,6 @@
     "overlay.title": "EFF Mod Switcher",
     "overlay.zoom": "Zoom",
     "overlay.sliders_title": "Shape sliders",
-    "overlay.sliders_waiting": "Slider channel inactive: trigger any part switch of this mod first"
+    "overlay.sliders_waiting": "Sliders require EFF v2.0.19 or newer"
   }
 }

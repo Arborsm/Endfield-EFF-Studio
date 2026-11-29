@@ -69,19 +69,11 @@ bool Manager::InvokeModSwitch(const std::string& charKey, const std::wstring& fo
                     TriggerEffReload(note);
                 }
             }
-            EffHotkeyBridge::KeyChord chord = EffHotkeyBridge::ParseKeyChord(sw.keyExpr);
-            if (chord.vk == 0) {
-                lastStatus = SwitcherI18n::trf("core.switch.bad_hotkey", {{L"key", Utf8ToWide(sw.keyExpr)}});
-                return false;
-            }
-
             bool effLoaded = GetModuleHandleW(L"eff.dll") != nullptr;
-            if (effLoaded && (!EffHotkeyBridge::IsInstalled() || !EffControlHook::IsInstalled())) {
+            auto invokeFn = EffControlApi::InvokeBindingFn();
+            if (effLoaded && !invokeFn) {
                 lastStatus = SwitcherI18n::tr("core.switch.unrecognized_eff");
-                Log("InvokeModSwitch blocked: targeted control hook unavailable keyHook=" +
-                    std::string(EffHotkeyBridge::IsInstalled() ? "1" : "0") +
-                    " controlHook=" + std::string(EffControlHook::IsInstalled() ? "1" : "0") +
-                    " scanHits=" + std::to_string(EffControlHook::ScanHitCount()));
+                Log("InvokeModSwitch blocked: EFF_InvokeModBinding export missing (needs EFF v2.0.19+)");
                 return false;
             }
             if (effLoaded && m.runtimeInstanceId.empty()) {
@@ -101,7 +93,17 @@ bool Manager::InvokeModSwitch(const std::string& charKey, const std::wstring& fo
             } else if (!sw.values.empty()) {
                 sw.currentVal = sw.values.front();
             }
-            EffHotkeyBridge::EnqueuePulse(chord, m.runtimeInstanceId, sw.section);
+            if (invokeFn) {
+                std::string rootUtf8;
+                if (!m.iniPath.empty()) rootUtf8 = WideToUtf8(m.iniPath.parent_path().wstring());
+                if (!invokeFn(m.runtimeInstanceId.c_str(), sw.section.c_str(),
+                              rootUtf8.empty() ? nullptr : rootUtf8.c_str())) {
+                    lastStatus = SwitcherI18n::tr("core.switch.unrecognized_eff");
+                    Log("InvokeModSwitch: official API rejected mod=" + m.runtimeInstanceId +
+                        " binding=" + sw.section);
+                    return false;
+                }
+            }
             pendingStateSyncTick = GetTickCount64() + 550;
             lastStatus = SwitcherI18n::trf("core.switch.done", {
                 {L"label", sw.label},
@@ -129,8 +131,23 @@ bool Manager::SetSliderValue(const std::string& charKey, const std::wstring& fol
             double clamped = (std::max)(sl.minimum, (std::min)(sl.maximum, value));
             sl.currentVal = clamped;
             if (m.runtimeInstanceId.empty()) return false;
-            EffControlHook::EnqueueSliderValue(m.runtimeInstanceId, sl.variable, clamped);
-            return true;
+            // Prefer the official v2.0.19+ thread-safe API when present; it is
+            // callable from any thread and needs no capture. When it rejects
+            // the write (unknown mod/variable, out of range, mods hidden) the
+            // hook path would fail the same validation, so do not fall through.
+            auto fn = EffControlApi::SetValueFn();
+            if (!fn) {
+                Log("SetSliderValue: EFF_SetModControlValue export missing (needs EFF v2.0.19+)");
+                return false;
+            }
+            std::string rootUtf8;
+            if (!m.iniPath.empty()) rootUtf8 = WideToUtf8(m.iniPath.parent_path().wstring());
+            if (fn(m.runtimeInstanceId.c_str(), sl.variable.c_str(), clamped,
+                   rootUtf8.empty() ? nullptr : rootUtf8.c_str()))
+                return true;
+            Log("SetSliderValue: official API rejected mod=" + m.runtimeInstanceId +
+                " var=" + sl.variable + " value=" + std::to_string(clamped));
+            return false;
         }
     }
     return false;

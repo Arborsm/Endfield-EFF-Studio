@@ -12,7 +12,7 @@
 #include <mutex>
 #include <string>
 
-#include "eff_control_hook.h"
+#include "eff_control_api.h"
 
 namespace fs = std::filesystem;
 
@@ -109,22 +109,6 @@ inline std::atomic<int>      g_effReloadMods{ 0 };
 inline std::atomic<int>      g_effGuiVk{ VK_INSERT };
 inline std::atomic<int>      g_effGuiMods{ 0 };
 
-// Lock-free active virtual key pulse read by HookedGetAsyncKeyState on game thread
-inline std::atomic<bool>     g_pulseActive{ false };
-inline std::atomic<int>      g_pulseVk{ 0 };
-inline std::atomic<int>      g_pulseMods{ 0 };
-
-struct PulseRequest {
-    KeyChord    chord;
-    std::string packageInstanceId;
-    std::string bindingId;
-};
-
-inline std::mutex            g_queueMtx;
-inline std::deque<PulseRequest> g_pulseQueue;
-inline ULONGLONG             g_pulseEndTick = 0;
-inline ULONGLONG             g_cooldownEndTick = 0;
-
 inline bool IsGlobalKeyOrActiveMod(int vKey) {
     int rVk = g_effReloadVk.load(std::memory_order_relaxed);
     int gVk = g_effGuiVk.load(std::memory_order_relaxed);
@@ -140,19 +124,6 @@ inline bool IsGlobalKeyOrActiveMod(int vKey) {
 }
 
 inline SHORT WINAPI HookedGetAsyncKeyState(int vKey) {
-    // We run on the EFF polling thread here — drain queued slider writes with
-    // the exact calling context the runtime itself uses for value submission.
-    EffControlHook::DrainSliderInjections();
-    if (g_pulseActive.load(std::memory_order_acquire)) {
-        int pvk = g_pulseVk.load(std::memory_order_relaxed);
-        int pmods = g_pulseMods.load(std::memory_order_relaxed);
-        if (vKey == pvk) return static_cast<SHORT>(0x8001);
-        if ((pmods & MOD_CONTROL) && (vKey == VK_CONTROL || vKey == VK_LCONTROL)) return static_cast<SHORT>(0x8001);
-        if ((pmods & MOD_SHIFT) && (vKey == VK_SHIFT || vKey == VK_LSHIFT)) return static_cast<SHORT>(0x8001);
-        if ((pmods & MOD_ALT) && (vKey == VK_MENU || vKey == VK_LMENU)) return static_cast<SHORT>(0x8001);
-        // Suppress physical keys during synthetic pulse so held physical modifiers never corrupt chord
-        return 0;
-    }
     if (g_blockModHotkeys.load(std::memory_order_relaxed)) {
         if (IsGlobalKeyOrActiveMod(vKey) && g_origGetAsyncKeyState) {
             return g_origGetAsyncKeyState(vKey);
@@ -239,8 +210,6 @@ inline bool Install(const fs::path& pluginDir) {
     HMODULE hEff = GetModuleHandleW(L"eff.dll");
     if (!hEff) return false;
 
-    EffControlHook::Install();
-
     if (Detail::g_hookInstalled.load()) return true;
     void** slot = nullptr;
     void* orig = nullptr;
@@ -261,7 +230,6 @@ inline bool Install(const fs::path& pluginDir) {
 }
 
 inline void Uninstall() {
-    Detail::g_pulseActive.store(false, std::memory_order_release);
     if (Detail::g_hookInstalled.exchange(false)) {
         if (Detail::g_iatSlot && Detail::g_origGetAsyncKeyState) {
             DWORD oldProt = 0;
@@ -275,8 +243,6 @@ inline void Uninstall() {
     }
     Detail::g_iatSlot = nullptr;
     Detail::g_origGetAsyncKeyState = nullptr;
-    EffControlHook::DisarmTarget();
-    EffControlHook::Uninstall();
 }
 
 inline bool IsInstalled() {
@@ -289,47 +255,6 @@ inline void SetBlockModHotkeys(bool block) {
 
 inline bool GetBlockModHotkeys() {
     return Detail::g_blockModHotkeys.load(std::memory_order_relaxed);
-}
-
-inline bool EnqueuePulse(const KeyChord& chord,
-                         const std::string& packageInstanceId = {},
-                         const std::string& bindingId = {}) {
-    if (chord.vk == 0) return false;
-    std::lock_guard<std::mutex> lk(Detail::g_queueMtx);
-    Detail::g_pulseQueue.push_back({chord, packageInstanceId, bindingId});
-    return true;
-}
-
-// Call periodically (~16ms) from UI thread. Returns true when a pulse finishes.
-inline bool PollPulse() {
-    ULONGLONG now = GetTickCount64();
-    if (Detail::g_pulseActive.load(std::memory_order_relaxed)) {
-        if (now >= Detail::g_pulseEndTick) {
-            Detail::g_pulseActive.store(false, std::memory_order_release);
-            Detail::g_cooldownEndTick = now + 65;
-            EffControlHook::DisarmTarget();
-            return true;
-        }
-        return false;
-    }
-    if (now < Detail::g_cooldownEndTick) return false;
-    Detail::PulseRequest next{};
-    {
-        std::lock_guard<std::mutex> lk(Detail::g_queueMtx);
-        if (Detail::g_pulseQueue.empty()) return false;
-        next = Detail::g_pulseQueue.front();
-        Detail::g_pulseQueue.pop_front();
-    }
-    if (!next.packageInstanceId.empty() && !next.bindingId.empty()) {
-        EffControlHook::ArmTarget(next.packageInstanceId, next.bindingId, 260);
-    } else {
-        EffControlHook::DisarmTarget();
-    }
-    Detail::g_pulseVk.store(next.chord.vk, std::memory_order_relaxed);
-    Detail::g_pulseMods.store(next.chord.mods, std::memory_order_relaxed);
-    Detail::g_pulseEndTick = now + 95;
-    Detail::g_pulseActive.store(true, std::memory_order_release);
-    return false;
 }
 
 } // namespace EffHotkeyBridge
