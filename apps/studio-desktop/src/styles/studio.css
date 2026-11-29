@@ -411,3 +411,101 @@ body,
     min-width: 0 !important;
     border-radius: 8px !important;
 }
+
+/* ---- GameBanana rich text (sanitized mod descriptions / posts / updates) ---- */
+
+.gb-rich-text {
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--studio-text);
+    word-break: break-word;
+}
+
+.gb-rich-text img {
+    max-width: 100%;
+    max-height: 480px;
+    width: auto;
+    height: auto;
+    border-radius: 8px;
+    margin: 4px 0;
+    display: inline-block;
+    vertical-align: top;
+}
+
+.gb-rich-text a {
+    color: var(--studio-gold);
+    text-decoration: none;
+}
+
+.gb-rich-text a:hover {
+    text-decoration: underline;
+}
+
+.gb-rich-text h1,
+.gb-rich-text h2,
+.gb-rich-text h3,
+.gb-rich-text h4,
+.gb-rich-text h5,
+.gb-rich-text h6 {
+    margin: 0.7em 0 0.35em;
+    line-height: 1.3;
+}
+
+.gb-rich-text p {
+    margin: 0.35em 0;
+}
+
+.gb-rich-text ul,
+.gb-rich-text ol {
+    margin: 0.35em 0;
+    padding-left: 22px;
+}
+
+.gb-rich-text blockquote {
+    margin: 0.5em 0;
+    padding: 4px 12px;
+    border-left: 3px solid var(--studio-border-strong);
+    background: var(--studio-card-subtle);
+    border-radius: 0 6px 6px 0;
+    color: var(--studio-text-muted);
+}
+
+.gb-rich-text pre,
+.gb-rich-text code {
+    font-family: Consolas, 'Courier New', monospace;
+    font-size: 12px;
+    background: var(--studio-card-subtle);
+    border-radius: 5px;
+}
+
+.gb-rich-text pre {
+    padding: 8px 10px;
+    overflow-x: auto;
+}
+
+.gb-rich-text table {
+    border-collapse: collapse;
+    margin: 0.5em 0;
+}
+
+.gb-rich-text td,
+.gb-rich-text th {
+    border: 1px solid var(--studio-border);
+    padding: 4px 10px;
+    font-size: 12.5px;
+}
+
+.gb-rich-text hr {
+    border: none;
+    border-top: 1px solid var(--studio-border);
+    margin: 0.8em 0;
+}
+
+.gb-rich-comment {
+    font-size: 12.5px;
+    margin-top: 3px;
+}
+
+.gb-rich-comment img {
+    max-height: 180px;
+}

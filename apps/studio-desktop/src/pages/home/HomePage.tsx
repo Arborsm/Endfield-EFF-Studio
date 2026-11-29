@@ -7,8 +7,8 @@ import { call } from '../../rpc/client';
 import { UpdatesCard } from './UpdatesCard';
 import { MigrationBanner } from './MigrationBanner';
 import { useAppStore } from '../../stores/appStore';
-import { PageContainer, StudioCard, StatusPill, type PillTone } from '../../components/StudioPrimitives';
-import { AppLogoMark, ConvertIcon, LibraryIcon, DepsIcon } from '../../components/Icons';
+import { PageContainer, PageHeader, StudioCard, StatusPill, type PillTone } from '../../components/StudioPrimitives';
+import { ConvertIcon, HomeIcon, LibraryIcon, DepsIcon } from '../../components/Icons';
 
 const useStyles = makeStyles({
     header: {
@@ -139,28 +139,28 @@ export function HomePage() {
 
     return (
         <PageContainer>
-            <div className={styles.header}>
-                <AppLogoMark size={32} />
-                <Text as="h1" size={600} weight="semibold" style={{ margin: 0 }}>
-                    Endfield EFF Studio
-                </Text>
-                <StatusPill tone="info">v{info?.version ?? '…'}</StatusPill>
-                <StatusPill tone={overallTone}>{overallText}</StatusPill>
-                <div style={{ flex: 1 }} />
-                <Button
-                    appearance="primary"
-                    icon={<ConvertIcon size={15} />}
-                    onClick={() => void navigate({ to: '/workspace' })}
-                >
-                    {t('home.goConvert', '开始转换')}
-                </Button>
-                <Button icon={<LibraryIcon size={15} />} onClick={() => void navigate({ to: '/library' })}>
-                    {t('nav.library')}
-                </Button>
-                <Button icon={<DepsIcon size={15} />} onClick={() => void navigate({ to: '/deps' })}>
-                    {t('home.goDeps')}
-                </Button>
-            </div>
+            <PageHeader
+                title={t('nav.home', '主页')}
+                icon={<HomeIcon size={20} />}
+                badge={<StatusPill tone={overallTone}>{overallText}</StatusPill>}
+                actions={
+                    <>
+                        <Button
+                            appearance="primary"
+                            icon={<ConvertIcon size={15} />}
+                            onClick={() => void navigate({ to: '/workspace' })}
+                        >
+                            {t('home.goConvert', '开始转换')}
+                        </Button>
+                        <Button icon={<LibraryIcon size={15} />} onClick={() => void navigate({ to: '/library' })}>
+                            {t('nav.library')}
+                        </Button>
+                        <Button icon={<DepsIcon size={15} />} onClick={() => void navigate({ to: '/deps' })}>
+                            {t('home.goDeps')}
+                        </Button>
+                    </>
+                }
+            />
 
             <MigrationBanner />
 

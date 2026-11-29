@@ -5,26 +5,14 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-    makeStyles,
-    Text,
-    Button,
-    Input,
-    Spinner,
-    Dialog,
-    DialogSurface,
-    DialogBody,
-    DialogTitle,
-    DialogContent,
-    DialogActions,
-} from '@fluentui/react-components';
+import { makeStyles, Text, Button, Input, Spinner } from '@fluentui/react-components';
+import { useNavigate } from '@tanstack/react-router';
 import { call } from '../../rpc/client';
 import { PageContainer, StudioCard, StatusPill, PageHeader } from '../../components/StudioPrimitives';
 import {
     ChevronUpIcon,
     DownloadIcon,
     EyeIcon,
-    ExternalLinkIcon,
     GlobeIcon,
     RefreshIcon,
     SearchIcon,
@@ -210,13 +198,6 @@ const useStyles = makeStyles({
         flexWrap: 'wrap',
         flexShrink: 0,
     },
-    fileRow: {
-        display: 'flex',
-        gap: '8px',
-        alignItems: 'center',
-        padding: '8px 0',
-        borderBottom: '1px solid var(--studio-border)',
-    },
 });
 
 interface GbCategory {
@@ -243,31 +224,6 @@ interface GbRecord {
     subCategory?: string;
 }
 
-interface GbFile {
-    id: number;
-    file: string;
-    downloadUrl: string;
-    md5: string;
-    version: string;
-    size: number;
-    downloads?: number;
-}
-
-interface GbDetail {
-    id: number;
-    name: string;
-    description?: string;
-    nsfw?: boolean;
-    thumbnail?: string;
-    submitter?: string;
-    category?: string;
-    subCategory?: string;
-    profileUrl?: string;
-    likes?: number;
-    downloads?: number;
-    files: GbFile[];
-}
-
 type NsfwMode = 'hide' | 'blur' | 'show';
 
 const SORTS = ['default', 'Generic_Newest', 'Generic_MostLiked', 'Generic_MostDownloaded'] as const;
@@ -275,6 +231,7 @@ const SORTS = ['default', 'Generic_Newest', 'Generic_MostLiked', 'Generic_MostDo
 export function GamebananaPage() {
     const styles = useStyles();
     const { t } = useTranslation();
+    const navigate = useNavigate();
     const gridScrollRef = useRef<HTMLDivElement>(null);
 
     const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'info'; message: string } | null>(null);
@@ -307,9 +264,6 @@ export function GamebananaPage() {
         skinsSubcategories: GbCategory[];
         operators: GbCategory[];
     }>({ root: [], skinsSubcategories: [], operators: [] });
-
-    const [detail, setDetail] = useState<GbDetail | null>(null);
-    const [downloading, setDownloading] = useState<string>('');
 
     useEffect(() => {
         call<{ root: GbCategory[]; skinsSubcategories: GbCategory[]; operators: GbCategory[] }>('gb.categories', {})
@@ -365,39 +319,15 @@ export function GamebananaPage() {
         void load(page, sort, categoryId, false);
     }, [page, sort, categoryId, load]);
 
-    const openDetail = useCallback(async (rec: GbRecord) => {
-        try {
-            const res = (await call('gb.detail', { id: rec.id, model: rec.model })) as GbDetail;
-            setDetail(res);
-        } catch (err) {
-            setNotice({ kind: 'warn', message: `gb.detail: ${String(err).slice(0, 120)}` });
-        }
-    }, []);
-
-    const download = useCallback(
-        async (file: GbFile) => {
-            setDownloading(file.file);
-            try {
-                const res = (await call('gb.download', {
-                    downloadUrl: file.downloadUrl,
-                    file: file.file,
-                    md5: file.md5,
-                })) as { kind: string; error?: string; imported?: string[]; staged?: string[] };
-                if (res.kind === 'eff') {
-                    setNotice({ kind: 'ok', message: t('gb.importedEff', { count: (res.imported || []).length }) });
-                } else if (res.kind === 'efmi') {
-                    setNotice({ kind: 'ok', message: t('gb.stagedEfmi', { count: (res.staged || []).length }) });
-                } else if (res.kind === 'error') {
-                    setNotice({ kind: 'warn', message: res.error || 'classification error' });
-                } else {
-                    setNotice({ kind: 'warn', message: t('gb.unknownKind') });
-                }
-            } catch (err) {
-                setNotice({ kind: 'warn', message: `gb.download: ${String(err).slice(0, 150)}` });
-            }
-            setDownloading('');
+    const openDetail = useCallback(
+        (rec: GbRecord) => {
+            void navigate({
+                to: '/gamebanana/$modId',
+                params: { modId: String(rec.id) },
+                search: { model: rec.model },
+            });
         },
-        [t],
+        [navigate],
     );
 
     const { visibleRecords, hiddenNsfwCount } = useMemo(() => {
@@ -800,79 +730,6 @@ export function GamebananaPage() {
                 </div>
             </div>
 
-            {detail ? (
-                <Dialog open onOpenChange={() => setDetail(null)}>
-                    <DialogSurface style={{ maxWidth: 680 }}>
-                        <DialogBody>
-                            <DialogTitle>{detail.name}</DialogTitle>
-                            <DialogContent>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                                    {detail.thumbnail && !(nsfwMode === 'hide' && detail.nsfw) ? (
-                                        <img
-                                            src={detail.thumbnail}
-                                            alt={detail.name}
-                                            referrerPolicy="no-referrer"
-                                            style={{ width: '100%', maxHeight: 260, objectFit: 'cover', borderRadius: 8 }}
-                                        />
-                                    ) : null}
-                                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                                        {detail.subCategory ? <StatusPill tone="info">{detail.subCategory}</StatusPill> : null}
-                                        {detail.nsfw ? <StatusPill tone="error">18+ NSFW</StatusPill> : null}
-                                        {detail.submitter ? <Text size={200}>{detail.submitter}</Text> : null}
-                                        {detail.likes != null ? <Text size={200}>♥ {detail.likes}</Text> : null}
-                                        {detail.downloads != null ? <Text size={200}>↓ {detail.downloads}</Text> : null}
-                                    </div>
-                                    {detail.description ? (
-                                        <Text
-                                            size={200}
-                                            style={{
-                                                color: 'var(--studio-text-muted)',
-                                                whiteSpace: 'pre-wrap',
-                                                maxHeight: 110,
-                                                overflowY: 'auto',
-                                            }}
-                                        >
-                                            {detail.description}
-                                        </Text>
-                                    ) : null}
-                                    {detail.files.length === 0 ? <Text>{t('gb.noFiles')}</Text> : null}
-                                    {detail.files.map((f) => (
-                                        <div key={f.id} className={styles.fileRow}>
-                                            <div style={{ flex: 1, minWidth: 0 }}>
-                                                <Text style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                    {f.file} {f.version ? `(${f.version})` : ''}
-                                                </Text>
-                                            </div>
-                                            <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
-                                                {(f.size / 1024 / 1024).toFixed(1)} MB
-                                            </Text>
-                                            <Button
-                                                size="small"
-                                                appearance="primary"
-                                                disabled={downloading !== ''}
-                                                onClick={() => void download(f)}
-                                            >
-                                                {downloading === f.file ? t('gb.downloading') : t('gb.download')}
-                                            </Button>
-                                        </div>
-                                    ))}
-                                </div>
-                            </DialogContent>
-                            <DialogActions>
-                                {detail.profileUrl ? (
-                                    <Button
-                                        icon={<ExternalLinkIcon size={13} />}
-                                        onClick={() => window.open(detail.profileUrl, '_blank', 'noopener,noreferrer')}
-                                    >
-                                        {t('gb.openWeb', 'GameBanana')}
-                                    </Button>
-                                ) : null}
-                                <Button onClick={() => setDetail(null)}>{t('common.close')}</Button>
-                            </DialogActions>
-                        </DialogBody>
-                    </DialogSurface>
-                </Dialog>
-            ) : null}
         </PageContainer>
     );
 }

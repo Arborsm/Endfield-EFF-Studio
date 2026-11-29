@@ -36,7 +36,8 @@ EXPECTED_METHODS = {
     'library.delete', 'library.import', 'library.getSwitches', 'library.saveSwitches',
     'library.optimizeTextures', 'library.drop', 'library.efmiBatch',
     'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.decoClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig',
-    'gb.categories', 'gb.feed', 'gb.detail', 'gb.download',
+    'gb.categories', 'gb.feed', 'gb.detail', 'gb.posts', 'gb.postReplies', 'gb.updates',
+    'gb.download.start', 'gb.download.list', 'gb.download.cancel', 'gb.download.remove', 'gb.download.clear',
 }
 
 

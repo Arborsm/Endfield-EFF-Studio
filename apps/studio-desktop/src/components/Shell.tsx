@@ -16,7 +16,6 @@ import { useAppStore } from '../stores/appStore';
 import { useJobStore } from '../stores/jobStore';
 import { call } from '../rpc/client';
 import {
-    AppLogoMark,
     HomeIcon,
     ConvertIcon,
     QueueIcon,
@@ -29,6 +28,7 @@ import {
 } from './Icons';
 import { StudioCard } from './StudioPrimitives';
 import { TitleBar } from './TitleBar';
+import { DownloadCenter } from './DownloadCenter';
 
 const useStyles = makeStyles({
     frame: {
@@ -54,19 +54,6 @@ const useStyles = makeStyles({
         gap: '6px',
         flexShrink: 0,
         transition: 'width 0.16s ease',
-    },
-    brand: {
-        display: 'flex',
-        alignItems: 'center',
-        gap: '10px',
-        padding: '2px 8px 10px',
-        borderBottom: '1px solid var(--studio-border)',
-        marginBottom: '2px',
-    },
-    brandText: {
-        display: 'flex',
-        flexDirection: 'column',
-        minWidth: 0,
     },
     tabList: {
         gap: '2px',
@@ -146,7 +133,6 @@ export function Shell({ children }: { children: ReactNode }) {
     const navigate = useNavigate();
     const pathname = useRouterState({ select: (s) => s.location.pathname });
     const settings = useAppStore((s) => s.settings);
-    const info = useAppStore((s) => s.info);
     const viewerFullscreen = useAppStore((s) => s.viewerFullscreen);
     const setViewerTarget = useAppStore((s) => s.setViewerTarget);
     const setPendingWorkspaceMod = useAppStore((s) => s.setPendingWorkspaceMod);
@@ -381,7 +367,10 @@ export function Shell({ children }: { children: ReactNode }) {
         });
     };
 
-    const currentItem = NAV_ITEMS.find((item) => item.path === pathname) ?? NAV_ITEMS[0];
+    const currentItem =
+        NAV_ITEMS.find((item) => item.path === pathname) ??
+        NAV_ITEMS.find((item) => item.path !== '/' && pathname.startsWith(`${item.path}/`)) ??
+        NAV_ITEMS[0];
     const selected = currentItem.path;
     const isViewer = pathname === '/viewer';
     const hideChrome = isViewer && viewerFullscreen;
@@ -396,23 +385,11 @@ export function Shell({ children }: { children: ReactNode }) {
                 />
             ) : null}
 
+            <DownloadCenter />
+
             <div className={styles.body}>
                 {!hideChrome ? (
                     <nav className={styles.nav} style={{ width: sidebarCollapsed ? 60 : 204 }}>
-                        {!sidebarCollapsed ? (
-                            <div className={styles.brand}>
-                                <AppLogoMark size={26} />
-                                <div className={styles.brandText}>
-                                    <Text size={300} weight="semibold" style={{ lineHeight: 1.15 }}>
-                                        Endfield EFF
-                                    </Text>
-                                    <Text size={100} style={{ color: 'var(--studio-text-muted)' }}>
-                                        Studio v{info?.version ?? '…'}
-                                    </Text>
-                                </div>
-                            </div>
-                        ) : null}
-
                         <TabList
                             vertical
                             className={styles.tabList}

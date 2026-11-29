@@ -8,6 +8,7 @@ import { QueuePage } from './pages/queue/QueuePage';
 import { LibraryPage } from './pages/library/LibraryPage';
 import { ViewerPage } from './pages/viewer/ViewerPage';
 import { GamebananaPage } from './pages/gamebanana/GamebananaPage';
+import { GbDetailPage } from './pages/gamebanana/GbDetailPage';
 
 const rootRoute = createRootRoute({
     component: () => (
@@ -24,9 +25,17 @@ const queueRoute = createRoute({ getParentRoute: () => rootRoute, path: '/queue'
 const libraryRoute = createRoute({ getParentRoute: () => rootRoute, path: '/library', component: LibraryPage });
 const viewerRoute = createRoute({ getParentRoute: () => rootRoute, path: '/viewer', component: ViewerPage });
 const gamebananaRoute = createRoute({ getParentRoute: () => rootRoute, path: '/gamebanana', component: GamebananaPage });
+const gamebananaDetailRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/gamebanana/$modId',
+    component: GbDetailPage,
+    validateSearch: (search: Record<string, unknown>): { model?: string } => ({
+        model: typeof search.model === 'string' && search.model ? search.model : undefined,
+    }),
+});
 const logsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/logs', component: LogsPage });
 
-const routeTree = rootRoute.addChildren([homeRoute, workspaceRoute, queueRoute, libraryRoute, viewerRoute, gamebananaRoute, depsRoute, logsRoute]);
+const routeTree = rootRoute.addChildren([homeRoute, workspaceRoute, queueRoute, libraryRoute, viewerRoute, gamebananaRoute, gamebananaDetailRoute, depsRoute, logsRoute]);
 
 export const router = createRouter({ routeTree });
 

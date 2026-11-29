@@ -3,12 +3,13 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call } from '../rpc/client';
-import { applyLanguage, resolveUiLanguage, toBackendLanguage } from '../i18n';
+import { useLanguageToggle } from '../i18n/useLanguageToggle';
 import { useAppStore } from '../stores/appStore';
 import { isDarkMode, type ThemeMode } from '../theme';
 import {
     AppLogoMark,
     CloseIcon,
+    DownloadIcon,
     MaximizeWinIcon,
     MinimizeWinIcon,
     MoonIcon,
@@ -16,6 +17,7 @@ import {
     SidebarToggleIcon,
     SunIcon,
 } from './Icons';
+import { activeDownloads, useDownloadStore } from '../stores/downloadStore';
 
 const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -29,11 +31,14 @@ export function TitleBar({
     routeLabel: string;
 }) {
     const { t } = useTranslation();
-    const info = useAppStore((s) => s.info);
     const settings = useAppStore((s) => s.settings);
     const backendState = useAppStore((s) => s.backendState);
     const updateSettings = useAppStore((s) => s.updateSettings);
     const [maximized, setMaximized] = useState(false);
+    const dlRecords = useDownloadStore((s) => s.records);
+    const dlPanelOpen = useDownloadStore((s) => s.panelOpen);
+    const setDlPanelOpen = useDownloadStore((s) => s.setPanelOpen);
+    const dlActiveCount = activeDownloads(dlRecords).length;
 
     const dark = isDarkMode(settings.theme as ThemeMode | undefined);
 
@@ -76,16 +81,7 @@ export function TitleBar({
         await call('settings.set', { patch: { theme: next } }).catch(() => undefined);
     };
 
-    const isEn = resolveUiLanguage(settings.language as string | undefined) === 'en';
-    const onToggleLanguage = async () => {
-        const next = isEn ? 'zh-CN' : 'en';
-        applyLanguage(next);
-        updateSettings({ language: next });
-        await Promise.all([
-            call('settings.set', { patch: { language: next } }).catch(() => undefined),
-            call('app.setLanguage', { language: toBackendLanguage(next) }).catch(() => undefined),
-        ]);
-    };
+    const { isEn, toggleLanguage } = useLanguageToggle();
 
     const dotColor =
         backendState === 'ready' ? '#10B981' : backendState === 'degraded' ? '#EF4444' : '#F59E0B';
@@ -117,9 +113,6 @@ export function TitleBar({
                     <AppLogoMark size={18} />
                     <span style={{ fontSize: 12.5, fontWeight: 600, letterSpacing: '0.01em' }}>
                         Endfield EFF Studio
-                    </span>
-                    <span style={{ fontSize: 11, color: 'var(--studio-text-muted)' }}>
-                        v{info?.version ?? '…'}
                     </span>
                     <span
                         style={{
@@ -161,8 +154,41 @@ export function TitleBar({
                 <button
                     type="button"
                     className="wf-icon-btn"
+                    style={{ width: 32, height: 30, position: 'relative' }}
+                    onClick={() => setDlPanelOpen(!dlPanelOpen)}
+                    title={t('gb.dl.title', '下载管理')}
+                    aria-label={t('gb.dl.title', '下载管理')}
+                >
+                    <DownloadIcon size={14} />
+                    {dlActiveCount > 0 ? (
+                        <span
+                            style={{
+                                position: 'absolute',
+                                top: 1,
+                                right: 1,
+                                minWidth: 13,
+                                height: 13,
+                                borderRadius: 7,
+                                background: 'var(--studio-gold)',
+                                color: '#111827',
+                                fontSize: 9,
+                                fontWeight: 800,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                padding: '0 3px',
+                            }}
+                        >
+                            {dlActiveCount}
+                        </span>
+                    ) : null}
+                </button>
+
+                <button
+                    type="button"
+                    className="wf-icon-btn"
                     style={{ width: 34, height: 28, fontSize: 11, fontWeight: 700 }}
-                    onClick={() => void onToggleLanguage()}
+                    onClick={() => void toggleLanguage()}
                     title={t('common.language', '语言')}
                 >
                     {isEn ? 'EN' : '中'}

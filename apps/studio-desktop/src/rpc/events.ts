@@ -7,6 +7,7 @@
 import { call, onAnyNotification } from './client';
 import { useAppStore, type AppInfo, type FsRoot } from '../stores/appStore';
 import { useJobStore } from '../stores/jobStore';
+import { initDownloadStore } from '../stores/downloadStore';
 import { applyLanguage, toBackendLanguage } from '../i18n';
 
 let booted = false;
@@ -62,6 +63,7 @@ export async function bootstrapRpc(): Promise<void> {
         applyLanguage(lang);
         await call('app.setLanguage', { language: toBackendLanguage(lang) }).catch(() => undefined);
         app().setBackendState('ready');
+        initDownloadStore();
     } catch (error) {
         console.error('backend bootstrap failed', error);
         app().setBackendState('degraded');

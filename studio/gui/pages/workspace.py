@@ -231,6 +231,11 @@ class WorkspacePage(QWidget):
         sw_grid.setHorizontalSpacing(22)
         sw_grid.setVerticalSpacing(6)
 
+        def _as_bool(value: Any) -> bool:
+            if isinstance(value, str):
+                return value.strip().strip("'\"").lower() in ('true', '1', 'on', 'yes')
+            return bool(value)
+
         def make_sw(row: int, col: int, text: str, checked: bool) -> SwitchButton:
             box = QHBoxLayout()
             box.setSpacing(6)
@@ -239,7 +244,7 @@ class WorkspacePage(QWidget):
             sw = SwitchButton(self.adv_box)
             sw.setOnText(tr('workspace.switch.on'))
             sw.setOffText(tr('workspace.switch.off'))
-            sw.setChecked(checked)
+            sw.setChecked(_as_bool(checked))
             sw.checkedChanged.connect(self._update_adv_summary)
             box.addWidget(sw)
             sw_grid.addLayout(box, row, col)
