@@ -3,3 +3,4 @@ PySide6-Fluent-Widgets>=1.7.0
 numpy>=2.0.0
 Pillow>=10.0.0
 pyinstaller>=6.10.0
+py7zr>=1.0.0

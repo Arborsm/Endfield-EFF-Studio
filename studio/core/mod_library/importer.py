@@ -37,15 +37,42 @@ def _unique_dest(parent: Path, name: str) -> Path:
     raise RuntimeError(tr('library.errors.unique_dest', name=name))
 
 
+def _assert_safe_member(target_dir: Path, member: str) -> None:
+    dest = (target_dir / member).resolve()
+    if target_dir.resolve() != dest and target_dir.resolve() not in dest.parents:
+        raise RuntimeError(tr('library.errors.unsafe_archive_path', member=member))
+
+
+def _extract_7z_py(archive_path: Path, target_dir: Path) -> bool:
+    """Extract .7z with bundled py7zr (no 7-Zip install required). Returns
+    False when the library is unavailable or rejects the archive so callers
+    can fall back to an external 7z binary."""
+    try:
+        import py7zr
+    except ImportError:
+        return False
+    try:
+        with py7zr.SevenZipFile(archive_path) as zf:
+            names = zf.getnames()
+            for name in names:
+                _assert_safe_member(target_dir, name)
+            zf.extractall(path=target_dir)
+    except RuntimeError:
+        raise
+    except Exception:
+        return False
+    return True
+
+
 def _safe_extract_archive(archive_path: Path, target_dir: Path) -> None:
     ext = archive_path.suffix.lower()
     if ext == '.zip':
         with zipfile.ZipFile(archive_path) as zf:
             for member in zf.infolist():
-                dest = (target_dir / member.filename).resolve()
-                if target_dir.resolve() != dest and target_dir.resolve() not in dest.parents:
-                    raise RuntimeError(tr('library.errors.unsafe_archive_path', member=member.filename))
+                _assert_safe_member(target_dir, member.filename)
                 zf.extract(member, target_dir)
+        return
+    if ext == '.7z' and _extract_7z_py(archive_path, target_dir):
         return
     seven_z = _find_7z()
     if seven_z and ext in ('.7z', '.rar', '.tar', '.gz'):

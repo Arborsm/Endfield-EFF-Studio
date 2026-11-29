@@ -69,3 +69,33 @@ class ModLibraryManagerTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+
+class SevenZipExtractTests(unittest.TestCase):
+    def test_7z_extract_roundtrip_and_path_safety(self):
+        """GameBanana mods commonly ship as .7z; extraction must work without
+        an installed 7-Zip (bundled py7zr) and still reject traversal."""
+        import py7zr
+        from studio.core.mod_library.importer import _safe_extract_archive, _assert_safe_member
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            src = td / 'src'
+            src.mkdir()
+            (src / 'mod.ini').write_text('[Mod]' + chr(10) + 'name=x', encoding='utf-8')
+            (src / 'tex.dds').write_bytes(bytes(67))
+            arc = td / 'mod.7z'
+            with py7zr.SevenZipFile(arc, 'w') as zf:
+                zf.writeall(src, 'inner')
+            out = td / 'out'
+            out.mkdir()
+            _safe_extract_archive(arc, out)
+            self.assertEqual((out / 'inner' / 'mod.ini').read_text(encoding='utf-8'), '[Mod]' + chr(10) + 'name=x')
+            self.assertEqual((out / 'inner' / 'tex.dds').stat().st_size, 67)
+            with self.assertRaises(RuntimeError):
+                _assert_safe_member(out, '../escape.txt')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -14,7 +14,7 @@ a = Analysis(
     datas=[],
     hiddenimports=[
         'configparser', 'dataclasses', 'ast', 'json',
-        'numpy', 'PIL', 'PIL.Image',
+        'numpy', 'PIL', 'PIL.Image', 'py7zr',
         'studio.server.methods.app',
         'studio.server.methods.settings',
         'studio.server.methods.env',
