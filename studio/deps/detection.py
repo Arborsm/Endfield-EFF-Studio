@@ -117,17 +117,68 @@ class DetectionMixin:
             tail = ' | '.join(line.strip() for line in output.splitlines() if line.strip())[-500:]
             return f'exit {cp.returncode}: {tail or "embedded Python smoke test produced no output"}'
         return None
+    def _blender_disk_cache_path(self) -> Path:
+        return self.root / 'work' / 'cache' / 'blender-validation.json'
+
+    @staticmethod
+    def _blender_cache_entry_valid(entry: dict, fp: tuple) -> bool:
+        try:
+            stored = tuple((str(rel), int(mt), int(sz)) for rel, mt, sz in (entry.get('fp') or ()))
+        except (TypeError, ValueError):
+            return False
+        return stored == fp and 'version' in entry
+
+    @staticmethod
+    def _blender_cache_entry_public(entry: dict):
+        version = entry.get('version')
+        return (
+            tuple(version) if isinstance(version, (list, tuple)) else None,
+            list(entry.get('missing') or []),
+            entry.get('python_error'),
+        )
+
+    def _blender_disk_cache_read(self) -> dict:
+        try:
+            path = self._blender_disk_cache_path()
+            if path.is_file():
+                data = json.loads(path.read_text(encoding='utf-8'))
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            pass
+        return {}
+
+    def _blender_disk_cache_write(self, key: str, entry: dict) -> None:
+        try:
+            path = self._blender_disk_cache_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = self._blender_disk_cache_read()
+            data[key] = {
+                'fp': [list(part) for part in entry['fp']],
+                'version': list(entry['version']) if entry['version'] else None,
+                'missing': list(entry['missing']),
+                'python_error': entry['python_error'],
+            }
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+            os.replace(tmp, path)
+        except Exception:
+            pass
+
     def validate_blender(self, path):
-        """Return ``(version, missing, python_error)`` with process-wide caching.
+        """Return ``(version, missing, python_error)`` with persistent caching.
 
         Desktop pages each trigger dependency probes, and every uncached probe
         spawns ``blender.exe --version`` plus an embedded-Python smoke process.
         Under antivirus scanning those spawns can take seconds apiece and
         occasionally time out, which made the Blender card flip-flop between
         ready/not-ready. Validation outcomes are deterministic for a given
-        file tree, so cache them keyed by the fingerprints of every file that
-        can affect the result; any reinstall or repair invalidates the entry.
-        Outcomes that hint at transient subprocess failure are never cached.
+        file tree, so cache them on disk keyed by the fingerprints of every
+        file that can affect the result; any reinstall or repair invalidates
+        the entry. Persistence across backend restarts is what keeps the home
+        page's very first probe fast: the one expensive validation normally
+        happens right after installation, while the user is still watching
+        the dependency page. Outcomes hinting at transient subprocess failure
+        are never cached.
         """
         key = str(Path(path).expanduser().resolve())
         fp = _blender_fingerprint(path)
@@ -135,12 +186,19 @@ class DetectionMixin:
             cached = _BLENDER_CHECK_CACHE.get(key)
             if cached and cached['fp'] == fp:
                 return cached['version'], list(cached['missing']), cached['python_error']
+            disk_entry = self._blender_disk_cache_read().get(key)
+            if isinstance(disk_entry, dict) and self._blender_cache_entry_valid(disk_entry, fp):
+                version, missing, python_error = self._blender_cache_entry_public(disk_entry)
+                _BLENDER_CHECK_CACHE[key] = {'fp': fp, 'version': version, 'missing': list(missing), 'python_error': python_error}
+                return version, missing, python_error
             version = self.blender_version(path)
             missing = self.blender_missing_support_files(path)
             python_error = self.blender_python_error(path) if version and version[:2] == (5, 2) and not missing else None
             transient = version is None or python_error is not None
             if not transient:
-                _BLENDER_CHECK_CACHE[key] = {'fp': fp, 'version': version, 'missing': list(missing), 'python_error': python_error}
+                entry = {'fp': fp, 'version': version, 'missing': list(missing), 'python_error': python_error}
+                _BLENDER_CHECK_CACHE[key] = entry
+                self._blender_disk_cache_write(key, entry)
             return version, missing, python_error
 
     def usable_blender(self, path):

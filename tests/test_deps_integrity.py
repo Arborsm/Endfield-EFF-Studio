@@ -77,6 +77,24 @@ class BlenderIntegrityTests(unittest.TestCase):
                 resolver.validate_blender(exe)
             self.assertEqual(ver.call_count, 2)
 
+    def test_validate_blender_disk_cache_survives_process_cache_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            resolver = DependencyResolver(base, interactive=False, assume_yes=True, allow_download=False)
+            install = base / 'blender-cache-disk'
+            install.mkdir()
+            _blender_tree(install)
+            exe = install / 'blender.exe'
+            with mock.patch.object(DependencyResolver, 'blender_version', return_value=(5, 2, 5)) as ver,                     mock.patch.object(DependencyResolver, 'blender_python_error', return_value=None) as smoke:
+                first = resolver.validate_blender(exe)
+                self.assertEqual(ver.call_count, 1)
+                from studio.deps.detection import _BLENDER_CHECK_CACHE
+                _BLENDER_CHECK_CACHE.clear()
+                second = resolver.validate_blender(exe)
+            self.assertEqual(first, second)
+            self.assertEqual(ver.call_count, 1)
+            self.assertEqual(smoke.call_count, 1)
+
     def test_validate_blender_does_not_cache_transient_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
