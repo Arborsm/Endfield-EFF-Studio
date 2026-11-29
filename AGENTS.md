@@ -37,10 +37,16 @@
 - 庄方宜 (Zhuang Fangyi): the current test package `plugin\mods\zhuangfangyi-efmi-static-test` was installed from `outputs/exports/zhuangfangyi-efmi-lod-debug2`, including static materials, `$swapkey*`, colour variants and LOD0-for-all-LOD. See `docs/sample-status.md` for detailed status.
 - `scripts/legacy/export_reconstructed_zhuangfy.py` is the old Zhuang Fangyi prototype with switch/material experiments; prefer the generic pipeline for new work and never treat it as a source of format facts.
 
-- Studio viewer (V2) verified facts: EFFMESH `bindposes` are inverse bind matrices in row-vector layout — reinterpret as column-major once, never transpose twice. Inverse binds are per-mesh private, never merge across meshes. three.js skeletons must be explicitly parented into the scene graph or `matrixWorld` stays identity. Warfarin GLB clip retargeting only works as world-space baking (`world_eff = rotY(-90°) · world_glb`); local TRS transplant is mathematically impossible across these rigs.
+- Studio viewer (V2) verified facts: EFFMESH `bindposes` are inverse bind matrices in row-vector layout — reinterpret as column-major once, never transpose twice. Inverse binds are per-mesh private, never merge across meshes. three.js skeletons must be explicitly parented into the scene graph or `matrixWorld` stays identity. Official `.eff` and Warfarin GLB share the exact `+Y` up / `+Z` forward world frame (`err = 0.00000` across rest bones); world-space clip baking uses per-bone rest adapter `glbRestWorld^-1 * effRestWorld` (local TRS transplant remains mathematically invalid across these rigs).
 - GameBanana apiv13 has no anonymous text search; `Mod/Index` requires `_aFilters[Generic_Category]`. Thumbnails live at `_aPreviewContent.screenshot` (`_sBaseUrl` + `_sFile530`).
 
-- Viewer V3 facts: `.mat`/EFFMAT effres are text (`format=EFFMAT` + key=value) with an embedded `EFF_MATERIAL_IMPORT` Unity JSON dump containing `m_ValidKeywords`/`m_TexEnvs`/`m_Floats`. Ramp/SDF/LUT textures are NOT in export packages — they live in `inputs/eff-character-sources/<chr>/textures/*.png` (already PNG). Reference `TextureT_x_N` maps to file `T_x.png` (drop `exture` prefix and trailing `_<digits>`).
+- Viewer V3 facts:
+  - `.mat`/EFFMAT effres are text (`format=EFFMAT` + key=value), often with an embedded `EFF_MATERIAL_IMPORT` Unity JSON dump containing `m_ValidKeywords`/`m_TexEnvs`/`m_Floats`. Ramp/SDF/LUT textures are NOT in mod export packages — they live in `inputs/eff-character-sources/<chr>/textures/*.png` (already PNG). Reference `TextureT_x_N` maps to file `T_x.png` (drop `Texture` prefix and trailing `_<digits>`, resolving case-insensitively).
+  - Official unpacked `.eff` sources (`inputs/eff-character-sources/<chr>_postmodel.eff`) use raw `EFFMESH\0` (`author_offset=0`, not Format-3 `EFF_AUTHOR_FILE3`), plain-text `format=EFFMAT` `.mat` files, `[MeshS_*]`/`[RenderS_*]` LOD0–LOD3 sections (`vfxpart` hidden by default), and direct PNG `[Texture*]` entries (`path=textures/*.png`).
+  - `_EmissionMap` can reference a white texture while `float._UseEmission=0` (e.g. `M_actor_ardelia_face_01.mat`); emission must be strictly gated on `_UseEmission` to prevent face whiteout.
+  - `_UseGrayAsAlpha=1` shadow overlays (`M_eyeshadow_*`, `M_eyewhiteshadow_*`, `M_hairshadow_*`) use `MultiplyBlending` with `premultipliedAlpha: true`.
+  - Warfarin shading uses `1024x32` 3D `_ShadowLutTex`, Kajiya-Kay dual-band hair anisotropy (`_LineMap` + `_SpecRampMap`), iris `_MatcapTex`, and ACES tone mapping (`exposure=1.08`).
+  - Facial expressions (`face.json`) are bone-driven (no vertex morphs); pass-through facial containers (`face_Head`, `eyeRtJoint`, `eyeLfJoint`) lack mesh inverse-bind entries and require ancestor world-matrix inheritance (`skeleton.ts`) plus unbound-parent transform composition (`faceRig.ts`).
 
 ## Verification requirements
 
@@ -52,6 +58,15 @@ python -m unittest discover -s tests -v
 python scripts/check_i18n.py
 python scripts/generate_switcher_i18n.py --check
 python scripts/generate_blender_preview_i18n.py --check
+```
+
+When modifying `apps/studio-desktop/`, also run the desktop frontend / Tauri checks:
+
+```powershell
+pnpm --dir apps/studio-desktop run typecheck
+pnpm --dir apps/studio-desktop test
+pnpm --dir apps/studio-desktop run build
+cargo check --manifest-path apps/studio-desktop/src-tauri/Cargo.toml
 ```
 
 When modifying the C++ plugin, run `cmd /c plugins\eff-mod-switcher\build.bat`; it compiles the DLL/preview/test_core and executes the offline core regression suite. Routine parameter/orchestration iterations do not require the full audit trio every time, but when modifying bones, vertex groups, buffer decoding, coordinate conversion, mesh/bone_sources structure, or onboarding a new character for the first time, run as needed:

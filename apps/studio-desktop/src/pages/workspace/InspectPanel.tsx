@@ -1,8 +1,7 @@
-/** Inspect results summary: component/draw counts and the switch table. */
+/** Inspect results summary: component/draw counts and styled switch table. */
 import { useTranslation } from 'react-i18next';
 import {
     makeStyles,
-    tokens,
     Text,
     Table,
     TableHeader,
@@ -12,14 +11,16 @@ import {
     TableCell,
 } from '@fluentui/react-components';
 import type { InspectResult } from './types';
+import { StatusPill } from '../../components/StudioPrimitives';
 
 const useStyles = makeStyles({
-    summary: { display: 'flex', gap: '16px', flexWrap: 'wrap' },
+    summary: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' },
     tableWrap: {
-        maxHeight: '220px',
+        maxHeight: '210px',
         overflow: 'auto',
-        borderRadius: tokens.borderRadiusMedium,
-        border: `1px solid ${tokens.colorNeutralStroke2}`,
+        borderRadius: '8px',
+        border: '1px solid var(--studio-border)',
+        backgroundColor: 'var(--studio-card-subtle)',
     },
 });
 
@@ -31,40 +32,46 @@ export function InspectPanel({ inspect }: { inspect: InspectResult }) {
     return (
         <div>
             <div className={styles.summary}>
-                <Text size={200}>
-                    {t('workspace.components', 'Components')}: <strong>{inspect.components ?? 0}</strong>
-                </Text>
-                <Text size={200}>
-                    {t('workspace.draws', 'Draws')}: <strong>{inspect.draws ?? 0}</strong>
-                </Text>
-                <Text size={200}>
-                    TTL: <strong>{inspect.ttl_draws ?? 0}</strong>
-                </Text>
-                <Text size={200}>
-                    {t('workspace.switches', 'Switches')}: <strong>{switches.length}</strong>
-                </Text>
+                <StatusPill tone="neutral">
+                    {t('workspace.components', 'Components')}: {inspect.components ?? 0}
+                </StatusPill>
+                <StatusPill tone="neutral">
+                    {t('workspace.draws', 'Draws')}: {inspect.draws ?? 0}
+                </StatusPill>
+                <StatusPill tone="info">TTL: {inspect.ttl_draws ?? 0}</StatusPill>
+                <StatusPill tone="success">
+                    {t('workspace.switches', 'Switches')}: {switches.length}
+                </StatusPill>
             </div>
             {switches.length > 0 ? (
                 <div className={styles.tableWrap} style={{ marginTop: 8 }}>
                     <Table size="extra-small">
                         <TableHeader>
                             <TableRow>
-                                <TableHeaderCell>variable</TableHeaderCell>
-                                <TableHeaderCell>key</TableHeaderCell>
-                                <TableHeaderCell>values</TableHeaderCell>
-                                <TableHeaderCell>default</TableHeaderCell>
-                                <TableHeaderCell>hint</TableHeaderCell>
+                                <TableHeaderCell>{t('workspace.colVar', '变量')}</TableHeaderCell>
+                                <TableHeaderCell>{t('workspace.colKey', '按键')}</TableHeaderCell>
+                                <TableHeaderCell>{t('workspace.colValues', '取值')}</TableHeaderCell>
+                                <TableHeaderCell>{t('workspace.colDefault', '默认')}</TableHeaderCell>
+                                <TableHeaderCell>{t('workspace.colHint', '说明')}</TableHeaderCell>
                             </TableRow>
                         </TableHeader>
                         <TableBody>
                             {switches.map((sw) => (
                                 <TableRow key={sw.variable}>
-                                    <TableCell>{sw.variable}</TableCell>
-                                    <TableCell>{sw.default_eff_key || sw.source_key || '—'}</TableCell>
+                                    <TableCell>
+                                        <Text size={200} weight="semibold">
+                                            {sw.variable}
+                                        </Text>
+                                    </TableCell>
+                                    <TableCell>
+                                        <StatusPill tone="neutral">{sw.default_eff_key || sw.source_key || '—'}</StatusPill>
+                                    </TableCell>
                                     <TableCell>{sw.values.join('/')}</TableCell>
                                     <TableCell>{sw.default_val}</TableCell>
                                     <TableCell>
-                                        <Text size={100} style={{ opacity: 0.7 }}>{sw.hint}</Text>
+                                        <Text size={100} style={{ color: 'var(--studio-text-muted)' }}>
+                                            {sw.hint}
+                                        </Text>
                                     </TableCell>
                                 </TableRow>
                             ))}

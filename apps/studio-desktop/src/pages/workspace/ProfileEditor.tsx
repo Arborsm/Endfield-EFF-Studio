@@ -1,14 +1,8 @@
-/**
- * Per-mod profile editor: character override, physics mode and per-variable
- * switch key/label/default overrides. The profile is consumed by convert.py
- * itself at conversion time, so saving it influences the next conversion
- * without any command-line change.
- */
+/** Per-mod profile editor: character override, physics mode, and per-variable switch overrides. */
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     makeStyles,
-    tokens,
     Text,
     Button,
     Input,
@@ -27,10 +21,11 @@ const useStyles = makeStyles({
     form: { display: 'flex', flexDirection: 'column', gap: '14px', paddingTop: '8px' },
     grid: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px 16px' },
     tableWrap: {
-        maxHeight: '40vh',
+        maxHeight: '42vh',
         overflow: 'auto',
-        borderRadius: tokens.borderRadiusMedium,
-        border: `1px solid ${tokens.colorNeutralStroke2}`,
+        borderRadius: '8px',
+        border: '1px solid var(--studio-border)',
+        backgroundColor: 'var(--studio-card-subtle)',
     },
     actions: { display: 'flex', gap: '8px', marginTop: '4px' },
 });
@@ -78,18 +73,12 @@ export function ProfileEditor({
     };
 
     const save = () => {
-        // Preserve unknown keys from the existing profile (forward compat).
         const profile: ModProfile = { ...existing };
-        if (character.trim()) {
-            profile.character = character.trim();
-        } else {
-            delete profile.character;
-        }
-        if (physics) {
-            profile.physics = physics;
-        } else {
-            delete profile.physics;
-        }
+        if (character.trim()) profile.character = character.trim();
+        else delete profile.character;
+        if (physics) profile.physics = physics;
+        else delete profile.physics;
+
         const overrides: Record<string, Record<string, unknown>> = {};
         for (const [variable, row] of Object.entries(rows)) {
             const entry: Record<string, unknown> = {};
@@ -98,15 +87,10 @@ export function ProfileEditor({
             if (row.defaultValue.trim() !== '' && !Number.isNaN(Number(row.defaultValue))) {
                 entry.default = Number(row.defaultValue);
             }
-            if (Object.keys(entry).length > 0) {
-                overrides[variable] = entry;
-            }
+            if (Object.keys(entry).length > 0) overrides[variable] = entry;
         }
-        if (Object.keys(overrides).length > 0) {
-            profile.switch_overrides = overrides;
-        } else {
-            delete profile.switch_overrides;
-        }
+        if (Object.keys(overrides).length > 0) profile.switch_overrides = overrides;
+        else delete profile.switch_overrides;
         onSave(profile);
     };
 
@@ -120,26 +104,26 @@ export function ProfileEditor({
                         onChange={(e) => setCharacter(e.target.value)}
                     />
                 </Field>
-                <Field label="physics">
+                <Field label={t('workspace.physicsMode', '物理模式')}>
                     <Select value={physics} onChange={(e) => setPhysics(e.target.value)}>
-                        <option value="">pipeline default</option>
-                        <option value="off">off</option>
-                        <option value="inherit">inherit</option>
+                        <option value="">{t('workspace.physicsDefault', '管线默认')}</option>
+                        <option value="off">{t('workspace.physicsOff', '关闭')}</option>
+                        <option value="inherit">{t('workspace.physicsInherit', '继承角色物理')}</option>
                     </Select>
                 </Field>
             </div>
 
             <Text weight="semibold" size={300}>
-                switch_overrides
+                {t('workspace.switchOverrides', '按键与默认值覆盖')}
             </Text>
             <div className={styles.tableWrap}>
                 <Table size="extra-small">
                     <TableHeader>
                         <TableRow>
-                            <TableHeaderCell>variable</TableHeaderCell>
-                            <TableHeaderCell>key</TableHeaderCell>
-                            <TableHeaderCell>label</TableHeaderCell>
-                            <TableHeaderCell>default</TableHeaderCell>
+                            <TableHeaderCell>{t('workspace.colVar', '变量')}</TableHeaderCell>
+                            <TableHeaderCell>{t('workspace.colKey', '按键')}</TableHeaderCell>
+                            <TableHeaderCell>{t('workspace.colLabel', '名称')}</TableHeaderCell>
+                            <TableHeaderCell>{t('workspace.colDefault', '默认')}</TableHeaderCell>
                         </TableRow>
                     </TableHeader>
                     <TableBody>

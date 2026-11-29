@@ -1,6 +1,8 @@
 // Prevents an additional console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dds;
+mod native;
 mod roots;
 mod sidecar;
 mod studiofs;
@@ -14,7 +16,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             sidecar::studio_invoke,
-            studiofs::studiofs_check
+            studiofs::studiofs_check,
+            native::open_path,
+            native::decode_eff_dds
         ])
         .setup(|app| {
             sidecar::spawn_backend(&app.handle());

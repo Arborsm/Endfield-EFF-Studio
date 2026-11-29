@@ -7,7 +7,7 @@ const browser = await chromium.connectOverCDP(endpoint);
 
 try {
     const pages = browser.contexts().flatMap((c) => c.pages());
-    const page = pages.find((p) => p.url().includes('localhost:1420')) || pages[0];
+    const page = pages.find((p) => p.url().includes('localhost:3100')) || pages[0];
     if (!page) throw new Error('no page found');
     await page.reload();
     await page.waitForLoadState('domcontentloaded');

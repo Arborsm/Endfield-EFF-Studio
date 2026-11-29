@@ -50,6 +50,9 @@ let initialized: Promise<void> | null = null;
 export function initRpc(): Promise<void> {
     if (!initialized) {
         initialized = (async () => {
+            if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+                return;
+            }
             await listen<RpcMessage>('studio-rpc', (event) => {
                 handleMessage(event.payload);
             });
@@ -89,6 +92,9 @@ function handleMessage(message: RpcMessage): void {
 
 /** Call a JSON-RPC method and await its result. */
 export async function call<T = unknown>(method: string, params?: unknown): Promise<T> {
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+        throw new Error('backend unavailable outside Tauri host');
+    }
     await initRpc();
     const id = nextId++;
     const promise = new Promise<T>((resolve, reject) => {

@@ -1,5 +1,4 @@
-/** Keybind editor dialog: reads [KeySwitchN] entries of an EFF package and
- * writes key/label edits back through library.saveSwitches. */
+/** Keybind editor dialog: reads [KeySwitchN] entries of an EFF package and writes edits via library.saveSwitches. */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -19,6 +18,7 @@ import {
     TableBody,
     TableCell,
     Text,
+    Spinner,
 } from '@fluentui/react-components';
 import { call } from '../../rpc/client';
 
@@ -83,68 +83,82 @@ export function KeybindEditor({
 
     return (
         <Dialog open onOpenChange={(_, d) => !d.open && onClose()}>
-            <DialogSurface style={{ maxWidth: 720 }}>
+            <DialogSurface style={{ maxWidth: 740 }}>
                 <DialogBody>
-                    <DialogTitle>{t('library.keybinds', 'Keybinds')} — {entry.folder_name}</DialogTitle>
+                    <DialogTitle>
+                        {t('library.keybinds', 'Keybinds')} — {entry.folder_name}
+                    </DialogTitle>
                     <DialogContent>
                         {error ? (
-                            <Text style={{ color: 'red' }}>{error.slice(0, 200)}</Text>
+                            <Text style={{ color: '#F87171' }}>{error.slice(0, 200)}</Text>
                         ) : data == null ? (
-                            <Text>…</Text>
+                            <Spinner size="small" />
                         ) : data.switches.length === 0 ? (
                             <Text>{t('library.noSwitches', 'This package has no key switches.')}</Text>
                         ) : (
                             <>
                                 <Checkbox
-                                    label="key_switch_enabled"
+                                    label={t('library.keySwitchEnabled', '启用按键切换 (key_switch_enabled)')}
                                     checked={enabled}
                                     onChange={(_, d) => setEnabled(d.checked === true)}
                                 />
-                                <Table size="extra-small" style={{ marginTop: 8 }}>
-                                    <TableHeader>
-                                        <TableRow>
-                                            <TableHeaderCell>section</TableHeaderCell>
-                                            <TableHeaderCell>key</TableHeaderCell>
-                                            <TableHeaderCell>label</TableHeaderCell>
-                                        </TableRow>
-                                    </TableHeader>
-                                    <TableBody>
-                                        {data.switches.map((sw) => (
-                                            <TableRow key={sw.section}>
-                                                <TableCell>{sw.variable || sw.section}</TableCell>
-                                                <TableCell>
-                                                    <Input
-                                                        size="small"
-                                                        value={edits[sw.section]?.key ?? ''}
-                                                        onChange={(e) =>
-                                                            setEdits((cur) => ({
-                                                                ...cur,
-                                                                [sw.section]: { ...cur[sw.section], key: e.target.value },
-                                                            }))
-                                                        }
-                                                    />
-                                                </TableCell>
-                                                <TableCell>
-                                                    <Input
-                                                        size="small"
-                                                        value={edits[sw.section]?.label ?? ''}
-                                                        onChange={(e) =>
-                                                            setEdits((cur) => ({
-                                                                ...cur,
-                                                                [sw.section]: { ...cur[sw.section], label: e.target.value },
-                                                            }))
-                                                        }
-                                                    />
-                                                </TableCell>
+                                <div
+                                    style={{
+                                        marginTop: 10,
+                                        maxHeight: '46vh',
+                                        overflow: 'auto',
+                                        border: '1px solid var(--studio-border)',
+                                        borderRadius: 8,
+                                    }}
+                                >
+                                    <Table size="small">
+                                        <TableHeader>
+                                            <TableRow>
+                                                <TableHeaderCell>{t('workspace.colVar', '变量')}</TableHeaderCell>
+                                                <TableHeaderCell>{t('workspace.colKey', '按键')}</TableHeaderCell>
+                                                <TableHeaderCell>{t('workspace.colLabel', '名称')}</TableHeaderCell>
                                             </TableRow>
-                                        ))}
-                                    </TableBody>
-                                </Table>
+                                        </TableHeader>
+                                        <TableBody>
+                                            {data.switches.map((sw) => (
+                                                <TableRow key={sw.section}>
+                                                    <TableCell>{sw.variable || sw.section}</TableCell>
+                                                    <TableCell>
+                                                        <Input
+                                                            size="small"
+                                                            value={edits[sw.section]?.key ?? ''}
+                                                            onChange={(e) =>
+                                                                setEdits((cur) => ({
+                                                                    ...cur,
+                                                                    [sw.section]: { ...cur[sw.section], key: e.target.value },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </TableCell>
+                                                    <TableCell>
+                                                        <Input
+                                                            size="small"
+                                                            value={edits[sw.section]?.label ?? ''}
+                                                            onChange={(e) =>
+                                                                setEdits((cur) => ({
+                                                                    ...cur,
+                                                                    [sw.section]: { ...cur[sw.section], label: e.target.value },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </TableCell>
+                                                </TableRow>
+                                            ))}
+                                        </TableBody>
+                                    </Table>
+                                </div>
                             </>
                         )}
                     </DialogContent>
                     <DialogActions>
-                        <Button appearance="secondary" onClick={onClose}>{t('common.cancel')}</Button>
+                        <Button appearance="secondary" onClick={onClose}>
+                            {t('common.cancel')}
+                        </Button>
                         <Button appearance="primary" disabled={!data || saving} onClick={() => void save()}>
                             {t('common.confirm', 'Save')}
                         </Button>

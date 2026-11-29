@@ -98,7 +98,7 @@ python studio/cli/convert.py `
 ## Internationalization and repository layout
 
 - Catalogs: `locales/studio/` (GUI/CLI), `locales/eff-mod-switcher/` (in-game plugin), `locales/blender-preview/` (Blender add-on) — keep `zh-CN` / `en-US` keys in sync and run `python scripts/check_i18n.py` before committing.
-- `studio/` is the product runtime; `scripts/` holds research/batch/audit prototypes; `plugins/eff-mod-switcher/` is the C++ in-game plugin; `tools/` keeps only three transitional compatibility shims.
+- `studio/` is the product runtime; `apps/studio-desktop/` holds the next-gen Tauri 2 + React + three.js desktop Studio (including the 3D viewer and GameBanana browser); `scripts/` holds research/batch/audit prototypes; `plugins/eff-mod-switcher/` is the C++ in-game plugin; `tools/` keeps only three transitional compatibility shims.
 
 ## Building and CI
 

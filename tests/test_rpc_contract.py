@@ -22,7 +22,7 @@ sys.path.insert(0, str(REPO))
 
 EXPECTED_METHODS = {
     'app.info', 'app.shutdown', 'app.setLanguage', 'app.checkUpdates',
-    'app.launcherState', 'app.setLauncherDataRoot', 'fs.roots',
+    'app.launcherState', 'app.setLauncherDataRoot', 'app.pickDirectory', 'app.pickFile', 'app.openPath', 'fs.roots',
     'settings.get', 'settings.set',
     'env.probe',
     'deps.list', 'deps.install', 'deps.cancel',
@@ -35,8 +35,8 @@ EXPECTED_METHODS = {
     'library.scan', 'library.activate', 'library.deactivate', 'library.archive',
     'library.delete', 'library.import', 'library.getSwitches', 'library.saveSwitches',
     'library.optimizeTextures', 'library.drop', 'library.efmiBatch',
-    'viewer.describe', 'viewer.texture', 'viewer.clips',
-    'gb.feed', 'gb.detail', 'gb.download',
+    'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig',
+    'gb.categories', 'gb.feed', 'gb.detail', 'gb.download',
 }
 
 
@@ -233,6 +233,108 @@ class JobLifecycleTest(unittest.TestCase):
         s.send({'jsonrpc': '2.0', 'id': 2, 'method': 'queue.list'})
         resp = s.wait_response(2)
         self.assertEqual(len(resp['result']['items']), 2)
+
+    def test_viewer_list_packages_finds_exports(self):
+        pkg_dir = Path(self.tmp.name) / 'outputs' / 'exports' / 'demo-eff-pkg'
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / 'mod.ini').write_text('[Mod]\nformat=3\nid=demo\n', encoding='utf-8')
+        s = self.session
+        s.send({'jsonrpc': '2.0', 'id': 10, 'method': 'viewer.listPackages'})
+        resp = s.wait_response(10)
+        pkgs = resp['result']['packages']
+        self.assertTrue(any(p['name'] == 'demo-eff-pkg' and p['source'] == 'exports' for p in pkgs), pkgs)
+
+    def test_viewer_describe_and_save_state(self):
+        from studio.server.methods.viewer import describe_package
+        pkg_dir = Path(self.tmp.name) / 'outputs' / 'exports' / 'switch-pkg'
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / 'mod.ini').write_text(
+            '[Mod]\nformat=3\nid=switch-pkg\n'
+            '[Constants]\npersist $a=0\npersist $b=1\n'
+            '[KeySwitch1]\nlabel=EFMI_swapkey10\n$a=0,1\n'
+            '[KeySwitch2]\nlabel=EFMI_swapkey2\n$b=0,1,2\n'
+            '[ReplaceBody]\ntarget.asset=S_actor_ardelia_body_01_lod0\ntarget.path=assets/beyond/arts/entity/actor/girl/ardelia/models/b.asset\nparts=PartA\n'
+            '[PartA]\nvisible=($b == 2)\n',
+            encoding='utf-8',
+        )
+        m = describe_package(pkg_dir)
+        self.assertEqual(m['actor'], 'ardelia')
+        self.assertEqual([ks['label'] for ks in m['keySwitches']], ['EFMI_swapkey2', 'EFMI_swapkey10'])
+        self.assertEqual(m['partGroups'][0]['label'], 'Body 01')
+
+        s = self.session
+        s.send({'jsonrpc': '2.0', 'id': 11, 'method': 'viewer.saveState',
+                'params': {'packageDir': str(pkg_dir), 'variables': {'a': 1, 'b': 2}}})
+        resp = s.wait_response(11)
+        self.assertTrue(resp['result']['ok'])
+        self.assertIn('$b=2', (pkg_dir / 'state.ini').read_text(encoding='utf-8'))
+
+    def test_deps_actions_and_gb_summary(self):
+        from studio.server.methods.deps import INSTALL_ACTIONS
+        from studio.server.methods.gamebanana import _record_summary
+        for action in ('update-addon', 'update-animestudio', 'download-index', 'update-index',
+                       'import-index', 'install-eff-runtime', 'uninstall-eff-runtime',
+                       'install-switcher', 'uninstall-switcher'):
+            self.assertIn(action, INSTALL_ACTIONS)
+        summary = _record_summary({
+            '_idRow': 123, '_sName': 'Test Mod', '_bHasContentRatings': True,
+            '_aPreviewContent': {'screenshot': {'_sBaseUrl': 'https://img', '_sFile530': 'a.webp', '_sFile220Sfw': 'a_sfw.webp'}},
+            '_aSubCategory': {'_sName': 'Ardelia', '_sIconUrl': 'https://ico'},
+        })
+        self.assertTrue(summary['nsfw'])
+        self.assertEqual(summary['thumbnailSfw'], 'https://img/a_sfw.webp')
+        self.assertEqual(summary['subCategory'], 'Ardelia')
+
+    def test_official_eff_describe_and_face_rig(self):
+        from studio.core.warfarin_clips import get_character_face_rig
+        from studio.server.methods.viewer import describe_package
+
+        pkg = Path(self.tmp.name) / 'chr_0025_ardelia_postmodel.eff'
+        (pkg / 'textures').mkdir(parents=True)
+        (pkg / 'materials').mkdir(parents=True)
+        (pkg / 'meshes').mkdir(parents=True)
+        (pkg / 'textures' / 't_face.png').write_bytes(b'\x89PNG\r\n\x1a\n')
+        (pkg / 'materials' / 'M_face.mat').write_text(
+            'format=EFFMAT\nversion=1\nsource=assets/beyond/arts/entity/actor/girl/ardelia/materials/m_face.mat\n'
+            'name=M_actor_ardelia_face_01\nfloat._UseEmission=0\nfloat._Cull=2\n'
+            'value4._BaseColor=1,1,1,1\n',
+            encoding='utf-8',
+        )
+        (pkg / 'materials' / 'M_vfx.mat').write_text(
+            'format=EFFMAT\nname=M_fx_ardelia_toppotential_01\nfloat._UseEmission=1\nfloat._BlendMode=4\n',
+            encoding='utf-8',
+        )
+        (pkg / 'meshes' / 'body_lod0.mesh').write_bytes(b'EFFMESH\x00' + b'\x00' * 16)
+        (pkg / 'meshes' / 'body_lod1.mesh').write_bytes(b'EFFMESH\x00' + b'\x00' * 16)
+        (pkg / 'mod.ini').write_text(
+            '[TextureT_face]\npath=textures/t_face.png\nlinear=false\n'
+            '[MaterialM_face]\npath=materials/M_face.mat\n'
+            '[MaterialM_vfx]\npath=materials/M_vfx.mat\n'
+            '[MeshS_face_lod0]\npath=meshes/body_lod0.mesh\n'
+            '[MeshS_face_lod1]\npath=meshes/body_lod1.mesh\n'
+            '[RenderS_actor_ardelia_face_01_lod0_0]\nasset=S_actor_ardelia_face_01_lod0\nmesh=MeshS_face_lod0\nmaterial.0=MaterialM_face\n'
+            '[RenderS_actor_ardelia_face_01_lod1_1]\nasset=S_actor_ardelia_face_01_lod1\nmesh=MeshS_face_lod1\nmaterial.0=MaterialM_face\n'
+            '[RenderS_actor_ardelia_vfxpart_01_lod0_2]\nasset=S_actor_ardelia_vfxpart_01_lod0\nmesh=MeshS_face_lod0\nmaterial.0=MaterialM_vfx\n',
+            encoding='utf-8',
+        )
+
+        m = describe_package(pkg)
+        self.assertEqual(m['actor'], 'ardelia')
+        self.assertEqual(m['textures']['TextureT_face']['path'], 'textures/t_face.png')
+        self.assertIn('MeshS_face_lod0', m['meshMeta'])
+        self.assertEqual(m['meshMeta']['MeshS_face_lod0']['authorOffset'], 0)
+        self.assertIn('face_01', m['parts'])
+        self.assertNotIn('face_01_lod1', m['parts'])
+        self.assertFalse(m['parts']['vfxpart_01']['defaultVisible'])
+        self.assertFalse(m['materialProps']['MaterialM_face']['useEmission'])
+        self.assertTrue(m['materialProps']['MaterialM_vfx']['useEmission'])
+        self.assertEqual(m['materialProps']['MaterialM_face']['cull'], 2)
+
+        if (REPO / 'inputs' / 'warfarin' / 'chr_0035_liino' / 'metadata.json').is_file():
+            rig = get_character_face_rig(REPO, REPO, 'liino')
+            self.assertEqual(rig['matched'], 'chr_0035_liino')
+            self.assertIsNotNone(rig['face'])
+            self.assertIn('emotions', rig['face'])
 
 
 class JobManagerCancelTest(unittest.TestCase):

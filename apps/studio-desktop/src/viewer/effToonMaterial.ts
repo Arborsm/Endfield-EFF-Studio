@@ -1,0 +1,1150 @@
+/**
+ * EFMI toon shading & outline hull for the viewer, ported from nahida-desktop's
+ * GPL-3.0 `internal/ui/shaders/model_viewer.hlsl` (efmiToon / efmiRamp /
+ * efmiTones / efmiIrradiance / efmiFinish / efmiOutline / efmiOutlineColor),
+ * which reconstructs Endfield's HGRP character shaders.
+ * AGPL-3.0 compatible; upstream GPL-3.0 attribution retained.
+ */
+import * as THREE from 'three';
+
+export type ToonRole = 'cloth' | 'skin' | 'face' | 'brow' | 'hair' | 'hairt' | 'eye';
+
+export interface EffLighting {
+    yaw: number;
+    pitch: number;
+    bias: number;
+    ambient: number;
+    strength: number;
+    light: [number, number, number];
+    skinLight: [number, number, number];
+    shadow: [number, number, number];
+    skinShadow: [number, number, number];
+    rim: Array<{
+        position: [number, number, number];
+        range: number;
+        color: [number, number, number];
+        falloff: number;
+        width: number;
+        albedo: number;
+        direction?: [number, number, number];
+        cone?: [number, number];
+    }>;
+}
+
+export interface EffShadingConfig {
+    toonEnabled: boolean;
+    outlineEnabled: boolean;
+    outlineWidth: number;
+    outlineBrightness: number;
+    toneMapping: boolean;
+    exposure: number;
+    saturationLift: boolean;
+    useRamp: boolean;
+    useLightMap: boolean;
+    useNormalMap: boolean;
+    useHairHighlight: boolean;
+    eyeThroughHair: boolean;
+    useSdf: boolean;
+    specularEnabled: boolean;
+    specularStrength: number;
+    useEmission: boolean;
+    emissionStrength: number;
+    rimEnabled: boolean;
+    rimStrength: number;
+    brightness: number;
+    shadowBrightness: number;
+    softness: number;
+    lightArea: number;
+    ambient: number;
+    strength: number;
+    lockLight: boolean;
+    lightYaw: number;
+    lightPitch: number;
+    wireframe: boolean;
+    maxTextureSize: number;
+}
+
+export const DEFAULT_SHADING_CONFIG: EffShadingConfig = {
+    toonEnabled: true,
+    outlineEnabled: true,
+    outlineWidth: 0.28,
+    outlineBrightness: 0.4,
+    toneMapping: true,
+    exposure: 1.08,
+    saturationLift: true,
+    useRamp: true,
+    useLightMap: true,
+    useNormalMap: true,
+    useHairHighlight: true,
+    eyeThroughHair: true,
+    useSdf: true,
+    specularEnabled: true,
+    specularStrength: 1.0,
+    useEmission: true,
+    emissionStrength: 1.0,
+    rimEnabled: true,
+    rimStrength: 0.85,
+    brightness: 1.45,
+    shadowBrightness: 0.55,
+    softness: 0.02,
+    lightArea: 0.4,
+    ambient: 0.54,
+    strength: 1.05,
+    lockLight: false,
+    lightYaw: -19,
+    lightPitch: 32,
+    wireframe: false,
+    maxTextureSize: 2048,
+};
+
+/** Default liino lighting fallback from nahida efmi_lighting.json (GPL-3.0). */
+export const LIINO_LIGHTING: EffLighting = {
+    yaw: -19,
+    pitch: 32,
+    bias: -0.1,
+    ambient: 0.54,
+    strength: 1.1,
+    light: [1, 1, 1],
+    skinLight: [1, 0.8924, 0.8887],
+    shadow: [0.8491, 0.8958, 1.1509],
+    skinShadow: [1.2604, 0.7396, 0.7396],
+    rim: [
+        { position: [0.2245, 1.4672, 0.0962], range: 0.1216, color: [13, 12.1394, 9.5693], falloff: -1, width: 0.35, albedo: 1 },
+        { position: [0.7032, 1.6823, -0.0555], range: 0.76, color: [12, 10.6884, 8.3256], falloff: -1, width: 0.35, albedo: 0.8, direction: [-0.6477, -0.7187, -0.2529], cone: [111.7754, 104.4048] },
+    ],
+};
+
+const vertexShader = /* glsl */ `
+#include <common>
+#include <skinning_pars_vertex>
+#include <morphtarget_pars_vertex>
+
+attribute vec2 uv1;
+attribute vec4 tangent;
+
+varying vec3 vWorldPos;
+varying vec3 vNormal;
+varying vec3 vViewNormal;
+varying vec3 vWorldTangent;
+varying vec2 vUv;
+varying vec2 vUv1;
+varying vec3 vMeshOrigin;
+
+void main() {
+    vUv = uv;
+    vUv1 = uv1;
+    #include <skinbase_vertex>
+    #include <begin_vertex>
+    #include <beginnormal_vertex>
+    #include <morphtarget_vertex>
+    #include <skinning_vertex>
+    #include <skinnormal_vertex>
+    vec4 worldPos = modelMatrix * vec4(transformed, 1.0);
+    vWorldPos = worldPos.xyz;
+    vec3 wNrm = normalize(mat3(modelMatrix) * objectNormal);
+    vNormal = wNrm;
+    vViewNormal = normalize(mat3(viewMatrix) * wNrm);
+    vec3 objTan = tangent.xyz;
+    #ifdef USE_SKINNING
+        objTan = (boneMatX * vec4(objTan, 0.0) * skinWeight.x
+                + boneMatY * vec4(objTan, 0.0) * skinWeight.y
+                + boneMatZ * vec4(objTan, 0.0) * skinWeight.z
+                + boneMatW * vec4(objTan, 0.0) * skinWeight.w).xyz;
+    #endif
+    float tLen = dot(objTan, objTan);
+    vWorldTangent = tLen > 1e-8 ? normalize(mat3(modelMatrix) * objTan) : vec3(0.0);
+    vMeshOrigin = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+}
+`;
+
+const fragmentShader = /* glsl */ `
+#include <common>
+
+uniform sampler2D diffuseMap;
+uniform sampler2D rampMap;
+uniform sampler2D lightMap;
+uniform sampler2D normalMap;
+uniform sampler2D sdfMap;
+uniform sampler2D materialMap;
+uniform sampler2D highlightMap;
+uniform sampler2D emissionMap;
+uniform sampler2D shadowLutMap;
+uniform sampler2D specRampMap;
+uniform sampler2D lineMap;
+uniform sampler2D matcapMap;
+
+uniform float useToon;
+uniform float useDiffuse;
+uniform float diffuseSrgb;
+uniform float useRamp;
+uniform float useLightMap;
+uniform float useNormalMap;
+uniform float useHairHighlight;
+uniform float useSdf;
+uniform float useMaterialMap;
+uniform float useHighlightMap;
+uniform float useEmission;
+uniform float emissionStrength;
+uniform vec3 emissionColor;
+uniform float emissionBrightness;
+uniform float useShadowLut;
+uniform float useSpecRamp;
+uniform float useLineMap;
+uniform vec4 lineMapST;
+uniform float useMatcap;
+uniform float alphaTestCutoff;
+uniform float roleOpacity;
+uniform vec4 baseColor;
+uniform float bumpScale;
+uniform float matShadowBrightness;
+uniform float matShadowSaturation;
+uniform float matSpecular;
+uniform float matMetallic;
+uniform vec3 sdfRimColor;
+uniform vec3 eyeHighlightColor;
+uniform vec3 eyeScatteringColor;
+uniform float anisoIntensity;
+uniform float anisoShift;
+uniform float anisoShift2;
+uniform float anisoEdgeFade;
+uniform float useToneMapping;
+uniform float exposure;
+uniform float useSaturationLift;
+
+uniform float roleFace;
+uniform float roleSkin;
+uniform float roleHair;
+uniform float roleHairt;
+uniform float roleEye;
+
+uniform vec3 lightDir;
+uniform vec3 lightColor;
+uniform vec3 shadowTint;
+uniform vec3 skinLightColor;
+uniform vec3 skinShadowTint;
+uniform float skinLightAmb;
+
+uniform float efmiBrightness;
+uniform float efmiShadowBrightness;
+uniform float efmiSoftness;
+uniform float efmiLightArea;
+uniform float efmiSpecular;
+uniform float efmiRimStrength;
+
+uniform float rimCount;
+uniform vec4 rimPos[3];
+uniform vec4 rimColor[3];
+uniform vec4 rimDir[3];
+uniform vec4 rimCone[3];
+uniform vec3 faceForward;
+uniform vec3 faceRight;
+
+varying vec3 vWorldPos;
+varying vec3 vNormal;
+varying vec3 vViewNormal;
+varying vec3 vWorldTangent;
+varying vec2 vUv;
+varying vec2 vUv1;
+varying vec3 vMeshOrigin;
+
+float efmiLuma(vec3 c) { return dot(c, vec3(0.212673, 0.715152, 0.072175)); }
+
+vec3 srgbToLinear3(vec3 c) {
+    vec3 lo = c / 12.92;
+    vec3 hi = pow(max((c + 0.055) / 1.055, vec3(0.0)), vec3(2.4));
+    return mix(lo, hi, step(vec3(0.04045), c));
+}
+
+vec3 linearToSrgb3(vec3 c) {
+    vec3 clamped = clamp(c, vec3(0.0), vec3(1.0));
+    vec3 lo = clamped * 12.92;
+    vec3 hi = 1.055 * pow(max(clamped, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), clamped));
+}
+
+vec3 acesToneMap(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+}
+
+vec3 finishDisplay(vec3 hdrLinear) {
+    vec3 outCol = hdrLinear * exposure;
+    if (useToneMapping > 0.5) {
+        outCol = acesToneMap(outCol);
+    }
+    return linearToSrgb3(outCol);
+}
+
+vec3 sampleShadowLut3D(vec3 srgbCol) {
+    vec3 c = clamp(srgbCol, vec3(0.0), vec3(1.0)) * 31.0;
+    float b0 = floor(c.b);
+    float b1 = min(b0 + 1.0, 31.0);
+    float bf = c.b - b0;
+    float u0 = (b0 * 32.0 + c.r + 0.5) / 1024.0;
+    float u1 = (b1 * 32.0 + c.r + 0.5) / 1024.0;
+    float vCoord = (c.g + 0.5) / 32.0;
+    vec3 s0 = texture2D(shadowLutMap, vec2(u0, vCoord)).rgb;
+    vec3 s1 = texture2D(shadowLutMap, vec2(u1, vCoord)).rgb;
+    return srgbToLinear3(mix(s0, s1, bf));
+}
+
+vec3 perturbNormalArb(vec3 n, float faceSign, vec3 worldPos, vec2 uv, vec3 mapN) {
+    vec3 q0 = dFdx(worldPos);
+    vec3 q1 = dFdy(worldPos);
+    vec2 st0 = dFdx(uv);
+    vec2 st1 = dFdy(uv);
+    vec3 q1perp = cross(q1, n);
+    vec3 q0perp = cross(n, q0);
+    vec3 t = q1perp * st0.x + q0perp * st1.x;
+    vec3 b = q1perp * st0.y + q0perp * st1.y;
+    float det = max(dot(t, t), dot(b, b));
+    float scale = det <= 1e-12 ? 0.0 : inversesqrt(det) * faceSign;
+    return normalize(t * (mapN.x * scale) + b * (mapN.y * scale) + n * mapN.z);
+}
+
+vec3 sampleTangentNormal(vec2 uv) {
+    vec3 texel = texture2D(normalMap, uv).xyz;
+    vec2 xy = (texel.xy * 2.0 - 1.0) * bumpScale;
+    float z = texel.z < 0.05
+        ? sqrt(max(0.0, 1.0 - min(dot(xy, xy), 0.999)))
+        : (texel.z * 2.0 - 1.0);
+    return normalize(vec3(xy.x, -xy.y, max(z, 0.001)));
+}
+
+vec4 efmiRamp(float cosine, float hair) {
+    float x = clamp(cosine, -1.0, 1.0);
+    float u = x * 0.5 + 0.5;
+    if (useRamp > 0.5) {
+        return texture2D(rampMap, vec2(clamp(u, 0.002, 0.998), 0.5));
+    }
+    if (hair > 0.5) {
+        float y = clamp((x - 0.25) / 0.75, 0.0, 1.0);
+        return vec4(1.0, 1.0, 1.0, y * y * (3.0 - 2.0 * y));
+    }
+    return vec4(1.0, 1.0, 1.0, smoothstep(0.5 - efmiSoftness - 0.001, 0.5 + efmiSoftness + 0.001, u));
+}
+
+vec3 efmiRampTint(vec3 color, vec3 ramp) {
+    float chroma = max(ramp.r, max(ramp.g, ramp.b)) - min(ramp.r, min(ramp.g, ramp.b));
+    vec3 tinted = color * mix(vec3(1.0), ramp, chroma);
+    return tinted * clamp(efmiLuma(color) / max(efmiLuma(tinted), 0.001), 0.0, 1.5);
+}
+
+void efmiTones(vec3 albedo, out vec3 shadowTone, out vec3 deepTone) {
+    shadowTone = albedo * efmiShadowBrightness * matShadowBrightness * 0.96 * skinLightAmb;
+    if (abs(matShadowSaturation - 1.0) > 0.01) {
+        float l = efmiLuma(shadowTone);
+        shadowTone = max(vec3(0.0), vec3(l) + matShadowSaturation * (shadowTone - vec3(l)));
+    }
+    deepTone = 0.65 * shadowTone;
+    float deepLuma = efmiLuma(deepTone);
+    deepTone = vec3(deepLuma) + 1.2 * (deepTone - vec3(deepLuma));
+}
+
+vec3 efmiIrradiance(vec3 n, float lit, float skin) {
+    vec3 light = skin > 0.5 ? skinLightColor : lightColor;
+    vec3 shadowTintC = skin > 0.5 ? skinShadowTint : shadowTint;
+    float sky = skin > 0.5 ? 0.725 : clamp(n.y + 0.15, 0.0, 1.0) * 1.5 + 0.5;
+    vec3 mainL = light * efmiBrightness;
+    return mix(shadowTintC, vec3(1.0), lit) * sky * 0.2877 * light + mix(vec3(efmiLuma(mainL)), mainL, lit);
+}
+
+float efmiFaceLighting(vec3 light, vec2 uv, vec3 forward, vec3 right) {
+    vec2 local = vec2(dot(light, right), dot(light, forward));
+    local /= max(length(local), 0.0001);
+    if (useSdf < 0.5) return local.y;
+    vec2 mirrored = vec2(local.x < 0.0 ? uv.x : 1.0 - uv.x, uv.y);
+    vec2 sdf = texture2D(sdfMap, mirrored).rg;
+    float threshold = clamp(0.5 - 0.5 * local.y, 0.001, 0.999);
+    float covered = smoothstep(max(2.0 * threshold - 1.0, 0.0), min(2.0 * threshold, 1.0), 0.5 * (sdf.r + sdf.g));
+    return 2.0 * covered - 1.0 + max(local.y, 0.0);
+}
+
+vec3 efmiFinish(vec3 color, vec3 albedo, vec3 n, vec3 v, vec3 worldPos,
+                vec3 rimNormal, float faceRim, float faceMask, float hair, float eye) {
+    if (useSaturationLift > 0.5 && (useRamp > 0.5 || hair > 0.5 || eye > 0.5)) {
+        float luma = efmiLuma(color);
+        float vivid = clamp(luma - 0.5, 0.0, 0.5);
+        color = vec3(luma) + (color - vec3(luma)) * (vivid * vivid + 1.0);
+    }
+    if (eye > 0.5 || efmiRimStrength <= 0.0) return color;
+    vec3 cameraBack = -normalize(v);
+    float grazing = 1.0 - abs(dot(n, v));
+
+    for (int i = 0; i < 3; i++) {
+        if (float(i) >= rimCount) break;
+        vec4 position = rimPos[i];
+        vec4 light = rimColor[i];
+        vec4 direction = rimDir[i];
+        vec4 cone = rimCone[i];
+        vec3 toLight = position.xyz - worldPos;
+        float distanceSquared = max(dot(toLight, toLight), 1e-8);
+        toLight *= inversesqrt(distanceSquared);
+        float t = distanceSquared * position.w * position.w;
+        float attenuation = light.w < 0.0
+            ? pow(clamp(1.0 - t * t, 0.0, 1.0), 2.0) / (distanceSquared + 1.0)
+            : pow(clamp(1.0 - t, 0.0, 1.0), light.w);
+        if (cone.y > 0.0) attenuation *= pow(clamp((dot(toLight, -direction.xyz) - cone.x) * cone.y, 0.0, 1.0), 2.0);
+        if (attenuation <= 0.0001) continue;
+
+        vec3 screen = toLight - cameraBack * dot(toLight, cameraBack);
+        float lengthSquared = dot(screen, screen);
+        float side = lengthSquared > 1e-10 ? clamp(dot(n, screen * inversesqrt(lengthSquared)), 0.0, 1.0) : 0.0;
+        float width = direction.w;
+        float band = smoothstep(0.8 - 0.6 * width, 0.9 - 0.4 * width, grazing);
+        if (roleSkin > 0.5) {
+            band = mix(band, faceMask, clamp(10.0 * width - 3.0, 0.0, 1.0)) * faceRim;
+        }
+        float facing = clamp(dot(rimNormal, toLight) + 1.0, 0.0, 1.0);
+        color += attenuation * band * light.rgb * side * facing *
+                 mix(vec3(0.5), albedo * 0.96, vec3(cone.z)) * efmiRimStrength;
+    }
+    return color;
+}
+
+void main() {
+    float faceSign = gl_FrontFacing ? 1.0 : -1.0;
+    vec3 geometryNormal = normalize(vNormal) * faceSign;
+    vec3 n = geometryNormal;
+    if (useNormalMap > 0.5) {
+        vec3 mapN = sampleTangentNormal(vUv);
+        n = perturbNormalArb(geometryNormal, faceSign, vWorldPos, vUv, mapN);
+    }
+
+    vec3 v = normalize(cameraPosition - vWorldPos);
+    vec3 l = normalize(lightDir);
+
+    vec4 c = useDiffuse > 0.5 ? texture2D(diffuseMap, vUv) : vec4(1.0);
+    if (alphaTestCutoff > 0.0 && c.a < alphaTestCutoff) {
+        discard;
+    }
+
+    float diffuseAlpha = c.a;
+    vec3 albedo = useDiffuse > 0.5 ? (diffuseSrgb > 0.5 ? srgbToLinear3(c.rgb) : c.rgb) : vec3(0.75);
+    albedo *= baseColor.rgb;
+
+    if (useToon < 0.5) {
+        float halfLambert = dot(n, l) * 0.5 + 0.5;
+        vec3 flatLit = albedo * mix(0.45, 1.12, halfLambert);
+        gl_FragColor = vec4(finishDisplay(flatLit), roleOpacity);
+        return;
+    }
+
+    float face = roleFace;
+    float skin = roleSkin;
+    float hair = roleHair;
+    float eye = roleEye;
+    vec4 packedMap = useLightMap > 0.5 ? texture2D(lightMap, vUv) : vec4(matMetallic, 1.0, 1.0, 0.5);
+    float occlusion = 1.0;
+    float rangeBias = -efmiLightArea;
+    float surfaceCosine = dot(n, l) + rangeBias;
+    float cameraFacing = efmiRamp(dot(n, -v), hair).a * packedMap.b * occlusion;
+    float viewCosine = clamp(dot(n, v), 0.0, 1.0);
+    float faceRim = 0.0;
+    float faceRimMask = 0.0;
+    float maskCoverage = skin > 0.5 ? diffuseAlpha : packedMap.b;
+    vec3 litTone = albedo;
+    vec3 right = vec3(0.0);
+    float edge = 1.0;
+
+    if (face > 0.5) {
+        vec3 forward = normalize(faceForward);
+        right = normalize(faceRight);
+        vec4 mask = useMaterialMap > 0.5 ? texture2D(materialMap, vUv) : vec4(1.0, 0.0, 1.0, 0.0);
+        edge = mask.g;
+        surfaceCosine = mix(efmiFaceLighting(l, vUv, forward, right), surfaceCosine, edge);
+        vec2 cameraHead = vec2(dot(-v, right), dot(-v, forward));
+        float facing = cameraHead.y / max(length(cameraHead), 0.0001);
+        occlusion = mix(1.0, occlusion, max(mask.b * smoothstep(0.0, 1.0, 1.5 - 2.0 * facing), edge));
+        cameraFacing = diffuseAlpha * mix(1.0, occlusion, edge);
+        float edgeTint = mask.r * mix(0.7, 0.3, mask.b) * mix(clamp(facing + 0.5, 0.0, 1.0), 1.0, edge);
+        litTone *= mix(vec3(1.0), sdfRimColor, clamp(0.85 * (1.0 - viewCosine) * edgeTint, 0.0, 1.0));
+        faceRim = smoothstep(0.9, 1.0, abs(facing));
+        faceRimMask = mask.a;
+    } else if (skin > 0.5) {
+        cameraFacing = diffuseAlpha * occlusion;
+    }
+
+    vec4 ramp = efmiRamp(surfaceCosine, hair);
+    float lit = min(ramp.a, min(maskCoverage, occlusion));
+
+    vec3 shadowTone, deepTone;
+    efmiTones(albedo, shadowTone, deepTone);
+    vec3 surface = mix(deepTone, shadowTone, clamp(ramp.a + cameraFacing, 0.0, 1.0));
+    if (useShadowLut > 0.5) {
+        vec3 lutSample = sampleShadowLut3D(linearToSrgb3(surface));
+        surface = mix(lutSample, surface, 0.35);
+    }
+    surface = efmiRampTint(mix(surface, litTone * 0.96, lit), ramp.rgb);
+    vec3 irradiance = efmiIrradiance(n, lit, skin);
+    vec3 toon = surface * irradiance;
+    vec3 highlightLight = irradiance * mix(skinLightAmb, 1.0, lit) * (0.5 + 0.5 * lit);
+
+    if (face > 0.5 && useHighlightMap > 0.5) {
+        vec2 highlightUV = vUv + vec2(-dot(v, right) * 0.03, 0.0);
+        toon += texture2D(highlightMap, highlightUV).rgb * highlightLight;
+    }
+
+    if (eye > 0.5) {
+        if (useMatcap > 0.5) {
+            vec2 matUv = normalize(vViewNormal).xy * 0.49 + 0.5;
+            vec3 matcapCol = srgbToLinear3(texture2D(matcapMap, matUv).rgb);
+            toon += matcapCol * 0.45 * irradiance;
+        }
+        float lowerScatter = clamp(1.0 - vUv.y * 1.35, 0.0, 1.0);
+        toon += eyeScatteringColor * 0.06 * lowerScatter * albedo;
+        if (efmiSpecular > 0.0) {
+            vec3 hEye = normalize(l + v);
+            float glint = pow(clamp(dot(n, hEye), 0.0, 1.0), 96.0);
+            toon += eyeHighlightColor * glint * 0.14 * efmiSpecular;
+        }
+    } else if (hair > 0.5 && useHairHighlight > 0.5) {
+        vec3 baseT = dot(vWorldTangent, vWorldTangent) > 1e-6
+            ? normalize(vWorldTangent - n * dot(vWorldTangent, n))
+            : normalize(cross(n, vec3(1.0, 0.0, 0.0)));
+        vec3 bitan = normalize(cross(n, baseT));
+        float lineMask = useLineMap > 0.5 ? texture2D(lineMap, vUv * lineMapST.xy + lineMapST.zw).r : 0.65;
+        vec3 halfVec = normalize(l + v);
+        float shift1 = (anisoShift - 0.5) + (lineMask - 0.5) * 0.45;
+        vec3 t1 = normalize(bitan + n * shift1);
+        float dth1 = dot(t1, halfVec);
+        float spec1 = sqrt(max(0.0, 1.0 - dth1 * dth1));
+        spec1 = pow(spec1, 28.0) * anisoIntensity * 0.22;
+
+        float shift2 = (anisoShift2 - 0.5) + (lineMask - 0.5) * 0.3;
+        vec3 t2 = normalize(bitan + n * shift2);
+        float dth2 = dot(t2, halfVec);
+        float spec2 = sqrt(max(0.0, 1.0 - dth2 * dth2));
+        spec2 = pow(spec2, 72.0) * anisoIntensity * 0.16;
+
+        float edgeFade = pow(clamp(viewCosine, 0.0, 1.0), max(0.3, anisoEdgeFade * 0.35));
+        float hairMask = packedMap.b * clamp(0.45 + 0.55 * lit, 0.0, 1.0);
+        vec3 hairTint = useSpecRamp > 0.5
+            ? srgbToLinear3(texture2D(specRampMap, vec2(clamp(spec1 + spec2, 0.01, 0.99), 0.5)).rgb)
+            : mix(vec3(1.0), albedo * 1.15, 0.45);
+        toon += highlightLight * (spec1 + spec2) * hairTint * hairMask * edgeFade * efmiSpecular * matSpecular;
+    } else {
+        float roughness = 1.0 - packedMap.a;
+        float alpha = max(roughness * roughness, 0.007812);
+        float alphaSquared = alpha * alpha;
+        vec3 cameraBack = -v;
+        vec3 specularHalf = normalize(l + 2.0 * normalize(vec3(cameraBack.x, l.y, cameraBack.z)) + 3.0 * v);
+        float halfCosine = dot(n, specularHalf);
+        float distribution = halfCosine * halfCosine * (alphaSquared - 1.0) + 1.0;
+        distribution *= distribution;
+        distribution = distribution != alphaSquared ? alphaSquared / distribution : 1.0;
+        vec3 reflectance = mix(vec3(0.04 * packedMap.g * edge), albedo, vec3(packedMap.r));
+        float specular = clamp(distribution * 0.5 / (2.0 * viewCosine + alpha + 0.0001) - 0.000061, 0.0, 20.0);
+        if (useSpecRamp > 0.5) {
+            vec3 sRamp = srgbToLinear3(texture2D(specRampMap, vec2(clamp(halfCosine * 0.5 + 0.5, 0.01, 0.99), 0.5)).rgb);
+            reflectance *= mix(vec3(1.0), sRamp, 0.6);
+        }
+        toon += highlightLight * specular * reflectance * efmiSpecular * matSpecular;
+    }
+
+    vec3 radial = vWorldPos - vMeshOrigin;
+    radial.y = 0.000061;
+    toon = efmiFinish(toon, albedo, n, v, vWorldPos,
+                      skin > 0.5 ? n : normalize(radial), faceRim, faceRimMask, hair, eye);
+
+    if (useEmission > 0.5) {
+        vec3 emissive = srgbToLinear3(texture2D(emissionMap, vUv).rgb);
+        toon += emissive * emissionColor * emissionBrightness * emissionStrength;
+    }
+
+    float outAlpha = roleHairt > 0.5 ? roleOpacity * clamp(diffuseAlpha * 1.4, 0.15, 0.85) : roleOpacity;
+    gl_FragColor = vec4(finishDisplay(toon), outAlpha);
+}
+`;
+
+const outlineVertexShader = /* glsl */ `
+#include <common>
+#include <skinning_pars_vertex>
+#include <morphtarget_pars_vertex>
+
+attribute vec3 aOutlineNormal;
+
+uniform sampler2D outlineMaskMap;
+uniform float useOutlineMask;
+uniform float outlineWidth;
+uniform vec2 viewport;
+uniform float roleFace;
+
+varying vec2 vUv;
+varying vec3 vWorldNormal;
+varying vec3 vWorldPos;
+varying vec3 vMeshOrigin;
+
+void main() {
+    vUv = uv;
+    #include <skinbase_vertex>
+    #include <begin_vertex>
+    vec3 objectNormal = aOutlineNormal;
+    #include <morphtarget_vertex>
+    #include <skinning_vertex>
+    #include <skinnormal_vertex>
+
+    vec4 worldPos = modelMatrix * vec4(transformed, 1.0);
+    vWorldPos = worldPos.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+    vMeshOrigin = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+
+    vec4 viewPos = viewMatrix * worldPos;
+    vec4 clipPos = projectionMatrix * viewPos;
+
+    vec3 viewOutlineN = mat3(viewMatrix) * vWorldNormal;
+    vec2 direction = (projectionMatrix * vec4(viewOutlineN, 0.0)).xy;
+    float dirSq = dot(direction, direction);
+    if (dirSq > 0.000001) {
+        vec2 res = max(viewport, vec2(1.0));
+        direction *= inversesqrt(dirSq);
+        direction.x *= res.y / res.x;
+        float halfFov = atan(1.0 / max(abs(projectionMatrix[1][1]), 0.001));
+        float w = clipPos.w;
+        float maskScale = useOutlineMask > 0.5 ? texture2D(outlineMaskMap, uv).r : 1.0;
+        vec2 offset = direction * (0.392699 / max(halfFov, 0.01) * outlineWidth * clamp(w * halfFov * 4.583663, 0.0, 1.0) * 0.005 * maskScale);
+        vec2 minimum = min(max(w, 0.0), 1.570796 / max(halfFov, 0.01)) / res;
+        offset = mix(sign(offset) * minimum, offset, step(minimum, abs(offset)));
+        clipPos.xy += offset;
+        if (roleFace > 0.5) {
+            vec4 pushed = projectionMatrix * vec4(viewPos.xy, viewPos.z - 0.0236, 1.0);
+            clipPos.z = pushed.z * w / max(abs(pushed.w), 0.0001);
+        }
+    }
+    gl_Position = clipPos;
+}
+`;
+
+const outlineFragmentShader = /* glsl */ `
+uniform sampler2D diffuseMap;
+uniform sampler2D rampMap;
+uniform float useDiffuse;
+uniform float diffuseSrgb;
+uniform float useRamp;
+uniform float roleFace;
+uniform float roleSkin;
+uniform float roleHair;
+uniform float outlineBrightness;
+uniform float outlineSaturation;
+uniform float alphaTestCutoff;
+uniform float useToneMapping;
+uniform float exposure;
+
+uniform vec3 lightDir;
+uniform vec3 lightColor;
+uniform vec3 shadowTint;
+uniform vec3 skinLightColor;
+uniform vec3 skinShadowTint;
+uniform float skinLightAmb;
+uniform float efmiBrightness;
+uniform float efmiShadowBrightness;
+uniform float efmiSoftness;
+uniform float efmiLightArea;
+
+varying vec2 vUv;
+varying vec3 vWorldNormal;
+varying vec3 vWorldPos;
+varying vec3 vMeshOrigin;
+
+float efmiLuma(vec3 c) { return dot(c, vec3(0.212673, 0.715152, 0.072175)); }
+
+vec3 srgbToLinear3(vec3 c) {
+    vec3 lo = c / 12.92;
+    vec3 hi = pow(max((c + 0.055) / 1.055, vec3(0.0)), vec3(2.4));
+    return mix(lo, hi, step(vec3(0.04045), c));
+}
+
+vec3 linearToSrgb3(vec3 c) {
+    vec3 clamped = clamp(c, vec3(0.0), vec3(1.0));
+    vec3 lo = clamped * 12.92;
+    vec3 hi = 1.055 * pow(max(clamped, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), clamped));
+}
+
+vec3 acesToneMap(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+}
+
+void main() {
+    vec4 c = useDiffuse > 0.5 ? texture2D(diffuseMap, vUv) : vec4(vec3(0.65), 1.0);
+    if (alphaTestCutoff > 0.0 && c.a < alphaTestCutoff) discard;
+    vec3 albedo = useDiffuse > 0.5 ? (diffuseSrgb > 0.5 ? srgbToLinear3(c.rgb) : c.rgb) : vec3(0.5);
+    albedo *= outlineBrightness;
+    if (abs(outlineSaturation - 1.0) > 0.01) {
+        float ol = efmiLuma(albedo);
+        albedo = max(vec3(0.0), vec3(ol) + outlineSaturation * (albedo - vec3(ol)));
+    }
+
+    vec3 n = dot(vWorldNormal, vWorldNormal) > 1e-10 ? normalize(vWorldNormal) : vec3(0.0, 0.0, 1.0);
+    vec3 v = normalize(cameraPosition - vWorldPos);
+    float cosine = dot(n, normalize(lightDir)) - efmiLightArea;
+    float u = clamp(cosine, -1.0, 1.0) * 0.5 + 0.5;
+    vec4 ramp = useRamp > 0.5
+        ? texture2D(rampMap, vec2(clamp(u, 0.002, 0.998), 0.5))
+        : vec4(1.0, 1.0, 1.0, smoothstep(0.5 - efmiSoftness - 0.001, 0.5 + efmiSoftness + 0.001, u));
+
+    float lit = ramp.a;
+    float facing = smoothstep(0.25, 1.0, dot(n, -v));
+    float deep = clamp(ramp.a + (roleSkin > 0.5 ? 1.0 : facing), 0.0, 1.0);
+    vec3 shadowTone = albedo * efmiShadowBrightness * 0.96 * skinLightAmb;
+    vec3 deepTone = 0.65 * shadowTone;
+    float deepLuma = efmiLuma(deepTone);
+    deepTone = vec3(deepLuma) + 1.2 * (deepTone - vec3(deepLuma));
+
+    vec3 surface = mix(mix(deepTone, shadowTone, deep), albedo * 0.96, lit);
+    float chroma = max(ramp.r, max(ramp.g, ramp.b)) - min(ramp.r, min(ramp.g, ramp.b));
+    vec3 tinted = surface * mix(vec3(1.0), ramp.rgb, chroma);
+    surface = tinted * clamp(efmiLuma(surface) / max(efmiLuma(tinted), 0.001), 0.0, 1.5);
+
+    vec3 light = roleSkin > 0.5 ? skinLightColor : lightColor;
+    vec3 sTint = roleSkin > 0.5 ? skinShadowTint : shadowTint;
+    float sky = roleSkin > 0.5 ? 0.725 : clamp(n.y + 0.15, 0.0, 1.0) * 1.5 + 0.5;
+    vec3 mainL = light * efmiBrightness;
+    vec3 irradiance = mix(sTint, vec3(1.0), lit) * sky * 0.2877 * light + mix(vec3(efmiLuma(mainL)), mainL, lit);
+
+    vec3 outLinear = surface * irradiance * exposure;
+    if (useToneMapping > 0.5) outLinear = acesToneMap(outLinear);
+    gl_FragColor = vec4(linearToSrgb3(outLinear), 1.0);
+}
+`;
+
+export interface EffToonMaterialOptions {
+    diffuse: THREE.Texture | null;
+    diffuseSrgb?: boolean;
+    ramp: THREE.Texture | null;
+    light: THREE.Texture | null;
+    normal?: THREE.Texture | null;
+    sdf: THREE.Texture | null;
+    materialMap?: THREE.Texture | null;
+    highlightMap?: THREE.Texture | null;
+    outlineMask?: THREE.Texture | null;
+    emissionMap?: THREE.Texture | null;
+    shadowLut?: THREE.Texture | null;
+    specRamp?: THREE.Texture | null;
+    lineMap?: THREE.Texture | null;
+    lineMapScale?: [number, number];
+    lineMapOffset?: [number, number];
+    matcap?: THREE.Texture | null;
+    alphaCutoff?: number;
+    transparent?: boolean;
+    side?: THREE.Side;
+    noCast?: boolean;
+    role: ToonRole;
+    lighting: EffLighting;
+    baseColor?: [number, number, number, number];
+    useEmission?: boolean;
+    emissionColor?: [number, number, number, number];
+    emissionBrightness?: number;
+    shadowBrightness?: number;
+    shadowSaturation?: number;
+    bumpScale?: number;
+    specular?: number;
+    metallic?: number;
+    sdfRimColor?: [number, number, number, number];
+    eyeHighlightColor?: [number, number, number, number];
+    eyeScatteringColor?: [number, number, number, number];
+    anisotropyIntensity?: number;
+    anisotropyValue?: number;
+    anisotropyValue2?: number;
+    anisotropyEdgeFade?: number;
+    enableOutline?: boolean;
+    outlineWidthScale?: number;
+    outlineBrightnessScale?: number;
+    outlineSaturation?: number;
+}
+
+export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.ShaderMaterial {
+    const { lighting } = opts;
+    const rimPos = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
+    const rimColor = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
+    const rimDir = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
+    const rimCone = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
+    const count = Math.min(3, lighting.rim.length);
+    for (let i = 0; i < count; i++) {
+        const r = lighting.rim[i];
+        rimPos[i].set(r.position[0], r.position[1], r.position[2], 1 / Math.max(r.range, 0.001));
+        rimColor[i].set(r.color[0], r.color[1], r.color[2], r.falloff);
+        const dir = r.direction ?? [0, 0, 1];
+        rimDir[i].set(dir[0], dir[1], dir[2], r.width);
+        const outer = ((r.cone?.[0] ?? 120) * Math.PI) / 360;
+        const inner = ((r.cone?.[1] ?? 100) * Math.PI) / 360;
+        const cosOuter = Math.cos(outer);
+        const cosInner = Math.cos(inner);
+        rimCone[i].set(cosOuter, 1 / Math.max(cosInner - cosOuter, 0.001), r.albedo, 0);
+    }
+
+    const isHairt = opts.role === 'hairt' || Boolean(opts.transparent);
+    const hasEmission = Boolean(opts.emissionMap) && opts.useEmission !== false;
+    const bc = opts.baseColor ?? [1, 1, 1, 1];
+    const ec = opts.emissionColor ?? [1, 1, 1, 1];
+    const sdfRim = opts.sdfRimColor ?? [0.637, 0.376, 0.296, 1];
+    const eyeHi = opts.eyeHighlightColor ?? [4.2, 2.9, 3.3, 1];
+    const eyeSc = opts.eyeScatteringColor ?? [5.9, 1.9, 1.8, 1];
+    const lms = opts.lineMapScale ?? [15, 1];
+    const lmo = opts.lineMapOffset ?? [0.4, 0];
+
+    const material = new THREE.ShaderMaterial({
+        vertexShader,
+        fragmentShader,
+        side: opts.side ?? THREE.DoubleSide,
+        transparent: isHairt,
+        depthWrite: !isHairt,
+        uniforms: {
+            diffuseMap: { value: opts.diffuse },
+            rampMap: { value: opts.ramp },
+            lightMap: { value: opts.light },
+            normalMap: { value: opts.normal ?? null },
+            sdfMap: { value: opts.sdf },
+            materialMap: { value: opts.materialMap ?? null },
+            highlightMap: { value: opts.highlightMap ?? null },
+            emissionMap: { value: opts.emissionMap ?? null },
+            shadowLutMap: { value: opts.shadowLut ?? null },
+            specRampMap: { value: opts.specRamp ?? null },
+            lineMap: { value: opts.lineMap ?? null },
+            matcapMap: { value: opts.matcap ?? null },
+            useToon: { value: 1 },
+            useDiffuse: { value: opts.diffuse ? 1 : 0 },
+            diffuseSrgb: { value: opts.diffuseSrgb === false ? 0 : 1 },
+            useRamp: { value: opts.ramp ? 1 : 0 },
+            useLightMap: { value: opts.light ? 1 : 0 },
+            useNormalMap: { value: opts.normal ? 1 : 0 },
+            useHairHighlight: { value: 1 },
+            useSdf: { value: opts.sdf ? 1 : 0 },
+            useMaterialMap: { value: opts.materialMap ? 1 : 0 },
+            useHighlightMap: { value: opts.highlightMap ? 1 : 0 },
+            useEmission: { value: hasEmission ? 1 : 0 },
+            emissionStrength: { value: DEFAULT_SHADING_CONFIG.emissionStrength },
+            emissionColor: { value: new THREE.Vector3(ec[0], ec[1], ec[2]) },
+            emissionBrightness: { value: opts.emissionBrightness ?? 1.0 },
+            useShadowLut: { value: opts.shadowLut ? 1 : 0 },
+            useSpecRamp: { value: opts.specRamp ? 1 : 0 },
+            useLineMap: { value: opts.lineMap ? 1 : 0 },
+            lineMapST: { value: new THREE.Vector4(lms[0], lms[1], lmo[0], lmo[1]) },
+            useMatcap: { value: opts.matcap ? 1 : 0 },
+            alphaTestCutoff: { value: opts.alphaCutoff ?? 0 },
+            roleOpacity: { value: isHairt ? Math.min(0.78, bc[3] || 0.72) : 1.0 },
+            baseColor: { value: new THREE.Vector4(bc[0], bc[1], bc[2], bc[3]) },
+            bumpScale: { value: opts.bumpScale ?? 1.0 },
+            matShadowBrightness: { value: opts.shadowBrightness ?? 1.0 },
+            matShadowSaturation: { value: opts.shadowSaturation ?? 1.0 },
+            matSpecular: { value: opts.specular ?? 1.0 },
+            matMetallic: { value: opts.metallic ?? 0.0 },
+            sdfRimColor: { value: new THREE.Vector3(sdfRim[0], sdfRim[1], sdfRim[2]) },
+            eyeHighlightColor: { value: new THREE.Vector3(eyeHi[0], eyeHi[1], eyeHi[2]) },
+            eyeScatteringColor: { value: new THREE.Vector3(eyeSc[0], eyeSc[1], eyeSc[2]) },
+            anisoIntensity: { value: opts.anisotropyIntensity ?? 1.6 },
+            anisoShift: { value: opts.anisotropyValue ?? 0.45 },
+            anisoShift2: { value: opts.anisotropyValue2 ?? 0.48 },
+            anisoEdgeFade: { value: opts.anisotropyEdgeFade ?? 3.0 },
+            useToneMapping: { value: DEFAULT_SHADING_CONFIG.toneMapping ? 1 : 0 },
+            exposure: { value: DEFAULT_SHADING_CONFIG.exposure },
+            useSaturationLift: { value: DEFAULT_SHADING_CONFIG.saturationLift ? 1 : 0 },
+            roleFace: { value: opts.role === 'face' ? 1 : 0 },
+            roleSkin: { value: opts.role === 'skin' || opts.role === 'face' || opts.role === 'brow' ? 1 : 0 },
+            roleHair: { value: opts.role === 'hair' || opts.role === 'hairt' ? 1 : 0 },
+            roleHairt: { value: opts.role === 'hairt' ? 1 : 0 },
+            roleEye: { value: opts.role === 'eye' ? 1 : 0 },
+            lightDir: { value: new THREE.Vector3(0, 1, 0.2).normalize() },
+            lightColor: { value: new THREE.Vector3(...lighting.light).multiplyScalar(lighting.strength) },
+            shadowTint: { value: new THREE.Vector3(...lighting.shadow) },
+            skinLightColor: { value: new THREE.Vector3(...lighting.skinLight).multiplyScalar(lighting.strength) },
+            skinShadowTint: { value: new THREE.Vector3(...lighting.skinShadow) },
+            skinLightAmb: { value: lighting.ambient },
+            efmiBrightness: { value: DEFAULT_SHADING_CONFIG.brightness },
+            efmiShadowBrightness: { value: DEFAULT_SHADING_CONFIG.shadowBrightness },
+            efmiSoftness: { value: DEFAULT_SHADING_CONFIG.softness },
+            efmiLightArea: { value: DEFAULT_SHADING_CONFIG.lightArea - (lighting.bias + 0.4) },
+            efmiSpecular: { value: 1 },
+            efmiRimStrength: { value: 1 },
+            rimCount: { value: count },
+            faceForward: { value: new THREE.Vector3(0, 0, 1) },
+            faceRight: { value: new THREE.Vector3(1, 0, 0) },
+            rimPos: { value: rimPos },
+            rimColor: { value: rimColor },
+            rimDir: { value: rimDir },
+            rimCone: { value: rimCone },
+        },
+    });
+    material.userData.lighting = lighting;
+    material.userData.hasRamp = Boolean(opts.ramp);
+    material.userData.hasLightMap = Boolean(opts.light);
+    material.userData.hasNormalMap = Boolean(opts.normal);
+    material.userData.hasSdf = Boolean(opts.sdf);
+    material.userData.hasEmission = hasEmission;
+    material.userData.diffuse = opts.diffuse;
+    material.userData.diffuseSrgb = opts.diffuseSrgb !== false;
+    material.userData.ramp = opts.ramp;
+    material.userData.outlineMask = opts.outlineMask ?? null;
+    material.userData.alphaCutoff = opts.alphaCutoff ?? 0;
+    material.userData.noCast =
+        Boolean(opts.noCast) ||
+        opts.enableOutline === false ||
+        opts.role === 'hairt' ||
+        opts.role === 'eye' ||
+        opts.role === 'brow';
+    material.userData.role = opts.role;
+    material.userData.outlineWidthScale = opts.outlineWidthScale ?? 1.0;
+    material.userData.outlineBrightnessScale = opts.outlineBrightnessScale ?? 1.0;
+    material.userData.outlineSaturation = opts.outlineSaturation ?? 1.2;
+    return material;
+}
+
+const shadowOverlayVertex = /* glsl */ `
+#include <common>
+#include <skinning_pars_vertex>
+#include <morphtarget_pars_vertex>
+varying vec2 vUv;
+void main() {
+    vUv = uv;
+    #include <skinbase_vertex>
+    #include <begin_vertex>
+    #include <morphtarget_vertex>
+    #include <skinning_vertex>
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0);
+}
+`;
+
+const shadowOverlayFragment = /* glsl */ `
+uniform sampler2D maskMap;
+uniform float hasMask;
+uniform vec3 tintColor;
+varying vec2 vUv;
+void main() {
+    float mask = hasMask > 0.5 ? texture2D(maskMap, vUv).r : 0.35;
+    vec3 outRgb = mix(vec3(1.0), clamp(tintColor, vec3(0.1), vec3(1.0)), clamp(mask, 0.0, 1.0));
+    gl_FragColor = vec4(outRgb, 1.0);
+}
+`;
+
+/**
+ * Lightweight multiplicative eye/hair shadow overlay pass (official `_UseGrayAsAlpha=1` mats).
+ */
+export function createEffShadowOverlayMaterial(opts: {
+    mask: THREE.Texture | null;
+    baseColor?: [number, number, number, number];
+}): THREE.ShaderMaterial {
+    const bc = opts.baseColor ?? [0.55, 0.52, 0.55, 1];
+    const material = new THREE.ShaderMaterial({
+        vertexShader: shadowOverlayVertex,
+        fragmentShader: shadowOverlayFragment,
+        side: THREE.DoubleSide,
+        transparent: true,
+        premultipliedAlpha: true,
+        blending: THREE.MultiplyBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        uniforms: {
+            maskMap: { value: opts.mask },
+            hasMask: { value: opts.mask ? 1 : 0 },
+            tintColor: { value: new THREE.Vector3(bc[0], bc[1], bc[2]) },
+        },
+    });
+    material.userData.noCast = true;
+    material.userData.isOverlay = true;
+    return material;
+}
+
+export function createEffOutlineMaterial(opts: {
+    diffuse: THREE.Texture | null;
+    diffuseSrgb?: boolean;
+    ramp?: THREE.Texture | null;
+    outlineMask?: THREE.Texture | null;
+    alphaCutoff?: number;
+    role?: ToonRole;
+    lighting?: EffLighting;
+    width?: number;
+    brightness?: number;
+    widthScale?: number;
+    brightnessScale?: number;
+    saturation?: number;
+}): THREE.ShaderMaterial {
+    const lighting = opts.lighting ?? LIINO_LIGHTING;
+    const role = opts.role ?? 'cloth';
+    const wScale = opts.widthScale ?? 1.0;
+    const bScale = opts.brightnessScale ?? 1.0;
+    const material = new THREE.ShaderMaterial({
+        vertexShader: outlineVertexShader,
+        fragmentShader: outlineFragmentShader,
+        side: THREE.BackSide,
+        depthWrite: true,
+        uniforms: {
+            diffuseMap: { value: opts.diffuse },
+            rampMap: { value: opts.ramp ?? null },
+            outlineMaskMap: { value: opts.outlineMask ?? null },
+            useDiffuse: { value: opts.diffuse ? 1 : 0 },
+            diffuseSrgb: { value: opts.diffuseSrgb === false ? 0 : 1 },
+            useRamp: { value: opts.ramp ? 1 : 0 },
+            useOutlineMask: { value: opts.outlineMask ? 1 : 0 },
+            roleFace: { value: role === 'face' ? 1 : 0 },
+            roleSkin: { value: role === 'skin' || role === 'face' ? 1 : 0 },
+            roleHair: { value: role === 'hair' ? 1 : 0 },
+            outlineWidth: { value: (opts.width ?? DEFAULT_SHADING_CONFIG.outlineWidth) * wScale },
+            outlineBrightness: { value: (opts.brightness ?? DEFAULT_SHADING_CONFIG.outlineBrightness) * bScale },
+            outlineSaturation: { value: opts.saturation ?? 1.2 },
+            useToneMapping: { value: DEFAULT_SHADING_CONFIG.toneMapping ? 1 : 0 },
+            exposure: { value: DEFAULT_SHADING_CONFIG.exposure },
+            alphaTestCutoff: { value: opts.alphaCutoff ?? 0 },
+            viewport: { value: new THREE.Vector2(1280, 720) },
+            lightDir: { value: new THREE.Vector3(0, 1, 0.2).normalize() },
+            lightColor: { value: new THREE.Vector3(...lighting.light).multiplyScalar(lighting.strength) },
+            shadowTint: { value: new THREE.Vector3(...lighting.shadow) },
+            skinLightColor: { value: new THREE.Vector3(...lighting.skinLight).multiplyScalar(lighting.strength) },
+            skinShadowTint: { value: new THREE.Vector3(...lighting.skinShadow) },
+            skinLightAmb: { value: lighting.ambient },
+            efmiBrightness: { value: DEFAULT_SHADING_CONFIG.brightness },
+            efmiShadowBrightness: { value: DEFAULT_SHADING_CONFIG.shadowBrightness },
+            efmiSoftness: { value: DEFAULT_SHADING_CONFIG.softness },
+            efmiLightArea: { value: 0 },
+        },
+    });
+    material.userData.isOutline = true;
+    material.userData.lighting = lighting;
+    material.userData.hasRamp = Boolean(opts.ramp);
+    material.userData.outlineWidthScale = wScale;
+    material.userData.outlineBrightnessScale = bScale;
+    return material;
+}
+
+export function applyShadingConfig(material: THREE.Material, config: EffShadingConfig): void {
+    const shaderMat = material as THREE.ShaderMaterial;
+    if ('wireframe' in material) {
+        (material as THREE.MeshStandardMaterial).wireframe = config.wireframe;
+    }
+    const uniforms = shaderMat.uniforms;
+    if (!uniforms) return;
+
+    const lighting = (shaderMat.userData.lighting as EffLighting | undefined) ?? LIINO_LIGHTING;
+    if (shaderMat.userData?.isOutline) {
+        const wScale = Number(shaderMat.userData.outlineWidthScale ?? 1.0);
+        const bScale = Number(shaderMat.userData.outlineBrightnessScale ?? 1.0);
+        if (uniforms.outlineWidth) uniforms.outlineWidth.value = config.outlineWidth * wScale;
+        if (uniforms.outlineBrightness) uniforms.outlineBrightness.value = config.outlineBrightness * bScale;
+        if (uniforms.useToneMapping) uniforms.useToneMapping.value = config.toneMapping ? 1 : 0;
+        if (uniforms.exposure) uniforms.exposure.value = config.exposure;
+        if (uniforms.useRamp) uniforms.useRamp.value = config.useRamp && shaderMat.userData.hasRamp ? 1 : 0;
+        if (uniforms.efmiBrightness) uniforms.efmiBrightness.value = config.brightness;
+        if (uniforms.efmiShadowBrightness) uniforms.efmiShadowBrightness.value = config.shadowBrightness;
+        if (uniforms.efmiSoftness) uniforms.efmiSoftness.value = config.softness;
+        if (uniforms.efmiLightArea) uniforms.efmiLightArea.value = config.lightArea - 0.4;
+        if (uniforms.skinLightAmb) uniforms.skinLightAmb.value = config.ambient;
+        if (uniforms.lightColor) uniforms.lightColor.value.set(...lighting.light).multiplyScalar(config.strength);
+        if (uniforms.skinLightColor) uniforms.skinLightColor.value.set(...lighting.skinLight).multiplyScalar(config.strength);
+        return;
+    }
+
+    if (!uniforms.useToon) return;
+    uniforms.useToon.value = config.toonEnabled ? 1 : 0;
+    uniforms.useToneMapping.value = config.toneMapping ? 1 : 0;
+    uniforms.exposure.value = config.exposure;
+    uniforms.useSaturationLift.value = config.saturationLift ? 1 : 0;
+    uniforms.useRamp.value = config.useRamp && shaderMat.userData.hasRamp ? 1 : 0;
+    uniforms.useLightMap.value = config.useLightMap && shaderMat.userData.hasLightMap ? 1 : 0;
+    uniforms.useNormalMap.value = config.useNormalMap && shaderMat.userData.hasNormalMap ? 1 : 0;
+    uniforms.useHairHighlight.value = config.useHairHighlight ? 1 : 0;
+    uniforms.useSdf.value = config.useSdf && shaderMat.userData.hasSdf ? 1 : 0;
+    uniforms.useEmission.value = config.useEmission && shaderMat.userData.hasEmission ? 1 : 0;
+    uniforms.emissionStrength.value = config.emissionStrength;
+    uniforms.efmiSpecular.value = config.specularEnabled ? config.specularStrength : 0;
+    uniforms.efmiRimStrength.value = config.rimEnabled ? config.rimStrength : 0;
+    uniforms.efmiBrightness.value = config.brightness;
+    uniforms.efmiShadowBrightness.value = config.shadowBrightness;
+    uniforms.efmiSoftness.value = config.softness;
+    uniforms.efmiLightArea.value = config.lightArea;
+    uniforms.skinLightAmb.value = config.ambient;
+    uniforms.lightColor.value.set(...lighting.light).multiplyScalar(config.strength);
+    uniforms.skinLightColor.value.set(...lighting.skinLight).multiplyScalar(config.strength);
+}
+
+/**
+ * Compute world-space key light vector matching nahida's yaw/pitch convention.
+ */
+export function computeLightDirection(
+    camera: THREE.Camera,
+    config?: Pick<EffShadingConfig, 'lockLight' | 'lightYaw' | 'lightPitch'>,
+    fallbackYaw = -19,
+    fallbackPitch = 32,
+): THREE.Vector3 {
+    const degree = Math.PI / 180;
+    const yawOffset = (config?.lightYaw ?? fallbackYaw) * degree;
+    const pitchBase = (config?.lightPitch ?? fallbackPitch) * degree;
+
+    if (config?.lockLight) {
+        return new THREE.Vector3(
+            Math.sin(yawOffset) * Math.cos(pitchBase),
+            Math.sin(pitchBase),
+            Math.cos(yawOffset) * Math.cos(pitchBase),
+        ).normalize();
+    }
+
+    const forward = new THREE.Vector3();
+    camera.getWorldDirection(forward);
+    const yaw = Math.atan2(-forward.x, forward.z) + yawOffset;
+    const pitch = Math.max(pitchBase, Math.asin(Math.min(Math.max(-forward.y, -1), 1)));
+    return new THREE.Vector3(
+        Math.sin(yaw) * Math.cos(pitch),
+        Math.sin(pitch),
+        -Math.cos(yaw) * Math.cos(pitch),
+    ).normalize();
+}
+
+/**
+ * Per-frame update: sync key light direction + viewport dimensions.
+ */
+export function updateEffToonFrame(
+    material: THREE.Material,
+    camera: THREE.Camera,
+    config?: Pick<EffShadingConfig, 'lockLight' | 'lightYaw' | 'lightPitch'>,
+    viewportWidth = 1280,
+    viewportHeight = 720,
+): void {
+    const uniforms = (material as THREE.ShaderMaterial).uniforms;
+    if (!uniforms?.lightDir) return;
+    const lighting = material.userData.lighting as EffLighting | undefined;
+    const dir = computeLightDirection(camera, config, lighting?.yaw ?? -19, lighting?.pitch ?? 32);
+    (uniforms.lightDir.value as THREE.Vector3).copy(dir);
+    if (uniforms.viewport?.value) {
+        (uniforms.viewport.value as THREE.Vector2).set(viewportWidth, viewportHeight);
+    }
+}
+
+/**
+ * Port of nahida's measureEFMIFace: the face forward axis is the mean normal
+ * of the center-uv vertices (0.4<u<0.6 within the face band), and the right
+ * axis is the offset between the left and right uv-centroid clusters with the
+ * forward component removed.
+ */
+export function measureEfmiFaceAxes(geometry: THREE.BufferGeometry): { forward: THREE.Vector3; right: THREE.Vector3 } | null {
+    const pos = geometry.getAttribute('position');
+    const nrm = geometry.getAttribute('normal');
+    const uv = geometry.getAttribute('uv');
+    if (!pos || !nrm || !uv) return null;
+    const count = Math.min(pos.count, nrm.count, uv.count);
+    let nl = 0;
+    let nr = 0;
+    const left = new THREE.Vector3();
+    const rightSum = new THREE.Vector3();
+    const normal = new THREE.Vector3();
+    const p = new THREE.Vector3();
+    for (let v = 0; v < count; v++) {
+        const u = uv.getX(v);
+        const y = uv.getY(v);
+        if (u < 0.2 || u > 0.8 || y < 0.25 || y > 0.7) continue;
+        p.fromBufferAttribute(pos, v);
+        if (u < 0.4) {
+            left.add(p);
+            nl++;
+        } else if (u > 0.6) {
+            rightSum.add(p);
+            nr++;
+        } else {
+            normal.add(new THREE.Vector3().fromBufferAttribute(nrm, v));
+        }
+    }
+    if (nl === 0 || nr === 0 || normal.lengthSq() === 0) return null;
+    const forward = normal.normalize();
+    const side = rightSum.multiplyScalar(1 / nr).sub(left.multiplyScalar(1 / nl));
+    const right = side.sub(forward.clone().multiplyScalar(side.dot(forward))).normalize();
+    if (right.lengthSq() === 0) return null;
+    return { forward, right };
+}

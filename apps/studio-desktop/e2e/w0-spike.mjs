@@ -1,5 +1,5 @@
 // W0 spike verification: drives the real Tauri window over WebView2 CDP.
-// Requires: vite dev server on :1420 and studio-desktop.exe started with
+// Requires: vite dev server on :3100 and studio-desktop.exe started with
 // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222
 import { chromium } from '@playwright/test';
 
@@ -11,7 +11,7 @@ try {
         throw new Error('no browser contexts over CDP');
     }
     const pages = contexts.flatMap((c) => c.pages());
-    const page = pages.find((p) => p.url().includes('localhost:1420')) || pages[0];
+    const page = pages.find((p) => p.url().includes('localhost:3100')) || pages[0];
     if (!page) {
         throw new Error('no page found');
     }

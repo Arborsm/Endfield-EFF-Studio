@@ -5,6 +5,12 @@
 ## [Unreleased]
 
 ### 新增
+- Studio Tauri 桌面端（`apps/studio-desktop/`）完整界面对齐与功能补齐：无边框自定义标题栏（侧栏收起与窗口控制）、Rust 原生 DDS 解码（`src-tauri/src/dds.rs`）与本地工具命令（`native.rs`）、首页/工作台/批量队列/Mod 库（含一键跳转查看器）/依赖管理/日志页全量对齐，以及 GameBanana 模组站自适应布局、角色/分类筛选与成人内容（NSFW）开关。
+- 3D 模型查看器深度对齐 `studio.warfarin.wiki` 与官方解包 `.eff` 资产：
+  - 支持在模型选择器中直接浏览并加载官方解包 `.eff` 角色包（raw `EFFMESH\0`、明文 `format=EFFMAT`、LOD0 合成与直读 PNG 贴图），重构部件开关/热键/`state.ini` 保存与悬浮工具栏 HUD。
+  - 渲染管线补齐 `1024×32` 3D `_ShadowLutTex`、ACES 色调映射（默认曝光 `1.08`）与饱和度提升、头发双带各向异性高光（`_LineMap` + `_SpecRampMap`）、虹膜 `_MatcapTex`/散射与透发眼部叠加、`_UseGrayAsAlpha=1` 正片叠底阴影层、`_Cull` 裁剪与严格 `_UseEmission` 门控（修复白色 `_EmissionMap` 导致面部过曝）。
+  - 接入默认/精选/全部动画（`menu.json` / `clips.json`，自动播放默认总览待机 `ui_overview_loop_01` 并展示体积）与基于逐骨 Rest Adapter（`glbRestWorld^-1 * effRestWorld`）的精确世界空间烘焙重定向（修复旧 `rotY(-90°)` 侧身偏差）。
+  - 接入骨骼驱动面部表情系统（`viewer.faceRig` / `face.json` / `FaceExpressionRig`）：精选与全部表情切换、0.18s 平滑过渡、跟随动画自带表情轨、自动眨眼与无逆绑定父节点（`face_Head` / `eyeRtJoint` / `eyeLfJoint`）变换补偿。
 - EFMI Mod 的 GIMI 风格 shape key（体型滑条）端到端转换：解析 `AdvShapeKey`/`position_shape_linear` 顶点对插值（KatTheDev/KatModular 框架），dense delta 经 Blender shape keys 由上游导出为 EFF ShapeControl 通道。
 - EFF Mod Switcher 面板新增体型滑条：激活 Mod 的抽屉内渲染 `[ShapeControl*]` 连续滑条（点击/拖动即时生效），无需打开 EFF F10 面板；值域/默认值取自 mod.ini 明文声明与 state.ini。
 - 贴图分类器升级为三层体系：官方后缀权威映射（`_RD/_RS/_HN/_hl_M` 等复合后缀优先）+ XXMI 语义名 + 线性容器内像素投票仲裁（法线圆盘/灰度/DiffRamp 形状检测，纯哈希文件名贴图不再一律误判 LightMap）。
@@ -17,6 +23,7 @@
 - `config/characters.json` 升级为 v3，统一维护角色的中英文显示名，并同步生成游戏内切换器角色表。
 
 ### 变更
+- 移除已完成的阶段性规划文档（`docs/nahida-parity-plan.md`、`docs/restructure-i18n-plan.md`、`docs/studio-tauri-rewrite-plan.md`）。
 - EFF Mod Switcher 的部件切换与体型滑条全面迁移至 EFF v2.0.19 官方控制 API（`EFF_InvokeModBinding` / `EFF_SetModControlValue`，随上游统一动画运行时发布）：移除全部 MinHook 逆向注入与虚拟按键脉冲机制（`eff_control_hook.h` 删除，运行时包捕获/ABI 布局假设/游戏线程注入泵一并废除），热键屏蔽功能保留。**部件切换与滑条功能需要 EFF v2.0.19 或更新版本**。
 - 根 `README.md` 改为英文默认版并附主要界面截图，中文版迁移到 `README.zh-CN.md` 且双向互链；`AGENTS.md` 翻译为英文；发行包同时附带中英文 README。
 - 产品运行时代码重组到 `studio/`，研发/批量/审计/历史脚本迁移到 `scripts/`；`tools/` 仅保留三个过渡期兼容入口。

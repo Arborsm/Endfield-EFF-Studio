@@ -1,0 +1,158 @@
+import { describe, it, expect } from 'vitest';
+import * as THREE from 'three';
+import {
+    applyShadingConfig,
+    createEffOutlineMaterial,
+    createEffShadowOverlayMaterial,
+    createEffToonMaterial,
+    DEFAULT_SHADING_CONFIG,
+    LIINO_LIGHTING,
+    updateEffToonFrame,
+} from './effToonMaterial';
+import { resolveCharacterLighting } from './data/efmiLighting';
+import { classifyMaterialRole } from './materials';
+import { computeSmoothedOutlineNormals } from './EffLoader';
+import { isDarkMode, resolveTheme, studioDarkTheme, studioLightTheme } from '../theme';
+
+describe('Studio theme resolution', () => {
+    it('defaults to dark theme and respects light override', () => {
+        expect(isDarkMode(undefined)).toBe(true);
+        expect(isDarkMode('dark')).toBe(true);
+        expect(isDarkMode('light')).toBe(false);
+        expect(resolveTheme('dark')).toBe(studioDarkTheme);
+        expect(resolveTheme('light')).toBe(studioLightTheme);
+    });
+});
+
+describe('Warfarin/Nahida EFMI viewer shading & outline materials', () => {
+    it('creates toon material with stored texture capability flags and role classification', () => {
+        const ramp = new THREE.Texture();
+        const mat = createEffToonMaterial({
+            diffuse: null,
+            ramp,
+            light: null,
+            sdf: null,
+            role: 'cloth',
+            lighting: LIINO_LIGHTING,
+        });
+        expect(mat.userData.hasRamp).toBe(true);
+        expect(mat.userData.hasSdf).toBe(false);
+        expect(mat.uniforms.useToon.value).toBe(1);
+        expect(classifyMaterialRole('M_actor_ardelia_iris_01')).toBe('eye');
+        expect(classifyMaterialRole('M_actor_ardelia_brow_01')).toBe('brow');
+        expect(classifyMaterialRole('M_actor_ardelia_hairt_01')).toBe('hairt');
+    });
+
+    it('resolves per-character lighting presets including aliases', () => {
+        expect(resolveCharacterLighting('ardelia').yaw).toBe(12);
+        expect(resolveCharacterLighting('zhuangfy').yaw).toBe(12);
+        expect(resolveCharacterLighting('pelica').shadow[2]).toBeCloseTo(1.2664);
+    });
+
+    it('applies EffShadingConfig without enabling absent textures', () => {
+        const ramp = new THREE.Texture();
+        const mat = createEffToonMaterial({
+            diffuse: null,
+            ramp,
+            light: null,
+            sdf: null,
+            role: 'face',
+            lighting: LIINO_LIGHTING,
+        });
+        applyShadingConfig(mat, {
+            ...DEFAULT_SHADING_CONFIG,
+            toonEnabled: false,
+            useRamp: false,
+            useSdf: true,
+            specularEnabled: false,
+            rimEnabled: false,
+            wireframe: true,
+        });
+        expect(mat.uniforms.useToon.value).toBe(0);
+        expect(mat.uniforms.useRamp.value).toBe(0);
+        expect(mat.uniforms.useSdf.value).toBe(0);
+        expect(mat.uniforms.efmiSpecular.value).toBe(0);
+        expect(mat.uniforms.efmiRimStrength.value).toBe(0);
+        expect(mat.wireframe).toBe(true);
+    });
+
+    it('creates BackSide outline material and updates width/brightness', () => {
+        const outline = createEffOutlineMaterial({ diffuse: null, width: 0.28, brightness: 0.45 });
+        expect(outline.side).toBe(THREE.BackSide);
+        expect(outline.userData.isOutline).toBe(true);
+        applyShadingConfig(outline, {
+            ...DEFAULT_SHADING_CONFIG,
+            outlineWidth: 0.42,
+            outlineBrightness: 0.6,
+        });
+        expect(outline.uniforms.outlineWidth.value).toBeCloseTo(0.42);
+        expect(outline.uniforms.outlineBrightness.value).toBeCloseTo(0.6);
+    });
+
+    it('computes seam-averaged smooth outline normals for coincident vertices', () => {
+        const positions = new Float32Array([0, 0, 0, 0, 0, 0]);
+        const normals = new Float32Array([1, 0, 0, 0, 1, 0]);
+        const smooth = computeSmoothedOutlineNormals(positions, normals);
+        expect(smooth[0]).toBeCloseTo(Math.SQRT1_2);
+        expect(smooth[1]).toBeCloseTo(Math.SQRT1_2);
+        expect(smooth[3]).toBeCloseTo(Math.SQRT1_2);
+        expect(smooth[4]).toBeCloseTo(Math.SQRT1_2);
+    });
+
+    it('computes fixed world light when lockLight is enabled vs camera-relative when unlocked', () => {
+        const mat = createEffToonMaterial({
+            diffuse: null,
+            ramp: null,
+            light: null,
+            sdf: null,
+            role: 'cloth',
+            lighting: LIINO_LIGHTING,
+        });
+        const camA = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+        camA.position.set(0, 1, 3);
+        camA.lookAt(0, 1, 0);
+        camA.updateMatrixWorld(true);
+
+        const camB = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+        camB.position.set(3, 1, 0);
+        camB.lookAt(0, 1, 0);
+        camB.updateMatrixWorld(true);
+
+        updateEffToonFrame(mat, camA, { lockLight: true, lightYaw: 45, lightPitch: 30 }, 1280, 720);
+        const fixedA = (mat.uniforms.lightDir.value as THREE.Vector3).clone();
+        updateEffToonFrame(mat, camB, { lockLight: true, lightYaw: 45, lightPitch: 30 }, 1280, 720);
+        const fixedB = (mat.uniforms.lightDir.value as THREE.Vector3).clone();
+        expect(fixedA.distanceTo(fixedB)).toBeLessThan(1e-5);
+
+        updateEffToonFrame(mat, camA, { lockLight: false, lightYaw: 0, lightPitch: 30 }, 1280, 720);
+        const relA = (mat.uniforms.lightDir.value as THREE.Vector3).clone();
+        updateEffToonFrame(mat, camB, { lockLight: false, lightYaw: 0, lightPitch: 30 }, 1280, 720);
+        const relB = (mat.uniforms.lightDir.value as THREE.Vector3).clone();
+        expect(relA.distanceTo(relB)).toBeGreaterThan(0.3);
+    });
+
+    it('gates emission strictly on _UseEmission and creates multiply shadow overlays', () => {
+        const emTex = new THREE.Texture();
+        const faceMat = createEffToonMaterial({
+            diffuse: null,
+            ramp: null,
+            light: null,
+            sdf: null,
+            emissionMap: emTex,
+            useEmission: false,
+            role: 'face',
+            lighting: LIINO_LIGHTING,
+        });
+        expect(faceMat.userData.hasEmission).toBe(false);
+        expect(faceMat.uniforms.useEmission.value).toBe(0);
+        applyShadingConfig(faceMat, { ...DEFAULT_SHADING_CONFIG, useEmission: true, toneMapping: false, exposure: 0.9 });
+        expect(faceMat.uniforms.useEmission.value).toBe(0);
+        expect(faceMat.uniforms.useToneMapping.value).toBe(0);
+        expect(faceMat.uniforms.exposure.value).toBeCloseTo(0.9);
+
+        const overlay = createEffShadowOverlayMaterial({ mask: emTex, baseColor: [0.47, 0.52, 0.55, 1] });
+        expect(overlay.blending).toBe(THREE.MultiplyBlending);
+        expect(overlay.userData.noCast).toBe(true);
+        expect(overlay.userData.isOverlay).toBe(true);
+    });
+});

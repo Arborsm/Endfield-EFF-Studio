@@ -1,23 +1,7 @@
 /**
  * Animation playback for the viewer: Warfarin GLB clips retargeted onto the
- * reconstructed EFF skeleton by BAKING world-space poses.
- *
- * Why baking instead of track conversion (verified numerically, 2026-03):
- * - The EFF rest hierarchy and the glb rest hierarchy distribute transforms
- *   differently across Bip001/Bip001_Pelvis (inverse binds absorb the
- *   container nodes because they carry no skinned vertices), and biped bone
- *   local axes differ between the two rigs. Local TRS therefore cannot be
- *   transplanted track-by-track — the visible result is a bowing/mangled
- *   pose no matter which component permutation is tried.
- * - The consistent relation is at WORLD level: world_eff(b,t) = X·world_glb(b,t)
- *   with X = rotY(-90°) mapping (x,y,z)->(z,y,-x), verified consistent across
- *   Pelvis/Spine/Head/Neck to <0.03 matrix elements on rest poses.
- *
- * Bake algorithm: sample the clip on the glb node hierarchy it ships with,
- * evaluate world matrices, map them through X into viewer space, then solve
- * viewer-space bone-local TRS against the EFF hierarchy parents. The result
- * is a plain AnimationClip in viewer space, so playback needs no custom
- * per-frame machinery.
+ * reconstructed EFF skeleton by BAKING world-space poses, with full scrub,
+ * pause/resume, loop, and playback speed controls.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -31,11 +15,24 @@ export interface ClipInfo {
     duration: number;
     loop: boolean;
     rootId: string | null;
+    bytes?: number;
+    face?: { anim?: string; emotion?: string; in?: number[]; out?: number[] };
+    downloaded?: boolean;
 }
 
 export interface LoadedClip {
     clip: THREE.AnimationClip;
     nodes: THREE.Object3D;
+}
+
+export interface PlaybackState {
+    active: boolean;
+    playing: boolean;
+    paused: boolean;
+    currentTime: number;
+    duration: number;
+    timeScale: number;
+    loop: boolean;
 }
 
 export async function loadClip(url: string): Promise<LoadedClip> {
@@ -52,14 +49,6 @@ export async function loadClip(url: string): Promise<LoadedClip> {
         }, reject);
     });
 }
-
-/** X = rotY(-90°): (x,y,z) -> (z,y,-x). */
-const X_FRAME = new THREE.Matrix4().set(
-    0, 0, 1, 0,
-    0, 1, 0, 0,
-    -1, 0, 0, 0,
-    0, 0, 0, 1,
-);
 
 export function bakeClipForSkeleton(
     loaded: LoadedClip,
@@ -85,6 +74,36 @@ export function bakeClipForSkeleton(
         else unresolved.push(name);
     }
 
+    const effWorld = new THREE.Matrix4();
+    const local = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+
+    effRoot.updateMatrixWorld(true);
+    nodes.updateMatrixWorld(true);
+    const effRestWorld = new Map<THREE.Bone, THREE.Matrix4>();
+    const restLocal = new Map<THREE.Bone, { p: THREE.Vector3; q: THREE.Quaternion }>();
+    effRoot.traverse((obj) => {
+        if ((obj as THREE.Bone).isBone) {
+            const bone = obj as THREE.Bone;
+            effRestWorld.set(bone, bone.matrixWorld.clone());
+            restLocal.set(bone, { p: bone.position.clone(), q: bone.quaternion.clone() });
+        }
+    });
+
+    // Align GLB rest world basis to EFF rest world basis per bone:
+    //   effWorld(t) = glbWorld(t) * (glbRestWorld^-1 * effRestWorld)
+    // Guarantees zero twist at rest pose and preserves +Z forward orientation.
+    const boneAdapters = new Map<THREE.Bone, THREE.Matrix4>();
+    for (const bone of targetBones) {
+        const glbNode = nodes.getObjectByName(bone.name);
+        const effRest = effRestWorld.get(bone);
+        if (glbNode && effRest) {
+            boneAdapters.set(bone, glbNode.matrixWorld.clone().invert().multiply(effRest));
+        }
+    }
+
     const mixer = new THREE.AnimationMixer(nodes);
     const action = mixer.clipAction(clip);
     action.play();
@@ -98,45 +117,21 @@ export function bakeClipForSkeleton(
         quatData.set(bone.name, []);
     }
 
-    const effWorld = new THREE.Matrix4();
-    const local = new THREE.Matrix4();
-    const pos = new THREE.Vector3();
-    const quat = new THREE.Quaternion();
-    const scale = new THREE.Vector3();
-
-    // EFF rest world matrices: undriven bones contribute these, driven bones
-    // are overridden per frame. Snapshot before any sampling.
-    effRoot.updateMatrixWorld(true);
-    const effRestWorld = new Map<THREE.Bone, THREE.Matrix4>();
-    const restLocal = new Map<THREE.Bone, { p: THREE.Vector3; q: THREE.Quaternion }>();
-    effRoot.traverse((obj) => {
-        if ((obj as THREE.Bone).isBone) {
-            const bone = obj as THREE.Bone;
-            effRestWorld.set(bone, bone.matrixWorld.clone());
-            restLocal.set(bone, { p: bone.position.clone(), q: bone.quaternion.clone() });
-        }
-    });
-
     for (let f = 0; f < frameCount; f++) {
         const t = Math.min(clip.duration, f / fps);
         times.push(t);
         mixer.setTime(t);
         nodes.updateMatrixWorld(true);
 
-        // Pass 1: target eff world matrices for driven bones.
         const effWorlds = new Map<THREE.Bone, THREE.Matrix4>();
         for (const bone of targetBones) {
             const glbNode = nodes.getObjectByName(bone.name);
-            if (!glbNode) continue;
-            effWorld.copy(X_FRAME).multiply(glbNode.matrixWorld);
+            const adapter = boneAdapters.get(bone);
+            if (!glbNode || !adapter) continue;
+            effWorld.copy(glbNode.matrixWorld).multiply(adapter);
             effWorlds.set(bone, effWorld.clone());
         }
 
-        // Pass 2: solve viewer-space local TRS. The parent world is the driven
-        // world of the nearest DRIVEN ancestor composed through any undriven
-        // ancestors' rest transforms; in practice undriven ancestors sit at
-        // chain ends, so falling back to the ancestor's rest world is correct
-        // for the common chain shapes.
         for (const bone of targetBones) {
             const we = effWorlds.get(bone);
             if (!we) continue;
@@ -165,8 +160,6 @@ export function bakeClipForSkeleton(
         }
     }
 
-    // Restore viewer skeleton rest local state (sampling is read-only on the
-    // EFF side, but keep the invariant explicit).
     for (const bone of targetBones) {
         const rest = restLocal.get(bone);
         if (rest) {
@@ -195,11 +188,15 @@ export function bakeClipForSkeleton(
     };
 }
 
-/** Per-scene animation driver. */
+/** Per-scene animation driver with scrub, speed, pause, and loop control. */
 export class ViewerAnimator {
     private mixer: THREE.AnimationMixer | null = null;
     private action: THREE.AnimationAction | null = null;
+    private clip: THREE.AnimationClip | null = null;
     private clock = new THREE.Clock();
+    private _paused = false;
+    private _loop = true;
+    private _timeScale = 1;
 
     attach(root: THREE.Object3D): void {
         this.stop();
@@ -209,26 +206,84 @@ export class ViewerAnimator {
     play(clip: THREE.AnimationClip, loop: boolean): void {
         if (!this.mixer) return;
         this.mixer.stopAllAction();
+        this.clip = clip;
+        this._loop = loop;
+        this._paused = false;
         const action = this.mixer.clipAction(clip);
         action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
         action.clampWhenFinished = !loop;
+        action.setEffectiveTimeScale(this._timeScale);
+        action.paused = false;
         action.play();
         this.action = action;
         this.clock.start();
     }
 
+    pause(): void {
+        if (!this.action) return;
+        this.action.paused = true;
+        this._paused = true;
+    }
+
+    resume(): void {
+        if (!this.action) return;
+        this.action.paused = false;
+        this._paused = false;
+        this.clock.getDelta();
+    }
+
+    togglePause(): boolean {
+        if (!this.action) return false;
+        if (this._paused) this.resume();
+        else this.pause();
+        return !this._paused;
+    }
+
+    seek(seconds: number): void {
+        if (!this.action || !this.mixer || !this.clip) return;
+        const clamped = Math.max(0, Math.min(this.clip.duration, seconds));
+        this.action.time = clamped;
+        this.mixer.update(0);
+    }
+
+    setTimeScale(scale: number): void {
+        this._timeScale = scale;
+        if (this.action) this.action.setEffectiveTimeScale(scale);
+    }
+
+    setLoop(loop: boolean): void {
+        this._loop = loop;
+        if (this.action) {
+            this.action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+            this.action.clampWhenFinished = !loop;
+        }
+    }
+
     stop(): void {
         this.mixer?.stopAllAction();
         this.action = null;
+        this.clip = null;
+        this._paused = false;
     }
 
     update(): boolean {
         if (!this.action || !this.mixer) return false;
-        this.mixer.update(this.clock.getDelta());
+        const dt = this.clock.getDelta();
+        if (!this._paused) {
+            this.mixer.update(dt);
+        }
         return true;
     }
 
-    get playing(): boolean {
-        return this.action != null;
+    getPlaybackState(): PlaybackState {
+        return {
+            active: this.action != null,
+            playing: this.action != null && !this._paused,
+            paused: this._paused,
+            currentTime: this.action?.time ?? 0,
+            duration: this.clip?.duration ?? 0,
+            timeScale: this._timeScale,
+            loop: this._loop,
+        };
     }
 }

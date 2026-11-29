@@ -1,33 +1,50 @@
-/** Logs page: live job log stream with per-job filter and auto-scroll. */
-import { useEffect, useRef, useState } from 'react';
+/** Logs page: PySide6 LogPage parity with search filter, issues-only toggle, copy, and syntax colors. */
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-    makeStyles,
-    tokens,
-    Text,
-    Button,
-    Select,
-    Checkbox,
-} from '@fluentui/react-components';
+import { makeStyles, Text, Button, Select, Checkbox, Input } from '@fluentui/react-components';
 import { useJobStore } from '../../stores/jobStore';
+import { StudioCard, PageHeader } from '../../components/StudioPrimitives';
+import { CopyIcon, SearchIcon, TrashIcon } from '../../components/Icons';
 
 const useStyles = makeStyles({
-    toolbar: { display: 'flex', gap: '12px', alignItems: 'center', marginTop: '12px' },
+    toolbar: {
+        display: 'flex',
+        gap: '8px',
+        alignItems: 'center',
+        marginBottom: '12px',
+        flexWrap: 'wrap',
+    },
     stream: {
-        marginTop: '12px',
-        height: 'calc(100vh - 160px)',
+        height: 'calc(100vh - 200px)',
         overflow: 'auto',
-        backgroundColor: tokens.colorNeutralBackground2,
-        borderRadius: tokens.borderRadiusMedium,
-        padding: '10px 12px',
         fontFamily: 'Consolas, "Cascadia Mono", monospace',
         fontSize: '12px',
-        lineHeight: 1.5,
+        lineHeight: 1.55,
         whiteSpace: 'pre-wrap',
         wordBreak: 'break-all',
     },
-    line: { minHeight: '16px' },
+    line: { minHeight: '18px', padding: '1px 4px', borderRadius: '4px' },
 });
+
+function classifyLine(line: string): { fg?: string; bg?: string; bold?: boolean } {
+    const up = line.toUpperCase();
+    if (up.includes('[ERROR]') || up.includes('TRACEBACK') || up.includes('EXCEPTION') || up.includes('EXIT CODE')) {
+        return { fg: '#F87171', bold: true };
+    }
+    if (up.includes('[WARN') || /\b\w*WARNING:/i.test(line)) {
+        return { fg: '#FBBF24', bg: 'rgba(245, 158, 11, 0.12)', bold: true };
+    }
+    if (line.startsWith('INSTALLED ') || line.startsWith('DONE ') || line.startsWith('READY ')) {
+        return { fg: '#4ADE80', bold: true };
+    }
+    if (line.startsWith('[deps]') || line.startsWith('[source]') || line.startsWith('[character]') || line.startsWith('[profile]')) {
+        return { fg: '#FBBF24' };
+    }
+    if (line.startsWith('+ ') || line.startsWith('$ ')) {
+        return { fg: '#60A5FA' };
+    }
+    return {};
+}
 
 export function LogsPage() {
     const styles = useStyles();
@@ -36,10 +53,24 @@ export function LogsPage() {
     const jobs = useJobStore((s) => s.jobs);
     const clearLogs = useJobStore((s) => s.clearLogs);
     const [filter, setFilter] = useState<string>('all');
+    const [search, setSearch] = useState('');
+    const [onlyIssues, setOnlyIssues] = useState(false);
     const [autoscroll, setAutoscroll] = useState(true);
+    const [copied, setCopied] = useState(false);
     const streamRef = useRef<HTMLDivElement>(null);
 
-    const visible = filter === 'all' ? logs : logs.filter((entry) => entry.jobId === filter);
+    const visible = useMemo(() => {
+        const q = search.trim().toLowerCase();
+        return logs.filter((entry) => {
+            if (filter !== 'all' && entry.jobId !== filter) return false;
+            if (onlyIssues) {
+                const c = classifyLine(entry.line);
+                if (!c.bold || (c.fg !== '#F87171' && c.fg !== '#FBBF24')) return false;
+            }
+            if (q && !entry.line.toLowerCase().includes(q)) return false;
+            return true;
+        });
+    }, [logs, filter, onlyIssues, search]);
 
     useEffect(() => {
         if (autoscroll && streamRef.current) {
@@ -49,13 +80,46 @@ export function LogsPage() {
 
     const jobIds = [...new Set(logs.map((entry) => entry.jobId))];
 
+    const copyAll = async () => {
+        const text = visible.map((e) => `[${e.jobId}] ${e.line}`).join('\n');
+        await navigator.clipboard?.writeText(text).catch(() => undefined);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1600);
+    };
+
     return (
         <div>
-            <Text as="h1" size={600} weight="semibold">
-                {t('logs.title')}
-            </Text>
+            <PageHeader
+                title={t('logs.title')}
+                actions={
+                    <>
+                        <Button size="small" icon={<CopyIcon size={14} />} onClick={() => void copyAll()}>
+                            {copied ? t('logs.copied', '已复制') : t('logs.copy', '复制')}
+                        </Button>
+                        <Button size="small" icon={<TrashIcon size={14} />} onClick={clearLogs}>
+                            {t('logs.clear')}
+                        </Button>
+                    </>
+                }
+            />
+
             <div className={styles.toolbar}>
-                <Select value={filter} onChange={(e) => setFilter(e.target.value)}>
+                <Input
+                    size="small"
+                    contentBefore={<SearchIcon size={13} />}
+                    placeholder={t('logs.search', '过滤关键字…')}
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    style={{ flex: 1, minWidth: 200 }}
+                />
+                <Button
+                    size="small"
+                    appearance={onlyIssues ? 'primary' : 'secondary'}
+                    onClick={() => setOnlyIssues((v) => !v)}
+                >
+                    {t('logs.onlyIssues', '仅看警告/错误')}
+                </Button>
+                <Select size="small" value={filter} onChange={(e) => setFilter(e.target.value)}>
                     <option value="all">{t('logs.all')}</option>
                     {jobIds.map((jobId) => (
                         <option key={jobId} value={jobId}>
@@ -68,23 +132,34 @@ export function LogsPage() {
                     checked={autoscroll}
                     onChange={(_, data) => setAutoscroll(data.checked === true)}
                 />
-                <Button size="small" onClick={clearLogs}>
-                    {t('logs.clear')}
-                </Button>
             </div>
-            <div className={styles.stream} ref={streamRef}>
-                {visible.length === 0 ? (
-                    <Text size={200} style={{ opacity: 0.6 }}>
-                        {t('logs.empty')}
-                    </Text>
-                ) : (
-                    visible.map((entry, index) => (
-                        <div key={index} className={styles.line}>
-                            <span style={{ opacity: 0.5 }}>[{entry.jobId}]</span> {entry.line}
-                        </div>
-                    ))
-                )}
-            </div>
+
+            <StudioCard padding="10px 12px">
+                <div className={styles.stream} ref={streamRef}>
+                    {visible.length === 0 ? (
+                        <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
+                            {t('logs.empty')}
+                        </Text>
+                    ) : (
+                        visible.map((entry, index) => {
+                            const c = classifyLine(entry.line);
+                            return (
+                                <div
+                                    key={index}
+                                    className={styles.line}
+                                    style={{
+                                        color: c.fg,
+                                        backgroundColor: c.bg,
+                                        fontWeight: c.bold ? 600 : undefined,
+                                    }}
+                                >
+                                    <span style={{ opacity: 0.48 }}>[{entry.jobId}]</span> {entry.line}
+                                </div>
+                            );
+                        })
+                    )}
+                </div>
+            </StudioCard>
         </div>
     );
 }

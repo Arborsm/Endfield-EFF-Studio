@@ -121,10 +121,94 @@ def register(registry: dict) -> None:
         write_launcher_config(config)
         return {'dataRoot': str(target), 'requiresRestart': True}
 
+    def app_pick_directory(ctx: ServerContext, params):
+        """Open a native Windows folder picker without importing Qt."""
+        import subprocess
+        opts = params if isinstance(params, dict) else {}
+        title = str(opts.get('title') or 'Select EFF Package Folder').replace("'", "''")
+        default_dir = ctx.data_root / 'outputs' / 'exports'
+        if not default_dir.is_dir():
+            default_dir = ctx.data_root
+        initial_raw = str(opts.get('initialDir') or '').strip()
+        initial = Path(initial_raw) if initial_raw and Path(initial_raw).is_dir() else default_dir
+        initial_esc = str(initial).replace("'", "''")
+        ps_script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$d.AutoUpgradeEnabled = $true; "
+            "$d.UseDescriptionForTitle = $true; "
+            f"$d.Description = '{title}'; "
+            f"$d.SelectedPath = '{initial_esc}'; "
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
+            "[Console]::Write($d.SelectedPath) }"
+        )
+        cp = subprocess.run(
+            ['powershell.exe', '-NoProfile', '-STA', '-Command', ps_script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=180,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        picked = cp.stdout.decode('utf-8', errors='replace').strip()
+        return {'path': picked}
+
+    def app_pick_file(ctx: ServerContext, params):
+        """Open a native Windows file picker without importing Qt."""
+        import subprocess
+        opts = params if isinstance(params, dict) else {}
+        title = str(opts.get('title') or 'Select File').replace("'", "''")
+        file_filter = str(opts.get('filter') or 'All files (*.*)|*.*').replace("'", "''")
+        initial_raw = str(opts.get('initialDir') or '').strip()
+        initial = Path(initial_raw) if initial_raw and Path(initial_raw).is_dir() else ctx.data_root
+        initial_esc = str(initial).replace("'", "''")
+        ps_script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+            f"$d.Title = '{title}'; "
+            f"$d.Filter = '{file_filter}'; "
+            f"$d.InitialDirectory = '{initial_esc}'; "
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
+            "[Console]::Write($d.FileName) }"
+        )
+        cp = subprocess.run(
+            ['powershell.exe', '-NoProfile', '-STA', '-Command', ps_script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=180,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        picked = cp.stdout.decode('utf-8', errors='replace').strip()
+        return {'path': picked}
+
+    def app_open_path(ctx: ServerContext, params):
+        """Open a local directory or reveal a file in Windows Explorer."""
+        import os
+        import subprocess
+        from studio.server.rpc import invalid_params
+        if not isinstance(params, dict) or not params.get('path'):
+            raise invalid_params('app.openPath requires "path"')
+        target = Path(str(params['path']).strip())
+        if not target.exists():
+            target = target.parent
+        if not target.exists():
+            raise invalid_params(f'path not found: {params.get("path")}')
+        resolved = target.resolve()
+        if sys.platform == 'win32':
+            if resolved.is_file():
+                subprocess.Popen(['explorer.exe', f'/select,{resolved}'])
+            else:
+                os.startfile(str(resolved))  # noqa: S606
+        return {'ok': True, 'path': str(resolved)}
+
     registry['app.info'] = app_info
     registry['app.shutdown'] = app_shutdown
     registry['app.setLanguage'] = app_set_language
     registry['app.checkUpdates'] = app_check_updates
     registry['app.launcherState'] = app_launcher_state
     registry['app.setLauncherDataRoot'] = app_set_launcher_data_root
+    registry['app.pickDirectory'] = app_pick_directory
+    registry['app.pickFile'] = app_pick_file
+    registry['app.openPath'] = app_open_path
     registry['fs.roots'] = fs_roots

@@ -1,6 +1,6 @@
 // W3 shell verification over WebView2 CDP: backend readiness, home/deps/logs
 // pages render, dependency probe results appear, install->cancel flow works.
-// Requires: vite dev server on :1420 and studio-desktop.exe started with
+// Requires: vite dev server on :3100 and studio-desktop.exe started with
 // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222
 import { chromium } from '@playwright/test';
 
@@ -15,7 +15,7 @@ function fail(message) {
 try {
     const contexts = browser.contexts();
     const pages = contexts.flatMap((c) => c.pages());
-    const page = pages.find((p) => p.url().includes('localhost:1420')) || pages[0];
+    const page = pages.find((p) => p.url().includes('localhost:3100')) || pages[0];
     if (!page) throw new Error('no page found');
     await page.reload();
     await page.waitForLoadState('domcontentloaded');

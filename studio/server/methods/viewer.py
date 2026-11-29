@@ -1,29 +1,51 @@
-"""viewer.* methods: Format-3 package description for the EFF viewer.
-
-``viewer.describe`` parses mod.ini plus every mesh/material resource header
-and returns a normalized package model. Geometry decoding stays in the
-frontend — the backend only exposes byte ranges ({rootId, relativePath} plus
-authorOffset/authorLength) so the webview can Range-read exactly the author
-EFFMESH snapshot through studiofs.
-"""
+"""viewer.* methods: Format-3 package description, v-flipped textures, switches, and on-demand clips."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import subprocess
 from pathlib import Path
 
 from studio.core.effres import EffresError, read_material_resource, read_mesh_resource_meta
+from studio.core.warfarin_clips import (
+    ensure_clip_downloaded,
+    get_character_face_rig,
+    list_character_clips,
+    resolve_character_key,
+)
 from studio.server.context import ServerContext
 from studio.server.rpc import invalid_params
 
-_CONTROL_WORDS = {'if', 'elif', 'else', 'endif', 'ifdef', 'ifndef'}
+_VAR_RE = re.compile(r'\$([A-Za-z0-9_]+)')
+_VAR_EQ_RE = re.compile(r'\$([A-Za-z0-9_]+)\s*==\s*(-?\d+)')
+
+
+def _natural_key(text: str) -> list:
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r'(\d+)', text or '')]
+
+
+def _friendly_part_name(part_name: str) -> str:
+    clean = re.sub(r'^Part', '', part_name)
+    clean = re.sub(r'^(?:C\d+_[0-9a-f]{6,10}-\d+-\d+|C\d+)_', '', clean)
+    clean = re.sub(r'_copy(?=_|$)', '', clean)
+    clean = re.sub(r'^CommandList', '', clean)
+    return clean.strip(' _.') or part_name
+
+
+def _friendly_component_label(target_asset: str, replace_key: str) -> str:
+    raw = target_asset or replace_key
+    m = re.match(r'^S_(?:actor|wpn|npc)_[a-z0-9]+_(.+?)(?:_lod\d+)?$', raw, re.I)
+    if m:
+        return m.group(1).replace('_', ' ').title()
+    return raw
 
 
 def parse_package_ini(path: Path) -> dict[str, dict[str, str]]:
     """Parse a package ini with upstream-style conditional stripping.
 
-    Sections inside `if`/`endif` control blocks are skipped (the viewer shows
-    the unconditional package structure; expression evaluation happens in the
-    frontend). Duplicate-key tolerant, case-preserving.
+    Sections inside `if`/`endif` control blocks are skipped; duplicate-key tolerant,
+    case-preserving.
     """
     sections: dict[str, dict[str, str]] = {}
     cur: str | None = None
@@ -32,7 +54,6 @@ def parse_package_ini(path: Path) -> dict[str, dict[str, str]]:
         s = raw.strip()
         if not s or s.startswith(';'):
             continue
-        word = s.split(None, 1)[0].lower() if ' ' in s or not s.startswith('[') else ''
         first = s.split(None, 1)[0].lower() if s else ''
         if first in ('if', 'ifdef', 'ifndef'):
             conditional_depth += 1
@@ -89,6 +110,332 @@ def _csv_ints(raw: str) -> list[int]:
     return out
 
 
+def _extract_actor(
+    materials: dict,
+    material_payloads: dict,
+    replaces: dict,
+    renders: dict | None = None,
+    pkg_dir: Path | None = None,
+) -> str:
+    for payload in material_payloads.values():
+        m = re.search(r'source=assets/beyond/arts/entity/actor/[^/]+/([^/]+)/', payload or '', re.I)
+        if m:
+            return m.group(1).lower()
+    for mat in materials.values():
+        m = re.search(r'assets/beyond/arts/entity/actor/[^/]+/([^/]+)/', mat.get('sourcePath') or '', re.I)
+        if m:
+            return m.group(1).lower()
+    for rep in replaces.values():
+        m = re.search(r'assets/beyond/arts/entity/actor/[^/]+/([^/]+)/', rep.get('targetPath') or '', re.I)
+        if m:
+            return m.group(1).lower()
+        m2 = re.match(r'^S_actor_([a-z0-9]+)_', rep.get('targetAsset') or '', re.I)
+        if m2:
+            return m2.group(1).lower()
+    for ren in (renders or {}).values():
+        m = re.match(r'^S_actor_(?:lod_)?([a-z0-9]+)_', ren.get('asset') or '', re.I)
+        if m:
+            return m.group(1).lower()
+    if pkg_dir is not None:
+        m = re.match(r'^chr_\d+_([a-z0-9]+?)(?:ink|unmasked|past)?(?:_postmodel)?(?:\.eff)?$', pkg_dir.name, re.I)
+        if m:
+            return m.group(1).lower()
+    return ''
+
+
+def _parse_vec_csv(raw: str, expected: int) -> list[float] | None:
+    parts = [p.strip() for p in raw.split(',')]
+    if len(parts) < expected:
+        return None
+    try:
+        return [float(parts[i]) for i in range(expected)]
+    except ValueError:
+        return None
+
+
+def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for mat_key, payload in material_payloads.items():
+        if not payload:
+            continue
+        props: dict = {}
+        keywords: list[str] = []
+        floats: dict[str, float] = {}
+        colors: dict[str, list[float]] = {}
+        tex_scales: dict[str, list[float]] = {}
+        tex_offsets: dict[str, list[float]] = {}
+        effmat_textures: dict[str, str] = {}
+
+        # 1. Plain-text EFFMAT key=value baseline
+        for raw_line in payload.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith((';', '#')) or '=' not in line:
+                continue
+            k, v = line.split('=', 1)
+            k = k.strip()
+            v = v.strip()
+            if k == 'name':
+                props['name'] = v
+            elif k == 'source':
+                props['source'] = v
+            elif k == 'render_queue':
+                try:
+                    props['renderQueue'] = int(v)
+                except ValueError:
+                    pass
+            elif k.startswith('float.'):
+                try:
+                    floats[k[6:]] = float(v)
+                except ValueError:
+                    pass
+            elif k.startswith('value4.'):
+                vec = _parse_vec_csv(v, 4)
+                if vec is not None:
+                    colors[k[7:]] = vec
+            elif k.startswith('texture_scale.'):
+                vec = _parse_vec_csv(v, 2)
+                if vec is not None:
+                    tex_scales[k[14:]] = vec
+            elif k.startswith('texture_offset.'):
+                vec = _parse_vec_csv(v, 2)
+                if vec is not None:
+                    tex_offsets[k[15:]] = vec
+            elif k.startswith('texture.'):
+                effmat_textures[k[8:]] = v
+
+        # 2. Embedded Unity JSON dump (author-exported .eff packages)
+        imp_m = re.search(r';EFF_MATERIAL_IMPORT=(\{.*?\})\s*?$', payload, re.S)
+        if imp_m:
+            try:
+                doc = json.loads(imp_m.group(1))
+                val = doc.get('value') or {}
+                keywords = [kw for kw in (val.get('m_ValidKeywords') or []) if isinstance(kw, str)]
+                saved = val.get('m_SavedProperties') or {}
+                for row in saved.get('m_Floats') or []:
+                    if isinstance(row, dict) and isinstance(row.get('first'), str):
+                        try:
+                            floats[row['first']] = float(row.get('second'))
+                        except (TypeError, ValueError):
+                            pass
+                for row in saved.get('m_Colors') or []:
+                    if isinstance(row, dict) and isinstance(row.get('first'), str) and isinstance(row.get('second'), dict):
+                        c = row['second']
+                        colors[row['first']] = [float(c.get('r', 1)), float(c.get('g', 1)), float(c.get('b', 1)), float(c.get('a', 1))]
+            except Exception:
+                pass
+
+        if keywords:
+            props['keywords'] = keywords
+        if effmat_textures:
+            props['effmatTextures'] = effmat_textures
+
+        if '_AlphaClipThreshold' in floats:
+            props['cutoff'] = floats['_AlphaClipThreshold']
+        elif '_Cutoff' in floats:
+            props['cutoff'] = floats['_Cutoff']
+
+        if '_AlphaClip' in floats:
+            props['alphaClip'] = floats['_AlphaClip'] > 0.5
+        elif '_EnableAlphaTest' in floats:
+            props['alphaClip'] = floats['_EnableAlphaTest'] > 0.5
+        if any('ALPHATEST' in kw.upper() for kw in keywords):
+            props['alphaClip'] = True
+
+        if '_BlendMode' in floats:
+            props['blendMode'] = int(round(floats['_BlendMode']))
+        if '_SrcBlend' in floats:
+            props['srcBlend'] = int(round(floats['_SrcBlend']))
+        if '_DstBlend' in floats:
+            props['dstBlend'] = int(round(floats['_DstBlend']))
+        if '_AlphaPremultiply' in floats:
+            props['alphaPremultiply'] = floats['_AlphaPremultiply'] > 0.5
+        if '_Cull' in floats:
+            props['cull'] = int(round(floats['_Cull']))
+
+        if (
+            ('_Surface' in floats and floats['_Surface'] > 0.5)
+            or floats.get('_BlendMode', 0.0) >= 3.5
+            or (floats.get('_SrcBlend', 1.0) == 5.0 and floats.get('_DstBlend', 0.0) == 10.0)
+            or any('ALPHABLEND' in kw.upper() or 'TRANSPARENT' in kw.upper() for kw in keywords)
+        ):
+            props['transparent'] = True
+
+        mat_id_text = f"{mat_key} {props.get('name', '')} {props.get('source', '')}".lower()
+        use_gray_alpha = floats.get('_UseGrayAsAlpha', 0.0) > 0.5
+        if '_UseGrayAsAlpha' in floats:
+            props['useGrayAsAlpha'] = use_gray_alpha
+        if use_gray_alpha or re.search(r'(?:eyeshadow|eyewhiteshadow|hairshadow)', mat_id_text):
+            props['isShadowOverlay'] = True
+
+        if '_BaseColor' in colors:
+            props['baseColor'] = colors['_BaseColor']
+
+        # Gate emission strictly on _UseEmission when present (avoids glowing face with common_deco_white)
+        if '_UseEmission' in floats:
+            props['useEmission'] = floats['_UseEmission'] > 0.5
+        elif any('EMISSION' in kw.upper() for kw in keywords):
+            props['useEmission'] = True
+        else:
+            props['useEmission'] = False
+
+        if '_EmissionColor' in colors:
+            props['emissionColor'] = colors['_EmissionColor']
+        if '_EmissionBrightness' in floats:
+            props['emissionBrightness'] = floats['_EmissionBrightness']
+
+        bool_map = (
+            ('_UseDiffRampMap', 'useDiffRamp'),
+            ('_UseSpecRampMap', 'useSpecRamp'),
+            ('_UseShadowLutTex', 'useShadowLut'),
+            ('_UseSDFLightmap', 'useSdf'),
+            ('_UseLineMap', 'useLineMap'),
+            ('_UseMatcap', 'useMatcap'),
+            ('_EnableOutline', 'enableOutline'),
+            ('_EnableOutlineMask', 'enableOutlineMask'),
+            ('_OutlineTransparent', 'outlineTransparent'),
+            ('_EyeHighLight', 'eyeHighlight'),
+        )
+        for src_k, dst_k in bool_map:
+            if src_k in floats:
+                props[dst_k] = floats[src_k] > 0.5
+
+        float_map = (
+            ('_ShadowColorBrightness', 'shadowBrightness'),
+            ('_ShadowColorSaturation', 'shadowSaturation'),
+            ('_Specular', 'specular'),
+            ('_Metallic', 'metallic'),
+            ('_BumpScale', 'bumpScale'),
+            ('_Anisotropy', 'anisotropy'),
+            ('_AnisotropyIntensity', 'anisotropyIntensity'),
+            ('_AnisotropyValue', 'anisotropyValue'),
+            ('_AnisotropyValue2', 'anisotropyValue2'),
+            ('_AnisotropyRange2', 'anisotropyRange2'),
+            ('_AnisotropyEdgeFade', 'anisotropyEdgeFade'),
+            ('_OutlineWidth', 'outlineWidth'),
+            ('_OutlineColorBrightness', 'outlineBrightness'),
+            ('_OutlineColorSaturation', 'outlineSaturation'),
+            ('_OutlineOffsetZ', 'outlineOffsetZ'),
+        )
+        for src_k, dst_k in float_map:
+            if src_k in floats:
+                props[dst_k] = floats[src_k]
+
+        if '_LineMap' in tex_scales:
+            props['lineMapScale'] = tex_scales['_LineMap']
+        if '_LineMap' in tex_offsets:
+            props['lineMapOffset'] = tex_offsets['_LineMap']
+
+        if '_SDFRimColor' in colors:
+            props['sdfRimColor'] = colors['_SDFRimColor']
+        if '_EyeHighLightColor' in colors:
+            props['eyeHighlightColor'] = colors['_EyeHighLightColor']
+        if '_EyeScatteringColor' in colors:
+            props['eyeScatteringColor'] = colors['_EyeScatteringColor']
+
+        if props:
+            out[mat_key] = props
+    return out
+
+
+def _build_switch_groups(constants: dict, key_switches: list[dict], parts: dict, state_ini: dict | None) -> list[dict]:
+    """Group switch variables from KeySwitch sections, Constants, and Part expressions."""
+    by_var: dict[str, dict] = {}
+    for var_raw, info in constants.items():
+        var = var_raw.lstrip('$')
+        default_val = info.get('value', 0)
+        current_val = default_val
+        if state_ini and var_raw in state_ini:
+            try:
+                current_val = int(state_ini[var_raw])
+            except ValueError:
+                pass
+        by_var[var] = {
+            'variable': f'${var}',
+            'name': var,
+            'label': var,
+            'key': '',
+            'type': 'cycle',
+            'defaultValue': default_val,
+            'currentValue': current_val,
+            'values': [default_val],
+            'valuePartCounts': {},
+        }
+
+    for ks in key_switches:
+        var = (ks.get('variable') or '').lstrip('$')
+        if not var:
+            continue
+        entry = by_var.setdefault(var, {
+            'variable': f'${var}',
+            'name': var,
+            'label': var,
+            'key': '',
+            'type': ks.get('type') or 'cycle',
+            'defaultValue': 0,
+            'currentValue': 0,
+            'values': [0, 1],
+            'valuePartCounts': {},
+        })
+        if ks.get('label'):
+            entry['label'] = ks['label']
+        if ks.get('key'):
+            entry['key'] = ks['key']
+        vals = list(entry['values'])
+        for v in ks.get('values') or []:
+            if v not in vals:
+                vals.append(v)
+        entry['values'] = sorted(vals) if all(isinstance(v, (int, float)) for v in vals) else vals
+
+    # Discover additional referenced values and affected part counts from [Part*] visible expressions
+    for pinfo in parts.values():
+        vis = pinfo.get('visible') or ''
+        for vm in _VAR_EQ_RE.finditer(vis):
+            var, val_s = vm.group(1), vm.group(2)
+            try:
+                val = int(val_s)
+            except ValueError:
+                continue
+            entry = by_var.setdefault(var, {
+                'variable': f'${var}',
+                'name': var,
+                'label': var,
+                'key': '',
+                'type': 'cycle',
+                'defaultValue': 0,
+                'currentValue': 0,
+                'values': [0, 1],
+                'valuePartCounts': {},
+            })
+            if val not in entry['values']:
+                entry['values'].append(val)
+                entry['values'] = sorted(entry['values'])
+            counts = entry['valuePartCounts']
+            counts[str(val)] = counts.get(str(val), 0) + 1
+
+    groups = list(by_var.values())
+    groups.sort(key=lambda g: _natural_key(g.get('label') or g.get('name') or ''))
+    return groups
+
+
+def _build_part_groups(parts: dict, replaces: dict) -> list[dict]:
+    part_to_group: dict[str, tuple[str, str]] = {}
+    for rep_key, rep in replaces.items():
+        glabel = _friendly_component_label(rep.get('targetAsset') or '', rep_key)
+        for p in rep.get('parts') or []:
+            pname = re.sub(r'^Part', '', p.strip())
+            part_to_group[pname] = (rep_key, glabel)
+
+    grouped: dict[str, dict] = {}
+    for pname in parts:
+        gkey, glabel = part_to_group.get(pname, ('other', 'Other Parts'))
+        grp = grouped.setdefault(gkey, {'key': gkey, 'label': glabel, 'parts': []})
+        grp['parts'].append({
+            'name': pname,
+            'displayName': _friendly_part_name(pname),
+        })
+    return list(grouped.values())
+
+
 def describe_package(pkg_dir: Path) -> dict:
     pkg_dir = Path(pkg_dir).resolve()
     ini_path = pkg_dir / 'mod.ini'
@@ -100,6 +447,7 @@ def describe_package(pkg_dir: Path) -> dict:
     textures = {}
     materials = {}
     meshes = {}
+    renders = {}
     parts = {}
     replaces = {}
     key_switches = []
@@ -109,6 +457,7 @@ def describe_package(pkg_dir: Path) -> dict:
         if section.startswith('Texture'):
             textures[section] = {
                 'dds': fields.get('dds', ''),
+                'path': fields.get('path', ''),
                 'linear': fields.get('linear', 'true').lower() not in ('false', '0'),
                 'filter': fields.get('filter', ''),
                 'wrap': fields.get('wrap', ''),
@@ -123,8 +472,21 @@ def describe_package(pkg_dir: Path) -> dict:
                 'sourcePath': fields.get('source.path', ''),
                 'textureBindings': bindings,
             }
-        elif section.startswith('Mesh_'):
+        elif section.startswith('Mesh'):
             meshes[section] = {'path': fields.get('path', '')}
+        elif section.startswith('Render'):
+            mat_slots = []
+            for idx in range(16):
+                mk = fields.get(f'material.{idx}')
+                if not mk:
+                    break
+                mat_slots.append(mk)
+            renders[section] = {
+                'asset': fields.get('asset', ''),
+                'mesh': fields.get('mesh', ''),
+                'material': fields.get('material.0', ''),
+                'materials': mat_slots,
+            }
         elif section.startswith('Part'):
             parts[section[len('Part'):]] = {
                 'mesh': fields.get('mesh', ''),
@@ -163,7 +525,8 @@ def describe_package(pkg_dir: Path) -> dict:
                 'max': fields.get('max', '1'),
             })
 
-    # Mesh resource metadata: envelope + payload ranges, no geometry decode.
+    key_switches.sort(key=lambda ks: _natural_key(ks.get('label') or ks.get('section') or ''))
+
     mesh_meta = {}
     for mesh_key, mesh_info in meshes.items():
         rel = mesh_info.get('path') or ''
@@ -194,8 +557,6 @@ def describe_package(pkg_dir: Path) -> dict:
         except EffresError as exc:
             mesh_meta[mesh_key] = {'error': str(exc)[:120], 'path': rel}
 
-    # Material EFFMAT payloads are small — inline them so the frontend does
-    # not need a second round-trip per material.
     material_payloads = {}
     for mat_key, mat_info in materials.items():
         rel = mat_info.get('path') or ''
@@ -228,19 +589,66 @@ def describe_package(pkg_dir: Path) -> dict:
         except Exception:
             state_ini = None
 
+    constants = _parse_constants(sections.get('Constants', {}))
+    actor = _extract_actor(materials, material_payloads, replaces, renders=renders, pkg_dir=pkg_dir)
+    material_props = _extract_material_props(material_payloads)
+    switch_groups = _build_switch_groups(constants, key_switches, parts, state_ini)
+    part_groups = _build_part_groups(parts, replaces)
+
+    # Synthesize LOD0 parts from official [Render*] sections when no [Part*] exists
+    if not parts and renders:
+        synth_groups: dict[str, dict] = {}
+        for rkey, rinfo in renders.items():
+            asset = rinfo.get('asset') or rkey
+            if re.search(r'_lod[1-9]\b', asset, re.I):
+                continue
+            pname = re.sub(r'^S_actor_(?:lod_)?[a-z0-9]+_', '', asset, flags=re.I)
+            pname = re.sub(r'_lod0$', '', pname, flags=re.I) or asset
+            lower_asset = asset.lower()
+            default_visible = not ('vfx' in lower_asset or 'toppotential' in lower_asset)
+            parts[pname] = {
+                'mesh': rinfo.get('mesh') or '',
+                'visible': '',
+                'materialSlot': '0',
+                'material': rinfo.get('material') or '',
+                'materials': rinfo.get('materials') or [],
+                'defaultVisible': default_visible,
+            }
+            if 'face' in lower_asset or 'iris' in lower_asset or 'brow' in lower_asset or 'eye' in lower_asset:
+                gkey, glabel = ('face', 'Face & Eyes')
+            elif 'hair' in lower_asset:
+                gkey, glabel = ('hair', 'Hair')
+            elif 'body' in lower_asset:
+                gkey, glabel = ('body', 'Body')
+            elif 'vfx' in lower_asset or 'toppotential' in lower_asset:
+                gkey, glabel = ('vfx', 'Effects')
+            else:
+                gkey, glabel = ('cloth', 'Outfit')
+            grp = synth_groups.setdefault(gkey, {'key': gkey, 'label': glabel, 'parts': []})
+            grp['parts'].append({
+                'name': pname,
+                'displayName': pname.replace('_', ' ').title(),
+                'defaultVisible': default_visible,
+            })
+        part_groups = list(synth_groups.values())
+
     return {
         'id': mod.get('id', pkg_dir.name),
         'format': mod.get('format', ''),
+        'actor': actor,
         'keySwitchEnabled': mod.get('key_switch_enabled', '1').lower() not in ('0', 'false'),
-        'constants': _parse_constants(sections.get('Constants', {})),
+        'constants': constants,
         'textures': textures,
         'materials': materials,
         'materialPayloads': material_payloads,
+        'materialProps': material_props,
         'meshes': meshes,
         'meshMeta': mesh_meta,
         'parts': parts,
+        'partGroups': part_groups,
         'replaces': replaces,
         'keySwitches': key_switches,
+        'switchGroups': switch_groups,
         'shapeControls': shape_controls,
         'stateIni': state_ini,
     }
@@ -251,7 +659,6 @@ def register(registry: dict) -> None:
     def viewer_describe(ctx: ServerContext, params):
         if not isinstance(params, dict):
             raise invalid_params('viewer.describe expects an object')
-        # Accept either an explicit package path or a library reference.
         raw_path = str(params.get('path') or '').strip()
         if raw_path:
             pkg_dir = Path(raw_path)
@@ -267,29 +674,27 @@ def register(registry: dict) -> None:
         if not pkg_dir.is_dir():
             raise invalid_params(f'package directory not found: {pkg_dir}')
         model = describe_package(pkg_dir)
-        # Expose the whole package as a dynamic root so the frontend can
-        # Range-read mesh snapshots and texture payloads.
         root_id = ctx.register_dynamic_root('viewer-pkg', pkg_dir)
+        cache_dir = (ctx.data_root / 'work' / 'viewer-tex-v2').resolve()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tex_cache_root_id = ctx.register_dynamic_root('viewer-texcache-v2', cache_dir)
         model['rootId'] = root_id
         model['packageDir'] = str(pkg_dir)
+        model['texCacheDir'] = str(cache_dir)
+        model['texCacheRootId'] = tex_cache_root_id
         model['toonTextures'] = _resolve_toon_textures(ctx, model)
         return model
 
     def viewer_texture(ctx: ServerContext, params):
-        """Transcode one package DDS to a cached PNG and return its fs ref.
-
-        texconv handles every BCn flavor the game ships; the cache key ties
-        the source path+size+mtime so a re-export invalidates stale PNGs.
-        Transcoding is fast enough per-file (<200ms typical) that a sync
-        worker-thread call beats job machinery here; the frontend lazy-loads
-        textures individually anyway.
-        """
+        """Transcode one package DDS to a vertically-flipped cached PNG and return its fs ref."""
         if not isinstance(params, dict):
             raise invalid_params('viewer.texture expects an object')
         pkg_dir_raw = str(params.get('packageDir') or '').strip()
         rel = str(params.get('dds') or '').strip()
         if not pkg_dir_raw or not rel:
             raise invalid_params('viewer.texture requires "packageDir" and "dds"')
+        max_size = int(params.get('maxSize', 2048) or 0)
+        flip_y = bool(params.get('flipY', True))
         pkg_dir = Path(pkg_dir_raw).resolve()
         src = (pkg_dir / rel).resolve()
         try:
@@ -299,107 +704,224 @@ def register(registry: dict) -> None:
         if not src.is_file():
             raise invalid_params(f'dds not found: {rel}')
 
-        import hashlib
         stat = src.stat()
-        key = hashlib.md5(f'{src}|{stat.st_size}|{int(stat.st_mtime)}'.encode('utf-8'), usedforsecurity=False).hexdigest()[:20]
-        cache_dir = ctx.data_root / 'work' / 'viewer-tex'
+        key = hashlib.md5(
+            f'v2|{src}|{stat.st_size}|{int(stat.st_mtime)}|{max_size}|{int(flip_y)}'.encode('utf-8'),
+            usedforsecurity=False,
+        ).hexdigest()[:20]
+        cache_dir = (ctx.data_root / 'work' / 'viewer-tex-v2').resolve()
         cache_dir.mkdir(parents=True, exist_ok=True)
         out = cache_dir / f'{key}.png'
         if not out.is_file():
+            import os
+            import tempfile
             from studio.core.texture_optimizer import find_texconv
             texconv = find_texconv(ctx.data_root)
             if not texconv:
                 raise invalid_params('texconv.exe not found; install shared tools from the deps page')
-            import subprocess
-            cp = subprocess.run(
-                [str(texconv), '-o', str(cache_dir), '-ft', 'png', '-y', str(src)],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-            )
-            produced = cache_dir / (src.stem + '.png')
-            if cp.returncode != 0 or not produced.is_file():
-                raise invalid_params(f'texconv failed for {rel}: {cp.stdout.decode("utf-8", "replace")[-160:]}')
-            produced.replace(out)
-        root_id = ctx.register_dynamic_root('viewer-texcache', cache_dir)
+            with tempfile.TemporaryDirectory(dir=cache_dir) as tmp_dir:
+                cmd = [str(texconv)]
+                if flip_y:
+                    cmd.append('-vflip')
+                cmd += ['-o', tmp_dir, '-ft', 'png', '-y', str(src)]
+                cp = subprocess.run(
+                    cmd,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                )
+                produced = Path(tmp_dir) / (src.stem + '.png')
+                if cp.returncode != 0 or not produced.is_file():
+                    raise invalid_params(f'texconv failed for {rel}: {cp.stdout.decode("utf-8", "replace")[-160:]}')
+                tmp_out = cache_dir / f'{key}.{os.getpid()}.tmp.png'
+                resized_ok = False
+                if max_size > 0:
+                    try:
+                        from PIL import Image
+                        with Image.open(produced) as im:
+                            if max(im.size) > max_size:
+                                scale = max_size / max(im.size)
+                                nw = max(1, int(round(im.size[0] * scale)))
+                                nh = max(1, int(round(im.size[1] * scale)))
+                                im.resize((nw, nh), Image.Resampling.BILINEAR).save(tmp_out)
+                                resized_ok = True
+                    except ImportError:
+                        pass
+                if not resized_ok:
+                    import shutil
+                    shutil.copyfile(produced, tmp_out)
+                tmp_out.replace(out)
+        root_id = ctx.register_dynamic_root('viewer-texcache-v2', cache_dir)
         return {'rootId': root_id, 'relativePath': out.name, 'cached': True}
 
     def viewer_clips(ctx: ServerContext, params):
-        """List Warfarin animation clips for a character.
-
-        Warfarin clip .bin files are GLB containers (verified upstream); the
-        frontend consumes them with GLTFLoader over studiofs. Character keys
-        look like chr_0035_liino — the caller passes the character hint from
-        the package's source assets and we match the key suffix.
-        """
+        """List Warfarin animation clips for a character (local + on-demand catalog)."""
         if not isinstance(params, dict):
             raise invalid_params('viewer.clips expects an object')
-        character = str(params.get('character') or '').strip().lower()
-        root = ctx.resource_root / 'inputs' / 'warfarin'
-        if not root.is_dir():
-            return {'characters': [], 'clips': [], 'rootId': None}
-        characters = sorted(p.name for p in root.iterdir() if p.is_dir() and (p / 'clips.json').is_file())
+        character = str(params.get('character') or '').strip()
+        result = list_character_clips(ctx.data_root, ctx.resource_root, character)
+        clips_dir = result.pop('clipsDir', None)
+        root_id = ctx.register_dynamic_root('warfarin-clips', clips_dir) if clips_dir and clips_dir.is_dir() else None
+        for c in result.get('clips') or []:
+            c['rootId'] = root_id
+        result['rootId'] = root_id
+        return result
+
+    def viewer_fetch_clip(ctx: ServerContext, params):
+        """Download/cache one Warfarin clip on demand and return its studiofs ref."""
+        if not isinstance(params, dict):
+            raise invalid_params('viewer.fetchClip expects an object')
+        character = str(params.get('character') or '').strip()
+        clip_file = str(params.get('file') or '').strip()
+        if not character or not clip_file:
+            raise invalid_params('viewer.fetchClip requires "character" and "file"')
+        chr_key = resolve_character_key(character) or character
+        try:
+            dest = ensure_clip_downloaded(ctx.data_root, ctx.resource_root, chr_key, clip_file)
+        except Exception as exc:
+            raise invalid_params(f'failed to fetch clip {clip_file}: {str(exc)[:140]}')
+        root_id = ctx.register_dynamic_root('warfarin-clips', dest.parent)
+        return {'rootId': root_id, 'relativePath': dest.name, 'file': dest.name, 'character': chr_key}
+
+    def viewer_save_state(ctx: ServerContext, params):
+        """Persist viewer variable state to the package's state.ini."""
+        if not isinstance(params, dict):
+            raise invalid_params('viewer.saveState expects an object')
+        pkg_raw = str(params.get('packageDir') or '').strip()
+        variables = params.get('variables')
+        if not pkg_raw or not isinstance(variables, dict):
+            raise invalid_params('viewer.saveState requires "packageDir" and "variables"')
+        pkg_dir = Path(pkg_raw).resolve()
+        if not (pkg_dir / 'mod.ini').is_file():
+            raise invalid_params(f'mod.ini not found in {pkg_dir}')
+        state_path = pkg_dir / 'state.ini'
+        lines = []
+        for k, v in sorted(variables.items(), key=lambda kv: _natural_key(kv[0])):
+            name = k if str(k).startswith('$') else f'${k}'
+            lines.append(f'{name}={v}')
+        state_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        return {'ok': True, 'path': str(state_path), 'count': len(lines)}
+
+    def viewer_list_packages(ctx: ServerContext, params):
+        """Enumerate EFF packages from the mod library and local exports."""
+        packages: list[dict] = []
+        seen_paths: set[str] = set()
+
+        try:
+            from studio.server.methods.library import _scan
+            scan = _scan(ctx, None)
+            for entry in scan.get('entries') or []:
+                raw_path = str(entry.get('path') or '')
+                resolved = str(Path(raw_path).resolve()) if raw_path else ''
+                if resolved:
+                    seen_paths.add(resolved.lower())
+                active = bool(entry.get('active'))
+                packages.append({
+                    'name': entry.get('folder_name', ''),
+                    'path': resolved or raw_path,
+                    'source': 'mods' if active else 'library',
+                    'charDisplay': entry.get('char_display', ''),
+                    'active': active,
+                    'folderName': entry.get('folder_name', ''),
+                    'inMods': bool(entry.get('in_mods')),
+                    'sizeMb': float(entry.get('size_mb') or 0.0),
+                    'switchCount': int(entry.get('switch_count') or 0),
+                    'preview': entry.get('preview'),
+                })
+        except Exception:
+            pass
+
+        export_roots: list[Path] = [ctx.data_root / 'outputs' / 'exports']
+        resource_root = getattr(ctx, 'resource_root', None)
+        if resource_root and Path(resource_root) != ctx.data_root:
+            export_roots.append(Path(resource_root) / 'outputs' / 'exports')
+
+        for base in export_roots:
+            if not base.is_dir():
+                continue
+            exp_root_id = ctx.register_dynamic_root('viewer-exports', base)
+            for d in sorted(base.iterdir(), key=lambda p: p.name.lower()):
+                if not d.is_dir() or not (d / 'mod.ini').is_file():
+                    continue
+                resolved = str(d.resolve())
+                if resolved.lower() in seen_paths:
+                    continue
+                seen_paths.add(resolved.lower())
+                preview = None
+                for pname in ('preview.jpg', 'preview.png', 'preview.webp'):
+                    if (d / pname).is_file():
+                        preview = {'rootId': exp_root_id, 'relativePath': f'{d.name}/{pname}'}
+                        break
+                total_bytes = sum(f.stat().st_size for f in d.rglob('*') if f.is_file())
+                packages.append({
+                    'name': d.name,
+                    'path': resolved,
+                    'source': 'exports',
+                    'charDisplay': '导出产物',
+                    'active': False,
+                    'sizeMb': round(total_bytes / (1024 * 1024), 2),
+                    'switchCount': 0,
+                    'preview': preview,
+                })
+
+        order = {'mods': 0, 'exports': 1, 'library': 2, 'official': 3}
+
+        official_roots: list[Path] = [ctx.data_root / 'inputs' / 'eff-character-sources']
+        if resource_root and Path(resource_root) != ctx.data_root:
+            official_roots.append(Path(resource_root) / 'inputs' / 'eff-character-sources')
+        for base in official_roots:
+            if not base.is_dir():
+                continue
+            for d in sorted(base.iterdir(), key=lambda p: p.name.lower()):
+                if not d.is_dir() or not d.name.endswith('.eff') or not (d / 'mod.ini').is_file():
+                    continue
+                resolved = str(d.resolve())
+                if resolved.lower() in seen_paths:
+                    continue
+                seen_paths.add(resolved.lower())
+                m_actor = re.match(r'^chr_\d+_([a-z0-9]+?)_', d.name, re.I)
+                char_disp = m_actor.group(1) if m_actor else d.name
+                packages.append({
+                    'name': d.name,
+                    'path': resolved,
+                    'source': 'official',
+                    'charDisplay': char_disp,
+                    'active': False,
+                    'sizeMb': 0,
+                    'switchCount': 0,
+                    'preview': None,
+                })
+
+        packages.sort(key=lambda item: (order.get(item['source'], 9), item['name'].lower()))
+        return {'packages': packages}
+
+    def viewer_face_rig(ctx: ServerContext, params):
+        """Return Warfarin bone-driven facial expression rig data for a character."""
+        if not isinstance(params, dict):
+            raise invalid_params('viewer.faceRig expects an object')
+        character = str(params.get('character') or '').strip()
         if not character:
-            return {'characters': characters, 'clips': [], 'rootId': None}
-        match = next((c for c in characters if c.lower().endswith('_' + character) or character in c.lower()), None)
-        if not match:
-            return {'characters': characters, 'clips': [], 'rootId': None, 'matched': None}
-        import json as jsonlib
-        entries = jsonlib.loads((root / match / 'clips.json').read_text(encoding='utf-8'))
-        clips_dir = root / match / 'clips'
-        root_id = ctx.register_dynamic_root('warfarin-clips', clips_dir) if clips_dir.is_dir() else None
-        clips = [
-            {
-                'file': c.get('file', ''),
-                'name': c.get('name', ''),
-                'source': c.get('source', ''),
-                'duration': c.get('duration', 0),
-                'loop': bool(c.get('loop')),
-                'rootId': root_id,
-            }
-            for c in entries
-        ]
-        return {'characters': characters, 'matched': match, 'clips': clips, 'rootId': root_id}
+            return {'matched': None, 'face': None}
+        return get_character_face_rig(ctx.data_root, ctx.resource_root, character)
 
     registry['viewer.describe'] = viewer_describe
     registry['viewer.texture'] = viewer_texture
     registry['viewer.clips'] = viewer_clips
-
-
-def _parse_ini_sections(text: str) -> dict:
-    sections: dict = {}
-    current = None
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith('[') and stripped.endswith(']'):
-            current = stripped[1:-1]
-            sections.setdefault(current, {})
-        elif current and '=' in stripped:
-            key, _, value = stripped.partition('=')
-            sections[current][key.strip()] = value.strip()
-    return sections
+    registry['viewer.fetchClip'] = viewer_fetch_clip
+    registry['viewer.saveState'] = viewer_save_state
+    registry['viewer.listPackages'] = viewer_list_packages
+    registry['viewer.faceRig'] = viewer_face_rig
 
 
 def _resolve_toon_textures(ctx: ServerContext, model: dict) -> dict:
-    """Map each material's toon texture slots (_DiffRampMap/_SDFLightmap/...) to
-    character-source PNGs.
-
-    Verified chain (2026-03): the EFFMAT payload embeds EFF_MATERIAL_IMPORT
-    JSON whose m_TexEnvs array names each slot, while patch entries
-    `{"field":"$.m_SavedProperties.m_TexEnvs[N].second.m_Texture","asset":NAME}`
-    bind slot indices to asset names — and the asset name IS the PNG filename
-    under `<chr>/textures/<asset>.png` in the character source. Ramp/SDF/LUT
-    textures never ship inside export packages; they are game-common resources
-    kept in inputs/eff-character-sources.
-    """
-    import json as _json
-    import re as _re
+    """Map each material's toon/character-source texture slots to PNGs under inputs/eff-character-sources."""
     payloads = model.get('materialPayloads') or {}
-    actor = ''
-    for payload in payloads.values():
-        m = _re.search(r'source=assets/beyond/arts/entity/actor/[^/]+/([^/]+)/', payload or '')
-        if m:
-            actor = m.group(1)
-            break
+    actor = str(model.get('actor') or '')
+    if not actor:
+        for payload in payloads.values():
+            m = re.search(r'source=assets/beyond/arts/entity/actor/[^/]+/([^/]+)/', payload or '', re.I)
+            if m:
+                actor = m.group(1)
+                break
     if not actor:
         return {}
     candidates = []
@@ -415,48 +937,69 @@ def _resolve_toon_textures(ctx: ServerContext, model: dict) -> dict:
     if src_dir is None:
         return {}
     root_id = ctx.register_dynamic_root('viewer-charsrc', src_dir)
-    interesting = {'_DiffRampMap', '_SpecRampMap', '_SDFLightmap', '_SDFMask', '_ShadowLutTex', '_HighlightMap', '_OutlineMask'}
+    interesting = {
+        '_BaseMap', '_BumpMap', '_MetallicGlossMap', '_DiffRampMap', '_SpecRampMap',
+        '_SDFLightmap', '_SDFMask', '_ShadowLutTex', '_HighlightMap', '_OutlineMask',
+        '_EmissionMap', '_LineMap', '_SplitNormalMap', '_MatcapTex',
+    }
     out: dict = {}
     for mat_key, payload in payloads.items():
-        if not payload or 'EFF_MATERIAL_IMPORT' not in payload:
+        if not payload:
             continue
-        m = _re.search(r';EFF_MATERIAL_IMPORT=(\{.*?\})\s*?$', payload, _re.S)
-        if not m:
-            continue
-        try:
-            doc = _json.loads(m.group(1))
-        except ValueError:
-            continue
-        value = doc.get('value') or {}
-        props = value.get('m_SavedProperties') or {}
-        texenvs = props.get('m_TexEnvs') or []
-        slot_names = {}
-        for idx, env in enumerate(texenvs):
-            first = env.get('first') if isinstance(env, dict) else None
-            if isinstance(first, str):
-                slot_names[idx] = first
-        patches = doc.get('texturePatches') or doc.get('patches') or []
-        # patches may live at top level under various key spellings; fall back
-        # to scanning every list of dicts with a field/path/asset shape.
-        if not patches:
-            for v in doc.values():
-                if isinstance(v, list) and v and isinstance(v[0], dict) and 'field' in v[0]:
-                    patches = v
-                    break
-        slot_assets = {}
-        for patch in patches:
-            field = str(patch.get('field', ''))
-            pm = _re.match(r'\$\.m_SavedProperties\.m_TexEnvs\[(\d+)\]\.second\.m_Texture', field)
-            if pm and patch.get('asset'):
-                slot_assets[int(pm.group(1))] = str(patch['asset'])
         slots: dict = {}
-        for idx, asset in slot_assets.items():
-            slot = slot_names.get(idx, '')
+        # 1. Plain-text EFFMAT texture.<Slot>=Texture<asset>_<digits>
+        for raw_line in payload.splitlines():
+            s = raw_line.strip()
+            if not s.startswith('texture.') or '=' not in s:
+                continue
+            k, v = s.split('=', 1)
+            slot = k[8:].strip()
             if slot not in interesting:
+                continue
+            asset = re.sub(r'^Texture', '', v.strip())
+            asset = re.sub(r'_\d+$', '', asset)
+            if not asset:
                 continue
             rel = f'textures/{asset}.png'
             if (src_dir / rel).is_file():
                 slots[slot] = {'rootId': root_id, 'relativePath': rel, 'ref': asset}
+
+        # 2. Embedded Unity EFF_MATERIAL_IMPORT texture patches
+        if 'EFF_MATERIAL_IMPORT' in payload:
+            m = re.search(r';EFF_MATERIAL_IMPORT=(\{.*?\})\s*?$', payload, re.S)
+            if m:
+                try:
+                    doc = json.loads(m.group(1))
+                except ValueError:
+                    doc = None
+                if doc:
+                    value = doc.get('value') or {}
+                    props = value.get('m_SavedProperties') or {}
+                    texenvs = props.get('m_TexEnvs') or []
+                    slot_names = {}
+                    for idx, env in enumerate(texenvs):
+                        first = env.get('first') if isinstance(env, dict) else None
+                        if isinstance(first, str):
+                            slot_names[idx] = first
+                    patches = doc.get('texturePatches') or doc.get('patches') or []
+                    if not patches:
+                        for v in doc.values():
+                            if isinstance(v, list) and v and isinstance(v[0], dict) and 'field' in v[0]:
+                                patches = v
+                                break
+                    slot_assets = {}
+                    for patch in patches:
+                        field = str(patch.get('field', ''))
+                        pm = re.match(r'\$\.m_SavedProperties\.m_TexEnvs\[(\d+)\]\.second\.m_Texture', field)
+                        if pm and patch.get('asset'):
+                            slot_assets[int(pm.group(1))] = str(patch['asset'])
+                    for idx, asset in slot_assets.items():
+                        slot = slot_names.get(idx, '')
+                        if slot not in interesting:
+                            continue
+                        rel = f'textures/{asset}.png'
+                        if (src_dir / rel).is_file():
+                            slots[slot] = {'rootId': root_id, 'relativePath': rel, 'ref': asset}
         if slots:
             out[mat_key] = slots
     return out

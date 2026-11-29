@@ -1,0 +1,521 @@
+"""On-demand Warfarin Studio animation clip catalog & downloader.
+
+Resolves Endfield actor names (e.g. ``ardelia``, ``pelica``, ``seraph``,
+``zhuangfy``) to Warfarin character keys (e.g. ``chr_0025_ardelia``), reads
+local cached clips from ``inputs/warfarin/`` first, and falls back to fetching
+the index & individual clip ``.bin`` (GLB) files on demand from
+``assets.warfarin.wiki`` into ``<data_root>/work/warfarin-cache/``.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+UA = (
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+)
+REFERER = 'https://studio.warfarin.wiki/'
+FALLBACK_VERSION = 'c0727135872664fd4c33eabd73c925dd'
+CATALOG_TTL_SECONDS = 24 * 60 * 60
+
+# Known Endfield actor/display aliases -> Warfarin catalog key.
+ACTOR_TO_WARFARIN_KEY: dict[str, str] = {
+    'endminm': 'chr_0002_endminm',
+    'endministrator-male': 'chr_0002_endminm',
+    'endminf': 'chr_0003_endminf',
+    'endministrator-female': 'chr_0003_endminf',
+    'pelica': 'chr_0004_pelica',
+    'perlica': 'chr_0004_pelica',
+    'chen': 'chr_0005_chen',
+    'chen-qianyu': 'chr_0005_chen',
+    'wolfgd': 'chr_0006_wolfgd',
+    'wulfgard': 'chr_0006_wolfgd',
+    'ikut': 'chr_0007_ikut',
+    'arclight': 'chr_0007_ikut',
+    'azrila': 'chr_0009_azrila',
+    'ember': 'chr_0009_azrila',
+    'seraph': 'chr_0011_seraph',
+    'xaihi': 'chr_0011_seraph',
+    'avywen': 'chr_0012_avywen',
+    'avywenna': 'chr_0012_avywen',
+    'aglina': 'chr_0013_aglina',
+    'gilberta': 'chr_0013_aglina',
+    'aurora': 'chr_0014_aurora',
+    'snowshine': 'chr_0014_aurora',
+    'lifeng': 'chr_0015_lifeng',
+    'laevat': 'chr_0016_laevat',
+    'laevatain': 'chr_0016_laevat',
+    'yvonne': 'chr_0017_yvonne',
+    'dapan': 'chr_0018_dapan',
+    'da-pan': 'chr_0018_dapan',
+    'karin': 'chr_0019_karin',
+    'akekuri': 'chr_0019_karin',
+    'meurs': 'chr_0020_meurs',
+    'catcher': 'chr_0020_meurs',
+    'whiten': 'chr_0021_whiten',
+    'estella': 'chr_0021_whiten',
+    'bounda': 'chr_0022_bounda',
+    'fluorite': 'chr_0022_bounda',
+    'antal': 'chr_0023_antal',
+    'deepfin': 'chr_0024_deepfin',
+    'alesh': 'chr_0024_deepfin',
+    'ardelia': 'chr_0025_ardelia',
+    'xiaoyang': 'chr_0025_ardelia',
+    'lastrite': 'chr_0026_lastrite',
+    'last-rite': 'chr_0026_lastrite',
+    'tangtang': 'chr_0027_tangtang',
+    'wulfa': 'chr_0028_wulfa',
+    'rossi': 'chr_0028_wulfa',
+    'pograni': 'chr_0029_pograni',
+    'pogranichnik': 'chr_0029_pograni',
+    'zhuangfy': 'chr_0030_zhuangfy',
+    'zhuang-fangyi': 'chr_0030_zhuangfy',
+    'zhuangfangyi': 'chr_0030_zhuangfy',
+    'mifu': 'chr_0031_mifu',
+    'mi-fu': 'chr_0031_mifu',
+    'lizhiyan': 'chr_0032_lizhiyan',
+    'arcane': 'chr_0032_lizhiyan',
+    'camille': 'chr_0033_camille',
+    'typhoea': 'chr_0034_typhoea',
+    'typhoeus': 'chr_0034_typhoea',
+    'liino': 'chr_0035_liino',
+    'lino': 'chr_0035_liino',
+    'jsspsi': 'chr_0036_jsspsi',
+    'si': 'chr_0036_jsspsi',
+    'minghe': 'chr_0037_minghe',
+    'argent-flow': 'chr_0037_minghe',
+    'purrche': 'chr_0038_purrche',
+    'purrchena': 'chr_0038_purrche',
+    'sweetpie': 'chr_0040_sweetpie',
+    'kay': 'chr_0040_sweetpie',
+}
+
+
+def _http_get(url: str, timeout: int = 30) -> bytes:
+    req = urllib.request.Request(url, headers={'User-Agent': UA, 'Referer': REFERER})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _discover_version(cache_dir: Path) -> str:
+    ver_file = cache_dir / 'studio_version.txt'
+    if ver_file.is_file() and (time.time() - ver_file.stat().st_mtime) < CATALOG_TTL_SECONDS:
+        cached = ver_file.read_text(encoding='utf-8').strip()
+        if cached:
+            return cached
+    try:
+        html = _http_get('https://studio.warfarin.wiki/', timeout=12).decode('utf-8', 'ignore')
+        hit = re.search(r'/studio/([0-9a-f]{32})/', html)
+        if hit:
+            ver_file.parent.mkdir(parents=True, exist_ok=True)
+            ver_file.write_text(hit.group(1), encoding='utf-8')
+            return hit.group(1)
+        entries = re.findall(r'_app/immutable/(?:entry/app|chunks)/[A-Za-z0-9_.-]+\.js', html)
+        for entry in entries[:6]:
+            try:
+                js = _http_get(f'https://studio.warfarin.wiki/{entry}', timeout=12).decode('utf-8', 'ignore')
+            except Exception:
+                continue
+            m = re.search(r'assets\.warfarin\.wiki/studio/([0-9a-f]{32})', js)
+            if m:
+                ver_file.parent.mkdir(parents=True, exist_ok=True)
+                ver_file.write_text(m.group(1), encoding='utf-8')
+                return m.group(1)
+    except Exception:
+        pass
+    return FALLBACK_VERSION
+
+
+def _load_catalog(cache_dir: Path) -> tuple[dict, str]:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cat_path = cache_dir / 'catalog-v8.json'
+    version = _discover_version(cache_dir)
+    if cat_path.is_file() and (time.time() - cat_path.stat().st_mtime) < CATALOG_TTL_SECONDS:
+        try:
+            return json.loads(cat_path.read_text(encoding='utf-8')), version
+        except Exception:
+            pass
+    try:
+        data = _http_get(f'https://assets.warfarin.wiki/studio/{version}/data/catalog-v8.json', timeout=25)
+        cat = json.loads(data)
+        cat_path.write_bytes(data)
+        return cat, version
+    except Exception:
+        if cat_path.is_file():
+            try:
+                return json.loads(cat_path.read_text(encoding='utf-8')), version
+            except Exception:
+                pass
+    return {}, version
+
+
+def resolve_character_key(character_hint: str, catalog_models: dict | None = None) -> str | None:
+    hint = character_hint.strip().lower()
+    if not hint:
+        return None
+    if hint in ACTOR_TO_WARFARIN_KEY:
+        return ACTOR_TO_WARFARIN_KEY[hint]
+    # Exact key match (e.g. chr_0025_ardelia)
+    if hint.startswith('chr_'):
+        return hint
+    normalized = hint.replace('_', '').replace('-', '')
+    for k, target in ACTOR_TO_WARFARIN_KEY.items():
+        if k.replace('_', '').replace('-', '') == normalized:
+            return target
+    if catalog_models:
+        for key, entry in catalog_models.items():
+            if not key.startswith('chr_'):
+                continue
+            name = str((entry or {}).get('name') or '').lower().replace(' ', '-')
+            if key.lower().endswith('_' + hint) or hint in key.lower() or hint == name:
+                return key
+    return None
+
+
+def _clip_roots(data_root: Path, resource_root: Path | None) -> list[Path]:
+    roots = [data_root / 'inputs' / 'warfarin', data_root / 'work' / 'warfarin-cache']
+    if resource_root and resource_root != data_root:
+        roots.append(resource_root / 'inputs' / 'warfarin')
+    return roots
+
+
+def _fetch_and_cache_data_json(cache_path: Path, data_hash: str, version: str, cache_dir: Path) -> dict | None:
+    if cache_path.is_file():
+        try:
+            return json.loads(cache_path.read_text(encoding='utf-8'))
+        except Exception:
+            pass
+    if not data_hash:
+        return None
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        raw = _http_get(f'https://assets.warfarin.wiki/studio/{version}/data/{data_hash}', timeout=25)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (403, 404) and version != FALLBACK_VERSION:
+            (cache_dir / 'studio_version.txt').unlink(missing_ok=True)
+            version = _discover_version(cache_dir)
+            raw = _http_get(f'https://assets.warfarin.wiki/studio/{version}/data/{data_hash}', timeout=25)
+        else:
+            return None
+    except Exception:
+        return None
+    try:
+        parsed = json.loads(raw)
+        tmp = cache_path.with_suffix('.tmp')
+        tmp.write_bytes(raw)
+        tmp.replace(cache_path)
+        return parsed
+    except Exception:
+        return None
+
+
+def _build_featured_groups(clips: list[dict], menu: dict | None, opening: dict | None) -> tuple[str | None, list[dict]]:
+    by_file = {c['file']: c for c in clips}
+    by_name = {c['name'].lower(): c for c in clips}
+
+    def find_clip_by_patterns(patterns: list[str]) -> dict | None:
+        for pat in patterns:
+            rx = re.compile(pat, re.I)
+            hit = next((c for c in clips if rx.search(c['name'])), None)
+            if hit:
+                return hit
+        return None
+
+    default_clip: str | None = None
+    if isinstance(menu, dict):
+        def_state = str(menu.get('default') or '')
+        states = menu.get('states') or {}
+        if def_state and isinstance(states.get(def_state), dict):
+            cf = str(states[def_state].get('clip') or '')
+            if cf in by_file:
+                default_clip = cf
+    if not default_clip:
+        ov = find_clip_by_patterns([r'ui_overview_loop', r'_overview_loop'])
+        if ov:
+            default_clip = ov['file']
+    if not default_clip and isinstance(opening, dict) and opening.get('clip'):
+        op_name = str(opening['clip']).lower()
+        hit = next((c for name, c in by_name.items() if name.endswith(op_name)), None)
+        if hit:
+            default_clip = hit['file']
+    if not default_clip:
+        idl = find_clip_by_patterns([r'relax_loop$', r'idle_loop$', r'_relax_loop', r'_idle_loop'])
+        if idl:
+            default_clip = idl['file']
+
+    def make_item(item_id: str, label_key: str, clip: dict | None) -> dict | None:
+        if not clip:
+            return None
+        return {
+            'id': item_id,
+            'labelKey': label_key,
+            'name': clip['name'],
+            'file': clip['file'],
+            'bytes': clip.get('bytes', 0),
+            'downloaded': clip.get('downloaded', False),
+            'source': clip.get('source', ''),
+        }
+
+    def state_clip(state_name: str, fallback_patterns: list[str]) -> dict | None:
+        if isinstance(menu, dict):
+            st = (menu.get('states') or {}).get(state_name)
+            if isinstance(st, dict) and st.get('clip') in by_file:
+                return by_file[st['clip']]
+        return find_clip_by_patterns(fallback_patterns)
+
+    menu_items = [x for x in [
+        make_item('overview', 'viewer.anim.featured.overview', state_clip('Overview.OverviewIdle', [r'ui_overview_loop'])),
+        make_item('weapon', 'viewer.anim.featured.weapon', state_clip('Weapon.WeaponIdle', [r'ui_weapon_loop', r'overview_weapon'])),
+        make_item('equip', 'viewer.anim.featured.equip', state_clip('Equip.EquipIdle', [r'ui_overview_equip_loop', r'equip_loop'])),
+        make_item('talent', 'viewer.anim.featured.talent', state_clip('Talent.TalentIdle', [r'ui_overview_skill_loop', r'skill_loop'])),
+        make_item('upgrade', 'viewer.anim.featured.upgrade', state_clip('LevelUp.LevelUpIdle', [r'levelup', r'upgrade'])),
+        make_item('preview', 'viewer.anim.featured.preview', state_clip('Preview.PreviewIdle', [r'ui_preview', r'overview_start'])),
+        make_item('gacha', 'viewer.anim.featured.gacha', find_clip_by_patterns([r'_gacha$'])),
+    ] if x]
+
+    # Add special relax actions 1/2
+    for idx, sp_pat in enumerate([r'relax_sp_01$', r'relax_sp_02$'], start=1):
+        c = find_clip_by_patterns([sp_pat])
+        if c:
+            item = make_item(f'special_{idx}', f'viewer.anim.featured.special{idx}', c)
+            if item:
+                menu_items.append(item)
+
+    idle_items = [x for x in [
+        make_item('relax_loop', 'viewer.anim.featured.relaxLoop', find_clip_by_patterns([r'_relax_loop$'])),
+        make_item('idle_to_relax', 'viewer.anim.featured.idleToRelax', find_clip_by_patterns([r'_idle_to_relax$'])),
+        make_item('sit_loop', 'viewer.anim.featured.sitLoop', find_clip_by_patterns([r'interact_sit_loop$'])),
+    ] if x]
+
+    battle_items = [x for x in [
+        make_item('battle_loop', 'viewer.anim.featured.battleLoop', find_clip_by_patterns([r'battle_loop$', r'fight_idle'])),
+        make_item('normal_skill', 'viewer.anim.featured.normalSkill', find_clip_by_patterns([r'battle_normal_skill$'])),
+        make_item('combo_skill', 'viewer.anim.featured.comboSkill', find_clip_by_patterns([r'battle_combo_skill$'])),
+        make_item('ult_loop', 'viewer.anim.featured.ultSkill', find_clip_by_patterns([r'battle_skill_ult', r'battle_ult'])),
+        make_item('attack_01', 'viewer.anim.featured.attack01', find_clip_by_patterns([r'battle_attack_01$'])),
+    ] if x]
+
+    groups = []
+    if menu_items:
+        groups.append({'id': 'menu', 'labelKey': 'viewer.anim.group.menu', 'items': menu_items})
+    if idle_items:
+        groups.append({'id': 'idle', 'labelKey': 'viewer.anim.group.idle', 'items': idle_items})
+    if battle_items:
+        groups.append({'id': 'battle', 'labelKey': 'viewer.anim.group.battle', 'items': battle_items})
+    return default_clip, groups
+
+
+def list_character_clips(data_root: Path, resource_root: Path | None, character_hint: str) -> dict:
+    cache_dir = data_root / 'work' / 'warfarin-cache'
+    roots = _clip_roots(data_root, resource_root)
+
+    # Gather characters already present locally first
+    local_chars: dict[str, Path] = {}
+    for root in roots:
+        if root.is_dir():
+            for d in root.iterdir():
+                if d.is_dir() and d.name.startswith('chr_') and (d / 'clips.json').is_file():
+                    local_chars.setdefault(d.name, d)
+
+    catalog: dict = {}
+    version = FALLBACK_VERSION
+    chr_key = resolve_character_key(character_hint)
+
+    # Check if hinted character exists locally
+    if not chr_key and character_hint:
+        low = character_hint.strip().lower()
+        chr_key = next((c for c in sorted(local_chars) if c.lower().endswith('_' + low) or low in c.lower()), None)
+
+    if not chr_key or chr_key not in local_chars:
+        catalog, version = _load_catalog(cache_dir)
+        models = catalog.get('models') or {}
+        if not chr_key and character_hint:
+            chr_key = resolve_character_key(character_hint, models)
+    else:
+        models = {}
+
+    all_chars = sorted(set(local_chars.keys()) | {k for k in models if k.startswith('chr_')})
+    if not chr_key:
+        return {'characters': all_chars, 'matched': None, 'clips': [], 'defaultClip': None, 'featured': [], 'rootId': None}
+
+    entries: list[dict] = []
+    clips_dir = None
+    char_dir = local_chars.get(chr_key)
+    menu_data: dict | None = None
+    opening_data: dict | None = None
+
+    if char_dir is not None:
+        try:
+            entries = json.loads((char_dir / 'clips.json').read_text(encoding='utf-8'))
+            if (char_dir / 'clips').is_dir():
+                clips_dir = char_dir / 'clips'
+        except Exception:
+            entries = []
+        meta_file = char_dir / 'metadata.json'
+        if meta_file.is_file():
+            try:
+                menu_data = json.loads(meta_file.read_text(encoding='utf-8')).get('menu')
+            except Exception:
+                menu_data = None
+        if menu_data is None and (char_dir / 'menu.json').is_file():
+            try:
+                menu_data = json.loads((char_dir / 'menu.json').read_text(encoding='utf-8'))
+            except Exception:
+                menu_data = None
+
+    if not entries:
+        if not models:
+            catalog, version = _load_catalog(cache_dir)
+            models = catalog.get('models') or {}
+        meta = models.get(chr_key) or {}
+        opening_data = meta.get('opening') if isinstance(meta.get('opening'), dict) else None
+        clips_hash = meta.get('clips')
+        if clips_hash:
+            dest_char = cache_dir / chr_key
+            dest_char.mkdir(parents=True, exist_ok=True)
+            try:
+                raw = _http_get(f'https://assets.warfarin.wiki/studio/{version}/data/{clips_hash}', timeout=25)
+                (dest_char / 'clips.json').write_bytes(raw)
+                entries = json.loads(raw)
+            except Exception:
+                entries = []
+
+    if menu_data is None:
+        if not models:
+            catalog, version = _load_catalog(cache_dir)
+            models = catalog.get('models') or {}
+        meta = models.get(chr_key) or {}
+        if opening_data is None and isinstance(meta.get('opening'), dict):
+            opening_data = meta.get('opening')
+        menu_hash = str(meta.get('menu') or '')
+        if menu_hash:
+            menu_data = _fetch_and_cache_data_json(cache_dir / chr_key / 'menu.json', menu_hash, version, cache_dir)
+
+    # Locate which clip files are already on disk across all clip roots
+    local_clip_files: dict[str, Path] = {}
+    for root in roots:
+        cd = root / chr_key / 'clips'
+        if cd.is_dir():
+            for f in cd.iterdir():
+                if f.is_file() and f.stat().st_size > 0:
+                    local_clip_files.setdefault(f.name, f)
+            if clips_dir is None:
+                clips_dir = cd
+
+    clips = []
+    for c in entries:
+        fname = str(c.get('file') or '')
+        if not fname:
+            continue
+        item = {
+            'file': fname,
+            'name': str(c.get('name') or fname),
+            'source': str(c.get('source') or ''),
+            'duration': float(c.get('duration') or 0),
+            'loop': bool(c.get('loop')),
+            'bytes': int(c.get('bytes') or 0),
+            'downloaded': fname in local_clip_files,
+        }
+        if isinstance(c.get('face'), dict):
+            item['face'] = c['face']
+        clips.append(item)
+
+    default_clip, featured = _build_featured_groups(clips, menu_data, opening_data)
+    return {
+        'characters': all_chars,
+        'matched': chr_key,
+        'clips': clips,
+        'defaultClip': default_clip,
+        'featured': featured,
+        'clipsDir': clips_dir,
+    }
+
+
+def get_character_face_rig(data_root: Path, resource_root: Path | None, character_hint: str) -> dict:
+    """Resolve and cache a character's bone-driven Warfarin facial expression rig JSON."""
+    cache_dir = data_root / 'work' / 'warfarin-cache'
+    roots = _clip_roots(data_root, resource_root)
+
+    chr_key = resolve_character_key(character_hint)
+    if not chr_key:
+        catalog, version = _load_catalog(cache_dir)
+        models = catalog.get('models') or {}
+        chr_key = resolve_character_key(character_hint, models)
+    else:
+        models = {}
+        version = FALLBACK_VERSION
+
+    if not chr_key:
+        return {'matched': None, 'face': None}
+
+    # Check local metadata.json or cached face.json first
+    for root in roots:
+        cdir = root / chr_key
+        fjson = cdir / 'face.json'
+        if fjson.is_file():
+            try:
+                data = json.loads(fjson.read_text(encoding='utf-8'))
+                if isinstance(data, dict) and 'bones' in data and 'emotions' in data:
+                    return {'matched': chr_key, 'face': data}
+            except Exception:
+                pass
+        meta_file = cdir / 'metadata.json'
+        if meta_file.is_file():
+            try:
+                meta = json.loads(meta_file.read_text(encoding='utf-8'))
+                face = meta.get('face')
+                if isinstance(face, dict) and 'bones' in face and 'emotions' in face:
+                    return {'matched': chr_key, 'face': face}
+            except Exception:
+                pass
+
+    if not models:
+        catalog, version = _load_catalog(cache_dir)
+        models = catalog.get('models') or {}
+    entry = models.get(chr_key) or {}
+    face_hash = str(entry.get('face') or '')
+    if not face_hash:
+        return {'matched': chr_key, 'face': None}
+
+    face_data = _fetch_and_cache_data_json(cache_dir / chr_key / 'face.json', face_hash, version, cache_dir)
+    if isinstance(face_data, dict) and 'bones' in face_data and 'emotions' in face_data:
+        return {'matched': chr_key, 'face': face_data}
+    return {'matched': chr_key, 'face': None}
+
+
+def ensure_clip_downloaded(
+    data_root: Path,
+    resource_root: Path | None,
+    character_key: str,
+    clip_file: str,
+) -> Path:
+    if not character_key or '/' in clip_file or '\\' in clip_file or '..' in clip_file:
+        raise ValueError('invalid character or clip filename')
+    for root in _clip_roots(data_root, resource_root):
+        candidate = root / character_key / 'clips' / clip_file
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate
+    cache_dir = data_root / 'work' / 'warfarin-cache'
+    version = _discover_version(cache_dir)
+    dest = cache_dir / character_key / 'clips' / clip_file
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        data = _http_get(f'https://assets.warfarin.wiki/studio/{version}/clips/{clip_file}', timeout=60)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (403, 404) and version != FALLBACK_VERSION:
+            # Refresh version once
+            ver_file = cache_dir / 'studio_version.txt'
+            ver_file.unlink(missing_ok=True)
+            version = _discover_version(cache_dir)
+            data = _http_get(f'https://assets.warfarin.wiki/studio/{version}/clips/{clip_file}', timeout=60)
+        else:
+            raise
+    tmp = dest.with_suffix('.tmp')
+    tmp.write_bytes(data)
+    tmp.replace(dest)
+    return dest

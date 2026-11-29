@@ -102,11 +102,16 @@ export function rebuildSkeleton(palettes: Array<{ bonePaths: string[]; bindposes
     const worldOf = (path: string): THREE.Matrix4 => {
         const direct = worldByPath.get(path);
         if (direct) return direct;
-        // Intermediate node without its own bind entry: identity in practice
-        // for Root/Bip001 containers — derive by using the first descendant's
-        // bind with the local chain collapsed is overkill; upstream treats
-        // these as pass-through nodes, so identity world is the correct
-        // approximation for root-level containers.
+        // Pass-through containers (e.g. `face_Head` under `Bip001_Head`) have
+        // no inverse-bind matrix in mesh palettes; inherit the nearest bound
+        // ancestor's world transform so child facial joints keep game-accurate
+        // local rest poses.
+        let cursor = path;
+        while (cursor.includes('/')) {
+            cursor = cursor.slice(0, cursor.lastIndexOf('/'));
+            const ancestor = worldByPath.get(cursor);
+            if (ancestor) return ancestor;
+        }
         return new THREE.Matrix4();
     };
 

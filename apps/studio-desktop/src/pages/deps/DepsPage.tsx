@@ -1,62 +1,183 @@
 /**
- * Dependencies page: probe results, per-component install, cancellation,
- * install-all-missing. Progress comes from job notifications; install jobs
- * are matched to components by job id returned from deps.install.
+ * Dependencies & Preferences page: Full PySide6 DepsPage parity —
+ * all 8 DependencyCards (blender, eff_addon, shared_tools, animestudio, eff_index,
+ * game_dir, eff_runtime, eff_switcher), native Browse & Open-Directory buttons,
+ * multi-action index/runtime/switcher operations, live progress bars, and Preferences card.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { invoke } from '@tauri-apps/api/core';
 import {
     makeStyles,
-    tokens,
     Text,
-    Badge,
     Button,
+    Input,
+    Select,
     Spinner,
     ProgressBar,
+    Switch,
 } from '@fluentui/react-components';
 import { call } from '../../rpc/client';
 import { useJobStore } from '../../stores/jobStore';
+import { useAppStore } from '../../stores/appStore';
+import { applyLanguage } from '../../i18n';
+import { StudioCard, StatusPill, PageHeader } from '../../components/StudioPrimitives';
+import {
+    DownloadIcon,
+    ExternalLinkIcon,
+    FolderIcon,
+    RefreshIcon,
+    TrashIcon,
+} from '../../components/Icons';
+
+const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 const useStyles = makeStyles({
-    table: { marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '2px' },
-    row: {
-        display: 'grid',
-        gridTemplateColumns: '220px 90px 1fr 220px',
-        gap: '12px',
-        alignItems: 'center',
-        padding: '10px 12px',
-        borderRadius: tokens.borderRadiusMedium,
-        backgroundColor: tokens.colorNeutralBackground2,
+    stack: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '10px',
     },
-    actions: { display: 'flex', gap: '8px', marginTop: '16px' },
-    pathText: { wordBreak: 'break-all', opacity: 0.75 },
-    rowButtons: { display: 'flex', gap: '6px', justifyContent: 'flex-end' },
+    cardTop: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+        flexWrap: 'wrap',
+    },
+    actionsRow: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '6px',
+        flexWrap: 'wrap',
+    },
+    prefRow: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '8px 0',
+        gap: '12px',
+    },
 });
 
-type DepsInfo = Record<string, { ok?: boolean; path?: string; version?: string }>;
+interface DepEntry {
+    name?: string;
+    ok?: boolean;
+    installed?: boolean;
+    needs_update?: boolean;
+    installable?: boolean;
+    path?: string;
+    version?: string;
+    hint?: string;
+}
 
-const COMPONENTS: Array<{ key: string; labelKey: string; installable: boolean }> = [
-    { key: 'blender', labelKey: 'deps.blender', installable: true },
-    { key: 'eff_addon', labelKey: 'deps.addon', installable: true },
-    { key: 'animestudio', labelKey: 'deps.animestudio', installable: true },
-    { key: 'shared_tools', labelKey: 'deps.sharedTools', installable: true },
-    { key: 'eff_index', labelKey: 'deps.index', installable: false },
-    { key: 'game_dir', labelKey: 'deps.gameDir', installable: false },
+type DepsInfo = Record<string, DepEntry>;
+
+interface DepActionSpec {
+    action: string;
+    labelKey: string;
+    fallback: string;
+    primary?: boolean;
+    destructive?: boolean;
+}
+
+interface DepCardSpec {
+    key: string;
+    labelKey: string;
+    fallbackTitle: string;
+    canBrowse?: 'file' | 'dir';
+    browseFilter?: string;
+    settingKey?: string;
+    installAllAction?: string;
+    actions: DepActionSpec[];
+}
+
+const DEP_CARDS: DepCardSpec[] = [
+    {
+        key: 'blender',
+        labelKey: 'deps.blender',
+        fallbackTitle: 'Blender 5.2.5 Portable',
+        canBrowse: 'file',
+        browseFilter: 'Blender (blender.exe)|blender.exe|All files (*.*)|*.*',
+        settingKey: 'blender_path',
+        installAllAction: 'install-blender',
+        actions: [
+            { action: 'install-blender', labelKey: 'deps.action.downloadInstall', fallback: '下载安装', primary: true },
+        ],
+    },
+    {
+        key: 'eff_addon',
+        labelKey: 'deps.addon',
+        fallbackTitle: 'EFF Blender 插件',
+        installAllAction: 'update-addon',
+        actions: [
+            { action: 'update-addon', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
+        ],
+    },
+    {
+        key: 'shared_tools',
+        labelKey: 'deps.sharedTools',
+        fallbackTitle: 'EFF Shared Native Tools',
+        installAllAction: 'install-shared-tools',
+        actions: [
+            { action: 'install-shared-tools', labelKey: 'deps.action.autoPrepare', fallback: '自动准备', primary: true },
+        ],
+    },
+    {
+        key: 'animestudio',
+        labelKey: 'deps.animestudio',
+        fallbackTitle: 'AnimeStudio',
+        installAllAction: 'update-animestudio',
+        actions: [
+            { action: 'update-animestudio', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
+        ],
+    },
+    {
+        key: 'eff_index',
+        labelKey: 'deps.index',
+        fallbackTitle: 'Endfield 资产索引 (eidx)',
+        actions: [
+            { action: 'import-index', labelKey: 'deps.action.importLocal', fallback: '导入本地包' },
+            { action: 'download-index', labelKey: 'deps.action.downloadPrebuilt', fallback: '下载预构建索引' },
+            { action: 'update-index', labelKey: 'deps.action.updateIndex', fallback: '本地增量更新', primary: true },
+        ],
+    },
+    {
+        key: 'game_dir',
+        labelKey: 'deps.gameDir',
+        fallbackTitle: '终末地游戏目录 (Endfield.exe)',
+        canBrowse: 'dir',
+        settingKey: 'game_dir',
+        actions: [],
+    },
+    {
+        key: 'eff_runtime',
+        labelKey: 'deps.effRuntime',
+        fallbackTitle: 'EFF 运行时框架 (eff.dll)',
+        actions: [
+            { action: 'uninstall-eff-runtime', labelKey: 'deps.action.uninstall', fallback: '卸载', destructive: true },
+            { action: 'install-eff-runtime', labelKey: 'deps.action.install', fallback: '安装 / 更新', primary: true },
+        ],
+    },
+    {
+        key: 'eff_switcher',
+        labelKey: 'deps.effSwitcher',
+        fallbackTitle: 'EFF Mod Switcher 游戏内切换器',
+        actions: [
+            { action: 'uninstall-switcher', labelKey: 'deps.action.uninstall', fallback: '卸载', destructive: true },
+            { action: 'install-switcher', labelKey: 'deps.action.install', fallback: '安装 / 更新', primary: true },
+        ],
+    },
 ];
-
-// deps component id used by the backend install action differs slightly.
-const INSTALL_IDS: Record<string, string> = {
-    blender: 'blender',
-    eff_addon: 'addon',
-    animestudio: 'animestudio',
-    shared_tools: 'shared-tools',
-};
 
 export function DepsPage() {
     const styles = useStyles();
     const { t } = useTranslation();
+    const settings = useAppStore((s) => s.settings);
+    const updateSettings = useAppStore((s) => s.updateSettings);
     const [deps, setDeps] = useState<DepsInfo | null>(null);
     const [installJobs, setInstallJobs] = useState<Record<string, string>>({});
+    const [editingKey, setEditingKey] = useState<string | null>(null);
+    const [pathDraft, setPathDraft] = useState('');
     const jobs = useJobStore((s) => s.jobs);
 
     const probe = useCallback(() => {
@@ -67,7 +188,6 @@ export function DepsPage() {
 
     useEffect(probe, [probe]);
 
-    // Re-probe whenever an install job reaches a terminal state.
     const terminalSignature = Object.entries(installJobs)
         .map(([key, jobId]) => `${key}:${jobs[jobId]?.status ?? 'running'}`)
         .join('|');
@@ -94,29 +214,38 @@ export function DepsPage() {
         }
     }, [terminalSignature, installJobs, jobs, probe]);
 
-    const install = async (componentKey: string) => {
-        const installId = INSTALL_IDS[componentKey] ?? componentKey;
+    const runAction = async (cardKey: string, action: string) => {
         try {
-            const result = await call<{ jobId?: string; jobIds?: string[] }>('deps.install', { component: installId });
+            let indexFile: string | undefined;
+            if (action === 'import-index') {
+                const picked = await call<{ path: string }>('app.pickFile', {
+                    title: t('deps.pickIndexTitle', '选择离线 .effindex / .gz 索引包'),
+                    filter: 'Index Archives (*.gz;*.effindex;*.eidx)|*.gz;*.effindex;*.eidx|All files (*.*)|*.*',
+                });
+                if (!picked.path) return;
+                indexFile = picked.path;
+            }
+            const result = await call<{ jobId?: string }>('deps.install', {
+                component: action,
+                indexFile,
+            });
             if (result.jobId) {
-                setInstallJobs((current) => ({ ...current, [componentKey]: result.jobId as string }));
+                setInstallJobs((current) => ({ ...current, [cardKey]: result.jobId as string }));
             }
         } catch (error) {
-            console.error('install failed to start', error);
+            console.error('dep action failed to start', error);
         }
     };
 
     const installAll = async () => {
         try {
-            const result = await call<{ jobIds: string[] }>('deps.install', { component: 'all' });
-            const keys = COMPONENTS.filter((c) => c.installable && deps?.[c.key]?.ok !== true).map((c) => c.key);
-            setInstallJobs((current) => {
-                const next = { ...current };
-                result.jobIds.forEach((jobId, index) => {
-                    if (keys[index]) next[keys[index]] = jobId;
-                });
-                return next;
-            });
+            const missingCards = DEP_CARDS.filter((c) => c.installAllAction && deps?.[c.key]?.ok !== true);
+            for (const c of missingCards) {
+                const res = await call<{ jobId?: string }>('deps.install', { component: c.installAllAction });
+                if (res.jobId) {
+                    setInstallJobs((current) => ({ ...current, [c.key]: res.jobId as string }));
+                }
+            }
         } catch (error) {
             console.error('install-all failed to start', error);
         }
@@ -129,60 +258,272 @@ export function DepsPage() {
         }
     };
 
-    const anyMissing = deps != null && COMPONENTS.some((c) => c.installable && deps[c.key]?.ok !== true);
+    const browseForCard = async (card: DepCardSpec, currentPath: string) => {
+        if (!card.settingKey) return;
+        try {
+            const res =
+                card.canBrowse === 'file'
+                    ? await call<{ path: string }>('app.pickFile', {
+                          title: card.fallbackTitle,
+                          filter: card.browseFilter,
+                      })
+                    : await call<{ path: string }>('app.pickDirectory', {
+                          title: card.fallbackTitle,
+                          initialDir: currentPath,
+                      });
+            if (res.path) {
+                updateSettings({ [card.settingKey]: res.path });
+                await call('settings.set', { patch: { [card.settingKey]: res.path } }).catch(() => undefined);
+                probe();
+            }
+        } catch {
+            // Fall back to inline text editing if native picker unavailable
+            setEditingKey(card.key);
+            setPathDraft(currentPath);
+        }
+    };
+
+    const openDir = async (rawPath: string) => {
+        if (!rawPath) return;
+        try {
+            if (isTauri()) {
+                await invoke('open_path', { path: rawPath });
+            } else {
+                await call('app.openPath', { path: rawPath });
+            }
+        } catch {
+            // ignore
+        }
+    };
+
+    const saveCustomPath = async (settingKey: string) => {
+        const clean = pathDraft.trim().replace(/^"|"$/g, '');
+        updateSettings({ [settingKey]: clean });
+        await call('settings.set', { patch: { [settingKey]: clean } }).catch(() => undefined);
+        setEditingKey(null);
+        probe();
+    };
+
+    const patchSetting = async (patch: Record<string, unknown>) => {
+        updateSettings(patch);
+        if (typeof patch.language === 'string') applyLanguage(patch.language);
+        await call('settings.set', { patch }).catch(() => undefined);
+    };
+
+    const anyMissing = deps != null && DEP_CARDS.some((c) => c.installAllAction && deps[c.key]?.ok !== true);
 
     return (
         <div>
-            <Text as="h1" size={600} weight="semibold">
-                {t('deps.title')}
-            </Text>
-            <div className={styles.actions}>
-                <Button onClick={probe}>{t('deps.probe')}</Button>
-                <Button appearance="primary" disabled={!anyMissing} onClick={() => void installAll()}>
-                    {t('deps.installAll')}
-                </Button>
-            </div>
-            <div className={styles.table}>
-                {COMPONENTS.map(({ key, labelKey, installable }) => {
-                    const entry = deps?.[key];
+            <PageHeader
+                title={t('deps.title')}
+                actions={
+                    <>
+                        <Button icon={<RefreshIcon size={14} />} onClick={probe}>
+                            {t('deps.probe')}
+                        </Button>
+                        <Button appearance="primary" icon={<DownloadIcon size={14} />} disabled={!anyMissing} onClick={() => void installAll()}>
+                            {t('deps.installAll')}
+                        </Button>
+                    </>
+                }
+            />
+
+            <div className={styles.stack}>
+                {DEP_CARDS.map((card) => {
+                    const entry = deps?.[card.key];
                     const ok = entry?.ok === true;
-                    const jobId = installJobs[key];
+                    const needsUpdate = entry?.needs_update === true;
+                    const installed = entry?.installed ?? ok;
+                    const jobId = installJobs[card.key];
                     const job = jobId ? jobs[jobId] : undefined;
                     const running = job?.status === 'running';
-                    const progress = job?.progress as { percent?: number } | undefined;
+                    const progress = job?.progress as { percent?: number; name?: string } | undefined;
+                    const isEditing = editingKey === card.key;
+                    const titleText = entry?.name || t(card.labelKey, card.fallbackTitle);
+
+                    const badgeTone = ok ? 'success' : needsUpdate ? 'info' : 'warning';
+                    const badgeText = ok
+                        ? t('home.ok', '就绪')
+                        : needsUpdate
+                          ? t('deps.status.updateAvailable', '可更新')
+                          : card.key === 'eff_switcher' || card.key === 'eff_runtime'
+                            ? t('deps.status.notInstalled', '未安装')
+                            : t('deps.status.notReady', '未就绪');
+
+                    const summaryText =
+                        entry?.path && entry?.hint && !entry.path.includes(entry.hint)
+                            ? `${entry.path}  (${entry.hint})`
+                            : entry?.path || entry?.hint || entry?.version || '—';
+
                     return (
-                        <div key={key} className={styles.row}>
-                            <Text weight="semibold">{t(labelKey)}</Text>
-                            {deps == null ? (
-                                <Spinner size="extra-small" />
-                            ) : (
-                                <Badge color={ok ? 'success' : 'danger'}>{t(ok ? 'home.ok' : 'home.missing')}</Badge>
-                            )}
-                            <div>
-                                {running ? (
-                                    <ProgressBar
-                                        value={typeof progress?.percent === 'number' ? progress.percent / 100 : undefined}
+                        <StudioCard key={card.key} padding="12px 16px">
+                            <div className={styles.cardTop}>
+                                <Text weight="semibold" size={300}>
+                                    {titleText}
+                                </Text>
+                                {deps == null ? <Spinner size="extra-small" /> : <StatusPill tone={badgeTone}>{badgeText}</StatusPill>}
+                                <div style={{ flex: 1 }} />
+
+                                <div className={styles.actionsRow}>
+                                    {card.canBrowse && card.settingKey ? (
+                                        <>
+                                            <Button
+                                                size="small"
+                                                icon={<FolderIcon size={13} />}
+                                                onClick={() => void browseForCard(card, String(settings[card.settingKey!] || entry?.path || ''))}
+                                            >
+                                                {t('deps.browse', '浏览…')}
+                                            </Button>
+                                            <Button
+                                                size="small"
+                                                appearance="subtle"
+                                                onClick={() => {
+                                                    if (isEditing) setEditingKey(null);
+                                                    else {
+                                                        setEditingKey(card.key);
+                                                        setPathDraft(String(settings[card.settingKey!] || entry?.path || ''));
+                                                    }
+                                                }}
+                                            >
+                                                {t('deps.customPath')}
+                                            </Button>
+                                        </>
+                                    ) : null}
+
+                                    <Button
+                                        size="small"
+                                        appearance="subtle"
+                                        icon={<ExternalLinkIcon size={13} />}
+                                        disabled={!entry?.path}
+                                        title={t('deps.openDir', '打开所在目录')}
+                                        onClick={() => void openDir(entry?.path || '')}
                                     />
-                                ) : (
-                                    <Text size={200} className={styles.pathText}>
-                                        {entry?.path || entry?.version || ' '}
-                                    </Text>
-                                )}
+
+                                    {running ? (
+                                        <Button size="small" onClick={() => void cancel(card.key)}>
+                                            {t('deps.cancel')}
+                                        </Button>
+                                    ) : (
+                                        card.actions.map((act) => {
+                                            if (act.destructive && !installed) return null;
+                                            let label = t(act.labelKey, act.fallback);
+                                            if (act.action === 'install-switcher') {
+                                                label = needsUpdate
+                                                    ? t('deps.action.updatePlugin', '更新插件')
+                                                    : ok
+                                                      ? t('deps.action.reinstall', '重装')
+                                                      : t('deps.action.install', '安装');
+                                            } else if (act.action === 'install-eff-runtime') {
+                                                label = installed
+                                                    ? t('deps.action.checkUpdate', '检查更新')
+                                                    : t('deps.action.install', '安装');
+                                            }
+                                            const disabled =
+                                                (act.action === 'install-switcher' || act.action === 'install-eff-runtime') &&
+                                                entry?.installable === false;
+                                            return (
+                                                <Button
+                                                    key={act.action}
+                                                    size="small"
+                                                    appearance={act.primary ? 'primary' : 'secondary'}
+                                                    icon={act.destructive ? <TrashIcon size={13} /> : undefined}
+                                                    disabled={disabled}
+                                                    onClick={() => void runAction(card.key, act.action)}
+                                                >
+                                                    {label}
+                                                </Button>
+                                            );
+                                        })
+                                    )}
+                                </div>
                             </div>
-                            <div className={styles.rowButtons}>
-                                {running ? (
-                                    <Button size="small" onClick={() => void cancel(key)}>
-                                        {t('deps.cancel')}
+
+                            <Text
+                                size={200}
+                                style={{
+                                    color: 'var(--studio-text-muted)',
+                                    wordBreak: 'break-all',
+                                    display: 'block',
+                                    marginTop: 5,
+                                }}
+                            >
+                                {summaryText}
+                            </Text>
+
+                            {running ? (
+                                <div style={{ marginTop: 8 }}>
+                                    <ProgressBar value={typeof progress?.percent === 'number' ? progress.percent / 100 : undefined} />
+                                    {progress?.name ? (
+                                        <Text size={100} style={{ color: 'var(--studio-text-muted)', marginTop: 3, display: 'block' }}>
+                                            {progress.name}
+                                        </Text>
+                                    ) : null}
+                                </div>
+                            ) : null}
+
+                            {isEditing && card.settingKey ? (
+                                <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
+                                    <Input
+                                        size="small"
+                                        style={{ flex: 1 }}
+                                        value={pathDraft}
+                                        onChange={(e) => setPathDraft(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter') void saveCustomPath(card.settingKey!);
+                                        }}
+                                    />
+                                    <Button size="small" appearance="primary" onClick={() => void saveCustomPath(card.settingKey!)}>
+                                        {t('common.confirm')}
                                     </Button>
-                                ) : installable && !ok ? (
-                                    <Button size="small" appearance="primary" onClick={() => void install(key)}>
-                                        {t('deps.install')}
+                                    <Button size="small" onClick={() => setEditingKey(null)}>
+                                        {t('common.cancel')}
                                     </Button>
-                                ) : null}
-                            </div>
-                        </div>
+                                </div>
+                            ) : null}
+                        </StudioCard>
                     );
                 })}
+
+                {/* Studio Preferences Card */}
+                <StudioCard padding="14px 16px" style={{ marginTop: 4 }}>
+                    <Text weight="semibold" size={400} style={{ display: 'block', marginBottom: 6 }}>
+                        {t('deps.prefsTitle', '界面与偏好设置')}
+                    </Text>
+                    <div className={styles.prefRow}>
+                        <Text size={300}>{t('common.theme')}</Text>
+                        <Select
+                            size="small"
+                            style={{ width: 170 }}
+                            value={(settings.theme as string) || 'dark'}
+                            onChange={(e) => void patchSetting({ theme: e.target.value })}
+                        >
+                            <option value="dark">{t('common.dark')}</option>
+                            <option value="light">{t('common.light')}</option>
+                            <option value="system">{t('common.system')}</option>
+                        </Select>
+                    </div>
+                    <div style={{ height: 1, backgroundColor: 'var(--studio-border)' }} />
+                    <div className={styles.prefRow}>
+                        <Text size={300}>{t('common.language')}</Text>
+                        <Select
+                            size="small"
+                            style={{ width: 170 }}
+                            value={(settings.language as string) === 'en' || (settings.language as string) === 'en-US' ? 'en' : 'zh-CN'}
+                            onChange={(e) => void patchSetting({ language: e.target.value })}
+                        >
+                            <option value="zh-CN">简体中文</option>
+                            <option value="en">English</option>
+                        </Select>
+                    </div>
+                    <div style={{ height: 1, backgroundColor: 'var(--studio-border)' }} />
+                    <div className={styles.prefRow} style={{ paddingBottom: 0 }}>
+                        <Text size={300}>{t('deps.allowDownload', '缺少工具时自动下载')}</Text>
+                        <Switch
+                            checked={settings.allow_download !== false}
+                            onChange={(_, d) => void patchSetting({ allow_download: d.checked })}
+                        />
+                    </div>
+                </StudioCard>
             </div>
         </div>
     );

@@ -8,14 +8,28 @@ from studio.deps.resolver import DependencyResolver
 from studio.server.context import ServerContext
 from studio.server.rpc import invalid_params
 
-# Component id -> deps CLI action. Anything not listed here is rejected so
-# the frontend cannot drive arbitrary resolver actions by mistake.
+# Component id / action name -> deps CLI action. Supports both short names and full CLI actions.
 INSTALL_ACTIONS = {
     'blender': 'install-blender',
+    'install-blender': 'install-blender',
     'addon': 'install-addon',
+    'install-addon': 'install-addon',
+    'update-addon': 'update-addon',
     'animestudio': 'install-animestudio',
+    'install-animestudio': 'install-animestudio',
+    'update-animestudio': 'update-animestudio',
     'shared-tools': 'install-shared-tools',
+    'install-shared-tools': 'install-shared-tools',
     'index': 'download-index',
+    'download-index': 'download-index',
+    'update-index': 'update-index',
+    'import-index': 'import-index',
+    'eff-runtime': 'install-eff-runtime',
+    'install-eff-runtime': 'install-eff-runtime',
+    'uninstall-eff-runtime': 'uninstall-eff-runtime',
+    'switcher': 'install-switcher',
+    'install-switcher': 'install-switcher',
+    'uninstall-switcher': 'uninstall-switcher',
 }
 
 # Sensible installation order for "install everything missing".
@@ -77,8 +91,11 @@ def _start_install(ctx: ServerContext, component: str, params: dict):
     cmd.append('--yes')
     game = params.get('game') or settings.get('game_dir')
     blender = params.get('blender') or settings.get('blender_path')
+    index_file = params.get('indexFile') or params.get('index_file')
     if game:
         cmd += ['--game', str(game)]
     if blender:
         cmd += ['--blender', str(blender)]
-    return ctx.jobs.start('deps', cmd, cwd=ctx.resource_root, label=f'install-{component}')
+    if index_file:
+        cmd += ['--index-file', str(index_file)]
+    return ctx.jobs.start('deps', cmd, cwd=ctx.resource_root, label=action)

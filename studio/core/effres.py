@@ -115,8 +115,24 @@ def _read_envelope(path: Path) -> tuple[int, int, int, bytes]:
 
 
 def read_mesh_resource_meta(path: Path) -> MeshResourceMeta:
-    """Parse envelope+metadata of a kind=1 mesh resource without touching the payload."""
+    """Parse envelope+metadata of a kind=1 mesh resource (or raw EFFMESH) without touching payload."""
     path = Path(path)
+    with path.open('rb') as stream:
+        head = stream.read(8)
+    if head == b'EFFMESH\x00':
+        size = path.stat().st_size
+        return MeshResourceMeta(
+            part=path.stem,
+            vertex_count=0,
+            index_count=0,
+            bone_paths=[],
+            shape_names=[],
+            native_bytes=0,
+            author_bytes=size,
+            author_hash='',
+            author_offset=0,
+            material='',
+        )
     kind, metadata_bytes, payload_bytes, metadata = _read_envelope(path)
     if kind != KIND_MESH:
         raise EffresError(f'not a mesh resource (kind={kind})')
@@ -156,8 +172,16 @@ def read_mesh_resource_meta(path: Path) -> MeshResourceMeta:
 
 
 def read_material_resource(path: Path, *, include_payload: bool = True) -> MaterialResourceMeta:
-    """Parse a kind=2 material resource; optionally inline the EFFMAT text payload."""
+    """Parse a kind=2 material resource (or plain-text EFFMAT); optionally inline the payload."""
     path = Path(path)
+    with path.open('rb') as stream:
+        head = stream.read(16)
+    if head.startswith(b'format=EFFMAT'):
+        raw = path.read_bytes() if include_payload else b''
+        meta = MaterialResourceMeta(payload_offset=0, payload_bytes=path.stat().st_size)
+        if include_payload:
+            meta.effmat_text = raw.decode('utf-8-sig', 'replace')
+        return meta
     kind, metadata_bytes, payload_bytes, metadata = _read_envelope(path)
     if kind != KIND_MATERIAL:
         raise EffresError(f'not a material resource (kind={kind})')

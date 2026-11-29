@@ -1,33 +1,98 @@
 /**
- * Approximate material assembly for the V1 viewer.
+ * Material assembly for the EFF viewer.
  *
- * Merge order (plan §7.4): EFFMAT embedded baseline → EFFMAT sparse
- * overrides → mod.ini [Material*] texture bindings. V1 only wires the albedo
- * (`_BaseMap`/`_BaseColorMap`) plus linear/sRGB correctness; toon shading is
- * the V3 milestone.
+ * Merge order: EFFMAT embedded baseline -> EFFMAT sparse overrides ->
+ * mod.ini [Material*] texture bindings -> character-source ramp/SDF/masks ->
+ * per-character Nahida EFMI lighting & material rules.
+ *
+ * Package DDS decoding uses the native Rust decoder (`decode_eff_dds`) inside
+ * Tauri with automatic fallback to Python `viewer.texture` (`texconv -vflip`)
+ * when running in standalone browser preview.
  */
 import * as THREE from 'three';
+import { invoke } from '@tauri-apps/api/core';
 import { call } from '../rpc/client';
 import { studioFileUrl } from '../files/studioFileUrl';
+import {
+    createEffShadowOverlayMaterial,
+    createEffToonMaterial,
+    type EffLighting,
+    type ToonRole,
+} from './effToonMaterial';
+import { resolveCharacterLighting } from './data/efmiLighting';
+import { lookupEfmiMaterialRule } from './data/efmiMaterials';
 
 export interface TextureSection {
-    dds: string;
+    dds?: string;
+    path?: string;
     linear: boolean;
 }
 
 export interface MaterialSection {
     path: string;
+    sourcePath?: string;
     textureBindings: Record<string, string>;
 }
 
+export interface MaterialProps {
+    name?: string;
+    source?: string;
+    renderQueue?: number;
+    cutoff?: number;
+    alphaClip?: boolean;
+    blendMode?: number;
+    cull?: number;
+    transparent?: boolean;
+    useGrayAsAlpha?: boolean;
+    isShadowOverlay?: boolean;
+    baseColor?: [number, number, number, number];
+    useEmission?: boolean;
+    emissionColor?: [number, number, number, number];
+    emissionBrightness?: number;
+    useDiffRamp?: boolean;
+    useSpecRamp?: boolean;
+    useShadowLut?: boolean;
+    useSdf?: boolean;
+    useLineMap?: boolean;
+    useMatcap?: boolean;
+    shadowBrightness?: number;
+    shadowSaturation?: number;
+    specular?: number;
+    metallic?: number;
+    bumpScale?: number;
+    anisotropy?: number;
+    anisotropyIntensity?: number;
+    anisotropyValue?: number;
+    anisotropyValue2?: number;
+    anisotropyEdgeFade?: number;
+    lineMapScale?: [number, number];
+    lineMapOffset?: [number, number];
+    enableOutline?: boolean;
+    outlineWidth?: number;
+    outlineBrightness?: number;
+    outlineSaturation?: number;
+    sdfRimColor?: [number, number, number, number];
+    eyeHighlightColor?: [number, number, number, number];
+    eyeScatteringColor?: [number, number, number, number];
+    keywords?: string[];
+    effmatTextures?: Record<string, string>;
+}
+
+const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 const textureLoader = new THREE.TextureLoader();
 
-function loadThreeTexture(url: string, srgb: boolean): THREE.Texture {
+function loadThreeTexture(url: string, clamp = false, mipmaps = true): THREE.Texture {
     const texture = textureLoader.load(url);
-    texture.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    // Shader handles sRGB->linear decoding explicitly for diffuse/ramp/emissive maps.
+    texture.colorSpace = THREE.NoColorSpace;
     texture.flipY = true;
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
+    texture.wrapS = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    texture.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    if (!mipmaps) {
+        texture.minFilter = THREE.LinearFilter;
+        texture.magFilter = THREE.LinearFilter;
+        texture.generateMipmaps = false;
+    }
     return texture;
 }
 
@@ -47,34 +112,89 @@ export function parseEffmatBindings(payload: string): Record<string, string> {
     return bindings;
 }
 
-/**
- * Build materials for one part. Resolution chain: ini bindings win over
- * EFFMAT overrides; each references a [Texture*] section whose DDS is
- * transcoded on demand by the backend.
- */
+export function classifyMaterialRole(materialKey: string, sourceName = ''): ToonRole {
+    const lower = `${materialKey} ${sourceName}`.toLowerCase();
+    if (lower.includes('hairt')) return 'hairt';
+    if (lower.includes('hair')) return 'hair';
+    if (lower.includes('iris') || (lower.includes('eye') && !lower.includes('brow') && !lower.includes('lash') && !lower.includes('shadow'))) {
+        return 'eye';
+    }
+    if (lower.includes('brow') || lower.includes('lash')) return 'brow';
+    if (lower.includes('face') || lower.includes('head')) return 'face';
+    if (lower.includes('body') || lower.includes('skin')) return 'skin';
+    return 'cloth';
+}
+
 export class MaterialFactory {
     private textureCache = new Map<string, Promise<THREE.Texture | null>>();
     private materialCache = new Map<string, THREE.Material>();
+    private lighting: EffLighting;
 
     constructor(
         private packageDir: string,
         private textures: Record<string, TextureSection>,
         private materialPayloads: Record<string, string>,
         private toonTextures: Record<string, Record<string, { rootId: string; relativePath: string }>> = {},
-    ) {}
+        actor = '',
+        private materialProps: Record<string, MaterialProps> = {},
+        private texCacheDir = '',
+        private texCacheRootId = '',
+        private maxTextureSize = 2048,
+        private packageRootId = '',
+    ) {
+        this.lighting = resolveCharacterLighting(actor);
+    }
 
-    private async resolveTexture(ddsPath: string, linear: boolean): Promise<THREE.Texture | null> {
-        const key = `${this.packageDir}|${ddsPath}`;
+    getLighting(): EffLighting {
+        return this.lighting;
+    }
+
+    private async resolvePackagePng(relPath: string, clamp = false, mipmaps = true): Promise<THREE.Texture | null> {
+        if (!this.packageRootId || !relPath) return null;
+        const key = `pkgpng|${this.packageRootId}|${relPath}|${clamp ? 1 : 0}|${mipmaps ? 1 : 0}`;
         if (!this.textureCache.has(key)) {
             this.textureCache.set(
                 key,
                 (async () => {
                     try {
+                        return loadThreeTexture(studioFileUrl(this.packageRootId, relPath), clamp, mipmaps);
+                    } catch {
+                        return null;
+                    }
+                })(),
+            );
+        }
+        return this.textureCache.get(key)!;
+    }
+
+    private async resolvePackageTexture(ddsPath: string): Promise<THREE.Texture | null> {
+        const key = `pkg|${this.packageDir}|${ddsPath}|${this.maxTextureSize}`;
+        if (!this.textureCache.has(key)) {
+            this.textureCache.set(
+                key,
+                (async () => {
+                    try {
+                        if (isTauri() && this.texCacheDir && this.texCacheRootId) {
+                            try {
+                                const decoded = await invoke<{ relativePath: string }>('decode_eff_dds', {
+                                    packageDir: this.packageDir,
+                                    ddsRel: ddsPath,
+                                    cacheDir: this.texCacheDir,
+                                    maxSize: this.maxTextureSize,
+                                    flipY: true,
+                                });
+                                return loadThreeTexture(studioFileUrl(this.texCacheRootId, decoded.relativePath));
+                            } catch {
+                                // Fall through to texconv backend if an exotic DXGI format fails
+                            }
+                        }
                         const ref = await call<{ rootId: string; relativePath: string }>('viewer.texture', {
                             packageDir: this.packageDir,
                             dds: ddsPath,
+                            maxSize: this.maxTextureSize,
+                            flipY: true,
                         });
-                        return loadThreeTexture(studioFileUrl(ref.rootId, ref.relativePath), !linear);
+                        return loadThreeTexture(studioFileUrl(ref.rootId, ref.relativePath));
                     } catch {
                         return null;
                     }
@@ -84,26 +204,16 @@ export class MaterialFactory {
         return this.textureCache.get(key)!;
     }
 
-    /** Ramp texture resolved from the character source for one material. */
-    private async rampFor(materialKey: string): Promise<THREE.Texture | null> {
-        const slots = this.toonTextures[materialKey];
-        const ramp = slots?.['_DiffRampMap'];
-        if (!ramp) return null;
-        const key = `ramp|${ramp.rootId}|${ramp.relativePath}`;
+    async sourceSlotFor(materialKey: string, slot: string, clamp = false, mipmaps = true): Promise<THREE.Texture | null> {
+        const entry = this.toonTextures[materialKey]?.[slot];
+        if (!entry) return null;
+        const key = `slot|${slot}|${entry.rootId}|${entry.relativePath}`;
         if (!this.textureCache.has(key)) {
             this.textureCache.set(
                 key,
                 (async () => {
                     try {
-                        const tex = loadThreeTexture(studioFileUrl(ramp.rootId, ramp.relativePath), true);
-                        // gradientMap sampling in three's toon shader expects
-                        // nearest-ish filtering across the x (cosine) axis;
-                        // keep linear but clamp vertically — the RD textures
-                        // are uniform enough across v for the slice.
-                        tex.minFilter = THREE.LinearFilter;
-                        tex.magFilter = THREE.LinearFilter;
-                        tex.generateMipmaps = false;
-                        return tex;
+                        return loadThreeTexture(studioFileUrl(entry.rootId, entry.relativePath), clamp, mipmaps);
                     } catch {
                         return null;
                     }
@@ -113,24 +223,46 @@ export class MaterialFactory {
         return this.textureCache.get(key)!;
     }
 
-    /** Albedo texture for a material section, if resolvable. */
-    async albedoFor(materialKey: string, section: MaterialSection | undefined): Promise<THREE.Texture | null> {
-        // ini bindings first, then EFFMAT sparse overrides
+    private async resolveSlot(
+        materialKey: string,
+        section: MaterialSection | undefined,
+        slotNames: string[],
+        fallbackColorSrgb: boolean,
+        clamp = false,
+        mipmaps = true,
+    ): Promise<{ texture: THREE.Texture; srgb: boolean } | null> {
         const iniBindings = section?.textureBindings ?? {};
         const effmatBindings = parseEffmatBindings(this.materialPayloads[materialKey] ?? '');
-        const bindingName =
-            iniBindings['_BaseMap'] ?? iniBindings['_BaseColorMap'] ??
-            effmatBindings['_BaseMap'] ?? effmatBindings['_BaseColorMap'];
-        if (!bindingName) return null;
-        const textureSection = this.textures[bindingName];
-        if (!textureSection?.dds) return null;
-        return this.resolveTexture(textureSection.dds, textureSection.linear);
+        let bindingName = '';
+        for (const s of slotNames) {
+            if (iniBindings[s]) {
+                bindingName = iniBindings[s];
+                break;
+            }
+            if (effmatBindings[s]) {
+                bindingName = effmatBindings[s];
+                break;
+            }
+        }
+        if (bindingName) {
+            const texSec = this.textures[bindingName];
+            if (texSec?.path && !texSec.path.toLowerCase().endsWith('.dds')) {
+                const tex = await this.resolvePackagePng(texSec.path, clamp, mipmaps);
+                if (tex) return { texture: tex, srgb: !texSec.linear };
+            }
+            const ddsRel = texSec?.dds || (texSec?.path?.toLowerCase().endsWith('.dds') ? texSec.path : '');
+            if (ddsRel) {
+                const tex = await this.resolvePackageTexture(ddsRel);
+                if (tex) return { texture: tex, srgb: !texSec.linear };
+            }
+        }
+        for (const s of slotNames) {
+            const srcTex = await this.sourceSlotFor(materialKey, s, clamp, mipmaps);
+            if (srcTex) return { texture: srcTex, srgb: fallbackColorSrgb };
+        }
+        return null;
     }
 
-    /**
-     * Material array for a part mesh. Submesh groups index materials by
-     * slot; V1 assigns one material per part and repeats it across slots.
-     */
     async materialsForPart(
         partName: string,
         materialKey: string,
@@ -142,33 +274,120 @@ export class MaterialFactory {
         if (cached) {
             return Array(Math.max(1, slotCount)).fill(cached);
         }
-        const albedo = await this.albedoFor(materialKey, section);
-        const ramp = await this.rampFor(materialKey);
-        let material: THREE.MeshStandardMaterial | THREE.MeshToonMaterial;
-        if (ramp) {
-            // V3 slice: MeshToonMaterial with the game's own diffuse ramp as
-            // gradientMap. The RD textures are laid out with cosine remap on
-            // x (appendix C.2 t5), which matches three's dotNL sampling axis.
-            const toon = new THREE.MeshToonMaterial({
-                color: 0xffffff,
-                gradientMap: ramp,
-                side: THREE.DoubleSide,
+
+        const props = this.materialProps[materialKey] ?? {};
+        const rule = lookupEfmiMaterialRule(props.name || materialKey);
+
+        if (props.isShadowOverlay) {
+            const maskInfo = await this.resolveSlot(materialKey, section, ['_BaseMap', '_BaseColorMap'], false);
+            const overlayMat = createEffShadowOverlayMaterial({
+                mask: maskInfo?.texture ?? null,
+                baseColor: props.baseColor,
             });
-            material = toon;
-        } else {
-            material = new THREE.MeshStandardMaterial({
-                color: 0xffffff,
-                roughness: 0.8,
-                metalness: 0.02,
-                side: THREE.DoubleSide,
-            });
+            this.materialCache.set(cacheKey, overlayMat);
+            return Array(Math.max(1, slotCount)).fill(overlayMat);
         }
-        if (albedo) {
-            material.map = albedo;
-            material.color.set(0xffffff);
-        } else {
-            material.color.set(0xbfc6d4);
-        }
+
+        const allowEmission = props.useEmission === true;
+        const allowRamp = !rule?.noRamp && props.useDiffRamp !== false;
+        const allowSpecRamp = props.useSpecRamp !== false;
+        const allowLut = props.useShadowLut !== false;
+        const allowSdf = props.useSdf !== false;
+
+        const [
+            albedoInfo,
+            lightInfo,
+            normalInfo,
+            rampInfo,
+            sdfInfo,
+            matMaskInfo,
+            highlightInfo,
+            outlineMaskInfo,
+            emissionInfo,
+            shadowLutInfo,
+            specRampInfo,
+            lineMapInfo,
+            matcapInfo,
+        ] = await Promise.all([
+            this.resolveSlot(materialKey, section, ['_BaseMap', '_BaseColorMap'], true),
+            this.resolveSlot(materialKey, section, ['_MetallicGlossMap', '_LightMap'], false),
+            this.resolveSlot(materialKey, section, ['_BumpMap', '_NormalMap'], false),
+            allowRamp
+                ? this.resolveSlot(materialKey, section, ['_DiffRampMap'], true, true, false)
+                : Promise.resolve(null),
+            allowSdf
+                ? this.resolveSlot(materialKey, section, ['_SDFLightmap'], false, true)
+                : Promise.resolve(null),
+            this.resolveSlot(materialKey, section, ['_SDFMask'], false),
+            this.resolveSlot(materialKey, section, ['_HighlightMap'], false),
+            this.resolveSlot(materialKey, section, ['_OutlineMask'], false),
+            allowEmission
+                ? this.resolveSlot(materialKey, section, ['_EmissionMap'], true)
+                : Promise.resolve(null),
+            allowLut
+                ? this.resolveSlot(materialKey, section, ['_ShadowLutTex'], false, true, false)
+                : Promise.resolve(null),
+            allowSpecRamp
+                ? this.resolveSlot(materialKey, section, ['_SpecRampMap'], true, true, false)
+                : Promise.resolve(null),
+            this.resolveSlot(materialKey, section, ['_LineMap'], false, false, true),
+            this.resolveSlot(materialKey, section, ['_MatcapTex'], true, true, false),
+        ]);
+
+        const role = classifyMaterialRole(
+            materialKey,
+            `${props.name ?? ''} ${props.source ?? ''} ${section?.sourcePath ?? ''}`,
+        );
+        const transparent = Boolean(props.transparent) || role === 'hairt';
+        // Avoid discarding opaque cloth/skin whose alpha stores a shading mask rather than opacity.
+        const alphaCutoff = !transparent && props.alphaClip && !rule?.tile ? (props.cutoff ?? 0.35) : 0;
+        const side = props.cull === 2 ? THREE.FrontSide : THREE.DoubleSide;
+
+        const material = createEffToonMaterial({
+            diffuse: albedoInfo?.texture ?? null,
+            diffuseSrgb: albedoInfo?.srgb ?? true,
+            ramp: rampInfo?.texture ?? null,
+            light: lightInfo?.texture ?? null,
+            normal: normalInfo?.texture ?? null,
+            sdf: sdfInfo?.texture ?? null,
+            materialMap: matMaskInfo?.texture ?? null,
+            highlightMap: highlightInfo?.texture ?? null,
+            outlineMask: outlineMaskInfo?.texture ?? null,
+            emissionMap: emissionInfo?.texture ?? null,
+            shadowLut: shadowLutInfo?.texture ?? null,
+            specRamp: specRampInfo?.texture ?? null,
+            lineMap: lineMapInfo?.texture ?? null,
+            lineMapScale: props.lineMapScale,
+            lineMapOffset: props.lineMapOffset,
+            matcap: matcapInfo?.texture ?? null,
+            alphaCutoff,
+            transparent,
+            side,
+            noCast: rule?.noCast,
+            role,
+            lighting: this.lighting,
+            baseColor: props.baseColor,
+            useEmission: allowEmission,
+            emissionColor: props.emissionColor,
+            emissionBrightness: props.emissionBrightness,
+            shadowBrightness: props.shadowBrightness,
+            shadowSaturation: props.shadowSaturation,
+            bumpScale: props.bumpScale,
+            specular: props.specular,
+            metallic: props.metallic,
+            sdfRimColor: props.sdfRimColor,
+            eyeHighlightColor: props.eyeHighlightColor,
+            eyeScatteringColor: props.eyeScatteringColor,
+            anisotropyIntensity: props.anisotropyIntensity,
+            anisotropyValue: props.anisotropyValue,
+            anisotropyValue2: props.anisotropyValue2,
+            anisotropyEdgeFade: props.anisotropyEdgeFade,
+            enableOutline: props.enableOutline,
+            outlineWidthScale: props.outlineWidth !== undefined ? Math.max(0.25, props.outlineWidth / 0.5) : 1.0,
+            outlineBrightnessScale: props.outlineBrightness !== undefined ? Math.max(0.2, props.outlineBrightness / 0.4) : 1.0,
+            outlineSaturation: props.outlineSaturation,
+        });
+
         this.materialCache.set(cacheKey, material);
         return Array(Math.max(1, slotCount)).fill(material);
     }

@@ -98,7 +98,7 @@ python studio/cli/convert.py `
 ## 多语言与仓库布局
 
 - catalog 位置：`locales/studio/`（GUI/CLI）、`locales/eff-mod-switcher/`（游戏内插件）、`locales/blender-preview/`（Blender 插件）——`zh-CN` / `en-US` key 必须同步，提交前跑 `python scripts/check_i18n.py`。
-- `studio/` 为产品运行时；`scripts/` 为研究/批量/审计脚本；`plugins/eff-mod-switcher/` 为 C++ 游戏内插件；`tools/` 仅保留三个过渡期兼容入口。
+- `studio/` 为产品运行时；`apps/studio-desktop/` 为新一代 Tauri 2 + React + three.js 桌面端 Studio（含 3D 查看器与 GameBanana 模组站）；`scripts/` 为研究/批量/审计脚本；`plugins/eff-mod-switcher/` 为 C++ 游戏内插件；`tools/` 仅保留三个过渡期兼容入口。
 
 ## 构建与 CI
 

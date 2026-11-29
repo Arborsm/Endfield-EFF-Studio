@@ -1,6 +1,6 @@
 /**
  * EffLoader: Range-reads author EFFMESH snapshots through studiofs and
- * builds three.js geometry. One loader instance per package.
+ * builds three.js geometry with seam-averaged outline normals and secondary UVs.
  */
 import * as THREE from 'three';
 import { studioFileUrl } from '../files/studioFileUrl';
@@ -36,6 +36,55 @@ export async function loadEffMesh(ref: MeshRef): Promise<EffMesh> {
 }
 
 /**
+ * Compute seam-averaged smooth normals per unique spatial vertex position.
+ * Mirrors nahida-desktop's `averagedOutlineProfiles` so back-facing outline hulls
+ * expand smoothly across UV splits and hard edges without cracking.
+ */
+export function computeSmoothedOutlineNormals(
+    positions: Float32Array,
+    normals: Float32Array | undefined,
+): Float32Array {
+    const count = Math.floor(positions.length / 3);
+    const out = new Float32Array(count * 3);
+    if (!normals || normals.length < positions.length) {
+        for (let i = 0; i < count; i++) out[i * 3 + 2] = 1;
+        return out;
+    }
+    const buckets = new Map<string, [number, number, number]>();
+    for (let i = 0; i < count; i++) {
+        const px = Math.round(positions[i * 3 + 0] * 10000);
+        const py = Math.round(positions[i * 3 + 1] * 10000);
+        const pz = Math.round(positions[i * 3 + 2] * 10000);
+        const key = `${px},${py},${pz}`;
+        let acc = buckets.get(key);
+        if (!acc) {
+            acc = [0, 0, 0];
+            buckets.set(key, acc);
+        }
+        acc[0] += normals[i * 3 + 0];
+        acc[1] += normals[i * 3 + 1];
+        acc[2] += normals[i * 3 + 2];
+    }
+    for (let i = 0; i < count; i++) {
+        const px = Math.round(positions[i * 3 + 0] * 10000);
+        const py = Math.round(positions[i * 3 + 1] * 10000);
+        const pz = Math.round(positions[i * 3 + 2] * 10000);
+        const acc = buckets.get(`${px},${py},${pz}`)!;
+        const len = Math.hypot(acc[0], acc[1], acc[2]);
+        if (len > 1e-6) {
+            out[i * 3 + 0] = acc[0] / len;
+            out[i * 3 + 1] = acc[1] / len;
+            out[i * 3 + 2] = acc[2] / len;
+        } else {
+            out[i * 3 + 0] = normals[i * 3 + 0];
+            out[i * 3 + 1] = normals[i * 3 + 1];
+            out[i * 3 + 2] = normals[i * 3 + 2];
+        }
+    }
+    return out;
+}
+
+/**
  * Build a three.js BufferGeometry from a decoded mesh. Coordinate conversion
  * and winding reversal happen exactly once, here.
  */
@@ -46,14 +95,19 @@ export function buildGeometry(mesh: EffMesh): THREE.BufferGeometry {
     convertVec3Attribute(positions, 3);
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 
+    let normals: Float32Array | undefined;
     if (mesh.normals.length >= positions.length) {
-        const normals = mesh.normals.slice();
+        normals = mesh.normals.slice();
         convertVec3Attribute(normals, 3);
         geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     }
+    geometry.setAttribute(
+        'aOutlineNormal',
+        new THREE.BufferAttribute(computeSmoothedOutlineNormals(positions, normals), 3),
+    );
+
     if (mesh.tangents.length >= mesh.vertexCount * 4) {
         const tangents = mesh.tangents.slice();
-        // tangent xyz converts like normals; w (handedness) flips with the mirror
         for (let i = 0; i + 3 < tangents.length; i += 4) {
             const x = tangents[i];
             const y = tangents[i + 1];
@@ -72,16 +126,15 @@ export function buildGeometry(mesh: EffMesh): THREE.BufferGeometry {
     if (uv && uv.length >= mesh.vertexCount * 2) {
         geometry.setAttribute('uv', new THREE.BufferAttribute(uv.slice(), 2));
     }
+    const uv1 = mesh.uvs[1];
+    if (uv1 && uv1.length >= mesh.vertexCount * 2) {
+        geometry.setAttribute('uv1', new THREE.BufferAttribute(uv1.slice(), 2));
+    }
 
     const indices = mesh.indices.slice();
-    // Winding reversal applies to the whole index buffer once — submesh
-    // ranges partition the same buffer, so per-range reversal would flip
-    // shared boundaries twice if ranges were overlapping (they are not, but
-    // whole-buffer reversal is simpler and identical in outcome).
     reverseWinding(indices, 0, indices.length);
     geometry.setIndex(new THREE.BufferAttribute(indices, 1));
 
-    // Submesh groups: position in the array IS the material slot.
     mesh.submeshes.forEach((submesh, slot) => {
         geometry.addGroup(submesh.start, submesh.count, slot);
     });
@@ -91,16 +144,11 @@ export function buildGeometry(mesh: EffMesh): THREE.BufferGeometry {
     return geometry;
 }
 
-/** Skinning attributes are needed in V2; expose them separately so the V1
- * static path pays no conversion cost. */
 export function buildSkinAttributes(mesh: EffMesh): {
     skinIndex: THREE.BufferAttribute;
     skinWeight: THREE.BufferAttribute;
 } | null {
     if (!mesh.skinBones.length || !mesh.skinWeights.length) return null;
-    // Palette indices address the mesh's compact bone palette (<256 entries
-    // in practice), so Uint16 is a safe narrowing and matches three.js
-    // skinning conventions.
     const count = mesh.skinWeights.length / 4;
     const index16 = new Uint16Array(count * 4);
     for (let i = 0; i < count * 4; i++) index16[i] = mesh.skinBones[i];
@@ -110,11 +158,6 @@ export function buildSkinAttributes(mesh: EffMesh): {
     };
 }
 
-/**
- * Morph targets from blend frames. Positions come as DELTAS, so callers
- * must set `morphTargetsRelative = true` on the mesh. Returns null when the
- * mesh carries no blend data (Lino drives its face with bones instead).
- */
 export function buildMorphTargets(mesh: EffMesh): {
     positions: THREE.BufferAttribute[];
     names: string[];
@@ -128,7 +171,6 @@ export function buildMorphTargets(mesh: EffMesh): {
             const rec = frame.firstVertex + v;
             const vertexIndex = mesh.blendVertices.index[rec];
             if (vertexIndex >= mesh.vertexCount) continue;
-            // delta rows: 9 floats = position(3) + normal(3) + tangent(3)
             const x = mesh.blendVertices.deltas[rec * 9 + 0];
             const y = mesh.blendVertices.deltas[rec * 9 + 1];
             const z = mesh.blendVertices.deltas[rec * 9 + 2];
