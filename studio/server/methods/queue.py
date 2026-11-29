@@ -9,13 +9,33 @@ runs pending items sequentially, one conversion job at a time, emitting
 from __future__ import annotations
 
 import itertools
+import os
 import threading
 import time
 from pathlib import Path
 
+from studio.core.characters import auto_detect_character
+from studio.core.mod_library.drop import classify_and_prepare_drop
 from studio.server.context import ServerContext
 from studio.server.methods.efmi import build_convert_command
 from studio.server.rpc import invalid_params
+
+_METADATA_KEYS = {
+    'queueId', 'name', 'status', 'addedAt', 'jobId', 'error',
+    'enabled', 'detectedCharacter', 'detectionReason', 'artifacts',
+}
+_EDITABLE_KEYS = {
+    'enabled', 'character', 'installDir', 'out', 'lods',
+    'switches', 'colors', 'ttl', 'physics', 'audit',
+    'maxTextureSize', 'allowDownload',
+}
+
+
+def _norm_mod_key(raw: str) -> str:
+    try:
+        return os.path.normcase(str(Path(str(raw)).resolve()))
+    except OSError:
+        return os.path.normcase(str(raw).strip())
 
 
 class SessionQueue:
@@ -42,15 +62,26 @@ class SessionQueue:
     def add(self, entries: list[dict]) -> list[dict]:
         added = []
         with self._lock:
+            seen_active = {
+                _norm_mod_key(i['modDir'])
+                for i in self._items
+                if i.get('status') in ('pending', 'running') and i.get('modDir')
+            }
             for entry in entries:
+                mod_key = _norm_mod_key(str(entry.get('modDir') or ''))
+                if mod_key in seen_active:
+                    continue
+                seen_active.add(mod_key)
                 item = dict(entry)
                 item['queueId'] = f'q{next(self._counter)}'
                 item.setdefault('name', Path(str(item.get('modDir') or 'mod')).name)
+                item.setdefault('enabled', True)
                 item['status'] = 'pending'
                 item['addedAt'] = time.time()
                 self._items.append(item)
                 added.append(dict(item))
-        self._changed()
+        if added:
+            self._changed()
         return added
 
     def remove(self, queue_id: str) -> bool:
@@ -62,6 +93,51 @@ class SessionQueue:
             self._changed()
         return changed
 
+    def update(self, queue_id: str, patch: dict) -> bool:
+        changed = False
+        with self._lock:
+            for item in self._items:
+                if item['queueId'] == queue_id:
+                    if item.get('status') == 'running':
+                        return False
+                    for key, value in patch.items():
+                        if key in _EDITABLE_KEYS:
+                            item[key] = value
+                            changed = True
+                    break
+        if changed:
+            self._changed()
+        return changed
+
+    def clear(self, only_finished: bool = False) -> int:
+        with self._lock:
+            before = len(self._items)
+            if only_finished:
+                self._items = [
+                    i for i in self._items
+                    if i.get('status') not in ('done', 'error', 'cancelled')
+                ]
+            else:
+                self._items = [i for i in self._items if i.get('status') == 'running']
+            cleared = before - len(self._items)
+        if cleared:
+            self._changed()
+        return cleared
+
+    def retry_failed(self) -> int:
+        retried = 0
+        with self._lock:
+            for item in self._items:
+                if item.get('status') in ('error', 'cancelled'):
+                    item['status'] = 'pending'
+                    item.pop('error', None)
+                    item.pop('jobId', None)
+                    item.pop('artifacts', None)
+                    retried += 1
+        if retried:
+            self._changed()
+        return retried
+
     def reorder(self, queue_ids: list[str]) -> None:
         with self._lock:
             order = {qid: idx for idx, qid in enumerate(queue_ids)}
@@ -72,7 +148,7 @@ class SessionQueue:
         with self._lock:
             if self._running:
                 return False
-            if not any(i['status'] == 'pending' for i in self._items):
+            if not any(i['status'] == 'pending' and i.get('enabled', True) is not False for i in self._items):
                 return False
             self._running = True
         self._thread = threading.Thread(target=self._run_loop, name='queue-runner', daemon=True)
@@ -99,25 +175,31 @@ class SessionQueue:
             with self._lock:
                 if not self._running:
                     break
-                item = next((i for i in self._items if i['status'] == 'pending'), None)
+                item = next(
+                    (i for i in self._items if i['status'] == 'pending' and i.get('enabled', True) is not False),
+                    None,
+                )
             if item is None:
                 break
             self._set_item(item['queueId'], status='running')
             self._changed()
             try:
-                opts = {k: v for k, v in item.items() if k not in ('queueId', 'name', 'status', 'addedAt', 'jobId', 'error')}
+                opts = {k: v for k, v in item.items() if k not in _METADATA_KEYS}
+                if not str(opts.get('installDir') or '').strip():
+                    default_install = str(self.ctx.settings().get('install_dir') or '').strip()
+                    if default_install:
+                        opts['installDir'] = default_install
                 cmd = build_convert_command(self.ctx, opts)
                 job = self.ctx.jobs.start('convert', cmd, cwd=self.ctx.resource_root, label=item['name'])
                 self._current_job = job
                 self._set_item(item['queueId'], jobId=job.id)
-                # Wait for completion by polling the job object (jobs are
-                # single-writer; the manager mutates status in place).
                 while job.status == 'running':
                     if not self._running:
                         self.ctx.jobs.cancel(job.id)
                     time.sleep(0.2)
                 status = 'done' if job.status == 'done' else ('cancelled' if job.status == 'cancelled' else 'error')
-                self._set_item(item['queueId'], status=status, error=job.error or '')
+                artifacts = dict(getattr(job, 'artifacts', {}) or {})
+                self._set_item(item['queueId'], status=status, error=job.error or '', artifacts=artifacts)
             except Exception as exc:  # noqa: BLE001 - item isolation
                 self._set_item(item['queueId'], status='error', error=str(exc))
             self._current_job = None
@@ -168,6 +250,68 @@ def register(registry: dict) -> None:
         queue_for(ctx).reorder([str(x) for x in ids])
         return {'ok': True}
 
+    def queue_ingest(ctx: ServerContext, params):
+        if not isinstance(params, dict) or not isinstance(params.get('paths'), list):
+            raise invalid_params('queue.ingest requires a "paths" list')
+        staging_root = ctx.data_root / 'work' / 'dropped-efmi'
+        staging_root.mkdir(parents=True, exist_ok=True)
+        shared_opts: dict = {}
+        for key in ('installDir', 'lods', 'switches', 'colors', 'ttl', 'physics', 'audit', 'maxTextureSize', 'allowDownload'):
+            if key in params and params[key] not in (None, ''):
+                shared_opts[key] = params[key]
+        entries: list[dict] = []
+        eff_paths: list[str] = []
+        unknown: list[str] = []
+        for raw in params['paths']:
+            src = Path(str(raw))
+            if not src.exists():
+                unknown.append(str(raw))
+                continue
+            try:
+                kind, targets = classify_and_prepare_drop(src, staging_root)
+            except Exception as exc:  # noqa: BLE001 - per-path isolation
+                unknown.append(f'{src.name} ({exc})')
+                continue
+            if kind == 'eff':
+                eff_paths.extend(str(t) for t in (targets or [src]))
+            elif kind == 'efmi':
+                for mod_dir in targets:
+                    dpath = Path(mod_dir)
+                    try:
+                        det, reason = auto_detect_character(None, dpath)
+                    except Exception:
+                        det, reason = None, ''
+                    entry = {
+                        **shared_opts,
+                        'modDir': str(dpath),
+                        'name': dpath.name,
+                        'character': det or '',
+                        'detectedCharacter': det or '',
+                        'detectionReason': reason or '',
+                        'enabled': True,
+                    }
+                    entries.append(entry)
+            else:
+                unknown.append(str(src))
+        added = queue_for(ctx).add(entries) if entries else []
+        return {'added': added, 'effPaths': eff_paths, 'unknown': unknown}
+
+    def queue_update(ctx: ServerContext, params):
+        if not isinstance(params, dict):
+            raise invalid_params('queue.update expects an object')
+        qid = str(params.get('queueId') or '')
+        patch = params.get('patch')
+        if not qid or not isinstance(patch, dict):
+            raise invalid_params('queue.update requires "queueId" and "patch" object')
+        return {'updated': queue_for(ctx).update(qid, patch)}
+
+    def queue_clear(ctx: ServerContext, params):
+        only_finished = bool((params or {}).get('onlyFinished')) if isinstance(params, dict) else False
+        return {'cleared': queue_for(ctx).clear(only_finished=only_finished)}
+
+    def queue_retry_failed(ctx: ServerContext, params):
+        return {'retried': queue_for(ctx).retry_failed()}
+
     def queue_start(ctx: ServerContext, params):
         return {'started': queue_for(ctx).start()}
 
@@ -177,6 +321,10 @@ def register(registry: dict) -> None:
 
     registry['queue.list'] = queue_list
     registry['queue.add'] = queue_add
+    registry['queue.ingest'] = queue_ingest
+    registry['queue.update'] = queue_update
+    registry['queue.clear'] = queue_clear
+    registry['queue.retryFailed'] = queue_retry_failed
     registry['queue.remove'] = queue_remove
     registry['queue.reorder'] = queue_reorder
     registry['queue.start'] = queue_start

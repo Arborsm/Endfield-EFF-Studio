@@ -3,6 +3,23 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <script>
+            (function () {
+                try {
+                    var mode = localStorage.getItem('studio.theme');
+                    var dark =
+                        mode === 'light'
+                            ? false
+                            : mode === 'dark' || !mode
+                              ? true
+                              : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+                    var root = document.documentElement;
+                    root.dataset.studioTheme = dark ? 'dark' : 'light';
+                    root.style.backgroundColor = dark ? '#13161c' : '#f3f5f9';
+                    root.style.colorScheme = dark ? 'dark' : 'light';
+                } catch (e) {}
+            })();
+        </script>
         <title>Endfield EFF Studio</title>
     </head>
     <body>

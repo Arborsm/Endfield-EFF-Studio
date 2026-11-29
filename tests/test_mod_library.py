@@ -55,7 +55,16 @@ class ModLibraryManagerTests(unittest.TestCase):
 
             activated = mlm.activate_mod_in_library(root, pdir, 'demo_mod')
             self.assertEqual(activated['activated'], 'demo_mod')
+            scan_active = mlm.scan_eff_library(root, pdir)
+            demo_active = next(e for e in scan_active['entries'] if e['folder_name'] == 'demo_mod')
+            self.assertTrue(demo_active['active'])
+            self.assertEqual(scan_active['active_count'], 1)
+
             mlm.deactivate_mod_to_library(pdir, 'demo_mod')
+            scan_off = mlm.scan_eff_library(root, pdir)
+            demo_off = next(e for e in scan_off['entries'] if e['folder_name'] == 'demo_mod')
+            self.assertFalse(demo_off['active'])
+            self.assertEqual(scan_off['active_count'], 0)
 
 
 if __name__ == '__main__':

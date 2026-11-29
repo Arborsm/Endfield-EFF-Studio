@@ -7,7 +7,7 @@
 import { call, onAnyNotification } from './client';
 import { useAppStore, type AppInfo, type FsRoot } from '../stores/appStore';
 import { useJobStore } from '../stores/jobStore';
-import { applyLanguage } from '../i18n';
+import { applyLanguage, toBackendLanguage } from '../i18n';
 
 let booted = false;
 
@@ -23,9 +23,14 @@ export async function bootstrapRpc(): Promise<void> {
             case 'fs.roots':
                 app().setRoots((p as unknown as { roots: FsRoot[] }).roots ?? []);
                 break;
-            case 'settings.changed':
-                app().setSettings((p as unknown as { settings: Record<string, unknown> }).settings ?? {});
+            case 'settings.changed': {
+                const nextSettings = (p as unknown as { settings: Record<string, unknown> }).settings ?? {};
+                app().setSettings(nextSettings);
+                const lang = typeof nextSettings.language === 'string' ? nextSettings.language : undefined;
+                applyLanguage(lang);
+                void call('app.setLanguage', { language: toBackendLanguage(lang) }).catch(() => undefined);
                 break;
+            }
             case 'job.progress':
                 jobs().upsertJob({ jobId: p.jobId as unknown as string, status: 'running', progress: p });
                 break;
@@ -53,7 +58,9 @@ export async function bootstrapRpc(): Promise<void> {
         app().setInfo(info);
         app().setSettings(settings.settings);
         app().setRoots(roots.roots);
-        applyLanguage(settings.settings.language as string | undefined);
+        const lang = settings.settings.language as string | undefined;
+        applyLanguage(lang);
+        await call('app.setLanguage', { language: toBackendLanguage(lang) }).catch(() => undefined);
         app().setBackendState('ready');
     } catch (error) {
         console.error('backend bootstrap failed', error);

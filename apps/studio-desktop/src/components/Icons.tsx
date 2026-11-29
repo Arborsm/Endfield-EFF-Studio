@@ -346,6 +346,12 @@ export const ChevronDownIcon = (p: IconProps) => (
     </Svg>
 );
 
+export const ChevronUpIcon = (p: IconProps) => (
+    <Svg {...p}>
+        <polyline points="18 15 12 9 6 15" />
+    </Svg>
+);
+
 export const ChevronRightIcon = (p: IconProps) => (
     <Svg {...p}>
         <polyline points="9 6 15 12 9 18" />

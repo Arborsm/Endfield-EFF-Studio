@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call } from '../rpc/client';
+import { applyLanguage, resolveUiLanguage, toBackendLanguage } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 import { isDarkMode, type ThemeMode } from '../theme';
 import {
@@ -75,6 +76,17 @@ export function TitleBar({
         await call('settings.set', { patch: { theme: next } }).catch(() => undefined);
     };
 
+    const isEn = resolveUiLanguage(settings.language as string | undefined) === 'en';
+    const onToggleLanguage = async () => {
+        const next = isEn ? 'zh-CN' : 'en';
+        applyLanguage(next);
+        updateSettings({ language: next });
+        await Promise.all([
+            call('settings.set', { patch: { language: next } }).catch(() => undefined),
+            call('app.setLanguage', { language: toBackendLanguage(next) }).catch(() => undefined),
+        ]);
+    };
+
     const dotColor =
         backendState === 'ready' ? '#10B981' : backendState === 'degraded' ? '#EF4444' : '#F59E0B';
 
@@ -145,6 +157,16 @@ export function TitleBar({
                     <span style={{ width: 7, height: 7, borderRadius: '50%', background: dotColor }} />
                     <span>{t(`backend.${backendState}`)}</span>
                 </div>
+
+                <button
+                    type="button"
+                    className="wf-icon-btn"
+                    style={{ width: 34, height: 28, fontSize: 11, fontWeight: 700 }}
+                    onClick={() => void onToggleLanguage()}
+                    title={t('common.language', '语言')}
+                >
+                    {isEn ? 'EN' : '中'}
+                </button>
 
                 <button
                     type="button"

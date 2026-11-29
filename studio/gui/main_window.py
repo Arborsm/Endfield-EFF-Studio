@@ -20,6 +20,8 @@ class ConverterStudioWindow(FluentWindow):
         self.characters = list_characters(ROOT)
         self._last_env_info: dict[str, dict[str, Any]] = {}
 
+        self._closing = False
+        self._startup_timers: list[QTimer] = []
         self._inspect_worker: ModInspectWorker | None = None
         self._env_worker: EnvProbeWorker | None = None
         self._update_worker: UpdateCheckWorker | None = None
@@ -112,9 +114,9 @@ class ConverterStudioWindow(FluentWindow):
             geo = screen.availableGeometry()
             self.move(geo.x() + (geo.width() - self.width()) // 2, geo.y() + (geo.height() - self.height()) // 2)
 
-        QTimer.singleShot(60, self._start_env_probe)
+        self._schedule_startup(60, self._start_env_probe)
         if self.workspace_page.mod_edit.text().strip() and Path(self.workspace_page.mod_edit.text().strip()).is_dir():
-            QTimer.singleShot(140, self._rescan_current_mod)
+            self._schedule_startup(140, self._rescan_current_mod)
 
         # Periodic background update polling every 60 minutes (plus initial check after env probe)
         self._update_timer = QTimer(self)
@@ -122,7 +124,16 @@ class ConverterStudioWindow(FluentWindow):
         self._update_timer.timeout.connect(lambda: self._start_update_check(False))
         self._update_timer.start()
         self._initial_update_checked = False
-        QTimer.singleShot(650, self._show_version_changelog_if_needed)
+        self._schedule_startup(650, self._show_version_changelog_if_needed)
+
+    def _schedule_startup(self, delay_ms: int, callback) -> None:
+        if self._closing:
+            return
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(callback)
+        timer.start(delay_ms)
+        self._startup_timers.append(timer)
 
     def switchTo(self, interface: QWidget) -> None:
         """Instant zero-lag page switching with navigation indicator sync."""
@@ -201,7 +212,7 @@ class ConverterStudioWindow(FluentWindow):
         InfoBar.info(tr('app.detect_install_async.title'), tr('app.detect_install_async.content'), duration=2000, position=InfoBarPosition.TOP_RIGHT, parent=self)
 
     def _start_env_probe(self) -> None:
-        if self._env_worker and self._env_worker.isRunning():
+        if self._closing or (self._env_worker and self._env_worker.isRunning()):
             return
         self._env_worker = EnvProbeWorker(
             explicit_game=self.settings.get('game_dir', ''),
@@ -227,7 +238,7 @@ class ConverterStudioWindow(FluentWindow):
         self.home_page.update_environment(info, scan)
         if not self._initial_update_checked:
             self._initial_update_checked = True
-            QTimer.singleShot(800, lambda: self._start_update_check(False, False))
+            self._schedule_startup(800, lambda: self._start_update_check(False, False))
         elif self._recheck_updates_after_probe:
             self._recheck_updates_after_probe = False
             self._start_update_check(False, True)
@@ -269,7 +280,7 @@ class ConverterStudioWindow(FluentWindow):
         self._start_dep_install(dep_key, action, '')
 
     def _start_update_check(self, force: bool = False, silent: bool = False) -> None:
-        if self._update_worker and self._update_worker.isRunning():
+        if self._closing or (self._update_worker and self._update_worker.isRunning()):
             return
         self.home_page.set_checking_updates(True)
         self._update_worker = UpdateCheckWorker(self._last_env_info, force=force, silent=silent, parent=self)
@@ -742,9 +753,17 @@ class ConverterStudioWindow(FluentWindow):
             InfoBar.warning(tr('app.handle_dropped_paths.title'), tr('app.dropped_unknown.content', items='、'.join(unknown[:2])), duration=4500, position=InfoBarPosition.TOP_RIGHT, parent=self)
 
     def closeEvent(self, event) -> None:
+        self._closing = True
+        for timer in self._startup_timers:
+            timer.stop()
+        if hasattr(self, '_update_timer') and self._update_timer is not None:
+            self._update_timer.stop()
         self._persist_settings()
         if self._convert_worker and self._convert_worker.isRunning():
             self._convert_worker.cancel()
         if self._dep_worker and self._dep_worker.isRunning():
             self._dep_worker.cancel()
+        for worker in (self._env_worker, self._update_worker, self._inspect_worker):
+            if worker and worker.isRunning():
+                worker.wait(5000)
         super().closeEvent(event)

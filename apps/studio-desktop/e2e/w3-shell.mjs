@@ -35,7 +35,7 @@ try {
 
     // 1. backend badge reaches ready
     await waitFor(async () => {
-        const text = await page.locator('nav').textContent();
+        const text = await page.locator('header').textContent();
         return text && (text.includes('后端就绪') || text.includes('Backend ready'));
     }, 'backend ready badge');
 

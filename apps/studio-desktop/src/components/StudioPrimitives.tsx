@@ -1,6 +1,6 @@
 /** Shared Endfield Studio UI primitives matching PySide6 StudioCard / StatusBadge / GoldCTAButton. */
 import type { CSSProperties, ReactNode } from 'react';
-import { Text } from '@fluentui/react-components';
+import { Dropdown, Option, Text } from '@fluentui/react-components';
 
 export type CardTone = 'default' | 'warn' | 'info' | 'ok';
 export type PillTone = 'success' | 'accent' | 'warning' | 'error' | 'info' | 'neutral';
@@ -145,6 +145,32 @@ export function GoldButton({
     );
 }
 
+export function PageContainer({
+    fullHeight = false,
+    style,
+    children,
+}: {
+    fullHeight?: boolean;
+    style?: CSSProperties;
+    children: ReactNode;
+}) {
+    return (
+        <div
+            style={{
+                display: 'flex',
+                flexDirection: 'column',
+                width: '100%',
+                ...(fullHeight
+                    ? { flex: 1, minHeight: 0, height: '100%' }
+                    : { minHeight: '100%' }),
+                ...style,
+            }}
+        >
+            {children}
+        </div>
+    );
+}
+
 export function PageHeader({
     title,
     subtitle,
@@ -218,5 +244,62 @@ export function PillToggle({
                 style={{ transform: checked ? 'translateX(15px)' : 'translateX(0px)' }}
             />
         </button>
+    );
+}
+
+export interface StudioSelectOption {
+    value: string;
+    label: string;
+    disabled?: boolean;
+}
+
+const EMPTY_VALUE_SENTINEL = '__STUDIO_EMPTY__';
+
+/** Crisp Fluent UI v9 Dropdown wrapper replacing native OS <select> controls. */
+export function StudioSelect({
+    value,
+    onChange,
+    options,
+    placeholder,
+    disabled = false,
+    size = 'small',
+    style,
+    className,
+    ariaLabel,
+}: {
+    value: string;
+    onChange: (nextValue: string) => void;
+    options: StudioSelectOption[];
+    placeholder?: string;
+    disabled?: boolean;
+    size?: 'small' | 'medium';
+    style?: CSSProperties;
+    className?: string;
+    ariaLabel?: string;
+}) {
+    const enc = (v: string) => (v === '' ? EMPTY_VALUE_SENTINEL : v);
+    const dec = (v: string) => (v === EMPTY_VALUE_SENTINEL ? '' : v);
+    const selected = options.find((o) => o.value === value);
+    return (
+        <Dropdown
+            size={size}
+            disabled={disabled}
+            aria-label={ariaLabel}
+            className={className ? `studio-dropdown ${className}` : 'studio-dropdown'}
+            value={selected?.label ?? placeholder ?? value}
+            selectedOptions={[enc(value)]}
+            onOptionSelect={(_, data) => {
+                if (typeof data.optionValue === 'string') {
+                    onChange(dec(data.optionValue));
+                }
+            }}
+            style={{ minWidth: 0, width: '100%', ...style }}
+        >
+            {options.map((opt) => (
+                <Option key={enc(opt.value)} value={enc(opt.value)} disabled={opt.disabled}>
+                    {opt.label}
+                </Option>
+            ))}
+        </Dropdown>
     );
 }

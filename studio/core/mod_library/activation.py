@@ -12,7 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from studio.core.characters import list_characters
-from studio.core.mod_library.scanner import MANAGED_MARKER, scan_eff_library, set_folder_inis_live
+from studio.core.mod_library.scanner import (
+    MANAGED_MARKER,
+    _build_char_token_map,
+    detect_mod_folder_char,
+    scan_eff_library,
+    set_folder_inis_live,
+)
 from studio.core.mod_library.importer import _unique_dest
 
 def archive_mods_to_library(
@@ -27,39 +33,40 @@ def archive_mods_to_library(
     lib_dir = plugin_dir / 'mod_library'
     lib_dir.mkdir(parents=True, exist_ok=True)
 
-    info = scan_eff_library(root, plugin_dir)
-    in_mods = [e for e in info['entries'] if e['in_mods']]
     if folder_names is not None:
-        want = set(folder_names)
-        targets = [e for e in in_mods if e['folder_name'] in want]
-    elif keep_one_per_char:
-        seen_chars: set[str] = set()
-        targets = []
-        for e in in_mods:
-            cid = e['char_id']
-            if cid != 'other' and e['active']:
-                if cid not in seen_chars:
-                    seen_chars.add(cid)
-                    continue
-            if not e['active'] or cid in seen_chars:
-                targets.append(e)
+        target_names = [name for name in folder_names if (mods_dir / name).is_dir()]
     else:
-        targets = in_mods
+        info = scan_eff_library(root, plugin_dir)
+        in_mods = [e for e in info['entries'] if e['in_mods']]
+        if keep_one_per_char:
+            seen_chars: set[str] = set()
+            targets = []
+            for e in in_mods:
+                cid = e['char_id']
+                if cid != 'other' and e['active']:
+                    if cid not in seen_chars:
+                        seen_chars.add(cid)
+                        continue
+                if not e['active'] or cid in seen_chars:
+                    targets.append(e)
+        else:
+            targets = in_mods
+        target_names = [e['folder_name'] for e in targets]
 
     moved: list[str] = []
     failed: list[tuple[str, str]] = []
-    for e in targets:
-        src = mods_dir / e['folder_name']
+    for name in target_names:
+        src = mods_dir / name
         if not src.is_dir():
             continue
         try:
             (src / MANAGED_MARKER).unlink(missing_ok=True)
             set_folder_inis_live(src, make_live=False)
-            dst = _unique_dest(lib_dir, e['folder_name'])
+            dst = _unique_dest(lib_dir, name)
             shutil.move(str(src), str(dst))
             moved.append(dst.name)
         except Exception as exc:
-            failed.append((e['folder_name'], str(exc)))
+            failed.append((name, str(exc)))
     return {'moved': moved, 'failed': failed}
 
 
@@ -71,28 +78,40 @@ def activate_mod_in_library(root: Path, plugin_dir: Path, folder_name: str) -> d
     mods_dir.mkdir(parents=True, exist_ok=True)
     lib_dir.mkdir(parents=True, exist_ok=True)
 
-    info = scan_eff_library(root, plugin_dir)
-    target = next((e for e in info['entries'] if e['folder_name'] == folder_name), None)
-    if not target:
+    in_mods = False
+    target_dir = mods_dir / folder_name
+    if target_dir.is_dir():
+        in_mods = True
+    else:
+        target_dir = lib_dir / folder_name
+    if not target_dir.is_dir():
         raise RuntimeError(tr('library.errors.mod_not_found', folder=folder_name))
 
-    # Disable & move other active mods of the same character into mod_library
-    disabled: list[str] = []
-    if target['char_id'] != 'other':
-        for e in info['entries']:
-            if e['folder_name'] == folder_name or not e['in_mods'] or e['char_id'] != target['char_id']:
-                continue
-            other_src = mods_dir / e['folder_name']
-            if other_src.is_dir():
-                (other_src / MANAGED_MARKER).unlink(missing_ok=True)
-                set_folder_inis_live(other_src, make_live=False)
-                try:
-                    shutil.move(str(other_src), str(_unique_dest(lib_dir, e['folder_name'])))
-                except Exception:
-                    pass
-                disabled.append(e['folder_name'])
+    token_map = _build_char_token_map(root)
+    target_char = detect_mod_folder_char(root, target_dir, token_map)
 
-    if not target['in_mods']:
+    # Disable & move other active mods of the same character into mod_library (scanning only mods_dir, never mod_library).
+    disabled: list[str] = []
+    if target_char != 'other':
+        try:
+            candidates = sorted(os.scandir(mods_dir), key=lambda d: d.name.lower())
+        except OSError:
+            candidates = []
+        for dent in candidates:
+            if dent.name == folder_name or dent.name.startswith('.') or not dent.is_dir():
+                continue
+            other_src = Path(dent.path)
+            if detect_mod_folder_char(root, other_src, token_map) != target_char:
+                continue
+            (other_src / MANAGED_MARKER).unlink(missing_ok=True)
+            set_folder_inis_live(other_src, make_live=False)
+            try:
+                shutil.move(str(other_src), str(_unique_dest(lib_dir, dent.name)))
+            except Exception:
+                pass
+            disabled.append(dent.name)
+
+    if not in_mods:
         src = lib_dir / folder_name
         dst = _unique_dest(mods_dir, folder_name)
         shutil.move(str(src), str(dst))

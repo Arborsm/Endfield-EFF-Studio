@@ -15,7 +15,10 @@ function Root() {
     const dark = isDarkMode(themeSetting);
 
     useEffect(() => {
-        document.documentElement.dataset.studioTheme = dark ? 'dark' : 'light';
+        const root = document.documentElement;
+        root.dataset.studioTheme = dark ? 'dark' : 'light';
+        root.style.backgroundColor = dark ? '#13161c' : '#f3f5f9';
+        root.style.colorScheme = dark ? 'dark' : 'light';
     }, [dark]);
 
     return (

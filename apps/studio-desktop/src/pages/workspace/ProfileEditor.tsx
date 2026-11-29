@@ -6,7 +6,6 @@ import {
     Text,
     Button,
     Input,
-    Select,
     Field,
     Table,
     TableHeader,
@@ -15,6 +14,7 @@ import {
     TableBody,
     TableCell,
 } from '@fluentui/react-components';
+import { StudioSelect } from '../../components/StudioPrimitives';
 import type { InspectResult, ModProfile } from './types';
 
 const useStyles = makeStyles({
@@ -105,11 +105,15 @@ export function ProfileEditor({
                     />
                 </Field>
                 <Field label={t('workspace.physicsMode', '物理模式')}>
-                    <Select value={physics} onChange={(e) => setPhysics(e.target.value)}>
-                        <option value="">{t('workspace.physicsDefault', '管线默认')}</option>
-                        <option value="off">{t('workspace.physicsOff', '关闭')}</option>
-                        <option value="inherit">{t('workspace.physicsInherit', '继承角色物理')}</option>
-                    </Select>
+                    <StudioSelect
+                        value={physics}
+                        onChange={(val) => setPhysics(val)}
+                        options={[
+                            { value: '', label: t('workspace.physicsDefault', '管线默认') },
+                            { value: 'off', label: t('workspace.physicsOff', '关闭') },
+                            { value: 'inherit', label: t('workspace.physicsInherit', '继承角色物理') },
+                        ]}
+                    />
                 </Field>
             </div>
 

@@ -12,7 +12,6 @@ import {
     Text,
     Button,
     Input,
-    Select,
     Spinner,
     ProgressBar,
     Switch,
@@ -20,8 +19,8 @@ import {
 import { call } from '../../rpc/client';
 import { useJobStore } from '../../stores/jobStore';
 import { useAppStore } from '../../stores/appStore';
-import { applyLanguage } from '../../i18n';
-import { StudioCard, StatusPill, PageHeader } from '../../components/StudioPrimitives';
+import { applyLanguage, toBackendLanguage } from '../../i18n';
+import { StudioCard, StatusPill, PageHeader, StudioSelect } from '../../components/StudioPrimitives';
 import {
     DownloadIcon,
     ExternalLinkIcon,
@@ -311,8 +310,13 @@ export function DepsPage() {
 
     const patchSetting = async (patch: Record<string, unknown>) => {
         updateSettings(patch);
-        if (typeof patch.language === 'string') applyLanguage(patch.language);
+        if (typeof patch.language === 'string') {
+            applyLanguage(patch.language);
+        }
         await call('settings.set', { patch }).catch(() => undefined);
+        if (typeof patch.language === 'string') {
+            await call('app.setLanguage', { language: toBackendLanguage(patch.language) }).catch(() => undefined);
+        }
     };
 
     const anyMissing = deps != null && DEP_CARDS.some((c) => c.installAllAction && deps[c.key]?.ok !== true);
@@ -497,29 +501,37 @@ export function DepsPage() {
                     </Text>
                     <div className={styles.prefRow}>
                         <Text size={300}>{t('common.theme')}</Text>
-                        <Select
+                        <StudioSelect
                             size="small"
                             style={{ width: 170 }}
                             value={(settings.theme as string) || 'dark'}
-                            onChange={(e) => void patchSetting({ theme: e.target.value })}
-                        >
-                            <option value="dark">{t('common.dark')}</option>
-                            <option value="light">{t('common.light')}</option>
-                            <option value="system">{t('common.system')}</option>
-                        </Select>
+                            onChange={(val) => void patchSetting({ theme: val })}
+                            options={[
+                                { value: 'dark', label: t('common.dark') },
+                                { value: 'light', label: t('common.light') },
+                                { value: 'system', label: t('common.system') },
+                            ]}
+                        />
                     </div>
                     <div style={{ height: 1, backgroundColor: 'var(--studio-border)' }} />
                     <div className={styles.prefRow}>
                         <Text size={300}>{t('common.language')}</Text>
-                        <Select
+                        <StudioSelect
                             size="small"
                             style={{ width: 170 }}
-                            value={(settings.language as string) === 'en' || (settings.language as string) === 'en-US' ? 'en' : 'zh-CN'}
-                            onChange={(e) => void patchSetting({ language: e.target.value })}
-                        >
-                            <option value="zh-CN">简体中文</option>
-                            <option value="en">English</option>
-                        </Select>
+                            value={(() => {
+                                const raw = ((settings.language as string) || '').trim().toLowerCase();
+                                if (!raw || raw === 'system' || raw === 'auto') return 'system';
+                                if (raw === 'en' || raw.startsWith('en-')) return 'en';
+                                return 'zh-CN';
+                            })()}
+                            onChange={(val) => void patchSetting({ language: val })}
+                            options={[
+                                { value: 'system', label: t('common.system') },
+                                { value: 'zh-CN', label: '简体中文' },
+                                { value: 'en', label: 'English' },
+                            ]}
+                        />
                     </div>
                     <div style={{ height: 1, backgroundColor: 'var(--studio-border)' }} />
                     <div className={styles.prefRow} style={{ paddingBottom: 0 }}>

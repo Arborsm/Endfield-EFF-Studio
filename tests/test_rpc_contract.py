@@ -27,9 +27,9 @@ EXPECTED_METHODS = {
     'env.probe',
     'deps.list', 'deps.install', 'deps.cancel',
     'chars.list', 'chars.detect',
-    'efmi.detectDirs', 'efmi.scan', 'efmi.inspect', 'efmi.convert',
+    'efmi.detectDirs', 'efmi.scan', 'efmi.inspect', 'efmi.convert', 'efmi.preparePaths',
     'profile.get', 'profile.save',
-    'queue.list', 'queue.add', 'queue.remove', 'queue.reorder', 'queue.start', 'queue.cancel',
+    'queue.list', 'queue.add', 'queue.ingest', 'queue.update', 'queue.clear', 'queue.retryFailed', 'queue.remove', 'queue.reorder', 'queue.start', 'queue.cancel',
     'logs.list', 'logs.read',
     'job.status', 'job.cancel',
     'library.scan', 'library.activate', 'library.deactivate', 'library.archive',
@@ -233,6 +233,47 @@ class JobLifecycleTest(unittest.TestCase):
         s.send({'jsonrpc': '2.0', 'id': 2, 'method': 'queue.list'})
         resp = s.wait_response(2)
         self.assertEqual(len(resp['result']['items']), 2)
+        qid_a = added[0]['queueId']
+        qid_b = added[1]['queueId']
+        # Duplicate active add is skipped.
+        s.send({'jsonrpc': '2.0', 'id': 3, 'method': 'queue.add',
+                'params': {'items': [{'modDir': 'D:/mods/a', 'character': 'ardelia'}]}})
+        resp = s.wait_response(3)
+        self.assertEqual(resp['result']['added'], [])
+        # queue.update toggles enabled & overrides character.
+        s.send({'jsonrpc': '2.0', 'id': 4, 'method': 'queue.update',
+                'params': {'queueId': qid_b, 'patch': {'enabled': False, 'character': 'ardelia'}}})
+        resp = s.wait_response(4)
+        self.assertTrue(resp['result']['updated'])
+        s.send({'jsonrpc': '2.0', 'id': 5, 'method': 'queue.list'})
+        items = s.wait_response(5)['result']['items']
+        self.assertFalse(items[1]['enabled'])
+        self.assertEqual(items[1]['character'], 'ardelia')
+        # queue.clear clears non-running items.
+        s.send({'jsonrpc': '2.0', 'id': 6, 'method': 'queue.clear', 'params': {'onlyFinished': False}})
+        resp = s.wait_response(6)
+        self.assertEqual(resp['result']['cleared'], 2)
+        self.assertEqual(qid_a[:1], 'q')
+
+    def test_efmi_prepare_paths_and_queue_retry_failed(self):
+        from studio.server.context import ServerContext
+        from studio.server.methods.queue import queue_for
+        tmp_dir = Path(self.tmp.name) / 'unknown-dir'
+        tmp_dir.mkdir(parents=True)
+        s = self.session
+        s.send({'jsonrpc': '2.0', 'id': 20, 'method': 'efmi.preparePaths',
+                'params': {'paths': [str(tmp_dir), str(tmp_dir / 'missing.zip')]}})
+        resp = s.wait_response(20)['result']
+        self.assertEqual(resp['items'], [])
+        self.assertEqual(len(resp['unknown']), 2)
+        sink = open(os.devnull, 'wb')
+        self.addCleanup(sink.close)
+        ctx = ServerContext(REPO, Path(self.tmp.name), sink)
+        q = queue_for(ctx)
+        added = q.add([{'modDir': str(tmp_dir)}])
+        q._set_item(added[0]['queueId'], status='error', error='boom')
+        self.assertEqual(q.retry_failed(), 1)
+        self.assertEqual(q.snapshot()[0]['status'], 'pending')
 
     def test_viewer_list_packages_finds_exports(self):
         pkg_dir = Path(self.tmp.name) / 'outputs' / 'exports' / 'demo-eff-pkg'

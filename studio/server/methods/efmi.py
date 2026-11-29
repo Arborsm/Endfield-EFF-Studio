@@ -236,10 +236,50 @@ def register(registry: dict) -> None:
         job = ctx.jobs.start('convert', cmd, cwd=ctx.resource_root, label=label)
         return {'jobId': job.id}
 
+    def efmi_prepare_paths(ctx: ServerContext, params):
+        """Classify and extract dropped/picked EFMI folders or archives, auto-detecting characters."""
+        if not isinstance(params, dict) or not isinstance(params.get('paths'), list):
+            raise invalid_params('efmi.preparePaths requires a "paths" list')
+        from studio.core.mod_library.drop import classify_and_prepare_drop
+        staging_root = ctx.data_root / 'work' / 'dropped-efmi'
+        staging_root.mkdir(parents=True, exist_ok=True)
+        items: list[dict] = []
+        eff_paths: list[str] = []
+        unknown: list[str] = []
+        for raw in params['paths']:
+            src = Path(str(raw))
+            if not src.exists():
+                unknown.append(str(raw))
+                continue
+            try:
+                kind, targets = classify_and_prepare_drop(src, staging_root)
+            except Exception as exc:  # noqa: BLE001 - per-path isolation
+                unknown.append(f'{src.name} ({exc})')
+                continue
+            if kind == 'eff':
+                eff_paths.extend(str(t) for t in (targets or [src]))
+            elif kind == 'efmi':
+                for mod_dir in targets:
+                    dpath = Path(mod_dir)
+                    try:
+                        det, reason = auto_detect_character(None, dpath)
+                    except Exception:
+                        det, reason = None, ''
+                    items.append({
+                        'path': str(dpath),
+                        'name': dpath.name,
+                        'character': det or '',
+                        'reason': reason or '',
+                    })
+            else:
+                unknown.append(str(src))
+        return {'items': items, 'effPaths': eff_paths, 'unknown': unknown}
+
     registry['efmi.detectDirs'] = efmi_detect_dirs
     registry['efmi.scan'] = efmi_scan
     registry['efmi.inspect'] = efmi_inspect
     registry['efmi.convert'] = efmi_convert
+    registry['efmi.preparePaths'] = efmi_prepare_paths
 
 
 def _is_single_mod(inspect_result: dict) -> bool:

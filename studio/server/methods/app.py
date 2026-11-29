@@ -40,10 +40,13 @@ def register(registry: dict) -> None:
             from studio.server.rpc import invalid_params
             raise invalid_params('app.setLanguage requires "language"')
         import os
-        os.environ['EFMI2EFF_LANG'] = str(lang)
+        raw = str(lang).strip()
+        if raw.lower() in {'system', 'auto'}:
+            os.environ.pop('EFMI2EFF_LANG', None)
         from studio.i18n import set_language
-        set_language(str(lang))
-        return {'language': str(lang)}
+        resolved = set_language(raw)
+        os.environ['EFMI2EFF_LANG'] = resolved
+        return {'language': resolved}
 
     def app_check_updates(ctx: ServerContext, params):
         """Check GitHub releases for Studio/runtime/tool updates.
@@ -159,18 +162,26 @@ def register(registry: dict) -> None:
         opts = params if isinstance(params, dict) else {}
         title = str(opts.get('title') or 'Select File').replace("'", "''")
         file_filter = str(opts.get('filter') or 'All files (*.*)|*.*').replace("'", "''")
+        multiple = bool(opts.get('multiple'))
         initial_raw = str(opts.get('initialDir') or '').strip()
         initial = Path(initial_raw) if initial_raw and Path(initial_raw).is_dir() else ctx.data_root
         initial_esc = str(initial).replace("'", "''")
+        multi_line = "$d.Multiselect = $true; " if multiple else ""
+        write_block = (
+            "foreach ($f in $d.FileNames) { [Console]::WriteLine($f) }"
+            if multiple
+            else "[Console]::WriteLine($d.FileName)"
+        )
         ps_script = (
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
             "Add-Type -AssemblyName System.Windows.Forms; "
             "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+            f"{multi_line}"
             f"$d.Title = '{title}'; "
             f"$d.Filter = '{file_filter}'; "
             f"$d.InitialDirectory = '{initial_esc}'; "
             "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
-            "[Console]::Write($d.FileName) }"
+            f"{write_block} }}"
         )
         cp = subprocess.run(
             ['powershell.exe', '-NoProfile', '-STA', '-Command', ps_script],
@@ -179,8 +190,9 @@ def register(registry: dict) -> None:
             timeout=180,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
-        picked = cp.stdout.decode('utf-8', errors='replace').strip()
-        return {'path': picked}
+        raw = cp.stdout.decode('utf-8', errors='replace')
+        paths = [line.strip() for line in raw.splitlines() if line.strip()]
+        return {'path': paths[0] if paths else '', 'paths': paths}
 
     def app_open_path(ctx: ServerContext, params):
         """Open a local directory or reveal a file in Windows Explorer."""

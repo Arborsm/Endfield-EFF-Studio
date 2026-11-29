@@ -1,9 +1,9 @@
 /** Logs page: PySide6 LogPage parity with search filter, issues-only toggle, copy, and syntax colors. */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { makeStyles, Text, Button, Select, Checkbox, Input } from '@fluentui/react-components';
+import { makeStyles, Text, Button, Checkbox, Input } from '@fluentui/react-components';
 import { useJobStore } from '../../stores/jobStore';
-import { StudioCard, PageHeader } from '../../components/StudioPrimitives';
+import { PageContainer, StudioCard, PageHeader, StudioSelect } from '../../components/StudioPrimitives';
 import { CopyIcon, SearchIcon, TrashIcon } from '../../components/Icons';
 
 const useStyles = makeStyles({
@@ -13,9 +13,17 @@ const useStyles = makeStyles({
         alignItems: 'center',
         marginBottom: '12px',
         flexWrap: 'wrap',
+        flexShrink: 0,
+    },
+    streamCard: {
+        flex: 1,
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
     },
     stream: {
-        height: 'calc(100vh - 200px)',
+        flex: 1,
+        minHeight: 0,
         overflow: 'auto',
         fontFamily: 'Consolas, "Cascadia Mono", monospace',
         fontSize: '12px',
@@ -88,7 +96,7 @@ export function LogsPage() {
     };
 
     return (
-        <div>
+        <PageContainer fullHeight>
             <PageHeader
                 title={t('logs.title')}
                 actions={
@@ -119,14 +127,19 @@ export function LogsPage() {
                 >
                     {t('logs.onlyIssues', '仅看警告/错误')}
                 </Button>
-                <Select size="small" value={filter} onChange={(e) => setFilter(e.target.value)}>
-                    <option value="all">{t('logs.all')}</option>
-                    {jobIds.map((jobId) => (
-                        <option key={jobId} value={jobId}>
-                            {jobs[jobId]?.label ? `${jobs[jobId].label} (${jobId})` : jobId}
-                        </option>
-                    ))}
-                </Select>
+                <StudioSelect
+                    size="small"
+                    style={{ width: 175 }}
+                    value={filter}
+                    onChange={(val) => setFilter(val)}
+                    options={[
+                        { value: 'all', label: t('logs.all') },
+                        ...jobIds.map((jobId) => ({
+                            value: jobId,
+                            label: jobs[jobId]?.label ? `${jobs[jobId].label} (${jobId})` : jobId,
+                        })),
+                    ]}
+                />
                 <Checkbox
                     label={t('logs.autoscroll')}
                     checked={autoscroll}
@@ -134,7 +147,7 @@ export function LogsPage() {
                 />
             </div>
 
-            <StudioCard padding="10px 12px">
+            <StudioCard padding="10px 12px" className={styles.streamCard}>
                 <div className={styles.stream} ref={streamRef}>
                     {visible.length === 0 ? (
                         <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
@@ -160,6 +173,6 @@ export function LogsPage() {
                     )}
                 </div>
             </StudioCard>
-        </div>
+        </PageContainer>
     );
 }

@@ -2,7 +2,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Input, Spinner, Text } from '@fluentui/react-components';
-import { PillToggle } from '../../components/StudioPrimitives';
+import { PillToggle, StudioSelect } from '../../components/StudioPrimitives';
 import {
     ChevronDownIcon,
     ChevronRightIcon,
@@ -686,32 +686,21 @@ export function ViewerPanels({
                                                     })}
                                                 </div>
                                             ) : (
-                                                <select
-                                                    value={current}
-                                                    onChange={(e) => {
+                                                <StudioSelect
+                                                    size="small"
+                                                    value={String(current)}
+                                                    onChange={(val) => {
                                                         onPreviewVariable(null);
-                                                        onSetVariable(sw.variable, Number(e.target.value));
+                                                        onSetVariable(sw.variable, Number(val));
                                                     }}
-                                                    style={{
-                                                        width: '100%',
-                                                        borderRadius: 6,
-                                                        padding: '3px 6px',
-                                                        fontSize: 11.5,
-                                                        border: '1px solid rgba(128,140,160,0.3)',
-                                                        background: darkGlass ? 'rgba(20, 24, 34, 0.85)' : 'rgba(255, 255, 255, 0.85)',
-                                                        color: 'inherit',
-                                                    }}
-                                                >
-                                                    {values.map((val) => {
+                                                    options={values.map((val) => {
                                                         const pCount = sw.valuePartCounts?.[String(val)];
-                                                        return (
-                                                            <option key={val} value={val}>
-                                                                {val}
-                                                                {pCount ? ` (${pCount} 部件)` : ''}
-                                                            </option>
-                                                        );
+                                                        return {
+                                                            value: String(val),
+                                                            label: `${val}${pCount ? ` (${pCount} 部件)` : ''}`,
+                                                        };
                                                     })}
-                                                </select>
+                                                />
                                             )}
                                         </div>
                                     );

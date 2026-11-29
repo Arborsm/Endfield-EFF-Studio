@@ -295,3 +295,119 @@ body,
     background: #e81123;
     color: #ffffff;
 }
+
+/* ---- Modern Studio cards, segmented controls & independent filter rails ---- */
+
+.studio-seg-group {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px;
+    gap: 2px;
+    border-radius: 9px;
+    background: var(--studio-card-subtle);
+    border: 1px solid var(--studio-border);
+    flex-shrink: 0;
+}
+
+.studio-seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--studio-text-muted);
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.studio-seg-btn:hover {
+    color: var(--studio-text);
+    background: var(--studio-card-hover);
+}
+
+.studio-seg-btn-active {
+    background: var(--studio-card-bg);
+    color: var(--studio-text);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+.studio-seg-btn-danger.studio-seg-btn-active {
+    background: rgba(220, 38, 38, 0.16);
+    color: #ef4444;
+    box-shadow: none;
+}
+
+.studio-rail-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--studio-text-muted);
+    cursor: pointer;
+    font-size: 12.5px;
+    font-family: inherit;
+    text-align: left;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.studio-rail-btn:hover {
+    background: var(--studio-card-hover);
+    color: var(--studio-text);
+}
+
+.studio-rail-btn-active {
+    background: var(--studio-accent-soft);
+    color: var(--studio-text);
+    border-color: rgba(37, 99, 235, 0.25);
+    font-weight: 600;
+}
+
+.studio-mod-card {
+    border-radius: 12px;
+    background-color: var(--studio-card-bg);
+    border: 1px solid var(--studio-border);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.studio-mod-card:hover {
+    border-color: var(--studio-border-strong);
+    transform: translateY(-2px);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+}
+
+.studio-mod-card .studio-cover-img {
+    transition: transform 0.28s ease, filter 0.2s ease;
+}
+
+.studio-mod-card:hover .studio-cover-img {
+    transform: scale(1.03);
+}
+
+.studio-mod-card .studio-cover-hover {
+    opacity: 0;
+    transition: opacity 0.16s ease;
+}
+
+.studio-mod-card:hover .studio-cover-hover {
+    opacity: 1;
+}
+
+.studio-dropdown {
+    min-width: 0 !important;
+    border-radius: 8px !important;
+}

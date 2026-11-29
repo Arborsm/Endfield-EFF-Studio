@@ -7,7 +7,7 @@ import { call } from '../../rpc/client';
 import { UpdatesCard } from './UpdatesCard';
 import { MigrationBanner } from './MigrationBanner';
 import { useAppStore } from '../../stores/appStore';
-import { StudioCard, StatusPill, type PillTone } from '../../components/StudioPrimitives';
+import { PageContainer, StudioCard, StatusPill, type PillTone } from '../../components/StudioPrimitives';
 import { AppLogoMark, ConvertIcon, LibraryIcon, DepsIcon } from '../../components/Icons';
 
 const useStyles = makeStyles({
@@ -46,7 +46,6 @@ const useStyles = makeStyles({
         marginTop: '6px',
     },
     footerMeta: {
-        marginTop: '14px',
         padding: '10px 14px',
         borderRadius: '8px',
         backgroundColor: 'var(--studio-card-subtle)',
@@ -139,7 +138,7 @@ export function HomePage() {
               : t('home.readyFraction', '{{count}}/4 已就绪', { count: readySteps });
 
     return (
-        <div>
+        <PageContainer>
             <div className={styles.header}>
                 <AppLogoMark size={32} />
                 <Text as="h1" size={600} weight="semibold" style={{ margin: 0 }}>
@@ -295,19 +294,21 @@ export function HomePage() {
             </div>
 
             {info ? (
-                <div className={styles.footerMeta}>
-                    <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
-                        {t('home.version')}: {info.version} · Python {info.python}
-                        {info.frozen ? ' (frozen)' : ' (dev)'}
-                    </Text>
-                    <Text size={200} style={{ color: 'var(--studio-text-muted)', wordBreak: 'break-all' }}>
-                        {t('home.dataRoot')}: {info.dataRoot}
-                    </Text>
-                    <Text size={200} style={{ color: 'var(--studio-text-muted)', wordBreak: 'break-all' }}>
-                        {t('home.resourceRoot')}: {info.resourceRoot}
-                    </Text>
+                <div style={{ marginTop: 'auto', paddingTop: 14 }}>
+                    <div className={styles.footerMeta}>
+                        <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
+                            {t('home.version')}: {info.version} · Python {info.python}
+                            {info.frozen ? ' (frozen)' : ' (dev)'}
+                        </Text>
+                        <Text size={200} style={{ color: 'var(--studio-text-muted)', wordBreak: 'break-all' }}>
+                            {t('home.dataRoot')}: {info.dataRoot}
+                        </Text>
+                        <Text size={200} style={{ color: 'var(--studio-text-muted)', wordBreak: 'break-all' }}>
+                            {t('home.resourceRoot')}: {info.resourceRoot}
+                        </Text>
+                    </div>
                 </div>
             ) : null}
-        </div>
+        </PageContainer>
     );
 }

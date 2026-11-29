@@ -82,14 +82,15 @@ def _thumbnail_for(ctx: ServerContext, src: Path) -> Path | None:
 
 def _scan(ctx: ServerContext, params: dict | None) -> dict:
     plugin = _plugin_dir(ctx, params)
-    result = scan_eff_library(ctx.resource_root, plugin)
+    force = bool((params or {}).get('force')) if isinstance(params, dict) else False
+    result = scan_eff_library(ctx.resource_root, plugin, force=force)
     # Expose preview images through the fs root system. Thumbnails are
     # preferred: they decode in a fraction of the time the full-resolution
     # originals need, which keeps virtualized scrolling smooth.
     plugin_root = ctx.register_dynamic_root('game-plugin', plugin)
     cache_dir = ctx.data_root / 'cache' / 'thumbnails'
     cache_root = ctx.register_dynamic_root('thumbnails', cache_dir)
-    # Warm thumbnails in parallel: 200+ serial PIL decodes take seconds.
+    # Warm thumbnails in parallel only when not yet cached on disk.
     sources = [Path(e.get('preview_path') or '') for e in result['entries'] if e.get('preview_path')]
     thumbs: dict[str, Path | None] = {}
     if sources:
@@ -115,11 +116,14 @@ def _scan(ctx: ServerContext, params: dict | None) -> dict:
     return result
 
 
-def _changed(ctx: ServerContext) -> None:
+def _changed(ctx: ServerContext) -> dict:
     try:
-        ctx.notify('mods.changed', _scan(ctx, None))
+        snap = _scan(ctx, None)
+        ctx.notify('mods.changed', snap)
+        return snap
     except Exception:
         ctx.notify('mods.changed', {})
+        return {}
 
 
 def _folder_path(ctx: ServerContext, params: dict, *, must_exist: bool = True) -> tuple[Path, Path]:
@@ -150,8 +154,8 @@ def register(registry: dict) -> None:
         with _MUTATION_LOCK:
             plugin, path = _folder_path(ctx, params)
             result = activate_mod_in_library(ctx.resource_root, plugin, path.name)
-        _changed(ctx)
-        return {'result': result}
+        snap = _changed(ctx)
+        return {'result': result, 'scan': snap}
 
     def library_deactivate(ctx: ServerContext, params):
         if not isinstance(params, dict):
@@ -159,8 +163,8 @@ def register(registry: dict) -> None:
         with _MUTATION_LOCK:
             plugin, path = _folder_path(ctx, params)
             outcome = deactivate_mod_to_library(plugin, path.name)
-        _changed(ctx)
-        return {'result': outcome}
+        snap = _changed(ctx)
+        return {'result': outcome, 'scan': snap}
 
     def library_archive(ctx: ServerContext, params):
         if not isinstance(params, dict):
@@ -168,8 +172,8 @@ def register(registry: dict) -> None:
         with _MUTATION_LOCK:
             plugin, path = _folder_path(ctx, params)
             moved = archive_mods_to_library(ctx.resource_root, plugin, [path.name])
-        _changed(ctx)
-        return {'moved': moved}
+        snap = _changed(ctx)
+        return {'moved': moved, 'scan': snap}
 
     def library_delete(ctx: ServerContext, params):
         if not isinstance(params, dict):
@@ -180,8 +184,8 @@ def register(registry: dict) -> None:
             plugin, path = _folder_path(ctx, params)
             in_mods = bool(params.get('inMods', True))
             delete_eff_mod(plugin, path.name, in_mods)
-        _changed(ctx)
-        return {'deleted': path.name}
+        snap = _changed(ctx)
+        return {'deleted': path.name, 'scan': snap}
 
     def library_import(ctx: ServerContext, params):
         if not isinstance(params, dict) or not params.get('sourcePath'):
@@ -308,22 +312,40 @@ def register(registry: dict) -> None:
         """Enqueue conversions for all mods found by efmi.scan (or a subset)."""
         if not isinstance(params, dict):
             params = {}
+        from studio.core.characters import auto_detect_character
+        from studio.core.mod_library.efmi_scan import scan_efmi_mods_dir
         from studio.server.methods.queue import queue_for
         base = params.get('dir') or ctx.settings().get('efmi_mods_dir') or str(ctx.data_root / 'inputs' / 'efmi-mods')
-        from studio.core.mod_library.efmi_scan import scan_efmi_mods_dir
         mods = scan_efmi_mods_dir(Path(str(base)))
         names = params.get('names')
         if isinstance(names, list) and names:
             mods = [m for m in mods if m.get('name') in names]
         if not mods:
             return {'added': []}
+        default_install = str(params.get('installDir') or ctx.settings().get('install_dir') or '').strip()
         items = []
         for mod in mods:
-            item = {'modDir': mod['path'], 'name': mod.get('name', '')}
+            mod_path = Path(mod['path'])
             if params.get('character'):
-                item['character'] = str(params['character'])
-            if params.get('installDir'):
-                item['installDir'] = str(params['installDir'])
+                det = str(params['character'])
+                reason = 'manual'
+            else:
+                try:
+                    det_val, reason_val = auto_detect_character(None, mod_path)
+                    det = det_val or ''
+                    reason = reason_val or ''
+                except Exception:
+                    det, reason = '', ''
+            item = {
+                'modDir': mod['path'],
+                'name': mod.get('name', ''),
+                'character': det,
+                'detectedCharacter': det,
+                'detectionReason': reason,
+                'enabled': True,
+            }
+            if default_install:
+                item['installDir'] = default_install
             items.append(item)
         return {'added': queue_for(ctx).add(items)}
 
