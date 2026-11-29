@@ -15,7 +15,7 @@
         "@fluentui/react-components": "^9.75.3",
         "@tanstack/react-router": "^1.170.46",
         "@tanstack/react-virtual": "^3.14.28",
-        "@tauri-apps/api": "^2.8.0",
+        "@tauri-apps/api": "^2.13.0",
         "i18next": "^25.10.10",
         "react": "^19.2.0",
         "react-dom": "^19.2.0",

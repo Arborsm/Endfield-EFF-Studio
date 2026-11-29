@@ -13,6 +13,8 @@ import {
     Spinner,
 } from '@fluentui/react-components';
 import { call } from '../../rpc/client';
+import { UpdatesCard } from './UpdatesCard';
+import { MigrationBanner } from './MigrationBanner';
 import { useAppStore } from '../../stores/appStore';
 
 const useStyles = makeStyles({
@@ -102,6 +104,8 @@ export function HomePage() {
                     {t('home.goDeps')}
                 </Button>
             </div>
+            <MigrationBanner />
+            <UpdatesCard />
             {info ? (
                 <div className={styles.meta}>
                     <Text size={200}>

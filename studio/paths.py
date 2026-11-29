@@ -81,6 +81,18 @@ def read_launcher_config() -> dict:
         return {}
 
 
+def write_launcher_config(config: dict) -> Path:
+    """Persist the launcher config atomically next to its final location."""
+    path = _launcher_config_path()
+    if path is None:
+        raise RuntimeError('APPDATA is not set; cannot write launcher config')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp.replace(path)
+    return path
+
+
 def data_root() -> Path:
     """Return the writable user-data root.
 

@@ -1,0 +1,148 @@
+param(
+  [string]$Version = "",
+  [string]$Output = "",
+  [switch]$Zip,
+  [switch]$SkipPluginBuild,
+  [switch]$SkipFrontend,
+  [switch]$SkipFreeze,
+  [string]$AddonSource = "$env:APPDATA\Blender Foundation\Blender\5.2\scripts\addons\EFF_Blender"
+)
+# Tauri-era portable release assembly.
+#
+# Produces a portable directory with three executables at the root:
+#   Endfield-EFF-Studio.exe                        Tauri host (the shell)
+#   studio_backend-x86_64-pc-windows-msvc.exe      frozen JSON-RPC sidecar
+#   efmi2eff-cli.exe                               conversion CLI
+# plus the resource tree (studio/, tools/, locales/, config/, assets/,
+# plugins/, reference/, docs). User data (dependencies/, inputs/, outputs/,
+# work/) is NOT part of the package: the frozen backend resolves the exe
+# directory as data_root at first launch, so upgrading in place or pointing
+# the backend at an older portable root inherits everything.
+$ErrorActionPreference = 'Stop'
+$root = Resolve-Path "$PSScriptRoot/.."
+Push-Location $root
+try {
+  $py = "python"
+  if (Test-Path ".venv/Scripts/python.exe") {
+    $venvPy = (Resolve-Path ".venv/Scripts/python.exe").Path
+    try {
+      & $venvPy -c "import PyInstaller" *>$null
+      if ($LASTEXITCODE -eq 0) { $py = $venvPy }
+    } catch { }
+  }
+  if (-not $Version) {
+    $Version = (& $py -c "from studio.version import APP_VERSION; print(APP_VERSION)").Trim()
+  }
+  $pkgName = (& $py -c "from studio.version import PACKAGE_NAME; print(PACKAGE_NAME)").Trim()
+  if (-not $Output) {
+    $Output = "release/$pkgName-v$Version-win64-tauri"
+  }
+
+  if (-not $SkipPluginBuild) {
+    Write-Host "=== Building eff_mod_switcher.dll ==="
+    cmd /c "plugins\eff-mod-switcher\build.bat"
+    if ($LASTEXITCODE -ne 0) { throw "plugins/eff-mod-switcher/build.bat failed ($LASTEXITCODE)" }
+  }
+  $switcherDll = "plugins/eff-mod-switcher/bin/eff_mod_switcher.dll"
+  if (-not (Test-Path $switcherDll)) {
+    throw "Bundled plugin DLL not found: $switcherDll"
+  }
+
+  if (-not $SkipFreeze) {
+    Write-Host "=== Freezing studio_backend.exe ==="
+    & $py -m PyInstaller --noconfirm --clean studio-backend.spec
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller backend build failed" }
+
+    Write-Host "=== Freezing efmi2eff-cli.exe ==="
+    & $py -m PyInstaller --noconfirm --clean --onefile --console --name efmi2eff-cli `
+      --hidden-import=configparser --hidden-import=dataclasses --hidden-import=ast `
+      --hidden-import=numpy --hidden-import=PIL --hidden-import=PIL.Image `
+      --paths=. tools/convert_mod.py
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller CLI build failed" }
+  }
+
+  Write-Host "=== Building Tauri host (release, no bundle) ==="
+  Push-Location apps/studio-desktop
+  try {
+    # Must go through the Tauri CLI: bare `cargo build --release` lacks the
+    # TAURI_ENV_* setup, so the binary embeds devUrl instead of the dist assets.
+    & pnpm exec tauri build --no-bundle
+    if ($LASTEXITCODE -ne 0) { throw "tauri release build failed" }
+  } finally { Pop-Location }
+  $tauriExe = "apps/studio-desktop/src-tauri/target/release/studio-desktop.exe"
+  if (-not (Test-Path $tauriExe)) { throw "Tauri host exe missing: $tauriExe" }
+
+  Write-Host "=== Assembling portable layout at $Output ==="
+  if (Test-Path $Output) { Remove-Item -Recurse -Force $Output }
+  New-Item -ItemType Directory -Force $Output | Out-Null
+
+  Copy-Item $tauriExe "$Output/$pkgName.exe"
+  # sidecar.rs probes the target-triple-suffixed name first.
+  Copy-Item "dist/studio_backend.exe" "$Output/studio_backend-x86_64-pc-windows-msvc.exe"
+  Copy-Item "dist/efmi2eff-cli.exe" "$Output/"
+
+  foreach($pair in @(
+    @("studio", "studio"),
+    @("tools", "tools"),
+    @("locales", "locales")
+  )) {
+    if (Test-Path $pair[0]) {
+      robocopy $pair[0] "$Output/$($pair[1])" /E /XD __pycache__ blender_addons /XF *.pyc | Out-Host
+      if ($LASTEXITCODE -ge 8) { throw "robocopy $($pair[0]) failed with exit code $LASTEXITCODE" }
+      $global:LASTEXITCODE = 0
+    }
+  }
+  if (Test-Path "blender_addons") {
+    robocopy blender_addons "$Output/blender_addons" /E /XD __pycache__ /XF *.pyc *.zip | Out-Host
+    if ($LASTEXITCODE -ge 8) { throw "robocopy blender_addons failed" }
+    $global:LASTEXITCODE = 0
+    $previewAddonSource = "blender_addons/eff_preview_materials.py"
+    if (Test-Path $previewAddonSource) {
+      $previewZip = "$Output/blender_addons/eff_preview_materials_addon.zip"
+      if (Test-Path $previewZip) { Remove-Item -Force $previewZip }
+      Compress-Archive -Path $previewAddonSource -DestinationPath $previewZip -CompressionLevel Optimal
+    }
+  }
+
+  Copy-Item -Recurse config "$Output/config"
+  New-Item -ItemType Directory -Force "$Output/assets" | Out-Null
+  if (Test-Path "assets/app_icon.svg") { Copy-Item "assets/app_icon.svg" "$Output/assets/" }
+  if (Test-Path "assets/app_icon.ico") { Copy-Item "assets/app_icon.ico" "$Output/assets/" }
+  if (Test-Path "assets/character_icons") {
+    Copy-Item -Recurse "assets/character_icons" "$Output/assets/character_icons"
+  }
+
+  New-Item -ItemType Directory -Force "$Output/plugins/eff-mod-switcher/bin" | Out-Null
+  Copy-Item $switcherDll "$Output/plugins/eff-mod-switcher/bin/eff_mod_switcher.dll"
+  if (Test-Path "plugins/eff-mod-switcher/README.md") {
+    Copy-Item "plugins/eff-mod-switcher/README.md" "$Output/plugins/eff-mod-switcher/README.md"
+  }
+
+  if (Test-Path "reference/upstream/EFF-blender") {
+    New-Item -ItemType Directory -Force "$Output/reference/upstream" | Out-Null
+    Copy-Item -Recurse reference/upstream/EFF-blender "$Output/reference/upstream/EFF-blender"
+  }
+
+  if (Test-Path $AddonSource) {
+    New-Item -ItemType Directory -Force "$Output/addon-scripts/addons" | Out-Null
+    robocopy $AddonSource "$Output/addon-scripts/addons/EFF_Blender" /E /XD __pycache__ /XF *.pyc | Out-Host
+    if ($LASTEXITCODE -ge 8) { throw "robocopy addon failed" }
+    $global:LASTEXITCODE = 0
+  }
+
+  Copy-Item README.md "$Output/README.md" -ErrorAction SilentlyContinue
+  Copy-Item README.zh-CN.md "$Output/README.zh-CN.md" -ErrorAction SilentlyContinue
+  Copy-Item CHANGELOG.md "$Output/CHANGELOG.md" -ErrorAction SilentlyContinue
+  Copy-Item LICENSE "$Output/LICENSE" -ErrorAction SilentlyContinue
+  if (Test-Path docs) {
+    Copy-Item -Recurse docs "$Output/docs"
+  }
+
+  if ($Zip) {
+    $zipPath = "$Output.zip"
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    Compress-Archive -Path "$Output/*" -DestinationPath $zipPath -CompressionLevel Optimal
+    Write-Host "ZIP_WRITTEN $zipPath"
+  }
+  Write-Host "RELEASE_WRITTEN $Output"
+} finally { Pop-Location }

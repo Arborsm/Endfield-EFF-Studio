@@ -1,21 +1,125 @@
 {
-  "nav": { "home": "Home", "workspace": "Convert", "queue": "Queue", "library": "Library", "deps": "Dependencies", "logs": "Logs" },
-  "backend": { "connecting": "Connecting to backend…", "ready": "Backend ready", "degraded": "Backend degraded" },
+  "nav": {
+    "home": "Home",
+    "workspace": "Convert",
+    "queue": "Queue",
+    "library": "Library",
+    "deps": "Dependencies",
+    "logs": "Logs"
+  },
+  "backend": {
+    "connecting": "Connecting to backend…",
+    "ready": "Backend ready",
+    "degraded": "Backend degraded"
+  },
   "home": {
-    "title": "Environment", "blender": "Blender", "addon": "EFF add-on", "sharedTools": "Shared tools",
-    "animeStudio": "AnimeStudio", "gameDir": "Game directory", "ok": "Ready", "missing": "Missing",
-    "goDeps": "Open dependencies", "version": "Version", "dataRoot": "Data root", "resourceRoot": "Resource root"
+    "title": "Environment",
+    "blender": "Blender",
+    "addon": "EFF add-on",
+    "sharedTools": "Shared tools",
+    "animeStudio": "AnimeStudio",
+    "gameDir": "Game directory",
+    "ok": "Ready",
+    "missing": "Missing",
+    "goDeps": "Open dependencies",
+    "version": "Version",
+    "dataRoot": "Data root",
+    "resourceRoot": "Resource root",
+    "checkUpdates": "Check now",
+    "checkingUpdates": "checking…",
+    "migrationAdopt": "Adopt",
+    "migrationDoneBody": "Restart the application to use {{path}}",
+    "migrationDoneTitle": "Data root saved",
+    "migrationPlaceholder": "Path to the old portable folder",
+    "migrationTitle": "Fresh data location in use",
+    "noUpdateData": "no update data yet",
+    "updates": "Updates",
+    "updatesAvailable": "{{count}} update(s) available"
   },
   "deps": {
-    "title": "Dependencies", "probe": "Probe again", "install": "Install", "installAll": "Install all missing",
-    "cancel": "Cancel", "installing": "Installing", "path": "Path", "status": "Status", "customPath": "Custom path",
-    "blender": "Blender", "addon": "EFF Blender add-on", "animestudio": "AnimeStudio", "sharedTools": "EFF shared native tools",
-    "index": "EFF index", "gameDir": "Game directory"
+    "title": "Dependencies",
+    "probe": "Probe again",
+    "install": "Install",
+    "installAll": "Install all missing",
+    "cancel": "Cancel",
+    "installing": "Installing",
+    "path": "Path",
+    "status": "Status",
+    "customPath": "Custom path",
+    "blender": "Blender",
+    "addon": "EFF Blender add-on",
+    "animestudio": "AnimeStudio",
+    "sharedTools": "EFF shared native tools",
+    "index": "EFF index",
+    "gameDir": "Game directory"
   },
   "logs": {
-    "title": "Logs", "empty": "No logs yet", "clear": "Clear", "autoscroll": "Auto-scroll",
-    "filterJob": "Filter by job", "all": "All jobs"
+    "title": "Logs",
+    "empty": "No logs yet",
+    "clear": "Clear",
+    "autoscroll": "Auto-scroll",
+    "filterJob": "Filter by job",
+    "all": "All jobs"
   },
-  "jobs": { "running": "Running", "done": "Done", "error": "Failed", "cancelled": "Cancelled" },
-  "common": { "confirm": "Confirm", "cancel": "Cancel", "close": "Close", "language": "Language", "theme": "Theme", "dark": "Dark", "light": "Light", "system": "System" }
+  "jobs": {
+    "running": "Running",
+    "done": "Done",
+    "error": "Failed",
+    "cancelled": "Cancelled"
+  },
+  "common": {
+    "confirm": "Confirm",
+    "cancel": "Cancel",
+    "close": "Close",
+    "language": "Language",
+    "theme": "Theme",
+    "dark": "Dark",
+    "light": "Light",
+    "system": "System",
+    "dismiss": "Dismiss"
+  },
+  "library": {
+    "activate": "Activate",
+    "active": "active",
+    "activeCount": "active",
+    "archive": "Archive",
+    "archived": "archived",
+    "batchAdded": "queued {{count}} mod(s)",
+    "batchNone": "no EFMI mods found to convert",
+    "deactivate": "Deactivate",
+    "deleteConfirm": "Permanently delete this mod folder? This cannot be undone.",
+    "deleteTitle": "Delete mod",
+    "dropFailed": "{{count}} item(s) failed",
+    "dropImported": "imported {{count}} EFF package(s)",
+    "dropStaged": "queued {{count}} EFMI mod(s) for conversion",
+    "dropUnknown": "nothing recognized in dropped items",
+    "efmiBatch": "Convert all EFMI",
+    "import": "Import",
+    "importPath": "Path to .zip/.7z archive or mod folder",
+    "importRun": "Run import",
+    "inMods": "in mods",
+    "keybinds": "Keybinds",
+    "noGameDir": "Game directory is not configured. Set it in the dependencies page or settings.",
+    "noSwitches": "This package has no key switches.",
+    "search": "Search mods…",
+    "texopt": "Optimize textures",
+    "texoptNone": "no mods in the active folder to optimize",
+    "texoptStarted": "texture optimization started for {{count}} mod(s) ({{job}})"
+  },
+  "queue": {
+    "empty": "Queue is empty — add conversions from the workspace page",
+    "remove": "Remove",
+    "start": "Start queue"
+  },
+  "workspace": {
+    "character": "Character",
+    "components": "Components",
+    "convert": "Convert",
+    "draws": "Draws",
+    "installDir": "Install dir (optional)",
+    "profile": "Profile",
+    "selectMod": "Select a mod on the left",
+    "switches": "Switches",
+    "textureSize": "Max texture size"
+  }
 }

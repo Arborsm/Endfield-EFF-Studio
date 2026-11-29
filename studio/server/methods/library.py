@@ -243,16 +243,12 @@ def register(registry: dict) -> None:
             mode='w', suffix='.json', prefix='texopt-mods-', delete=False, encoding='utf-8')
         json.dump([str(p) for p in mod_dirs], spec)
         spec.close()
-        cli = ctx.resource_root / 'studio' / 'cli' / 'texopt.py'
         if getattr(sys, 'frozen', False):
-            spec_path = Path(spec.name)
-            try:
-                spec_path.unlink(missing_ok=True)
-            except Exception:
-                pass
-            raise invalid_params('texture optimization is not yet available in the frozen backend build')
-        cmd = [sys.executable, str(cli), '--mods', spec.name,
-               '--max-dim', str(int(params.get('maxDim') or 2048))]
+            cmd = [sys.executable, '--texopt-worker', '--mods', spec.name]
+        else:
+            cli = ctx.resource_root / 'studio' / 'cli' / 'texopt.py'
+            cmd = [sys.executable, str(cli), '--mods', spec.name]
+        cmd += ['--max-dim', str(int(params.get('maxDim') or 2048))]
         if params.get('backup'):
             cmd.append('--backup')
         if params.get('compressRgba') is False:

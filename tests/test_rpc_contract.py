@@ -21,7 +21,8 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 EXPECTED_METHODS = {
-    'app.info', 'app.shutdown', 'app.setLanguage', 'fs.roots',
+    'app.info', 'app.shutdown', 'app.setLanguage', 'app.checkUpdates',
+    'app.launcherState', 'app.setLauncherDataRoot', 'fs.roots',
     'settings.get', 'settings.set',
     'env.probe',
     'deps.list', 'deps.install', 'deps.cancel',

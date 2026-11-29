@@ -46,6 +46,9 @@ impl Drop for SidecarState {
 /// development checkouts; release builds resolve the backend relative to
 /// the executable instead.
 fn dev_repo_root() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo = manifest.ancestors().nth(3)?.to_path_buf();
     if repo.join("studio").join("server").join("__main__.py").is_file() {

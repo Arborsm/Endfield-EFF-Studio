@@ -64,7 +64,29 @@ def _prewarm_native_imports() -> None:
         pass
 
 
+def _run_texopt_worker(argv) -> int:
+    """Frozen-build escape hatch: the onefile backend doubles as the texopt
+    job process because PyInstaller executables cannot spawn ``python -m``.
+    Everything after ``--texopt-worker`` is forwarded to the texopt CLI."""
+    idx = argv.index('--texopt-worker')
+    forwarded = argv[idx + 1:]
+    _prewarm_native_imports()
+    import sys as _sys
+    from studio.cli.texopt import main as texopt_main
+    old_argv = _sys.argv
+    try:
+        _sys.argv = ['texopt'] + forwarded
+        return texopt_main()
+    finally:
+        _sys.argv = old_argv
+
+
 def main(argv=None) -> int:
+    if argv is None:
+        import sys as _sys
+        argv = _sys.argv[1:]
+    if '--texopt-worker' in argv:
+        return _run_texopt_worker(list(argv))
     args = parse_args(argv)
     if args.resource_root:
         resource_root = Path(args.resource_root).resolve()

@@ -36,6 +36,29 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        shell: pwsh
+        working-directory: apps/studio-desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Frontend gate (typecheck)
+        shell: pwsh
+        working-directory: apps/studio-desktop
+        run: pnpm exec tsc --noEmit
+
       - name: Build eff_mod_switcher.dll & run C++ unit tests
         shell: cmd
         run: plugins\eff-mod-switcher\build.bat
@@ -46,14 +69,16 @@ jobs:
           $ver = (python -c "from studio.version import APP_VERSION; print(APP_VERSION)").Trim()
           $pkg = (python -c "from studio.version import PACKAGE_NAME; print(PACKAGE_NAME)").Trim()
           $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } elseif ("${{ inputs.tag_name }}") { "${{ inputs.tag_name }}" } else { "v$ver" }
-          powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Version $ver -SkipPluginBuild -Zip
+          powershell -ExecutionPolicy Bypass -File packaging/build_tauri_release.ps1 -Version $ver -SkipPluginBuild -Zip
+          python scripts/smoke_backend.py dist/studio_backend.exe
+          if ($LASTEXITCODE -ne 0) { throw "backend smoke test failed" }
           New-Item -ItemType Directory -Force release/switcher-pkg | Out-Null
           Copy-Item plugins/eff-mod-switcher/bin/eff_mod_switcher.dll release/switcher-pkg/
           Copy-Item plugins/eff-mod-switcher/README.md release/switcher-pkg/
           Copy-Item -Recurse assets/character_icons release/switcher-pkg/eff_mod_switcher_icons
           Compress-Archive -Path "release/switcher-pkg/*" -DestinationPath "release/eff-mod-switcher-v$ver-win64.zip" -Force
           echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
-          echo "STUDIO_ZIP=release/$pkg-v$ver-win64.zip" >> $env:GITHUB_ENV
+          echo "STUDIO_ZIP=release/$pkg-v$ver-win64-tauri.zip" >> $env:GITHUB_ENV
           echo "SWITCHER_ZIP=release/eff-mod-switcher-v$ver-win64.zip" >> $env:GITHUB_ENV
           python -m studio.core.changelog $tag --output release/RELEASE_NOTES.md
 
