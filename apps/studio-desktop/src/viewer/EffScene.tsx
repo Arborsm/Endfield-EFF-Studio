@@ -15,6 +15,7 @@ import {
     computeLightDirection,
     createEffOutlineMaterial,
     DEFAULT_SHADING_CONFIG,
+    measureEfmiFaceAxes,
     updateEffToonFrame,
     type EffLighting,
     type EffShadingConfig,
@@ -164,6 +165,15 @@ export function EffScene({
         eyeOverlays: Map<string, THREE.Mesh>;
         partVisibility: Map<string, boolean>;
         skeletonRootRef?: THREE.Bone;
+        faceAxes: {
+            bone: THREE.Bone;
+            restInverse: THREE.Matrix4;
+            forward0: THREE.Vector3;
+            right0: THREE.Vector3;
+            forward: THREE.Vector3;
+            right: THREE.Vector3;
+            delta: THREE.Matrix4;
+        } | null;
         faceRigData: WarfarinFaceRigData | null;
         faceRig: FaceExpressionRig | null;
         shading: EffShadingConfig;
@@ -182,8 +192,8 @@ export function EffScene({
         if (!mount) return;
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 200);
-        camera.position.set(0.45, 1.25, 2.35);
+        const camera = new THREE.PerspectiveCamera(20, 1, 0.01, 200);
+        camera.position.set(0.9, 1.35, 4.7);
 
         const renderer = new THREE.WebGLRenderer({
             alpha: true,
@@ -284,6 +294,7 @@ export function EffScene({
             outlines,
             eyeOverlays,
             partVisibility,
+            faceAxes: null,
             faceRigData: null,
             faceRig: null,
             shading,
@@ -323,7 +334,10 @@ export function EffScene({
             const center = box.getCenter(new THREE.Vector3());
             const sizeVec = box.getSize(new THREE.Vector3());
             const height = Math.max(sizeVec.y, 0.4);
-            const dist = Math.max(sizeVec.length() * 0.88, 0.6);
+            const halfFov = Math.max(THREE.MathUtils.degToRad(camera.fov * 0.5), 0.01);
+            const verticalDist = (height * 1.12) / (2 * Math.tan(halfFov));
+            const horizontalDist = (Math.max(sizeVec.x, 0.2) * 1.12) / (2 * Math.tan(halfFov) * Math.max(camera.aspect, 0.1));
+            const dist = Math.max(verticalDist, horizontalDist, 0.6);
 
             let target = center.clone();
             let offset = new THREE.Vector3(dist * 0.25, height * 0.08, dist);
@@ -385,11 +399,26 @@ export function EffScene({
                 st.shadowLight.target.position.copy(st.controls.target);
                 st.shadowLight.target.updateMatrixWorld();
 
+                if (st.faceAxes) {
+                    const axes = st.faceAxes;
+                    axes.bone.updateWorldMatrix(true, false);
+                    axes.delta.copy(axes.bone.matrixWorld).multiply(axes.restInverse);
+                    axes.forward.copy(axes.forward0).transformDirection(axes.delta).normalize();
+                    axes.right.copy(axes.right0).transformDirection(axes.delta).normalize();
+                }
+
                 st.scene.traverse((obj) => {
                     const mesh = obj as THREE.Mesh;
                     if (mesh.isMesh) {
                         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-                        for (const mat of mats) updateEffToonFrame(mat, st.camera, st.shading, vw, vh);
+                        for (const mat of mats) {
+                            const shader = mat as THREE.ShaderMaterial;
+                            if (st.faceAxes && shader.uniforms?.faceForward && shader.uniforms?.faceRight) {
+                                shader.uniforms.faceForward.value.copy(st.faceAxes.forward);
+                                shader.uniforms.faceRight.value.copy(st.faceAxes.right);
+                            }
+                            updateEffToonFrame(mat, st.camera, st.shading, vw, vh);
+                        }
                     }
                 });
                 st.renderer.render(st.scene, st.camera);
@@ -659,6 +688,7 @@ export function EffScene({
         st.faceRig?.dispose();
         st.faceRig = null;
         st.skeletonRootRef = undefined;
+        st.faceAxes = null;
         let skeletonRoot: THREE.Bone | null = null;
 
         for (const part of parts) {
@@ -768,6 +798,27 @@ export function EffScene({
                 st.eyeOverlays.set(part.name, overlayMesh);
             }
         }
+        const facePart = parts.find((part) => {
+            const mats = part.materials ?? materials;
+            return mats.some((mat) => mat.userData?.role === 'face') && part.skeleton;
+        });
+        if (facePart?.skeleton) {
+            const measured = measureEfmiFaceAxes(facePart.geometry);
+            const head = facePart.skeleton.bones.find((bone) => /head/i.test(bone.name));
+            if (measured && head) {
+                head.updateWorldMatrix(true, false);
+                st.faceAxes = {
+                    bone: head,
+                    restInverse: head.matrixWorld.clone().invert(),
+                    forward0: measured.forward.clone().normalize(),
+                    right0: measured.right.clone().normalize(),
+                    forward: measured.forward.clone().normalize(),
+                    right: measured.right.clone().normalize(),
+                    delta: new THREE.Matrix4(),
+                };
+            }
+        }
+
         if (st.faceRigData && st.skeletonRootRef) {
             st.faceRig = new FaceExpressionRig(st.faceRigData, st.skeletonRootRef);
         }

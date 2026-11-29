@@ -331,7 +331,8 @@ vec3 efmiRampTint(vec3 color, vec3 ramp) {
 }
 
 void efmiTones(vec3 albedo, out vec3 shadowTone, out vec3 deepTone) {
-    shadowTone = albedo * efmiShadowBrightness * matShadowBrightness * 0.96 * skinLightAmb;
+    float shadowControl = efmiShadowBrightness / 0.55;
+    shadowTone = albedo * matShadowBrightness * shadowControl * 0.96 * 0.8;
     if (abs(matShadowSaturation - 1.0) > 0.01) {
         float l = efmiLuma(shadowTone);
         shadowTone = max(vec3(0.0), vec3(l) + matShadowSaturation * (shadowTone - vec3(l)));
@@ -470,11 +471,11 @@ void main() {
 
     vec3 shadowTone, deepTone;
     efmiTones(albedo, shadowTone, deepTone);
-    vec3 surface = mix(deepTone, shadowTone, clamp(ramp.a + cameraFacing, 0.0, 1.0));
     if (useShadowLut > 0.5) {
-        vec3 lutSample = sampleShadowLut3D(linearToSrgb3(surface));
-        surface = mix(lutSample, surface, 0.35);
+        shadowTone = sampleShadowLut3D(linearToSrgb3(albedo)) * (0.96 * 0.8);
+        deepTone = 0.65 * shadowTone;
     }
+    vec3 surface = mix(deepTone, shadowTone, clamp(ramp.a + cameraFacing, 0.0, 1.0));
     surface = efmiRampTint(mix(surface, litTone * 0.96, lit), ramp.rgb);
     vec3 irradiance = efmiIrradiance(n, lit, skin);
     vec3 toon = surface * irradiance;

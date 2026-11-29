@@ -144,7 +144,7 @@ export function ViewerPage() {
     const [showGrid, setShowGrid] = useState(false);
 
     const [shading, setShading] = useState<EffShadingConfig>({ ...DEFAULT_SHADING_CONFIG });
-    const [fov, setFov] = useState(40);
+    const [fov, setFov] = useState(20);
     const [turntable, setTurntable] = useState(false);
     const [turntableSpeed, setTurntableSpeed] = useState(0.6);
     const [cameraLocked, setCameraLocked] = useState(false);
