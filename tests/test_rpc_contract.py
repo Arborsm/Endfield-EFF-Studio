@@ -35,6 +35,7 @@ EXPECTED_METHODS = {
     'library.scan', 'library.activate', 'library.deactivate', 'library.archive',
     'library.delete', 'library.import', 'library.getSwitches', 'library.saveSwitches',
     'library.optimizeTextures', 'library.drop', 'library.efmiBatch',
+    'viewer.describe', 'viewer.texture',
 }
 
 

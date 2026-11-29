@@ -5,7 +5,8 @@
     "queue": "Queue",
     "library": "Library",
     "deps": "Dependencies",
-    "logs": "Logs"
+    "logs": "Logs",
+    "viewer": "Viewer"
   },
   "backend": {
     "connecting": "Connecting to backend…",

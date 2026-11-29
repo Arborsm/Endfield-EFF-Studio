@@ -6,6 +6,7 @@ import { LogsPage } from './pages/logs/LogsPage';
 import { WorkspacePage } from './pages/workspace/WorkspacePage';
 import { QueuePage } from './pages/queue/QueuePage';
 import { LibraryPage } from './pages/library/LibraryPage';
+import { ViewerPage } from './pages/viewer/ViewerPage';
 
 const rootRoute = createRootRoute({
     component: () => (
@@ -20,9 +21,10 @@ const depsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/deps', 
 const workspaceRoute = createRoute({ getParentRoute: () => rootRoute, path: '/workspace', component: WorkspacePage });
 const queueRoute = createRoute({ getParentRoute: () => rootRoute, path: '/queue', component: QueuePage });
 const libraryRoute = createRoute({ getParentRoute: () => rootRoute, path: '/library', component: LibraryPage });
+const viewerRoute = createRoute({ getParentRoute: () => rootRoute, path: '/viewer', component: ViewerPage });
 const logsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/logs', component: LogsPage });
 
-const routeTree = rootRoute.addChildren([homeRoute, workspaceRoute, queueRoute, libraryRoute, depsRoute, logsRoute]);
+const routeTree = rootRoute.addChildren([homeRoute, workspaceRoute, queueRoute, libraryRoute, viewerRoute, depsRoute, logsRoute]);
 
 export const router = createRouter({ routeTree });
 

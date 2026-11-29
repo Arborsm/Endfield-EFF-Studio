@@ -5,7 +5,8 @@
     "queue": "队列",
     "library": "模组库",
     "deps": "依赖",
-    "logs": "日志"
+    "logs": "日志",
+    "viewer": "查看器"
   },
   "backend": {
     "connecting": "后端连接中…",
