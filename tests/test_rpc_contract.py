@@ -35,7 +35,7 @@ EXPECTED_METHODS = {
     'library.scan', 'library.activate', 'library.deactivate', 'library.archive',
     'library.delete', 'library.import', 'library.getSwitches', 'library.saveSwitches',
     'library.optimizeTextures', 'library.drop', 'library.efmiBatch',
-    'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig',
+    'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.decoClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig',
     'gb.categories', 'gb.feed', 'gb.detail', 'gb.download',
 }
 

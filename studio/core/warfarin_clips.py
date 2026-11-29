@@ -488,6 +488,51 @@ def get_character_face_rig(data_root: Path, resource_root: Path | None, characte
     return {'matched': chr_key, 'face': None}
 
 
+def get_character_deco_clip(
+    data_root: Path,
+    resource_root: Path | None,
+    character_hint: str,
+    clip_file: str,
+) -> dict:
+    """Resolve the deco/companion animation clip that Warfarin pairs with a character clip.
+
+    The character catalog entry points to a compact deco manifest. That manifest
+    is generic per character: item ``n`` identifies the companion GLB prop and
+    ``clips[character_clip][n]`` identifies the matching companion animation.
+    We use only the animation metadata here; the local game asset itself is
+    reconstructed from the AnimeStudio-exported EFF package.
+    """
+    del resource_root  # clip cache lookup is handled by ensure_clip_downloaded
+    cache_dir = data_root / 'work' / 'warfarin-cache'
+    catalog, version = _load_catalog(cache_dir)
+    models = catalog.get('models') or {}
+    chr_key = resolve_character_key(character_hint, models)
+    if not chr_key or '/' in clip_file or '\\' in clip_file or '..' in clip_file:
+        return {'matched': chr_key, 'clip': None}
+    entry = models.get(chr_key) or {}
+    deco_hash = str(entry.get('deco') or '')
+    if not deco_hash:
+        return {'matched': chr_key, 'clip': None}
+    deco = _fetch_and_cache_data_json(cache_dir / chr_key / 'deco.json', deco_hash, version, cache_dir)
+    if not isinstance(deco, dict):
+        return {'matched': chr_key, 'clip': None}
+    item = next((it for it in deco.get('items') or [] if isinstance(it, dict) and it.get('kind') == 'deco' and it.get('file')), None)
+    if not item:
+        return {'matched': chr_key, 'clip': None}
+    cfg = ((deco.get('clips') or {}).get(clip_file) or {}).get(str(item.get('n')))
+    if not isinstance(cfg, dict) or cfg.get('shows') is False:
+        return {'matched': chr_key, 'clip': None}
+    out = {
+        'matched': chr_key,
+        'clip': {
+            'file': str(cfg.get('file') or ''),
+            'loop': bool(cfg.get('loop')),
+            'item': int(item.get('n') or 0),
+        },
+    }
+    return out
+
+
 def ensure_clip_downloaded(
     data_root: Path,
     resource_root: Path | None,

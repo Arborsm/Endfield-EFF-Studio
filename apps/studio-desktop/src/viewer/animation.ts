@@ -63,8 +63,11 @@ export function bakeClipForSkeleton(
     });
 
     const drivenNames = new Set<string>();
+    const scaleDrivenNames = new Set<string>();
     for (const track of clip.tracks) {
-        drivenNames.add(track.name.slice(0, track.name.lastIndexOf('.')));
+        const nodeName = track.name.slice(0, track.name.lastIndexOf('.'));
+        drivenNames.add(nodeName);
+        if (track.name.endsWith('.scale')) scaleDrivenNames.add(nodeName);
     }
     const unresolved: string[] = [];
     const targetBones: THREE.Bone[] = [];
@@ -80,17 +83,45 @@ export function bakeClipForSkeleton(
     const quat = new THREE.Quaternion();
     const scale = new THREE.Vector3();
 
-    effRoot.updateMatrixWorld(true);
-    nodes.updateMatrixWorld(true);
-    const effRestWorld = new Map<THREE.Bone, THREE.Matrix4>();
-    const restLocal = new Map<THREE.Bone, { p: THREE.Vector3; q: THREE.Quaternion }>();
+    const preBakeLocal = new Map<THREE.Bone, { p: THREE.Vector3; q: THREE.Quaternion; s: THREE.Vector3 }>();
     effRoot.traverse((obj) => {
         if ((obj as THREE.Bone).isBone) {
             const bone = obj as THREE.Bone;
-            effRestWorld.set(bone, bone.matrixWorld.clone());
-            restLocal.set(bone, { p: bone.position.clone(), q: bone.quaternion.clone() });
+            preBakeLocal.set(bone, { p: bone.position.clone(), q: bone.quaternion.clone(), s: bone.scale.clone() });
+            const rest = bone.userData.effRest as { p: THREE.Vector3; q: THREE.Quaternion; s: THREE.Vector3 } | undefined;
+            if (rest) {
+                bone.position.copy(rest.p);
+                bone.quaternion.copy(rest.q);
+                bone.scale.copy(rest.s);
+            }
         }
     });
+
+    effRoot.updateMatrixWorld(true);
+    nodes.updateMatrixWorld(true);
+    const effRestWorld = new Map<THREE.Bone, THREE.Matrix4>();
+    const restLocal = new Map<THREE.Bone, { p: THREE.Vector3; q: THREE.Quaternion; s: THREE.Vector3 }>();
+    const allBones: THREE.Bone[] = [];
+    effRoot.traverse((obj) => {
+        if ((obj as THREE.Bone).isBone) {
+            const bone = obj as THREE.Bone;
+            allBones.push(bone);
+            effRestWorld.set(bone, bone.matrixWorld.clone());
+            restLocal.set(bone, { p: bone.position.clone(), q: bone.quaternion.clone(), s: bone.scale.clone() });
+        }
+    });
+    const restLocalMatrix = new Map<THREE.Bone, THREE.Matrix4>();
+    for (const bone of allBones) {
+        const parent = bone.parent as THREE.Bone | null;
+        const parentRest = parent && (parent as THREE.Bone).isBone ? effRestWorld.get(parent) : undefined;
+        const boneRest = effRestWorld.get(bone);
+        if (boneRest) {
+            restLocalMatrix.set(
+                bone,
+                (parentRest ? parentRest.clone().invert() : new THREE.Matrix4()).multiply(boneRest),
+            );
+        }
+    }
 
     // Align GLB rest world basis to EFF rest world basis per bone:
     //   effWorld(t) = glbWorld(t) * (glbRestWorld^-1 * effRestWorld)
@@ -112,9 +143,11 @@ export function bakeClipForSkeleton(
     const times: number[] = [];
     const posData = new Map<string, number[]>();
     const quatData = new Map<string, number[]>();
+    const scaleData = new Map<string, number[]>();
     for (const bone of targetBones) {
         posData.set(bone.name, []);
         quatData.set(bone.name, []);
+        scaleData.set(bone.name, []);
     }
 
     for (let f = 0; f < frameCount; f++) {
@@ -132,39 +165,41 @@ export function bakeClipForSkeleton(
             effWorlds.set(bone, effWorld.clone());
         }
 
-        for (const bone of targetBones) {
-            const we = effWorlds.get(bone);
-            if (!we) continue;
-            let ancestor = bone.parent as THREE.Bone | null;
-            let parentWorld: THREE.Matrix4 | null = null;
-            while (ancestor && (ancestor as THREE.Bone).isBone) {
-                const driven = effWorlds.get(ancestor);
-                if (driven) {
-                    parentWorld = driven;
-                    break;
-                }
-                if (effRestWorld.has(ancestor)) {
-                    parentWorld = effRestWorld.get(ancestor)!;
-                    break;
-                }
-                ancestor = ancestor.parent as THREE.Bone | null;
-            }
-            if (parentWorld) {
-                local.copy(parentWorld).invert().multiply(we);
+        const frameWorlds = new Map<THREE.Bone, THREE.Matrix4>();
+        const drivenLocals = new Map<THREE.Bone, THREE.Matrix4>();
+        for (const bone of allBones) {
+            const parent = bone.parent as THREE.Bone | null;
+            const parentWorld = parent && (parent as THREE.Bone).isBone
+                ? frameWorlds.get(parent) ?? new THREE.Matrix4()
+                : new THREE.Matrix4();
+            const drivenWorld = effWorlds.get(bone);
+            if (drivenWorld) {
+                const drivenLocal = parentWorld.clone().invert().multiply(drivenWorld);
+                drivenLocals.set(bone, drivenLocal);
+                frameWorlds.set(bone, drivenWorld.clone());
             } else {
-                local.copy(we);
+                const rest = restLocalMatrix.get(bone) ?? new THREE.Matrix4();
+                frameWorlds.set(bone, parentWorld.clone().multiply(rest));
             }
+        }
+
+        for (const bone of targetBones) {
+            const drivenLocal = drivenLocals.get(bone);
+            if (!drivenLocal) continue;
+            local.copy(drivenLocal);
             local.decompose(pos, quat, scale);
             posData.get(bone.name)!.push(pos.x, pos.y, pos.z);
             quatData.get(bone.name)!.push(quat.x, quat.y, quat.z, quat.w);
+            scaleData.get(bone.name)!.push(scale.x, scale.y, scale.z);
         }
     }
 
-    for (const bone of targetBones) {
-        const rest = restLocal.get(bone);
-        if (rest) {
-            bone.position.copy(rest.p);
-            bone.quaternion.copy(rest.q);
+    for (const bone of allBones) {
+        const before = preBakeLocal.get(bone);
+        if (before) {
+            bone.position.copy(before.p);
+            bone.quaternion.copy(before.q);
+            bone.scale.copy(before.s);
         }
     }
     effRoot.updateMatrixWorld(true);
@@ -176,8 +211,12 @@ export function bakeClipForSkeleton(
         const quats = quatData.get(bone.name)!;
         if (!positions.length) continue;
         resolved++;
+        const scales = scaleData.get(bone.name)!;
         tracks.push(new THREE.VectorKeyframeTrack(`${bone.name}.position`, times.slice(0, positions.length / 3), positions));
         tracks.push(new THREE.QuaternionKeyframeTrack(`${bone.name}.quaternion`, times.slice(0, quats.length / 4), quats));
+        if (scaleDrivenNames.has(bone.name)) {
+            tracks.push(new THREE.VectorKeyframeTrack(`${bone.name}.scale`, times.slice(0, scales.length / 3), scales));
+        }
     }
 
     mixer.stopAllAction();

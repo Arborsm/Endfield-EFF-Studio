@@ -102,6 +102,7 @@ export interface PackageModel {
     shapeControls: Array<{ section: string; variable: string; label: string; min: string; max: string }>;
     stateIni?: Record<string, string> | null;
     toonTextures?: Record<string, Record<string, { rootId: string; relativePath: string }>>;
+    companions?: PackageModel[];
 }
 
 export interface ViewerPackageItem {

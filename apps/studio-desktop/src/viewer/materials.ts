@@ -55,6 +55,9 @@ export interface MaterialProps {
     useSdf?: boolean;
     useLineMap?: boolean;
     useMatcap?: boolean;
+    furDyeEnable?: boolean;
+    furDirMapEnable?: boolean;
+    furDyeIntensity?: number;
     shadowBrightness?: number;
     shadowSaturation?: number;
     specular?: number;
@@ -115,6 +118,7 @@ export function parseEffmatBindings(payload: string): Record<string, string> {
 export function classifyMaterialRole(materialKey: string, sourceName = ''): ToonRole {
     const lower = `${materialKey} ${sourceName}`.toLowerCase();
     if (lower.includes('hairt')) return 'hairt';
+    if (lower.includes('fur')) return 'fur';
     if (lower.includes('hair')) return 'hair';
     if (lower.includes('iris') || (lower.includes('eye') && !lower.includes('brow') && !lower.includes('lash') && !lower.includes('shadow'))) {
         return 'eye';
@@ -338,6 +342,9 @@ export class MaterialFactory {
             materialKey,
             `${props.name ?? ''} ${props.source ?? ''} ${section?.sourcePath ?? ''}`,
         );
+        const furInfo = role === 'fur' && props.furDyeEnable === true
+            ? await this.resolveSlot(materialKey, section, ['_FurDyeMap'], false)
+            : null;
         const transparent = Boolean(props.transparent) || role === 'hairt';
         // Avoid discarding opaque cloth/skin whose alpha stores a shading mask rather than opacity.
         const alphaCutoff = !transparent && props.alphaClip && !rule?.tile ? (props.cutoff ?? 0.35) : 0;
@@ -348,7 +355,9 @@ export class MaterialFactory {
             diffuseSrgb: albedoInfo?.srgb ?? true,
             ramp: rampInfo?.texture ?? null,
             light: lightInfo?.texture ?? null,
-            normal: normalInfo?.texture ?? null,
+            normal: role === 'fur' ? null : normalInfo?.texture ?? null,
+            furMap: furInfo?.texture ?? null,
+            furMix: props.furDyeEnable === false ? 0 : (props.furDyeIntensity ?? 0),
             sdf: sdfInfo?.texture ?? null,
             materialMap: matMaskInfo?.texture ?? null,
             highlightMap: highlightInfo?.texture ?? null,

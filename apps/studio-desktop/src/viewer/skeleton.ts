@@ -143,6 +143,14 @@ export function rebuildSkeleton(palettes: Array<{ bonePaths: string[]; bindposes
         inverseBinds.push(invBind ? invBind.clone() : world.clone().invert());
     }
 
+    for (const bone of bones) {
+        bone.userData.effRest = {
+            p: bone.position.clone(),
+            q: bone.quaternion.clone(),
+            s: bone.scale.clone(),
+        };
+    }
+
     const rootPath = ordered[0];
     return { root: boneForPath.get(rootPath)!, bones, indexByPath, inverseBinds };
 }

@@ -79,6 +79,7 @@ export interface EffSceneHandle {
     setAutoBlink: (enabled: boolean) => void;
     setFollowClipFace: (enabled: boolean) => void;
     setClipFaceAnim: (animName: string | null) => void;
+    setCompanionClip: (clip: THREE.AnimationClip | null, loop?: boolean) => void;
 }
 
 function createFloorRingsTexture(lightMode: boolean): THREE.CanvasTexture {
@@ -274,6 +275,9 @@ export function EffScene({
         const eyeOverlays = new Map<string, THREE.Mesh>();
         const partVisibility = new Map<string, boolean>();
         const animator = new ViewerAnimator();
+        let companionMixer: THREE.AnimationMixer | null = null;
+        let companionAction: THREE.AnimationAction | null = null;
+        let companionLoop = true;
 
         const shading: EffShadingConfig = { ...DEFAULT_SHADING_CONFIG };
         const stage: StageOptions = {
@@ -379,9 +383,15 @@ export function EffScene({
             const st = stateRef.current;
             if (st) {
                 animator.update();
+                const playback = animator.getPlaybackState();
+                if (companionAction && companionMixer) {
+                    const clipDuration = companionAction.getClip().duration || 1;
+                    const sourceTime = playback.active ? playback.currentTime : 0;
+                    companionAction.time = companionLoop ? sourceTime % clipDuration : Math.min(sourceTime, clipDuration);
+                    companionMixer.update(0);
+                }
                 if (st.faceRig) {
-                    const pState = animator.getPlaybackState();
-                    st.faceRig.update(dt / 1000, pState.active ? pState.currentTime : 0);
+                    st.faceRig.update(dt / 1000, playback.active ? playback.currentTime : 0);
                 }
                 if (st.turntable && st.controls.enabled) {
                     const offset = st.camera.position.clone().sub(st.controls.target);
@@ -632,6 +642,25 @@ export function EffScene({
             },
             setClipFaceAnim: (animName) => {
                 stateRef.current?.faceRig?.setClipFaceAnim(animName);
+            },
+            setCompanionClip: (clip, loop = true) => {
+                const st = stateRef.current;
+                companionMixer = null;
+                companionAction = null;
+                companionLoop = loop;
+                if (!st || !clip || !st.skeletonRootRef) return;
+                // The shared skeleton uses one `Root` for both the character and
+                // companion branches. Warfarin companion clips animate that root
+                // as well; applying it here would drag the character along, so
+                // only the companion branch below Root is transplanted.
+                const tracks = clip.tracks.filter((track) => !track.name.startsWith('Root.'));
+                if (!tracks.length) return;
+                const branchClip = new THREE.AnimationClip(`${clip.name}:companion`, clip.duration, tracks);
+                companionMixer = new THREE.AnimationMixer(st.skeletonRootRef);
+                companionAction = companionMixer.clipAction(branchClip);
+                companionAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+                companionAction.clampWhenFinished = true;
+                companionAction.play();
             },
         });
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from studio.core.effres import EffresError, read_material_resource, read_mesh_resource_meta
 from studio.core.warfarin_clips import (
     ensure_clip_downloaded,
+    get_character_deco_clip,
     get_character_face_rig,
     list_character_clips,
     resolve_character_key,
@@ -290,6 +291,8 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
             ('_UseSDFLightmap', 'useSdf'),
             ('_UseLineMap', 'useLineMap'),
             ('_UseMatcap', 'useMatcap'),
+            ('_FurDyeEnable', 'furDyeEnable'),
+            ('_FurDirMapEnable', 'furDirMapEnable'),
             ('_EnableOutline', 'enableOutline'),
             ('_EnableOutlineMask', 'enableOutlineMask'),
             ('_OutlineTransparent', 'outlineTransparent'),
@@ -311,6 +314,7 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
             ('_AnisotropyValue2', 'anisotropyValue2'),
             ('_AnisotropyRange2', 'anisotropyRange2'),
             ('_AnisotropyEdgeFade', 'anisotropyEdgeFade'),
+            ('_FurDyeIntensity', 'furDyeIntensity'),
             ('_OutlineWidth', 'outlineWidth'),
             ('_OutlineColorBrightness', 'outlineBrightness'),
             ('_OutlineColorSaturation', 'outlineSaturation'),
@@ -683,6 +687,37 @@ def register(registry: dict) -> None:
         model['texCacheDir'] = str(cache_dir)
         model['texCacheRootId'] = tex_cache_root_id
         model['toonTextures'] = _resolve_toon_textures(ctx, model)
+
+        # Ability-entity companions (for example Ardelia's sheep) are separate
+        # prefabs in the game data, not meshes inside the character postmodel.
+        # When they have been exported with AnimeStudio into the local official
+        # source cache, expose them as secondary package descriptions so the
+        # viewer can reconstruct them through the same EFFMESH/EFFMAT path.
+        companions = []
+        actor = str(model.get('actor') or '').strip().lower()
+        source_root = (ctx.data_root / 'inputs' / 'eff-character-sources').resolve()
+        if actor and source_root.is_dir():
+            patterns = [
+                f'abilityentity_chr_*_{actor}_*_postmodel.eff',
+                f'abilityentity_*_{actor}_*_postmodel.eff',
+            ]
+            seen = set()
+            for pattern in patterns:
+                for comp_dir in sorted(source_root.glob(pattern)):
+                    comp_dir = comp_dir.resolve()
+                    if comp_dir in seen or comp_dir == pkg_dir or not (comp_dir / 'mod.ini').is_file():
+                        continue
+                    seen.add(comp_dir)
+                    comp_model = describe_package(comp_dir)
+                    comp_root_id = ctx.register_dynamic_root('viewer-companion', comp_dir)
+                    comp_model['rootId'] = comp_root_id
+                    comp_model['packageDir'] = str(comp_dir)
+                    comp_model['texCacheDir'] = str(cache_dir)
+                    comp_model['texCacheRootId'] = tex_cache_root_id
+                    comp_model['toonTextures'] = _resolve_toon_textures(ctx, comp_model)
+                    companions.append(comp_model)
+        if companions:
+            model['companions'] = companions
         return model
 
     def viewer_texture(ctx: ServerContext, params):
@@ -781,6 +816,29 @@ def register(registry: dict) -> None:
             raise invalid_params(f'failed to fetch clip {clip_file}: {str(exc)[:140]}')
         root_id = ctx.register_dynamic_root('warfarin-clips', dest.parent)
         return {'rootId': root_id, 'relativePath': dest.name, 'file': dest.name, 'character': chr_key}
+
+    def viewer_deco_clip(ctx: ServerContext, params):
+        """Resolve/cache the companion animation paired with one character clip."""
+        if not isinstance(params, dict):
+            raise invalid_params('viewer.decoClip expects an object')
+        character = str(params.get('character') or '').strip()
+        clip_file = str(params.get('file') or '').strip()
+        if not character or not clip_file:
+            raise invalid_params('viewer.decoClip requires "character" and "file"')
+        result = get_character_deco_clip(ctx.data_root, ctx.resource_root, character, clip_file)
+        clip = result.get('clip')
+        if isinstance(clip, dict) and clip.get('file'):
+            chr_key = str(result.get('matched') or resolve_character_key(character) or character)
+            try:
+                dest = ensure_clip_downloaded(ctx.data_root, ctx.resource_root, chr_key, str(clip['file']))
+                root_id = ctx.register_dynamic_root('warfarin-clips', dest.parent)
+                clip['rootId'] = root_id
+                clip['relativePath'] = dest.name
+                clip['downloaded'] = True
+            except Exception as exc:
+                clip['error'] = str(exc)[:140]
+                clip['downloaded'] = False
+        return result
 
     def viewer_save_state(ctx: ServerContext, params):
         """Persist viewer variable state to the package's state.ini."""
@@ -907,6 +965,7 @@ def register(registry: dict) -> None:
     registry['viewer.texture'] = viewer_texture
     registry['viewer.clips'] = viewer_clips
     registry['viewer.fetchClip'] = viewer_fetch_clip
+    registry['viewer.decoClip'] = viewer_deco_clip
     registry['viewer.saveState'] = viewer_save_state
     registry['viewer.listPackages'] = viewer_list_packages
     registry['viewer.faceRig'] = viewer_face_rig
@@ -941,6 +1000,7 @@ def _resolve_toon_textures(ctx: ServerContext, model: dict) -> dict:
         '_BaseMap', '_BumpMap', '_MetallicGlossMap', '_DiffRampMap', '_SpecRampMap',
         '_SDFLightmap', '_SDFMask', '_ShadowLutTex', '_HighlightMap', '_OutlineMask',
         '_EmissionMap', '_LineMap', '_SplitNormalMap', '_MatcapTex',
+        '_FurDyeMap', '_FurDirMap', '_FurMap',
     }
     out: dict = {}
     for mat_key, payload in payloads.items():

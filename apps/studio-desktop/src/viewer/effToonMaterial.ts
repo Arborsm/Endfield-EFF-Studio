@@ -7,7 +7,23 @@
  */
 import * as THREE from 'three';
 
-export type ToonRole = 'cloth' | 'skin' | 'face' | 'brow' | 'hair' | 'hairt' | 'eye';
+export type ToonRole = 'cloth' | 'skin' | 'face' | 'brow' | 'hair' | 'hairt' | 'eye' | 'fur';
+
+/** Warfarin's material extras store Unity inspector colors in sRGB; shaders receive linear values. */
+function unityColorChannelToLinear(value: number): number {
+    if (value <= 0.04045) return value / 12.92;
+    if (value < 1) return Math.pow((value + 0.055) / 1.055, 2.4);
+    return Math.pow(value, 2.2);
+}
+
+function unityColor4ToLinear(color: [number, number, number, number]): [number, number, number, number] {
+    return [
+        unityColorChannelToLinear(color[0]),
+        unityColorChannelToLinear(color[1]),
+        unityColorChannelToLinear(color[2]),
+        color[3],
+    ];
+}
 
 export interface EffLighting {
     yaw: number;
@@ -165,6 +181,7 @@ uniform sampler2D diffuseMap;
 uniform sampler2D rampMap;
 uniform sampler2D lightMap;
 uniform sampler2D normalMap;
+uniform sampler2D furMap;
 uniform sampler2D sdfMap;
 uniform sampler2D materialMap;
 uniform sampler2D highlightMap;
@@ -180,6 +197,8 @@ uniform float diffuseSrgb;
 uniform float useRamp;
 uniform float useLightMap;
 uniform float useNormalMap;
+uniform float useFurMap;
+uniform float furMix;
 uniform float useHairHighlight;
 uniform float useSdf;
 uniform float useMaterialMap;
@@ -423,6 +442,11 @@ void main() {
     float diffuseAlpha = c.a;
     vec3 albedo = useDiffuse > 0.5 ? (diffuseSrgb > 0.5 ? srgbToLinear3(c.rgb) : c.rgb) : vec3(0.75);
     albedo *= baseColor.rgb;
+    if (useFurMap > 0.5) {
+        vec3 furTex = srgbToLinear3(texture2D(furMap, vUv).rgb);
+        vec3 furScreen = vec3(1.0) - (vec3(1.0) - albedo) * (vec3(1.0) - furTex);
+        albedo = mix(albedo, furScreen, clamp(furMix, 0.0, 1.0));
+    }
 
     if (useToon < 0.5) {
         float halfLambert = dot(n, l) * 0.5 + 0.5;
@@ -715,6 +739,8 @@ export interface EffToonMaterialOptions {
     ramp: THREE.Texture | null;
     light: THREE.Texture | null;
     normal?: THREE.Texture | null;
+    furMap?: THREE.Texture | null;
+    furMix?: number;
     sdf: THREE.Texture | null;
     materialMap?: THREE.Texture | null;
     highlightMap?: THREE.Texture | null;
@@ -776,11 +802,11 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
 
     const isHairt = opts.role === 'hairt' || Boolean(opts.transparent);
     const hasEmission = Boolean(opts.emissionMap) && opts.useEmission !== false;
-    const bc = opts.baseColor ?? [1, 1, 1, 1];
-    const ec = opts.emissionColor ?? [1, 1, 1, 1];
-    const sdfRim = opts.sdfRimColor ?? [0.637, 0.376, 0.296, 1];
-    const eyeHi = opts.eyeHighlightColor ?? [4.2, 2.9, 3.3, 1];
-    const eyeSc = opts.eyeScatteringColor ?? [5.9, 1.9, 1.8, 1];
+    const bc = unityColor4ToLinear(opts.baseColor ?? [1, 1, 1, 1]);
+    const ec = unityColor4ToLinear(opts.emissionColor ?? [1, 1, 1, 1]);
+    const sdfRim = unityColor4ToLinear(opts.sdfRimColor ?? [0.637, 0.376, 0.296, 1]);
+    const eyeHi = unityColor4ToLinear(opts.eyeHighlightColor ?? [4.2, 2.9, 3.3, 1]);
+    const eyeSc = unityColor4ToLinear(opts.eyeScatteringColor ?? [5.9, 1.9, 1.8, 1]);
     const lms = opts.lineMapScale ?? [15, 1];
     const lmo = opts.lineMapOffset ?? [0.4, 0];
 
@@ -795,6 +821,7 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
             rampMap: { value: opts.ramp },
             lightMap: { value: opts.light },
             normalMap: { value: opts.normal ?? null },
+            furMap: { value: opts.furMap ?? null },
             sdfMap: { value: opts.sdf },
             materialMap: { value: opts.materialMap ?? null },
             highlightMap: { value: opts.highlightMap ?? null },
@@ -809,6 +836,8 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
             useRamp: { value: opts.ramp ? 1 : 0 },
             useLightMap: { value: opts.light ? 1 : 0 },
             useNormalMap: { value: opts.normal ? 1 : 0 },
+            useFurMap: { value: opts.furMap ? 1 : 0 },
+            furMix: { value: opts.furMix ?? 0 },
             useHairHighlight: { value: 1 },
             useSdf: { value: opts.sdf ? 1 : 0 },
             useMaterialMap: { value: opts.materialMap ? 1 : 0 },

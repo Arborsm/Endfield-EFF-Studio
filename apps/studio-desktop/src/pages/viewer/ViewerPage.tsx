@@ -144,7 +144,7 @@ export function ViewerPage() {
     const [showGrid, setShowGrid] = useState(false);
 
     const [shading, setShading] = useState<EffShadingConfig>({ ...DEFAULT_SHADING_CONFIG });
-    const [fov, setFov] = useState(20);
+    const [fov, setFov] = useState(22);
     const [turntable, setTurntable] = useState(false);
     const [turntableSpeed, setTurntableSpeed] = useState(0.6);
     const [cameraLocked, setCameraLocked] = useState(false);
@@ -312,43 +312,57 @@ export function ViewerPage() {
                 };
                 setShading(nextShading);
 
-                const entries = Object.entries(result.parts);
-                const factory = new MaterialFactory(
-                    result.packageDir,
-                    result.textures ?? {},
-                    result.materialPayloads ?? {},
-                    result.toonTextures ?? {},
-                    result.actor ?? '',
-                    result.materialProps ?? {},
-                    result.texCacheDir ?? '',
-                    result.texCacheRootId ?? '',
-                    texLimit,
-                    result.rootId ?? '',
+                const packageModels = [result, ...(result.companions ?? [])];
+                const factories = packageModels.map(
+                    (pkg) =>
+                        new MaterialFactory(
+                            pkg.packageDir,
+                            pkg.textures ?? {},
+                            pkg.materialPayloads ?? {},
+                            pkg.toonTextures ?? {},
+                            pkg.actor || result.actor || '',
+                            pkg.materialProps ?? {},
+                            pkg.texCacheDir ?? '',
+                            pkg.texCacheRootId ?? '',
+                            texLimit,
+                            pkg.rootId ?? '',
+                        ),
                 );
+                type PartEntry = PackageModel['parts'][string];
+                type DecodedPart = {
+                    mesh: EffMesh;
+                    part: PartEntry;
+                    pkg: PackageModel;
+                    factory: MaterialFactory;
+                };
                 let done = 0;
-                const decoded = new Map<string, { mesh: EffMesh; part: (typeof entries)[number][1] }>();
+                const decoded = new Map<string, DecodedPart>();
+                const meshJobs = packageModels.flatMap((pkg, packageIndex) =>
+                    Object.entries(pkg.parts).map(([partName, part]) => ({ pkg, packageIndex, partName, part })),
+                );
                 await Promise.all(
-                    entries.map(async ([partName, part]) => {
-                        const meta = result.meshMeta[part.mesh];
+                    meshJobs.map(async ({ pkg, packageIndex, partName, part }) => {
+                        const meta = pkg.meshMeta[part.mesh];
                         if (!meta || meta.error || meta.authorOffset === undefined || !meta.authorLength) {
                             done++;
                             return;
                         }
                         try {
                             const ref: MeshRef = {
-                                rootId: result.rootId,
+                                rootId: pkg.rootId,
                                 relativePath: meta.path,
                                 authorOffset: meta.authorOffset,
                                 authorLength: meta.authorLength,
                                 authorHash: meta.authorHash ?? '',
                             };
                             const mesh = await loadEffMesh(ref);
-                            decoded.set(partName, { mesh, part });
+                            const loadedName = packageIndex === 0 ? partName : `companion${packageIndex - 1}_${partName}`;
+                            decoded.set(loadedName, { mesh, part, pkg, factory: factories[packageIndex] });
                         } catch (err) {
                             setError((prev) => prev || `mesh decode failed for ${partName}: ${String(err).slice(0, 100)}`);
                         }
                         done++;
-                        setLoadProgress(`${done}/${entries.length}`);
+                        setLoadProgress(`${done}/${meshJobs.length}`);
                     }),
                 );
 
@@ -359,7 +373,7 @@ export function ViewerPage() {
 
                 const loaded: ScenePart[] = [];
                 await Promise.all(
-                    [...decoded.entries()].map(async ([partName, { mesh, part }]) => {
+                    [...decoded.entries()].map(async ([partName, { mesh, part, pkg, factory }]) => {
                         const slots = Math.max(1, mesh.submeshes.length);
                         let partMaterials: THREE.Material[];
                         if (part.materials && part.materials.length > 1) {
@@ -369,7 +383,7 @@ export function ViewerPage() {
                                 const arr = await factory.materialsForPart(
                                     `${partName}_slot${sIdx}`,
                                     mk,
-                                    result.materials?.[mk],
+                                    pkg.materials?.[mk],
                                     1,
                                 );
                                 perSlot.push(arr[0]);
@@ -379,7 +393,7 @@ export function ViewerPage() {
                             partMaterials = await factory.materialsForPart(
                                 partName,
                                 part.material,
-                                result.materials?.[part.material],
+                                pkg.materials?.[part.material],
                                 slots,
                             );
                         }
@@ -583,6 +597,26 @@ export function ViewerPage() {
                 setClipStatus(`${resolved} bones baked (${unresolved.length} aux)`);
                 sceneHandle.current.playClip(baked, clip.loop);
                 sceneHandle.current.setClipFaceAnim(clip.face?.anim ?? null);
+                const companionCharacter = characterOverride || matchedCharacter || model?.actor || '';
+                const companionRequest = ++companionRequestRef.current;
+                void (async () => {
+                    const deco = await call<{
+                        clip?: { file?: string; loop?: boolean; rootId?: string; relativePath?: string } | null;
+                    }>('viewer.decoClip', { character: companionCharacter, file: clip.file });
+                    if (companionRequest !== companionRequestRef.current || !sceneHandle.current) return;
+                    const companion = deco?.clip;
+                    if (!companion?.rootId || !companion.relativePath) {
+                        sceneHandle.current.setCompanionClip(null);
+                        return;
+                    }
+                    const loadedCompanion = await loadClip(studioFileUrl(companion.rootId, companion.relativePath));
+                    if (companionRequest === companionRequestRef.current) {
+                        const bakedCompanion = bakeClipForSkeleton(loadedCompanion, root);
+                        sceneHandle.current.setCompanionClip(bakedCompanion.clip, companion.loop !== false);
+                    }
+                })().catch(() => {
+                    if (companionRequest === companionRequestRef.current) sceneHandle.current?.setCompanionClip(null);
+                });
             } catch (err) {
                 setClipStatus(`clip error: ${String(err).slice(0, 80)}`);
             } finally {
@@ -593,6 +627,7 @@ export function ViewerPage() {
     );
     const playClipFileRef = useRef(playClipFile);
     playClipFileRef.current = playClipFile;
+    const companionRequestRef = useRef(0);
 
     const stepClip = (dir: -1 | 1) => {
         if (!clips.length) return;
