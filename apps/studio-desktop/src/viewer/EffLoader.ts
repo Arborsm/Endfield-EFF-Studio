@@ -98,8 +98,46 @@ export function buildSkinAttributes(mesh: EffMesh): {
     skinWeight: THREE.BufferAttribute;
 } | null {
     if (!mesh.skinBones.length || !mesh.skinWeights.length) return null;
+    // Palette indices address the mesh's compact bone palette (<256 entries
+    // in practice), so Uint16 is a safe narrowing and matches three.js
+    // skinning conventions.
+    const count = mesh.skinWeights.length / 4;
+    const index16 = new Uint16Array(count * 4);
+    for (let i = 0; i < count * 4; i++) index16[i] = mesh.skinBones[i];
     return {
-        skinIndex: new THREE.BufferAttribute(mesh.skinBones.slice(), 4),
+        skinIndex: new THREE.BufferAttribute(index16, 4),
         skinWeight: new THREE.BufferAttribute(mesh.skinWeights.slice(), 4),
     };
+}
+
+/**
+ * Morph targets from blend frames. Positions come as DELTAS, so callers
+ * must set `morphTargetsRelative = true` on the mesh. Returns null when the
+ * mesh carries no blend data (Lino drives its face with bones instead).
+ */
+export function buildMorphTargets(mesh: EffMesh): {
+    positions: THREE.BufferAttribute[];
+    names: string[];
+} | null {
+    if (!mesh.blendFrames.length || !mesh.blendVertices.deltas.length) return null;
+    const positions: THREE.BufferAttribute[] = [];
+    const names: string[] = [];
+    for (const frame of mesh.blendFrames) {
+        const deltas = new Float32Array(mesh.vertexCount * 3);
+        for (let v = 0; v < frame.vertexCount; v++) {
+            const rec = frame.firstVertex + v;
+            const vertexIndex = mesh.blendVertices.index[rec];
+            if (vertexIndex >= mesh.vertexCount) continue;
+            // delta rows: 9 floats = position(3) + normal(3) + tangent(3)
+            const x = mesh.blendVertices.deltas[rec * 9 + 0];
+            const y = mesh.blendVertices.deltas[rec * 9 + 1];
+            const z = mesh.blendVertices.deltas[rec * 9 + 2];
+            deltas[vertexIndex * 3 + 0] = -x;
+            deltas[vertexIndex * 3 + 1] = z;
+            deltas[vertexIndex * 3 + 2] = -y;
+        }
+        positions.push(new THREE.BufferAttribute(deltas, 3));
+        names.push(frame.name);
+    }
+    return { positions, names };
 }

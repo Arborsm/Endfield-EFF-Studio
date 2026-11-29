@@ -11,6 +11,8 @@ export interface ScenePart {
     geometry: THREE.BufferGeometry;
     materialSlotCount: number;
     materials?: THREE.Material[];
+    skeleton?: THREE.Skeleton;
+    morphNames?: string[];
 }
 
 export interface EffSceneHandle {
@@ -75,6 +77,7 @@ export function EffScene({
         };
 
         stateRef.current = { scene, camera, renderer, controls, meshes };
+        (window as unknown as { __effScene: unknown }).__effScene = { scene, meshes };
 
         const resize = () => {
             const width = mount.clientWidth || 1;
@@ -145,8 +148,24 @@ export function EffScene({
             state.scene.remove(mesh);
         }
         state.meshes.clear();
+        let skeletonRoot: THREE.Bone | null = null;
         for (const part of parts) {
-            const mesh = new THREE.Mesh(part.geometry, part.materials ?? materials);
+            let mesh: THREE.Mesh;
+            if (part.skeleton) {
+                const skinned = new THREE.SkinnedMesh(part.geometry, part.materials ?? materials);
+                const root = part.skeleton.bones[0];
+                if (root && root.parent == null && skeletonRoot == null) {
+                    state.scene.add(root);
+                    skeletonRoot = root;
+                }
+                skinned.bind(part.skeleton, new THREE.Matrix4());
+                mesh = skinned;
+            } else {
+                mesh = new THREE.Mesh(part.geometry, part.materials ?? materials);
+            }
+            if (part.morphNames?.length) {
+                (mesh as unknown as { morphTargetsRelative: boolean }).morphTargetsRelative = true;
+            }
             mesh.name = part.name;
             state.scene.add(mesh);
             state.meshes.set(part.name, mesh);

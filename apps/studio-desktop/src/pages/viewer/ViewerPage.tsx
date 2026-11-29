@@ -17,6 +17,9 @@ import * as THREE from 'three';
 import { call } from '../../rpc/client';
 import { loadEffMesh, buildGeometry, type MeshRef } from '../../viewer/EffLoader';
 import { MaterialFactory } from '../../viewer/materials';
+import { rebuildSkeleton, skeletonForMesh } from '../../viewer/skeleton';
+import { buildSkinAttributes, buildMorphTargets } from '../../viewer/EffLoader';
+import type { EffMesh } from '../../viewer/effmesh';
 import { evaluateVisibility } from '../../viewer/expression';
 import { EffScene, type EffSceneHandle, type ScenePart } from '../../viewer/EffScene';
 
@@ -134,7 +137,9 @@ export function ViewerPage() {
             const entries = Object.entries(result.parts);
             const factory = new MaterialFactory(result.packageDir, result.textures ?? {}, result.materialPayloads ?? {});
             let done = 0;
-            const loaded: ScenePart[] = [];
+            // Phase 1: decode every mesh first — the shared skeleton rebuild
+            // needs all bone palettes before any skinned mesh can bind.
+            const decoded = new Map<string, { mesh: EffMesh; part: (typeof entries)[number][1] }>();
             await Promise.all(
                 entries.map(async ([partName, part]) => {
                     const meta = result.meshMeta[part.mesh];
@@ -151,24 +156,57 @@ export function ViewerPage() {
                             authorHash: meta.authorHash ?? '',
                         };
                         const mesh = await loadEffMesh(ref);
-                        const slots = Math.max(1, mesh.submeshes.length);
-                        const partMaterials = await factory.materialsForPart(
-                            partName,
-                            part.material,
-                            result.materials?.[part.material],
-                            slots,
-                        );
-                        loaded.push({
-                            name: partName,
-                            geometry: buildGeometry(mesh),
-                            materialSlotCount: mesh.submeshes.length,
-                            materials: partMaterials,
-                        });
+                        decoded.set(partName, { mesh, part });
                     } catch (err) {
                         setError((prev) => prev || `mesh decode failed for ${partName}: ${String(err).slice(0, 100)}`);
                     }
                     done++;
                     setLoadProgress(`${done}/${entries.length}`);
+                }),
+            );
+
+            // Phase 2: rebuild the shared skeleton from every palette.
+            const palettes = [...decoded.values()]
+                .filter((d) => d.mesh.bonePaths.length && d.mesh.bindposes.length)
+                .map((d) => ({ bonePaths: d.mesh.bonePaths, bindposes: d.mesh.bindposes }));
+            const shared = palettes.length ? rebuildSkeleton(palettes) : null;
+
+            // Phase 3: build parts with skinning + morph targets.
+            const loaded: ScenePart[] = [];
+            await Promise.all(
+                [...decoded.entries()].map(async ([partName, { mesh, part }]) => {
+                    const slots = Math.max(1, mesh.submeshes.length);
+                    const partMaterials = await factory.materialsForPart(
+                        partName,
+                        part.material,
+                        result.materials?.[part.material],
+                        slots,
+                    );
+                    const geometry = buildGeometry(mesh);
+                    let skeleton: THREE.Skeleton | undefined;
+                    // V2 WIP: skinning is behind a flag — rest-pose alignment
+                    // is not yet correct (see skeleton.ts notes).
+                    const skinningEnabled = new URLSearchParams(window.location.search).has('skin');
+                    const skinAttrs = skinningEnabled && shared ? buildSkinAttributes(mesh) : null;
+                    if (shared && skinAttrs && mesh.bonePaths.length) {
+                        geometry.setAttribute('skinIndex', skinAttrs.skinIndex);
+                        geometry.setAttribute('skinWeight', skinAttrs.skinWeight);
+                        skeleton = skeletonForMesh(shared, mesh.bonePaths, mesh.bindposes);
+                    }
+                    const morphs = buildMorphTargets(mesh);
+                    let morphNames: string[] | undefined;
+                    if (morphs) {
+                        geometry.morphAttributes.position = morphs.positions;
+                        morphNames = morphs.names;
+                    }
+                    loaded.push({
+                        name: partName,
+                        geometry,
+                        materialSlotCount: mesh.submeshes.length,
+                        materials: partMaterials,
+                        skeleton,
+                        morphNames,
+                    });
                 }),
             );
             setParts(loaded);
