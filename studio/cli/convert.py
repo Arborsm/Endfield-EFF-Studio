@@ -15,7 +15,7 @@ import argparse, contextlib, json, os, runpy, shutil, subprocess, sys, threading
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from studio.paths import app_root
+from studio.paths import DATA_ROOT_ENV, app_root, data_file, data_root, export_data_root_env
 from studio.deps.resolver import DependencyResolver, _ensure_utf8_stdio, emit_progress, run_index_update_streamed
 from studio.i18n import set_language, tr
 from studio.core.characters import (
@@ -27,7 +27,7 @@ from studio.core.characters import (
 )
 
 
-ROOT = app_root()
+ROOT = app_root()  # resource root: script/tool locations only; data dirs use data_root()
 DEFAULT_BLENDER = Path('C:/Program Files/Blender Foundation/Blender 5.2/blender.exe')
 
 
@@ -127,14 +127,14 @@ def run_python_script(script, args, log, dry=False):
 
 
 def default_addon_parent():
-    bundled = ROOT / 'addon-scripts' / 'addons'
+    bundled = data_file('addon-scripts', 'addons')
     if (bundled / 'EFF_Blender').is_dir():
         return bundled
     return Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons'
 
 
 def default_blender():
-    bundled = ROOT / 'blender' / 'blender.exe'
+    bundled = data_file('blender', 'blender.exe')
     if bundled.is_file():
         return bundled
     return DEFAULT_BLENDER
@@ -229,7 +229,7 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
         raise RuntimeError(f'source target exists but is not a valid unpacked .eff directory: {target}')
     stem = Path(prefab).stem
     staging = Path(work).resolve() / 'source-generation' / stem
-    workspace = Path(workspace).resolve() if workspace else (ROOT / 'dependencies' / 'animestudio-workspace').resolve()
+    workspace = Path(workspace).resolve() if workspace else data_file('dependencies', 'animestudio-workspace').resolve()
     expected = staging / 'assets/beyond/dynamicassets/gameplay/actors/postmodels/characters' / (stem + '.eff')
     if staging.exists() and not dry:
         shutil.rmtree(staging)
@@ -305,6 +305,7 @@ def main():
     ap = argparse.ArgumentParser(description=f'{APP_NAME} v{APP_VERSION} - Convert one EFMI/XXMI mod to an EFF Format 3 package')
     ap.add_argument('--version', action='version', version=f'{APP_NAME} {APP_VERSION}')
     ap.add_argument('--lang', choices=['system', 'zh-CN', 'en-US'], help='override UI/progress language for this run')
+    ap.add_argument('--data-root', help='writable data root for dependencies/inputs/outputs/work (default: portable root or launcher config)')
     ap.add_argument('--mod', required=True, help='EFMI/XXMI mod directory')
     ap.add_argument('--eff', help='official unpacked .eff source package; generated with AnimeStudio when missing')
     ap.add_argument('--character', help='character id/alias/internal code in config/characters.json (auto-detected if omitted)')
@@ -343,24 +344,27 @@ def main():
     if args.lang and args.lang != 'system':
         os.environ['EFMI2EFF_LANG'] = args.lang
         set_language(args.lang)
+    if args.data_root:
+        os.environ[DATA_ROOT_ENV] = str(Path(args.data_root).expanduser().resolve())
+    DATA = export_data_root_env()
 
     mod = rel_or_abs(args.mod).resolve()
     if not mod.is_dir():
         raise SystemExit(f'mod directory not found: {mod}')
 
     # Layer 3: per-mod profile (never leaks across mods)
-    profile, profile_path = load_mod_profile(ROOT, mod, args.profile)
+    profile, profile_path = load_mod_profile(None, mod, args.profile)
     if profile_path:
         print('[profile] loaded per-mod profile:', profile_path, flush=True)
 
     # Layer 1: character registry (explicit CLI > profile > auto-detect)
     char_key = args.character or profile.get('character')
     if not char_key and not args.eff and not args.prefab:
-        detected_id, reason = auto_detect_character(ROOT, mod)
+        detected_id, reason = auto_detect_character(None, mod)
         if detected_id:
             char_key = detected_id
             print(f'[character] auto-detected {detected_id} ({reason})', flush=True)
-    char_info = resolve_character(ROOT, char_key) if char_key else {}
+    char_info = resolve_character(None, char_key) if char_key else {}
 
     # Effective Layer 2 + Layer 3 options
     opts = dict(PIPELINE_DEFAULTS)
@@ -371,9 +375,9 @@ def main():
             opts[k] = profile[k]
 
     stem = mod_stem(mod)
-    out = rel_or_abs(args.out).resolve() if args.out else (ROOT / 'outputs' / 'exports' / (stem + '-eff')).resolve()
-    work = rel_or_abs(args.work).resolve() if args.work else (ROOT / 'work' / 'convert' / stem).resolve()
-    reports = rel_or_abs(args.reports).resolve() if args.reports else (ROOT / 'outputs' / 'reports').resolve()
+    out = rel_or_abs(args.out).resolve() if args.out else (DATA / 'outputs' / 'exports' / (stem + '-eff')).resolve()
+    work = rel_or_abs(args.work).resolve() if args.work else (DATA / 'work' / 'convert' / stem).resolve()
+    reports = rel_or_abs(args.reports).resolve() if args.reports else (DATA / 'outputs' / 'reports').resolve()
     logs = work / 'logs'
     if not args.dry_run:
         work.mkdir(parents=True, exist_ok=True)
@@ -387,7 +391,7 @@ def main():
     report = reports / f'{stem}-conversion-report.json'
 
     resolver = DependencyResolver(
-        ROOT,
+        DATA,
         interactive=not args.non_interactive,
         assume_yes=args.yes,
         allow_download=not args.no_download,
@@ -403,7 +407,7 @@ def main():
     if eff is None:
         if not prefab:
             raise SystemExit('official .eff package is required (--eff, --character, or --prefab)')
-        eff = (ROOT / 'inputs' / 'eff-character-sources' / (Path(prefab).stem + '.eff')).resolve()
+        eff = (DATA / 'inputs' / 'eff-character-sources' / (Path(prefab).stem + '.eff')).resolve()
 
     needs_source = args.regenerate_source or not (eff / 'mod.ini').is_file()
     if needs_source:
@@ -433,13 +437,13 @@ def main():
     if args.backend == 'blender-exe' and scripts_root is not None:
         os.environ['BLENDER_USER_SCRIPTS'] = str(scripts_root)
 
-    resource_root = resolver.eff_resource_root()
-    os.environ['EFF_RESOURCE_ROOT'] = str(resource_root)
+    eff_res_root = resolver.eff_resource_root()
+    os.environ['EFF_RESOURCE_ROOT'] = str(eff_res_root)
     shared_tools = resolver.find_eff_native_tools()
     if shared_tools:
         print('[deps] EFF shared native tools:', shared_tools, flush=True)
     elif args.dry_run:
-        print('[dry-run] would prepare EFF shared native tools in', resource_root)
+        print('[dry-run] would prepare EFF shared native tools in', eff_res_root)
     else:
         if not resolver.confirm(tr('cli.prompt.shared_tools'), default=False):
             raise SystemExit('EFF shared native tools are required; download declined')
@@ -496,7 +500,7 @@ def main():
             'official_blend_cache': str(
                 rel_or_abs(args.official_blend_cache).resolve()
                 if args.official_blend_cache
-                else (ROOT / 'work' / 'official-blend-cache').resolve()
+                else (DATA / 'work' / 'official-blend-cache').resolve()
             ),
             'lods': args.lods or opts.get('lods', '0,1,2,3'),
             'efmi_materials': bool(opts.get('efmi_materials', True)),
@@ -583,7 +587,7 @@ def main():
             label = tr('cli.progress.smart_half_step') if half_step else f'≤{tex_cap}px BC7'
             emit_progress(stage='pipeline', step='export', name=tr('cli.progress.optimize_textures', label=label), percent=91)
             from studio.core.texture_optimizer import optimize_eff_packages
-            opt_res = optimize_eff_packages(ROOT, [out], max_dim=0 if half_step else tex_cap, compress_rgba=True, half_step=half_step, backup=False)
+            opt_res = optimize_eff_packages(DATA, [out], max_dim=0 if half_step else tex_cap, compress_rgba=True, half_step=half_step, backup=False)
             print(f"[texopt] optimized={opt_res['optimized']} saved={opt_res['saved_mb']}MB ({opt_res['before_mb']}MB -> {opt_res['after_mb']}MB)", flush=True)
 
     if args.audit and not args.dry_run:

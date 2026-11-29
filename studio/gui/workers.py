@@ -111,8 +111,8 @@ class ModInspectWorker(QThread):
                     })
 
             resolve_default_eff_keys(switches)
-            det_char, det_reason = auto_detect_character(ROOT, mod_path, parsed=parsed)
-            profile, profile_path = load_mod_profile(ROOT, mod_path)
+            det_char, det_reason = auto_detect_character(None, mod_path, parsed=parsed)
+            profile, profile_path = load_mod_profile(None, mod_path)
             result.update({
                 'ok': True,
                 'ini_name': parsed.ini_path.name,

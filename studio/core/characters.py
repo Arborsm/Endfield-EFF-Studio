@@ -27,6 +27,20 @@ from pathlib import Path
 from typing import Any
 
 from studio.i18n import current_language
+from studio.paths import data_root as _default_data_root
+from studio.paths import resource_root as _default_resource_root
+
+
+def _split_roots(root: Path | None) -> tuple[Path, Path]:
+    """Resolve ``(resource_root, data_root)`` for legacy unified-root callers.
+
+    Passing an explicit root preserves the historical unified-layout behavior
+    (both roots identical); omitting it uses the real split roots.
+    """
+    if root is None:
+        return _default_resource_root(), _default_data_root()
+    unified = Path(root).resolve()
+    return unified, unified
 
 
 PIPELINE_DEFAULTS: dict[str, Any] = {
@@ -63,13 +77,13 @@ def localized_display_name(item: dict[str, Any], language: str | None = None) ->
     return str(item.get('display_name') or item.get('id') or '')
 
 
-def list_characters(root: Path) -> list[dict[str, Any]]:
+def list_characters(root: Path | None = None) -> list[dict[str, Any]]:
     """Return the complete character roster from characters.json + local .eff sources."""
-    root = Path(root).resolve()
+    res_root, data_root = _split_roots(root)
     by_internal: dict[str, dict[str, Any]] = {}
     ordered: list[dict[str, Any]] = []
 
-    catalog_path = root / 'config' / 'characters.json'
+    catalog_path = res_root / 'config' / 'characters.json'
     if catalog_path.is_file():
         try:
             raw = json.loads(catalog_path.read_text(encoding='utf-8-sig'))
@@ -82,7 +96,7 @@ def list_characters(root: Path) -> list[dict[str, Any]]:
                 cid = str(item.get('id') or item.get('character') or internal).strip()
                 if not internal:
                     internal = cid
-                off_path = _official_path_for(root, internal, item.get('official_package'))
+                off_path = _official_path_for(data_root, internal, item.get('official_package'))
                 entry = {
                     'id': cid,
                     'display_name': localized_display_name(item),
@@ -98,7 +112,7 @@ def list_characters(root: Path) -> list[dict[str, Any]]:
             pass
 
     # Merge any legacy standalone config/<name>.json files if present
-    cfg_dir = root / 'config'
+    cfg_dir = res_root / 'config'
     if cfg_dir.is_dir():
         for path in sorted(cfg_dir.glob('*.json')):
             if path.name.lower() == 'characters.json':
@@ -114,7 +128,7 @@ def list_characters(root: Path) -> list[dict[str, Any]]:
             if internal.lower() in by_internal:
                 continue
             cid = str(data.get('character') or path.stem)
-            off_path = _official_path_for(root, internal, data.get('official_package'))
+            off_path = _official_path_for(data_root, internal, data.get('official_package'))
             entry = {
                 'id': cid,
                 'display_name': localized_display_name(data),
@@ -128,7 +142,7 @@ def list_characters(root: Path) -> list[dict[str, Any]]:
             ordered.append(entry)
 
     # Auto-discover any extra local chr_*_postmodel.eff packages
-    src_dir = root / 'inputs' / 'eff-character-sources'
+    src_dir = data_root / 'inputs' / 'eff-character-sources'
     if src_dir.is_dir():
         for eff_dir in sorted(src_dir.glob('chr_*_postmodel.eff')):
             if not eff_dir.is_dir():
@@ -154,11 +168,11 @@ def list_characters(root: Path) -> list[dict[str, Any]]:
     return ordered
 
 
-def resolve_character(root: Path, name_or_path: str | None) -> dict[str, Any]:
+def resolve_character(root: Path | None, name_or_path: str | None) -> dict[str, Any]:
     """Resolve a character identifier, alias, internal code, or legacy JSON path."""
     if not name_or_path:
         return {}
-    root = Path(root).resolve()
+    res_root, data_root = _split_roots(root)
     raw = str(name_or_path).strip()
 
     # Direct existing JSON file (legacy or custom character config)
@@ -166,7 +180,7 @@ def resolve_character(root: Path, name_or_path: str | None) -> dict[str, Any]:
     if p.suffix.lower() == '.json':
         candidate = p if p.is_absolute() else (Path.cwd() / p).resolve()
         if not candidate.is_file():
-            candidate = (root / p).resolve()
+            candidate = (res_root / p).resolve()
         if candidate.is_file():
             data = json.loads(candidate.read_text(encoding='utf-8-sig'))
             prefab = str(data.get('prefab') or '')
@@ -175,7 +189,7 @@ def resolve_character(root: Path, name_or_path: str | None) -> dict[str, Any]:
             out.setdefault('id', data.get('character') or candidate.stem)
             out.setdefault('internal', internal)
             out.setdefault('prefab', _prefab_for(internal, prefab))
-            out['official_package'] = str(_official_path_for(root, internal, data.get('official_package')))
+            out['official_package'] = str(_official_path_for(data_root, internal, data.get('official_package')))
             return out
         # Fallback: legacy path like config/zhuangfangyi.json -> lookup stem in registry
         raw = p.stem
@@ -195,11 +209,12 @@ def mod_stem(mod_dir: Path) -> str:
     return re.sub(r'\s+', '_', Path(mod_dir).resolve().name).strip('_') or 'mod'
 
 
-def mod_profile_path(root: Path, mod_dir: Path) -> Path:
-    return Path(root).resolve() / 'work' / 'mod-profiles' / f'{mod_stem(mod_dir)}.json'
+def mod_profile_path(root: Path | None, mod_dir: Path) -> Path:
+    _, data_root = _split_roots(root)
+    return data_root / 'work' / 'mod-profiles' / f'{mod_stem(mod_dir)}.json'
 
 
-def load_mod_profile(root: Path, mod_dir: Path, explicit_profile: str | None = None) -> tuple[dict[str, Any], Path | None]:
+def load_mod_profile(root: Path | None, mod_dir: Path, explicit_profile: str | None = None) -> tuple[dict[str, Any], Path | None]:
     """Load per-mod overrides (never shared across different mods of the same character).
 
     Search order:
@@ -208,7 +223,7 @@ def load_mod_profile(root: Path, mod_dir: Path, explicit_profile: str | None = N
     3. ``work/mod-profiles/<mod_stem>.json`` (GUI-saved per-mod overrides)
     4. ``config/mod-profiles/<mod_stem>.json`` (repo-shipped sample mod profiles)
     """
-    root = Path(root).resolve()
+    res_root, data_root = _split_roots(root)
     mod_dir = Path(mod_dir).resolve()
     candidates: list[Path] = []
     if explicit_profile:
@@ -217,7 +232,7 @@ def load_mod_profile(root: Path, mod_dir: Path, explicit_profile: str | None = N
     candidates.extend([
         mod_dir / 'efmi2eff.json',
         mod_profile_path(root, mod_dir),
-        root / 'config' / 'mod-profiles' / f'{mod_stem(mod_dir)}.json',
+        res_root / 'config' / 'mod-profiles' / f'{mod_stem(mod_dir)}.json',
     ])
     merged: dict[str, Any] = {}
     chosen: Path | None = None
@@ -234,10 +249,12 @@ def load_mod_profile(root: Path, mod_dir: Path, explicit_profile: str | None = N
     return merged, chosen
 
 
-def save_mod_profile(root: Path, mod_dir: Path, profile: dict[str, Any]) -> Path:
+def save_mod_profile(root: Path | None, mod_dir: Path, profile: dict[str, Any]) -> Path:
     path = mod_profile_path(root, mod_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp.replace(path)
     return path
 
 
@@ -308,12 +325,11 @@ def _official_lod0_index_counts(eff_dir: Path) -> set[int]:
 _FINGERPRINT_CACHE: dict[str, set[int]] = {}
 
 
-def auto_detect_character(root: Path, mod_dir: Path, parsed: Any = None) -> tuple[str | None, str]:
+def auto_detect_character(root: Path | None, mod_dir: Path, parsed: Any = None) -> tuple[str | None, str]:
     """Detect the target character for a mod by index-count fingerprint or folder/INI keywords.
 
     Returns ``(character_id, reason)``.
     """
-    root = Path(root).resolve()
     mod_dir = Path(mod_dir).resolve()
     roster = list_characters(root)
 

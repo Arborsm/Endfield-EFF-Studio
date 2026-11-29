@@ -32,8 +32,8 @@ def load_avatar(char_id: str, display_name: str, size: int, idx: int) -> QPixmap
         return cached
     avatar_path = None
     for candidate in (
-        ROOT / 'assets' / 'character_icons' / f'{char_id}.png',
-        ROOT / 'config' / 'avatars' / f'{char_id}.png',
+        app_root() / 'assets' / 'character_icons' / f'{char_id}.png',
+        app_root() / 'config' / 'avatars' / f'{char_id}.png',
     ):
         if candidate.is_file():
             avatar_path = candidate

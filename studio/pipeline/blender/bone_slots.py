@@ -4,6 +4,7 @@ import sys, json, re, os
 ROOT=Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from studio.paths import data_root as _data_root
 
 def _add_eiem_format_paths():
     candidates = []
@@ -16,7 +17,7 @@ def _add_eiem_format_paths():
     if bus:
         candidates.append(Path(bus) / 'addons' / 'EFF_Blender')
     candidates.extend([
-        ROOT / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender',
+        _data_root() / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender',
         ROOT / 'addon-scripts' / 'addons' / 'EFF_Blender',
         ROOT / 'reference' / 'upstream' / 'EFF-blender',
     ])

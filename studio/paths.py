@@ -1,17 +1,46 @@
-"""Runtime installation-layout helpers shared by source and frozen builds."""
+"""Runtime installation-layout helpers shared by source and frozen builds.
+
+Three kinds of roots exist (see docs/studio-tauri-rewrite-plan.md section 6):
+
+- ``resource_root()``: read-only program resources (``studio/`` scripts,
+  ``locales/``, ``config/``, ``assets/``, bundled docs and plugin files).
+- ``data_root()``: writable user data (``dependencies/``, ``inputs/``,
+  ``outputs/``, ``work/``). Large download caches live here.
+- game plugin directories: resolved from user settings/game detection and
+  never derived here.
+
+In a source checkout both roots are the repository root. In frozen portable
+layouts they are both the directory containing the executable. Only an
+installed layout (or an explicit override) separates them.
+
+Cross-process propagation: every entry point that spawns children (CLI, GUI,
+backend) must export ``EFMI2EFF_DATA_ROOT`` before spawning, because Python
+interpreters embedded in Blender cannot re-derive the frozen layout.
+"""
 from __future__ import annotations
 
+import json
+import os
 import sys
 from pathlib import Path
+
+DATA_ROOT_ENV = 'EFMI2EFF_DATA_ROOT'
+
+_LAUNCHER_CONFIG_DIR = 'Endfield-EFF-Studio'
+_LAUNCHER_CONFIG_NAME = 'install.json'
 
 
 def _source_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def app_root() -> Path:
-    """Return the repository/release root containing runtime scripts and assets."""
-    if getattr(sys, 'frozen', False):
+def is_frozen() -> bool:
+    return getattr(sys, 'frozen', False)
+
+
+def resource_root() -> Path:
+    """Return the read-only program resource root for the current layout."""
+    if is_frozen():
         exe_dir = Path(sys.executable).resolve().parent
         for candidate in (exe_dir, exe_dir / '_internal'):
             if (candidate / 'studio' / 'pipeline' / 'blender' / 'bone_slots.py').is_file():
@@ -23,6 +52,95 @@ def app_root() -> Path:
     return _source_root()
 
 
+def app_root() -> Path:
+    """Backwards-compatible alias for :func:`resource_root`.
+
+    New code must pick ``resource_root()`` or ``data_root()`` explicitly;
+    this alias only survives so legacy resource lookups keep working during
+    the migration.
+    """
+    return resource_root()
+
+
+def _launcher_config_path() -> Path | None:
+    roaming = os.environ.get('APPDATA')
+    if not roaming:
+        return None
+    return Path(roaming) / _LAUNCHER_CONFIG_DIR / _LAUNCHER_CONFIG_NAME
+
+
+def read_launcher_config() -> dict:
+    """Read the small fixed launcher config, tolerating every failure."""
+    path = _launcher_config_path()
+    if path is None or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def data_root() -> Path:
+    """Return the writable user-data root.
+
+    Resolution order:
+
+    1. ``EFMI2EFF_DATA_ROOT`` environment variable (also set by ``--data-root``).
+    2. Source checkout: the repository root (identical to resource root).
+    3. Installed layout: ``dataRoot`` from the launcher config (the installer
+       writes it, so it must win over the portable heuristic below — an NSIS
+       install under Program Files has resources next to the exe but no
+       write permission there).
+    4. Frozen portable layout: program resources live next to the exe, so the
+       exe directory is the data root as before.
+    5. Fallback: ``%LOCALAPPDATA%/Endfield-EFF-Studio/data``.
+    """
+    override = os.environ.get(DATA_ROOT_ENV, '').strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    if not is_frozen():
+        return _source_root()
+    exe_dir = Path(sys.executable).resolve().parent
+    configured = read_launcher_config().get('dataRoot')
+    if isinstance(configured, str) and configured.strip():
+        return Path(configured).expanduser().resolve()
+    # Portable: program resources physically sit next to the executable
+    # (data historically did too). Detect the marker files directly instead
+    # of comparing against resource_root(), whose own last-resort fallback
+    # would make every layout look portable.
+    markers = ('studio', 'pipeline', 'blender', 'bone_slots.py')
+    legacy_markers = ('tools', 'build_bone_slot_map.py')
+    for candidate in (exe_dir, exe_dir / '_internal'):
+        if candidate.joinpath(*markers).is_file() or candidate.joinpath(*legacy_markers).is_file():
+            return exe_dir
+    local = os.environ.get('LOCALAPPDATA')
+    if local:
+        return (Path(local) / _LAUNCHER_CONFIG_DIR / 'data').resolve()
+    return exe_dir
+
+
+def resource_file(*parts: str) -> Path:
+    """Return a file inside the read-only resource tree."""
+    return resource_root().joinpath(*parts)
+
+
+def data_file(*parts: str) -> Path:
+    """Return a file inside the writable data tree."""
+    return data_root().joinpath(*parts)
+
+
 def runtime_file(*parts: str) -> Path:
-    """Return a file inside the runtime tree for the current layout."""
-    return app_root().joinpath(*parts)
+    """Legacy alias for :func:`resource_file`."""
+    return resource_file(*parts)
+
+
+def export_data_root_env() -> Path:
+    """Resolve the data root and export it for child processes.
+
+    Blender/CLI children cannot always re-derive the frozen layout, so every
+    entry point must call this before spawning them.
+    """
+    root = data_root()
+    os.environ[DATA_ROOT_ENV] = str(root)
+    return root

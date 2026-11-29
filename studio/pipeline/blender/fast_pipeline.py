@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from studio.paths import data_root as _data_root  # noqa: E402
 from studio.pipeline.blender.runtime import ensure_eff_addon  # noqa: E402
 from studio.pipeline.efmi.parser import (  # noqa: E402
     parse_mod,
@@ -467,7 +468,7 @@ def main() -> int:
     work_dir = Path(cfg['work'])
     reports_dir = Path(cfg['reports'])
     stem = cfg['stem']
-    cache_dir = Path(cfg.get('official_blend_cache') or (ROOT / 'work' / 'official-blend-cache'))
+    cache_dir = Path(cfg.get('official_blend_cache') or (_data_root() / 'work' / 'official-blend-cache'))
 
     _load_or_cache_official(eff_dir, cache_dir)
     t = _stage_timer('load_official', t)

@@ -7,6 +7,9 @@ import bpy, sys, json, configparser, os
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from studio.paths import data_root as _data_root
 try:
     from EFF_Blender import eiem_format
 except Exception:
@@ -20,7 +23,7 @@ except Exception:
     if _bus:
         _cands.append(Path(_bus) / 'addons' / 'EFF_Blender')
     _cands.extend([
-        ROOT / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender',
+        _data_root() / 'dependencies' / 'addon-scripts' / 'addons' / 'EFF_Blender',
         ROOT / 'addon-scripts' / 'addons' / 'EFF_Blender',
         ROOT / 'reference' / 'upstream' / 'EFF-blender',
     ])

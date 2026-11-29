@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from studio.paths import app_root
+from studio.paths import data_root
 from studio.pipeline.efmi.model import ResourceDef
 from studio.pipeline.efmi.texture_pixels import (
     DIFF_RAMP_MAX_HEIGHT,
@@ -92,7 +92,7 @@ class TextureKindInference:
             found: Path | None = None
             try:
                 from studio.deps.resolver import DependencyResolver
-                td = DependencyResolver(app_root(), interactive=False, assume_yes=False, allow_download=False).find_eff_native_tools()
+                td = DependencyResolver(data_root(), interactive=False, assume_yes=False, allow_download=False).find_eff_native_tools()
                 if td and (td / 'nativepack' / 'texconv.exe').is_file():
                     found = (td / 'nativepack' / 'texconv.exe').resolve()
             except Exception:

@@ -45,7 +45,7 @@ class IngestWorker(QThread):
                 dirs = [p]
             for d in dirs:
                 try:
-                    det, det_reason = auto_detect_character(ROOT, Path(d))
+                    det, det_reason = auto_detect_character(None, Path(d))
                 except Exception:
                     det, det_reason = None, ''
                 cid = det or (self.characters[0]['id'] if self.characters else '')
@@ -181,7 +181,7 @@ class QueuePage(QWidget):
             return
         reason = det_reason or tr('queue.reason.manual')
         if not char_id:
-            det, det_reason = auto_detect_character(ROOT, Path(p))
+            det, det_reason = auto_detect_character(None, Path(p))
             char_id = det or (self.characters[0]['id'] if self.characters else '')
             reason = det_reason or tr('queue.reason.unmatched')
         row = self.table.rowCount()

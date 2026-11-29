@@ -33,12 +33,15 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
+
+from studio.paths import data_root as _data_root  # noqa: E402
+DATA = _data_root()
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 MOD_LIBRARY = Path('E:/Games/GRYPHLINK/games/Arknights Endfield/plugin/mod_library')
 GAME_MODS = Path('E:/Games/GRYPHLINK/games/Arknights Endfield/plugin/mods')
-BASELINES = ROOT / 'outputs' / 'analysis' / 'baselines'
+BASELINES = DATA / 'outputs' / 'analysis' / 'baselines'
 
 
 def _load_eiem_format():
@@ -853,7 +856,7 @@ def resolve_eff_source(pkg_dir: Path) -> Path | None:
     if not m:
         return None
     char = m.split('/')[-1]
-    src_root = ROOT / 'inputs' / 'eff-character-sources'
+    src_root = DATA / 'inputs' / 'eff-character-sources'
     for cand in sorted(src_root.glob(f'chr_*{char}*postmodel.eff')):
         return cand
     for cand in sorted(src_root.glob(f'*{char}*')):
@@ -921,7 +924,7 @@ def main():
                 reports.append(rep)
                 print_report(rep)
                 sys.stdout.flush()
-        out = ROOT / 'outputs' / 'analysis'
+        out = DATA / 'outputs' / 'analysis'
         out.mkdir(parents=True, exist_ok=True)
         (out / 'batch-report.json').write_text(json.dumps(reports, ensure_ascii=False, indent=1), encoding='utf-8')
         fails = [r['package'] for r in reports if r['verdict'] == 'fail']

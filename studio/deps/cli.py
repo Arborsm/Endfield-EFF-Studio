@@ -2,7 +2,7 @@
 from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
-from studio.paths import app_root
+from studio.paths import DATA_ROOT_ENV, app_root, data_root, export_data_root_env
 from studio.deps.constants import ANIMESTUDIO_VERSION, BLENDER_VERSION, EFF_ADDON_VERSION
 from studio.deps.index import run_index_update_streamed
 from studio.deps.progress import _ensure_utf8_stdio, emit_progress
@@ -26,9 +26,13 @@ def _cli_main(argv=None):
     ap.add_argument('--animestudio', help='Explicit AnimeStudio path')
     ap.add_argument('--index-file', help='Local .effindex.gz archive path for import-index')
     ap.add_argument('--yes', action='store_true')
+    ap.add_argument('--data-root', help='writable data root for dependencies (default: portable root or launcher config)')
     args = ap.parse_args(argv)
 
-    root = app_root()
+    if getattr(args, "data_root", None):
+        os.environ[DATA_ROOT_ENV] = str(Path(args.data_root).expanduser().resolve())
+    root = export_data_root_env()
+    res_root = app_root()
     resolver = DependencyResolver(root, interactive=not args.yes, assume_yes=args.yes, allow_download=True)
 
     if args.action == 'probe':
@@ -60,7 +64,7 @@ def _cli_main(argv=None):
         os.environ['BLENDER_USER_SCRIPTS'] = str(addon_parent.parent if addon_parent.name.lower() == 'addons' else addon_parent)
         os.environ['EFF_RESOURCE_ROOT'] = str(resolver.eff_resource_root())
         emit_progress(stage='shared_tools', name=tr('deps.progress.preparing_shared_tools'), percent=-1)
-        cmd = [str(blender), '-b', '--factory-startup', '-noaudio', '--python', str(root / 'studio' / 'pipeline' / 'blender' / 'prepare_shared_tools.py')]
+        cmd = [str(blender), '-b', '--factory-startup', '-noaudio', '--python', str(res_root / 'studio' / 'pipeline' / 'blender' / 'prepare_shared_tools.py')]
         cp = subprocess.run(cmd, cwd=root)
         if cp.returncode:
             raise SystemExit(cp.returncode)

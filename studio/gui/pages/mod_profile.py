@@ -294,7 +294,7 @@ class ModProfilePage(QWidget):
 
     def load_for_mod(self, mod_dir: str, switches: list[dict[str, Any]], profile: dict[str, Any]) -> None:
         self._mod_dir = Path(mod_dir)
-        dest = mod_profile_path(ROOT, self._mod_dir)
+        dest = mod_profile_path(None, self._mod_dir)
         self.target_lbl.setText(tr('mod_profile.target_lbl.text_6df594', p0=(self._mod_dir.name), p1=(dest.name)))
 
         # Clear existing row widgets
@@ -400,14 +400,14 @@ class ModProfilePage(QWidget):
         except Exception:
             return None
         if len(prof) <= 1:
-            p = mod_profile_path(ROOT, self._mod_dir)
+            p = mod_profile_path(None, self._mod_dir)
             if p.is_file():
                 try:
                     p.unlink()
                 except Exception:
                     pass
             return None
-        return save_mod_profile(ROOT, self._mod_dir, prof)
+        return save_mod_profile(None, self._mod_dir, prof)
 
     def _save_profile_explicit(self) -> None:
         if self._mod_dir is None:
@@ -418,7 +418,7 @@ class ModProfilePage(QWidget):
         except Exception as exc:
             InfoBar.error(tr('mod_profile.save_profile_explicit.title_f28576'), tr('mod_profile.save_profile_explicit.content_a9a630', p0=(exc)), duration=4000, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
             return
-        path = save_mod_profile(ROOT, self._mod_dir, prof)
+        path = save_mod_profile(None, self._mod_dir, prof)
         InfoBar.success(tr('mod_profile.save_profile_explicit.title'), tr('mod_profile.save_profile_explicit.content', p0=(path.name)), duration=2800, position=InfoBarPosition.TOP_RIGHT, parent=self.window())
         self._emit_summary()
 

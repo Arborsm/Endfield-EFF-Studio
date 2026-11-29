@@ -33,7 +33,7 @@ from qfluentwidgets import (
     Theme, TitleLabel, ToolButton, isDarkTheme, setTheme, setThemeColor,
 )
 
-from studio.paths import app_root
+from studio.paths import app_root, data_root, export_data_root_env
 from studio.core.characters import (
     auto_detect_character, list_characters, load_mod_profile, mod_profile_path,
     save_mod_profile,
@@ -43,4 +43,6 @@ from studio.core.changelog import extract_upgrade_notes, load_changelog_text
 import studio.core.update_checker as update_checker
 from studio.version import APP_NAME, APP_VERSION, SWITCHER_VERSION
 
-ROOT = app_root()
+# ROOT is the writable data root for GUI purposes (inputs/outputs/work/dependencies).
+# Resource lookups (assets/config/locales) must use app_root() explicitly.
+ROOT = export_data_root_env()

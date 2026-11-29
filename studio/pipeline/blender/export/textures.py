@@ -3,11 +3,15 @@ import hashlib
 import shutil
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
-from studio.deps.resolver import DependencyResolver
+ROOT = Path(__file__).resolve().parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-ROOT=Path(__file__).resolve().parents[4]
+from studio.deps.resolver import DependencyResolver  # noqa: E402
+from studio.paths import data_root as _data_root  # noqa: E402
 
 _TEXCONV_PATH=None
 
@@ -23,7 +27,7 @@ def _find_texconv():
     if not _TEXCONV_SEARCHED:
         _TEXCONV_SEARCHED=True
         try:
-            tools_dir=DependencyResolver(ROOT,interactive=False,assume_yes=False,allow_download=False).find_eff_native_tools()
+            tools_dir=DependencyResolver(_data_root(),interactive=False,assume_yes=False,allow_download=False).find_eff_native_tools()
             if tools_dir and (tools_dir/'nativepack'/'texconv.exe').is_file():
                 _TEXCONV_PATH=(tools_dir/'nativepack'/'texconv.exe').resolve()
         except Exception:
