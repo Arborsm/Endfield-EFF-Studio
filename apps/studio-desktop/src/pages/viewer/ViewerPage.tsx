@@ -141,7 +141,7 @@ export function ViewerPage() {
 
             // Load every part mesh in parallel through studiofs ranges.
             const entries = Object.entries(result.parts);
-            const factory = new MaterialFactory(result.packageDir, result.textures ?? {}, result.materialPayloads ?? {});
+            const factory = new MaterialFactory(result.packageDir, result.textures ?? {}, result.materialPayloads ?? {}, (result as { toonTextures?: never }).toonTextures ?? {});
             let done = 0;
             // Phase 1: decode every mesh first — the shared skeleton rebuild
             // needs all bone palettes before any skinned mesh can bind.

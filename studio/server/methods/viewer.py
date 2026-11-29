@@ -272,6 +272,7 @@ def register(registry: dict) -> None:
         root_id = ctx.register_dynamic_root('viewer-pkg', pkg_dir)
         model['rootId'] = root_id
         model['packageDir'] = str(pkg_dir)
+        model['toonTextures'] = _resolve_toon_textures(ctx, model)
         return model
 
     def viewer_texture(ctx: ServerContext, params):
@@ -362,3 +363,100 @@ def register(registry: dict) -> None:
     registry['viewer.describe'] = viewer_describe
     registry['viewer.texture'] = viewer_texture
     registry['viewer.clips'] = viewer_clips
+
+
+def _parse_ini_sections(text: str) -> dict:
+    sections: dict = {}
+    current = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith('[') and stripped.endswith(']'):
+            current = stripped[1:-1]
+            sections.setdefault(current, {})
+        elif current and '=' in stripped:
+            key, _, value = stripped.partition('=')
+            sections[current][key.strip()] = value.strip()
+    return sections
+
+
+def _resolve_toon_textures(ctx: ServerContext, model: dict) -> dict:
+    """Map each material's toon texture slots (_DiffRampMap/_SDFLightmap/...) to
+    character-source PNGs.
+
+    Verified chain (2026-03): the EFFMAT payload embeds EFF_MATERIAL_IMPORT
+    JSON whose m_TexEnvs array names each slot, while patch entries
+    `{"field":"$.m_SavedProperties.m_TexEnvs[N].second.m_Texture","asset":NAME}`
+    bind slot indices to asset names — and the asset name IS the PNG filename
+    under `<chr>/textures/<asset>.png` in the character source. Ramp/SDF/LUT
+    textures never ship inside export packages; they are game-common resources
+    kept in inputs/eff-character-sources.
+    """
+    import json as _json
+    import re as _re
+    payloads = model.get('materialPayloads') or {}
+    actor = ''
+    for payload in payloads.values():
+        m = _re.search(r'source=assets/beyond/arts/entity/actor/[^/]+/([^/]+)/', payload or '')
+        if m:
+            actor = m.group(1)
+            break
+    if not actor:
+        return {}
+    candidates = []
+    roots = [ctx.data_root / 'inputs' / 'eff-character-sources']
+    resource_root = getattr(ctx, 'resource_root', None)
+    if resource_root:
+        roots.append(Path(resource_root) / 'inputs' / 'eff-character-sources')
+    for base in roots:
+        if base.is_dir():
+            candidates.extend(sorted(base.glob(f'chr_*_{actor}*_postmodel.eff')))
+            candidates.extend(sorted(base.glob(f'chr_*_{actor}*.eff')))
+    src_dir = next((c for c in candidates if (c / 'textures').is_dir()), None)
+    if src_dir is None:
+        return {}
+    root_id = ctx.register_dynamic_root('viewer-charsrc', src_dir)
+    interesting = {'_DiffRampMap', '_SpecRampMap', '_SDFLightmap', '_SDFMask', '_ShadowLutTex', '_HighlightMap', '_OutlineMask'}
+    out: dict = {}
+    for mat_key, payload in payloads.items():
+        if not payload or 'EFF_MATERIAL_IMPORT' not in payload:
+            continue
+        m = _re.search(r';EFF_MATERIAL_IMPORT=(\{.*?\})\s*?$', payload, _re.S)
+        if not m:
+            continue
+        try:
+            doc = _json.loads(m.group(1))
+        except ValueError:
+            continue
+        value = doc.get('value') or {}
+        props = value.get('m_SavedProperties') or {}
+        texenvs = props.get('m_TexEnvs') or []
+        slot_names = {}
+        for idx, env in enumerate(texenvs):
+            first = env.get('first') if isinstance(env, dict) else None
+            if isinstance(first, str):
+                slot_names[idx] = first
+        patches = doc.get('texturePatches') or doc.get('patches') or []
+        # patches may live at top level under various key spellings; fall back
+        # to scanning every list of dicts with a field/path/asset shape.
+        if not patches:
+            for v in doc.values():
+                if isinstance(v, list) and v and isinstance(v[0], dict) and 'field' in v[0]:
+                    patches = v
+                    break
+        slot_assets = {}
+        for patch in patches:
+            field = str(patch.get('field', ''))
+            pm = _re.match(r'\$\.m_SavedProperties\.m_TexEnvs\[(\d+)\]\.second\.m_Texture', field)
+            if pm and patch.get('asset'):
+                slot_assets[int(pm.group(1))] = str(patch['asset'])
+        slots: dict = {}
+        for idx, asset in slot_assets.items():
+            slot = slot_names.get(idx, '')
+            if slot not in interesting:
+                continue
+            rel = f'textures/{asset}.png'
+            if (src_dir / rel).is_file():
+                slots[slot] = {'rootId': root_id, 'relativePath': rel, 'ref': asset}
+        if slots:
+            out[mat_key] = slots
+    return out
