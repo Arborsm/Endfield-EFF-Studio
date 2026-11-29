@@ -1,0 +1,261 @@
+"""Contract tests for the studio JSON-RPC backend.
+
+These tests pin the wire contract the Tauri/React frontend depends on:
+method surface, notification ordering, error codes, job lifecycle and the
+conversion-command builder. They run fully headless (no PySide6, no Tauri).
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+EXPECTED_METHODS = {
+    'app.info', 'app.shutdown', 'app.setLanguage', 'fs.roots',
+    'settings.get', 'settings.set',
+    'env.probe',
+    'deps.list', 'deps.install', 'deps.cancel',
+    'chars.list', 'chars.detect',
+    'efmi.detectDirs', 'efmi.scan', 'efmi.inspect', 'efmi.convert',
+    'profile.get', 'profile.save',
+    'queue.list', 'queue.add', 'queue.remove', 'queue.reorder', 'queue.start', 'queue.cancel',
+    'logs.list', 'logs.read',
+    'job.status', 'job.cancel',
+}
+
+
+class MethodSurfaceTest(unittest.TestCase):
+    def test_registry_matches_contract(self):
+        import studio.server.methods as methods
+        registry = methods.build_registry()
+        missing = EXPECTED_METHODS - set(registry)
+        extra = set(registry) - EXPECTED_METHODS
+        self.assertFalse(missing, f'missing methods: {sorted(missing)}')
+        self.assertFalse(extra, f'unexpected methods: {sorted(extra)}')
+
+    def test_no_qt_imports_in_backend(self):
+        # Run in a clean subprocess: other tests in this suite legitimately
+        # pull PySide6 into the shared interpreter, so in-process checks
+        # cannot tell who imported it.
+        helper = Path(__file__).resolve().parent / 'headless_qt_check.py'
+        proc = subprocess.run([sys.executable, str(helper)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
+        self.assertIn('clean', proc.stdout)
+
+
+class ConvertCommandTest(unittest.TestCase):
+    """The command builder must mirror the legacy GUI flag mapping."""
+
+    def _ctx(self):
+        from studio.server.context import ServerContext
+        sink = open(os.devnull, 'wb')
+        self.addCleanup(sink.close)
+        return ServerContext(REPO, REPO, sink)
+
+    def test_minimal_command(self):
+        from studio.server.methods.efmi import build_convert_command
+        cmd = build_convert_command(self._ctx(), {'modDir': 'D:/mods/foo'})
+        joined = ' '.join(cmd)
+        self.assertIn('--mod D:/mods/foo', joined)
+        self.assertIn('--lods 0,1,2,3', joined)
+        self.assertIn('--yes', joined)
+        self.assertIn('--non-interactive', joined)
+        self.assertNotIn('--install', joined)
+
+    def test_full_option_mapping(self):
+        from studio.server.methods.efmi import build_convert_command
+        cmd = build_convert_command(self._ctx(), {
+            'modDir': 'D:/mods/foo', 'character': 'lino', 'eff': 'm.eff', 'out': 'D:/out',
+            'installDir': 'D:/game/plugin/mods', 'blender': 'C:/blender/blender.exe', 'game': 'D:/game',
+            'switches': False, 'colors': False, 'ttl': False, 'physics': 'inherit', 'audit': True,
+            'maxTextureSize': 1024, 'allowDownload': False, 'lods': '0,1',
+        })
+        joined = ' '.join(cmd)
+        for fragment in (
+            '--character lino', '--eff m.eff', '--out D:/out',
+            '--install D:/game/plugin/mods', '--blender C:/blender/blender.exe', '--game D:/game',
+            '--no-switches', '--no-colors', '--no-ttl', '--physics inherit', '--audit',
+            '--max-texture-size 1024', '--no-download', '--lods 0,1',
+        ):
+            self.assertIn(fragment, joined, fragment)
+
+    def test_default_texture_size_zero_omits_flag(self):
+        from studio.server.methods.efmi import build_convert_command
+        cmd = build_convert_command(self._ctx(), {'modDir': 'x', 'maxTextureSize': 0})
+        self.assertNotIn('--max-texture-size', ' '.join(cmd))
+
+
+class SidecarSession:
+    """Drive a real backend subprocess for lifecycle/contract tests."""
+
+    def __init__(self, data_root: Path):
+        self.proc = subprocess.Popen(
+            [sys.executable, '-m', 'studio.server',
+             '--resource-root', str(REPO), '--data-root', str(data_root)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cwd=str(REPO),
+        )
+        self.lines: queue.Queue = queue.Queue()
+        threading.Thread(target=self._reader, daemon=True).start()
+        self.frames: list[dict] = []
+
+    def _reader(self):
+        for line in self.proc.stdout:
+            self.lines.put(line)
+
+    def send(self, msg: dict) -> None:
+        self.proc.stdin.write((json.dumps(msg) + '\n').encode())
+        self.proc.stdin.flush()
+
+    def next_frame(self, timeout=15) -> dict:
+        line = self.lines.get(timeout=timeout)
+        frame = json.loads(line)
+        self.frames.append(frame)
+        return frame
+
+    def wait_response(self, msg_id, timeout=15) -> dict:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            frame = self.next_frame(timeout=max(1, deadline - time.time()))
+            if frame.get('id') == msg_id:
+                return frame
+        raise TimeoutError(f'no response for id {msg_id}')
+
+    def close(self):
+        try:
+            if self.proc.poll() is None:
+                self.send({'jsonrpc': '2.0', 'id': 'bye', 'method': 'app.shutdown'})
+                self.proc.wait(timeout=10)
+        except Exception:
+            self.proc.kill()
+
+
+class WireContractTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.session = SidecarSession(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.session.close()
+        self.tmp.cleanup()
+
+    def test_first_frame_is_fs_roots(self):
+        frame = self.session.next_frame()
+        self.assertEqual(frame.get('method'), 'fs.roots')
+        ids = {r['id'] for r in frame['params']['roots']}
+        self.assertIn('resource', ids)
+        self.assertIn('data', ids)
+
+    def test_error_codes(self):
+        s = self.session
+        s.next_frame()  # fs.roots
+        s.send({'jsonrpc': '2.0', 'id': 1, 'method': 'no.such.method'})
+        resp = s.wait_response(1)
+        self.assertEqual(resp['error']['code'], -32601)
+        s.send({'jsonrpc': '2.0', 'id': 2, 'method': 'efmi.inspect', 'params': {}})
+        resp = s.wait_response(2)
+        self.assertEqual(resp['error']['code'], -32602)
+        self.assertIn('data', resp['error'])
+
+    def test_settings_roundtrip(self):
+        s = self.session
+        s.next_frame()
+        s.send({'jsonrpc': '2.0', 'id': 1, 'method': 'settings.set',
+                'params': {'patch': {'theme': 'dark', 'lods': '0,1'}}})
+        resp = s.wait_response(1)
+        self.assertEqual(resp['result']['settings']['theme'], 'dark')
+        s.send({'jsonrpc': '2.0', 'id': 2, 'method': 'settings.get'})
+        resp = s.wait_response(2)
+        self.assertEqual(resp['result']['settings']['lods'], '0,1')
+
+    def test_shutdown_exit_zero(self):
+        s = self.session
+        s.next_frame()
+        s.send({'jsonrpc': '2.0', 'id': 'sd', 'method': 'app.shutdown'})
+        resp = s.wait_response('sd')
+        self.assertTrue(resp['result']['ok'])
+        rc = s.proc.wait(timeout=10)
+        self.assertEqual(rc, 0)
+
+
+class JobLifecycleTest(unittest.TestCase):
+    """Job manager contract over the wire: cancellation and validation."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.session = SidecarSession(Path(self.tmp.name))
+        self.session.next_frame()  # fs.roots
+
+    def tearDown(self):
+        self.session.close()
+        self.tmp.cleanup()
+
+    def test_job_cancel_unknown_is_false(self):
+        s = self.session
+        s.send({'jsonrpc': '2.0', 'id': 1, 'method': 'job.cancel', 'params': {'jobId': 'job-999'}})
+        resp = s.wait_response(1)
+        self.assertFalse(resp['result']['cancelled'])
+
+    def test_efmi_convert_missing_mod_is_invalid_params(self):
+        s = self.session
+        s.send({'jsonrpc': '2.0', 'id': 1, 'method': 'efmi.convert', 'params': {}})
+        resp = s.wait_response(1)
+        self.assertEqual(resp['error']['code'], -32602)
+
+    def test_queue_add_and_list(self):
+        s = self.session
+        s.send({'jsonrpc': '2.0', 'id': 1, 'method': 'queue.add',
+                'params': {'items': [{'modDir': 'D:/mods/a', 'character': 'lino'},
+                                     {'modDir': 'D:/mods/b'}]}})
+        resp = s.wait_response(1)
+        added = resp['result']['added']
+        self.assertEqual(len(added), 2)
+        self.assertEqual(added[0]['status'], 'pending')
+        self.assertTrue(added[0]['queueId'])
+        # The mutation must also surface as a notification eventually; the
+        # list method reflects it immediately.
+        s.send({'jsonrpc': '2.0', 'id': 2, 'method': 'queue.list'})
+        resp = s.wait_response(2)
+        self.assertEqual(len(resp['result']['items']), 2)
+
+
+class JobManagerCancelTest(unittest.TestCase):
+    """Direct JobManager cancellation semantics: a long-running child must
+    end up cancelled (not done/error) after cancel(), with exit code -1."""
+
+    def test_cancel_long_running_job(self):
+        import time
+        from studio.server.jobs import JobManager
+        events = []
+        mgr = JobManager(lambda method, params: events.append(method))
+        job = mgr.start('test', [sys.executable, '-c', 'import time; time.sleep(60)'], cwd=str(REPO))
+        time.sleep(1.0)
+        self.assertEqual(job.status, 'running')
+        self.assertTrue(mgr.cancel(job.id))
+        deadline = time.time() + 15
+        while time.time() < deadline and job.status == 'running':
+            time.sleep(0.1)
+        self.assertEqual(job.status, 'cancelled')
+        self.assertEqual(job.exit_code, -1)
+        self.assertIn('job.done', events)
+        # Cancelling a finished job is a no-op.
+        self.assertFalse(mgr.cancel(job.id))
+
+    def test_cancel_unknown_job(self):
+        from studio.server.jobs import JobManager
+        mgr = JobManager(lambda m, p: None)
+        self.assertFalse(mgr.cancel('job-404'))
+
+
+if __name__ == '__main__':
+    unittest.main()

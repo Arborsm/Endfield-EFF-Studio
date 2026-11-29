@@ -6,16 +6,24 @@ Usage (development)::
 
 The process speaks newline-delimited JSON-RPC 2.0 on stdin/stdout. stderr is
 free-form diagnostics. Nothing but protocol frames may reach stdout.
+
+Concurrency model: the stdin reader loop dispatches every request to a
+worker thread; responses may complete out of order (JSON-RPC allows this).
+Long-running work is never done inline — it is job-ified. stdout writes are
+serialized through the context write lock.
 """
 from __future__ import annotations
 
 import argparse
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from studio.paths import DATA_ROOT_ENV, export_data_root_env
 from studio.server import rpc
-from studio.version import APP_VERSION
+from studio.server.context import ServerContext
+from studio.server.methods import build_registry
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -26,53 +34,112 @@ def parse_args(argv=None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _prewarm_native_imports() -> None:
+    """Import heavy native-extension modules on the MAIN thread.
+
+    numpy's OpenBLAS backend initializes its thread pool inside DllMain;
+    loading it for the first time from a worker thread on Windows can
+    deadlock against the loader lock. Pipeline modules (efmi parser,
+    preview analysis) pull numpy transitively, so the first worker-thread
+    import must find everything already in sys.modules.
+    """
+    try:
+        import numpy  # noqa: F401
+    except Exception:
+        pass
+    try:
+        import studio.pipeline.efmi.parser  # noqa: F401
+    except Exception:
+        pass
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     resource_root = Path(args.resource_root).resolve()
     data_root = Path(args.data_root).resolve()
 
-    stdin = sys.stdin.buffer
-    stdout = sys.stdout.buffer
+    if args.lang:
+        import os
+        os.environ['EFMI2EFF_LANG'] = args.lang
+        from studio.i18n import set_language
+        set_language(args.lang)
 
-    shutdown = threading.Event()
+    # Children spawned by jobs must resolve the same data root even when
+    # they cannot re-derive this process layout (Blender embedded Python).
+    import os
+    os.environ[DATA_ROOT_ENV] = str(data_root)
+    export_data_root_env()
 
-    roots = [
-        {'id': 'resource', 'path': str(resource_root)},
-        {'id': 'data', 'path': str(data_root)},
-    ]
+    _prewarm_native_imports()
+    ctx = ServerContext(resource_root, data_root, sys.stdout.buffer)
+    ctx.roots.register('resource', resource_root)
+    ctx.roots.register('data', data_root)
+    # Well-known data subroots used by the frontend without extra roundtrips.
+    for sub_id, rel in (
+        ('character-sources', ('inputs', 'eff-character-sources')),
+        ('outputs', ('outputs',)),
+        ('work', ('work',)),
+    ):
+        candidate = data_root.joinpath(*rel)
+        if candidate.is_dir():
+            ctx.roots.register(sub_id, candidate)
 
-    def handle_ping(params):
-        return {
-            'echo': params,
-            'server': 'studio.server',
-            'version': APP_VERSION,
-            'resourceRoot': str(resource_root),
-            'dataRoot': str(data_root),
-        }
-
-    def handle_shutdown(params):
-        shutdown.set()
-        return {'ok': True}
-
-    def handle_fs_roots(params):
-        return {'roots': roots}
-
+    handlers = build_registry()
     methods = {
-        'app.ping': handle_ping,
-        'app.shutdown': handle_shutdown,
-        'fs.roots': handle_fs_roots,
+        name: _bind(ctx, fn)
+        for name, fn in handlers.items()
     }
 
-    # Announce the initial filesystem roots before answering anything else.
-    rpc.write_notification(stdout, 'fs.roots', {'roots': roots})
+    # The root announcement must be the first frame on stdout.
+    ctx.emit_roots()
 
-    for message in rpc.read_messages(stdin):
-        response = rpc.dispatch(methods, message)
-        if response is not None:
-            rpc.write_message(stdout, response)
-        if shutdown.is_set():
-            break
+    executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix='rpc')
+    in_flight: list[threading.Event] = []
+    in_flight_lock = threading.Lock()
+
+    def handle(message) -> None:
+        done = threading.Event()
+        with in_flight_lock:
+            in_flight.append(done)
+
+        def work() -> None:
+            try:
+                response = rpc.dispatch(methods, message)
+                if response is not None:
+                    ctx.write(response)
+            finally:
+                done.set()
+
+        executor.submit(work)
+
+    try:
+        for message in rpc.read_messages(sys.stdin.buffer):
+            if ctx.shutdown_event.is_set():
+                break
+            if _is_shutdown_request(message):
+                # Answer synchronously so the client reliably receives the
+                # response before the process exits.
+                response = rpc.dispatch(methods, message)
+                if response is not None:
+                    ctx.write(response)
+                ctx.shutdown_event.set()
+                break
+            handle(message)
+    finally:
+        ctx.shutdown_event.set()
+        ctx.jobs.cancel_all()
+        executor.shutdown(wait=False, cancel_futures=True)
     return 0
+
+
+def _bind(ctx: ServerContext, fn):
+    def bound(params):
+        return fn(ctx, params)
+    return bound
+
+
+def _is_shutdown_request(message) -> bool:
+    return isinstance(message, dict) and message.get('method') == 'app.shutdown' and 'id' in message
 
 
 if __name__ == '__main__':

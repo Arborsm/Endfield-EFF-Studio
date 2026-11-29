@@ -1,0 +1,20 @@
+"""env.probe: fast non-downloading dependency/game detection."""
+from __future__ import annotations
+
+from studio.deps.resolver import DependencyResolver
+from studio.server.context import ServerContext
+
+
+def register(registry: dict) -> None:
+
+    def env_probe(ctx: ServerContext, params):
+        params = params if isinstance(params, dict) else {}
+        settings = ctx.settings()
+        resolver = DependencyResolver(ctx.data_root, interactive=False, assume_yes=False, allow_download=False)
+        info = resolver.probe_all(
+            explicit_game=params.get('game') or settings.get('game_dir') or None,
+            explicit_blender=params.get('blender') or settings.get('blender_path') or None,
+        )
+        return {'env': info}
+
+    registry['env.probe'] = env_probe

@@ -1,0 +1,200 @@
+"""Backend job manager: subprocess lifecycle, progress parsing, cancellation.
+
+Every long-running operation in the backend is a job: conversions, dependency
+installations, downloads, batch queue items. Jobs are never executed inside
+an RPC handler thread; handlers only start/query/cancel them.
+
+Notifications emitted:
+- ``job.progress`` ``{jobId, ...payload}`` for ``[PROGRESS]`` lines
+- ``job.log`` ``{jobId, lines: [...]}`` batched at most every ~80 ms
+- ``job.done`` ``{jobId, status, exitCode, durationSec, artifacts, error}``
+"""
+from __future__ import annotations
+
+import itertools
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from studio.core.procstream import child_env, kill_process_tree, parse_artifact_line, parse_progress_line
+
+NotifyFn = Callable[[str, Any], None]
+
+_LOG_BATCH_INTERVAL = 0.08
+_LOG_RING_LIMIT = 500
+
+
+class Job:
+    def __init__(self, job_id: str, kind: str, label: str, cmd: list[str]) -> None:
+        self.id = job_id
+        self.kind = kind
+        self.label = label
+        self.cmd = [str(c) for c in cmd]
+        self.status = 'running'
+        self.created = time.time()
+        self.finished: float | None = None
+        self.exit_code: int | None = None
+        self.error = ''
+        self.artifacts: dict[str, str] = {}
+        self.progress: dict[str, Any] = {}
+        self.proc: subprocess.Popen | None = None
+        self.cancel_requested = False
+        self.log_ring: list[str] = []
+        self.lock = threading.Lock()
+
+    def summary(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                'jobId': self.id,
+                'kind': self.kind,
+                'label': self.label,
+                'status': self.status,
+                'created': self.created,
+                'finished': self.finished,
+                'exitCode': self.exit_code,
+                'error': self.error,
+                'artifacts': dict(self.artifacts),
+                'progress': dict(self.progress),
+                'command': self.cmd,
+            }
+
+
+class JobManager:
+    def __init__(self, notify: NotifyFn) -> None:
+        self._notify = notify
+        self._counter = itertools.count(1)
+        self._jobs: dict[str, Job] = {}
+        self._lock = threading.Lock()
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            jobs = list(self._jobs.values())
+        return [job.summary() for job in jobs]
+
+    def get(self, job_id: str) -> Job | None:
+        with self._lock:
+            return self._jobs.get(str(job_id))
+
+    def start(
+        self,
+        kind: str,
+        cmd: list[str],
+        *,
+        cwd: str | Path | None = None,
+        env_extra: dict[str, str] | None = None,
+        label: str = '',
+    ) -> Job:
+        job_id = f'job-{next(self._counter)}'
+        job = Job(job_id, kind, label or (Path(str(cmd[0])).name if cmd else kind), [str(c) for c in cmd])
+        with self._lock:
+            self._jobs[job_id] = job
+
+        thread = threading.Thread(
+            target=self._run, args=(job, [str(c) for c in cmd], cwd, env_extra),
+            name=f'{job_id}-runner', daemon=True,
+        )
+        thread.start()
+        return job
+
+    def cancel(self, job_id: str) -> bool:
+        job = self.get(job_id)
+        if job is None or job.status != 'running':
+            return False
+        job.cancel_requested = True
+        kill_process_tree(job.proc)
+        return True
+
+    def _emit_log(self, job: Job, lines: list[str]) -> None:
+        if lines:
+            self._notify('job.log', {'jobId': job.id, 'lines': lines})
+
+    def _run(self, job: Job, cmd: list[str], cwd, env_extra) -> None:
+        started = time.perf_counter()
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if subprocess.os.name == 'nt' else 0
+        pending_lines: list[str] = []
+        flush_lock = threading.Lock()
+        flush_stop = threading.Event()
+
+        def take_batch() -> list[str]:
+            with flush_lock:
+                batch = list(pending_lines)
+                pending_lines.clear()
+            return batch
+
+        def flusher() -> None:
+            # Time-based flush so sparse output still reaches the frontend
+            # within ~80 ms instead of waiting for the next burst.
+            while not flush_stop.wait(_LOG_BATCH_INTERVAL):
+                self._emit_log(job, take_batch())
+
+        def push_line(line: str) -> None:
+            with flush_lock:
+                pending_lines.append(line)
+                job.log_ring.append(line)
+                if len(job.log_ring) > _LOG_RING_LIMIT:
+                    del job.log_ring[: len(job.log_ring) - _LOG_RING_LIMIT]
+
+        def flush_remaining() -> None:
+            flush_stop.set()
+            self._emit_log(job, take_batch())
+
+        flush_thread = threading.Thread(target=flusher, name=f'{job.id}-logflush', daemon=True)
+        flush_thread.start()
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(cwd) if cwd else None,
+                env=child_env(env_extra),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+                bufsize=1,
+                creationflags=flags,
+            )
+            job.proc = proc
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                line = raw.rstrip('\n')
+                progress = parse_progress_line(line)
+                if progress is not None:
+                    with job.lock:
+                        job.progress = dict(progress)
+                    payload = {'jobId': job.id}
+                    payload.update(progress)
+                    self._notify('job.progress', payload)
+                    continue
+                artifact = parse_artifact_line(line)
+                if artifact is not None:
+                    key, value = artifact
+                    with job.lock:
+                        job.artifacts[key] = value
+                push_line(line)
+            code = proc.wait()
+            job.exit_code = -1 if job.cancel_requested else code
+            job.status = 'cancelled' if job.cancel_requested else ('done' if code == 0 else 'error')
+            if code != 0 and not job.cancel_requested:
+                tail = job.log_ring[-5:] if job.log_ring else []
+                job.error = f'exit code {code}' + ((': ' + tail[-1][:200]) if tail else '')
+        except Exception as exc:  # noqa: BLE001 - job isolation boundary
+            job.exit_code = -1 if job.cancel_requested else 1
+            job.status = 'cancelled' if job.cancel_requested else 'error'
+            job.error = str(exc)
+        finally:
+            flush_remaining()
+            job.finished = time.time()
+            summary = job.summary()
+            summary['durationSec'] = round(time.perf_counter() - started, 3)
+            self._notify('job.done', summary)
+
+    def cancel_all(self) -> None:
+        with self._lock:
+            jobs = list(self._jobs.values())
+        for job in jobs:
+            if job.status == 'running':
+                job.cancel_requested = True
+                kill_process_tree(job.proc)

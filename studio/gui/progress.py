@@ -1,6 +1,7 @@
 """Structured subprocess progress parsing and process cleanup."""
 from studio.gui.common import *  # noqa: F401,F403
 from studio.i18n import tr
+from studio.core.procstream import kill_process_tree, parse_progress_line  # noqa: F401
 
 
 def progress_payload_name(payload: dict[str, Any], fallback_key: str = 'deps.index.title') -> str:
@@ -9,16 +10,6 @@ def progress_payload_name(payload: dict[str, Any], fallback_key: str = 'deps.ind
         params = payload.get('params') if isinstance(payload.get('params'), dict) else {}
         return tr(key, **params)
     return str(payload.get('name') or tr(fallback_key))
-
-def parse_progress_line(line: str) -> dict[str, Any] | None:
-    stripped = line.strip()
-    if not stripped.startswith('[PROGRESS] '):
-        return None
-    try:
-        return json.loads(stripped[len('[PROGRESS] '):])
-    except Exception:
-        return None
-
 
 def format_index_progress_text(payload: dict[str, Any]) -> str:
     name = progress_payload_name(payload)
@@ -50,23 +41,3 @@ def format_index_progress_text(payload: dict[str, Any]) -> str:
     if pct >= 0:
         return f'🗂 {name} ({pct}%)'
     return f'🗂 {name}…'
-
-
-def kill_process_tree(proc: subprocess.Popen | None) -> None:
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        if os.name == 'nt':
-            subprocess.run(
-                ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-            )
-        else:
-            proc.terminate()
-    except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass

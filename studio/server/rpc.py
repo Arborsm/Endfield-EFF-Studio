@@ -92,6 +92,8 @@ PARSE_FAILURE = _ParseFailure
 
 
 def invalid_params(message: str, data: Any = None) -> JsonRpcError:
+    if data is None:
+        data = {}
     return JsonRpcError(INVALID_PARAMS, message, data)
 
 
