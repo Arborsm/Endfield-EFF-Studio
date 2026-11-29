@@ -231,7 +231,7 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
         raise RuntimeError(f'source target exists but is not a valid unpacked .eff directory: {target}')
     stem = Path(prefab).stem
     staging = Path(work).resolve() / 'source-generation' / stem
-    workspace = Path(workspace).resolve() if workspace else (resolve_deps_dir(DATA) / 'animestudio-workspace').resolve()
+    workspace = Path(workspace).resolve() if workspace else (resolve_deps_dir() / 'animestudio-workspace').resolve()
     expected = staging / 'assets/beyond/dynamicassets/gameplay/actors/postmodels/characters' / (stem + '.eff')
     if staging.exists() and not dry:
         shutil.rmtree(staging)
