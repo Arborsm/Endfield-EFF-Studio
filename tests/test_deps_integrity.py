@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import _bootstrap  # noqa: F401
@@ -31,6 +32,20 @@ def _blender_tree(root: Path) -> None:
 
 
 class BlenderIntegrityTests(unittest.TestCase):
+    def test_blender_python_smoke_prefers_fast_embedded_interpreter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            install = Path(tmp) / 'blender'
+            install.mkdir()
+            _blender_tree(install)
+            exe = install / 'blender.exe'
+            completed = SimpleNamespace(returncode=0, stdout='EFMI_BLENDER_PY_OK\n')
+            with mock.patch('studio.deps.detection.subprocess.run', return_value=completed) as run:
+                self.assertIsNone(DependencyResolver.blender_python_error(exe))
+            cmd = run.call_args.args[0]
+            self.assertEqual(Path(cmd[0]), install / '5.2' / 'python' / 'bin' / 'python.exe')
+            self.assertNotEqual(Path(cmd[0]), exe)
+            self.assertLessEqual(run.call_args.kwargs['timeout'], 8)
+
     def test_usable_blender_rejects_partial_portable_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

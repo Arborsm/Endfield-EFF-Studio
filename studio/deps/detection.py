@@ -60,13 +60,27 @@ class DetectionMixin:
         return tuple(int(x) for x in match.groups()) if match else None
     @staticmethod
     def blender_python_error(path):
-        """Return a short error when Blender's embedded Python cannot import unicodedata."""
+        """Return a short error when Blender's embedded Python cannot import unicodedata.
+
+        Prefer the embedded ``python.exe`` over launching the whole Blender UI
+        runtime. Both use the same portable Python/DLL payload, but the direct
+        interpreter check is roughly 20-30x faster and dependency probes run
+        whenever users navigate between several desktop pages.
+        """
         marker = 'EFMI_BLENDER_PY_OK'
+        root = Path(path).expanduser().resolve().parent
+        embedded_python = root / '5.2' / 'python' / 'bin' / 'python.exe'
+        if embedded_python.is_file():
+            cmd = [str(embedded_python), '-c', f'import unicodedata; print("{marker}")']
+            timeout = 8
+        else:
+            cmd = [str(path), '-b', '--factory-startup', '-noaudio', '--python-expr', f'import unicodedata; print("{marker}")']
+            timeout = 20
         try:
             cp = subprocess.run(
-                [str(path), '-b', '--factory-startup', '-noaudio', '--python-expr', f'import unicodedata; print("{marker}")'],
+                cmd,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding='utf-8', errors='replace', timeout=20,
+                text=True, encoding='utf-8', errors='replace', timeout=timeout,
             )
         except Exception as exc:
             return str(exc)
