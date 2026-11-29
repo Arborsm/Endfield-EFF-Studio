@@ -36,18 +36,26 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: apps/studio-desktop/pnpm-lock.yaml
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Tauri Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/studio-desktop/src-tauri
+          shared-key: studio-desktop-windows-x64
 
       - name: Install frontend dependencies
         shell: pwsh
