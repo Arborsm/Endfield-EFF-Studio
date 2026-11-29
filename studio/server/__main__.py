@@ -28,8 +28,19 @@ from studio.server.methods import build_registry
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog='studio.server')
-    parser.add_argument('--resource-root', required=True, help='read-only program resource root')
-    parser.add_argument('--data-root', required=True, help='writable user data root')
+    frozen = getattr(sys, 'frozen', False)
+    parser.add_argument(
+        '--resource-root',
+        required=not frozen,
+        default=None,
+        help='read-only program resource root (frozen builds self-resolve when omitted)',
+    )
+    parser.add_argument(
+        '--data-root',
+        required=not frozen,
+        default=None,
+        help='writable user data root (frozen builds self-resolve when omitted)',
+    )
     parser.add_argument('--lang', default=None, help='override UI/report language')
     return parser.parse_args(argv)
 
@@ -55,8 +66,16 @@ def _prewarm_native_imports() -> None:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    resource_root = Path(args.resource_root).resolve()
-    data_root = Path(args.data_root).resolve()
+    if args.resource_root:
+        resource_root = Path(args.resource_root).resolve()
+    else:
+        from studio.paths import resource_root as detect_resource_root
+        resource_root = detect_resource_root()
+    if args.data_root:
+        data_root = Path(args.data_root).resolve()
+    else:
+        from studio.paths import data_root as detect_data_root
+        data_root = detect_data_root()
 
     if args.lang:
         import os
