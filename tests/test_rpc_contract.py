@@ -31,6 +31,9 @@ EXPECTED_METHODS = {
     'queue.list', 'queue.add', 'queue.remove', 'queue.reorder', 'queue.start', 'queue.cancel',
     'logs.list', 'logs.read',
     'job.status', 'job.cancel',
+    'library.scan', 'library.activate', 'library.deactivate', 'library.archive',
+    'library.delete', 'library.import', 'library.getSwitches', 'library.saveSwitches',
+    'library.optimizeTextures', 'library.drop', 'library.efmiBatch',
 }
 
 

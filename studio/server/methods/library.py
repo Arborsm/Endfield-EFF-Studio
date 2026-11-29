@@ -1,0 +1,331 @@
+"""library.* methods: EFF mod library scan and lifecycle operations.
+
+The EFF library lives in `<game_dir>/plugin/mods` (active) and
+`<game_dir>/plugin/mod_library` (archive). Every mutation emits
+``mods.changed`` so connected frontends rescan. Preview images are exposed
+through dynamic fs roots, never as raw paths the webview cannot read.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+from studio.core.mod_library.activation import (
+    activate_mod_in_library,
+    archive_mods_to_library,
+    deactivate_mod_to_library,
+    delete_eff_mod,
+)
+from studio.core.mod_library.importer import import_eff_source
+from studio.core.mod_library.scanner import scan_eff_library
+from studio.core.mod_library.switches import load_eff_mod_switches, save_eff_mod_switches
+from studio.server.context import ServerContext
+from studio.server.rpc import invalid_params
+
+# Serialize all library mutations: they move directories around and a
+# concurrent scan+delete could otherwise race.
+_MUTATION_LOCK = threading.Lock()
+
+
+def _plugin_dir(ctx: ServerContext, params: dict | None) -> Path:
+    explicit = (params or {}).get('gameDir') if isinstance(params, dict) else None
+    game_dir = explicit or ctx.settings().get('game_dir')
+    if not game_dir:
+        # Fall back to the resolver's auto-detection: the game directory is
+        # normally discovered, not configured, and settings may never have
+        # been written on a fresh profile.
+        try:
+            from studio.deps.resolver import DependencyResolver
+            probe = DependencyResolver(ctx.data_root, interactive=False, assume_yes=False, allow_download=False).probe_all()
+            detected = probe.get('game_dir') or {}
+            if detected.get('ok') and detected.get('path'):
+                game_dir = detected['path']
+        except Exception:
+            pass
+    if not game_dir:
+        raise invalid_params('game directory is not configured; set settings.game_dir first')
+    plugin = (Path(str(game_dir)) / 'plugin').resolve()
+    if not plugin.is_dir():
+        raise invalid_params(f'plugin directory not found: {plugin}')
+    return plugin
+
+
+def _thumbnail_for(ctx: ServerContext, src: Path) -> Path | None:
+    """Return a downscaled thumbnail for ``src``, generating it into the
+    data-root cache on first use. The old GUI scaled pixmaps to card size
+    before caching; full-resolution JPEGs decode at 5-15ms each on the
+    webview main thread, which is what makes fast scrolling stutter."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    cache_dir = ctx.data_root / 'cache' / 'thumbnails'
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    stat = src.stat()
+    import hashlib
+    digest = hashlib.md5(str(src).encode('utf-8'), usedforsecurity=False).hexdigest()[:16]
+    key = f'{digest}_{int(stat.st_mtime)}_{stat.st_size}.jpg'
+    dest = cache_dir / key
+    if dest.is_file():
+        return dest
+    try:
+        img = Image.open(src)
+        img.thumbnail((320, 320))
+        img.convert('RGB').save(dest, 'JPEG', quality=82)
+        return dest
+    except Exception:
+        return None
+
+
+def _scan(ctx: ServerContext, params: dict | None) -> dict:
+    plugin = _plugin_dir(ctx, params)
+    result = scan_eff_library(ctx.resource_root, plugin)
+    # Expose preview images through the fs root system. Thumbnails are
+    # preferred: they decode in a fraction of the time the full-resolution
+    # originals need, which keeps virtualized scrolling smooth.
+    plugin_root = ctx.register_dynamic_root('game-plugin', plugin)
+    cache_dir = ctx.data_root / 'cache' / 'thumbnails'
+    cache_root = ctx.register_dynamic_root('thumbnails', cache_dir)
+    # Warm thumbnails in parallel: 200+ serial PIL decodes take seconds.
+    sources = [Path(e.get('preview_path') or '') for e in result['entries'] if e.get('preview_path')]
+    thumbs: dict[str, Path | None] = {}
+    if sources:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for src_path, thumb in zip(sources, pool.map(lambda s: _thumbnail_for(ctx, s), sources)):
+                thumbs[str(src_path)] = thumb
+    for entry in result['entries']:
+        preview = entry.pop('preview_path', '') or ''
+        entry['preview'] = None
+        if preview:
+            src_path = Path(preview)
+            thumb = thumbs.get(preview) if src_path.is_file() else None
+            if thumb and cache_root:
+                entry['preview'] = {'rootId': cache_root, 'relativePath': thumb.name}
+            elif plugin_root and src_path.is_file():
+                try:
+                    rel = src_path.resolve().relative_to(plugin).as_posix()
+                    entry['preview'] = {'rootId': plugin_root, 'relativePath': rel}
+                except ValueError:
+                    pass
+    result['pluginRootId'] = plugin_root
+    return result
+
+
+def _changed(ctx: ServerContext) -> None:
+    try:
+        ctx.notify('mods.changed', _scan(ctx, None))
+    except Exception:
+        ctx.notify('mods.changed', {})
+
+
+def _folder_path(ctx: ServerContext, params: dict, *, must_exist: bool = True) -> tuple[Path, Path]:
+    plugin = _plugin_dir(ctx, params)
+    folder = str(params.get('folder') or '')
+    in_mods = bool(params.get('inMods', True))
+    if not folder or '/' in folder or '\\' in folder or folder in ('.', '..'):
+        raise invalid_params('library operation requires a simple "folder" name')
+    base = plugin / ('mods' if in_mods else 'mod_library')
+    path = (base / folder).resolve()
+    try:
+        path.relative_to(base.resolve())
+    except ValueError:
+        raise invalid_params('folder escapes the library root')
+    if must_exist and not path.is_dir():
+        raise invalid_params(f'mod folder not found: {folder}')
+    return plugin, path
+
+
+def register(registry: dict) -> None:
+
+    def library_scan(ctx: ServerContext, params):
+        return _scan(ctx, params if isinstance(params, dict) else None)
+
+    def library_activate(ctx: ServerContext, params):
+        if not isinstance(params, dict):
+            raise invalid_params('library.activate expects an object')
+        with _MUTATION_LOCK:
+            plugin, path = _folder_path(ctx, params)
+            result = activate_mod_in_library(ctx.resource_root, plugin, path.name)
+        _changed(ctx)
+        return {'result': result}
+
+    def library_deactivate(ctx: ServerContext, params):
+        if not isinstance(params, dict):
+            raise invalid_params('library.deactivate expects an object')
+        with _MUTATION_LOCK:
+            plugin, path = _folder_path(ctx, params)
+            outcome = deactivate_mod_to_library(plugin, path.name)
+        _changed(ctx)
+        return {'result': outcome}
+
+    def library_archive(ctx: ServerContext, params):
+        if not isinstance(params, dict):
+            raise invalid_params('library.archive expects an object')
+        with _MUTATION_LOCK:
+            plugin, path = _folder_path(ctx, params)
+            moved = archive_mods_to_library(ctx.resource_root, plugin, [path.name])
+        _changed(ctx)
+        return {'moved': moved}
+
+    def library_delete(ctx: ServerContext, params):
+        if not isinstance(params, dict):
+            raise invalid_params('library.delete expects an object')
+        if params.get('confirm') is not True:
+            raise invalid_params('library.delete requires "confirm": true')
+        with _MUTATION_LOCK:
+            plugin, path = _folder_path(ctx, params)
+            in_mods = bool(params.get('inMods', True))
+            delete_eff_mod(plugin, path.name, in_mods)
+        _changed(ctx)
+        return {'deleted': path.name}
+
+    def library_import(ctx: ServerContext, params):
+        if not isinstance(params, dict) or not params.get('sourcePath'):
+            raise invalid_params('library.import requires "sourcePath"')
+        source = Path(str(params['sourcePath']))
+        if not source.exists():
+            raise invalid_params(f'import source not found: {source}')
+        with _MUTATION_LOCK:
+            plugin = _plugin_dir(ctx, params)
+            imported = import_eff_source(source, plugin, overwrite=bool(params.get('overwrite')))
+        _changed(ctx)
+        return {'imported': [str(p) for p in imported]}
+
+    def library_get_switches(ctx: ServerContext, params):
+        if not isinstance(params, dict):
+            raise invalid_params('library.getSwitches expects an object')
+        _, path = _folder_path(ctx, params)
+        return load_eff_mod_switches(path)
+
+    def library_save_switches(ctx: ServerContext, params):
+        if not isinstance(params, dict):
+            raise invalid_params('library.saveSwitches expects an object')
+        ini_path = params.get('iniPath')
+        edits = params.get('edits')
+        if not ini_path or not isinstance(edits, dict):
+            raise invalid_params('library.saveSwitches requires "iniPath" and "edits" object')
+        with _MUTATION_LOCK:
+            saved = save_eff_mod_switches(
+                Path(str(ini_path)),
+                {str(k): {str(ek): str(ev) for ek, ev in (v or {}).items()} for k, v in edits.items()},
+                key_switch_enabled=params.get('keySwitchEnabled') if isinstance(params.get('keySwitchEnabled'), bool) else None,
+            )
+        _changed(ctx)
+        return {'saved': str(saved)}
+
+    def library_optimize_textures(ctx: ServerContext, params):
+        """Run texture optimization as a job over the given mod folders."""
+        if not isinstance(params, dict):
+            raise invalid_params('library.optimizeTextures expects an object')
+        folders = params.get('folders')
+        if not isinstance(folders, list) or not folders:
+            raise invalid_params('library.optimizeTextures requires a non-empty "folders" list')
+        plugin = _plugin_dir(ctx, params)
+        mod_dirs = []
+        for entry in folders:
+            folder = str(entry.get('folder') if isinstance(entry, dict) else entry)
+            in_mods = bool(entry.get('inMods', True)) if isinstance(entry, dict) else True
+            base = plugin / ('mods' if in_mods else 'mod_library')
+            candidate = (base / folder).resolve()
+            try:
+                candidate.relative_to(base.resolve())
+            except ValueError:
+                raise invalid_params(f'folder escapes library root: {folder}')
+            if candidate.is_dir():
+                mod_dirs.append(candidate)
+        if not mod_dirs:
+            raise invalid_params('no valid mod folders to optimize')
+        spec = tempfile.NamedTemporaryFile(
+            mode='w', suffix='.json', prefix='texopt-mods-', delete=False, encoding='utf-8')
+        json.dump([str(p) for p in mod_dirs], spec)
+        spec.close()
+        cli = ctx.resource_root / 'studio' / 'cli' / 'texopt.py'
+        cmd = [sys.executable, str(cli), '--mods', spec.name,
+               '--max-dim', str(int(params.get('maxDim') or 2048))]
+        if params.get('backup'):
+            cmd.append('--backup')
+        if params.get('compressRgba') is False:
+            cmd.append('--no-compress')
+        if params.get('halfStep'):
+            cmd.append('--half-step')
+        job = ctx.jobs.start('texopt', cmd, cwd=ctx.resource_root, label='texture-optimize')
+        return {'jobId': job.id, 'modCount': len(mod_dirs)}
+
+
+    def library_drop(ctx: ServerContext, params):
+        """Classify dropped paths: EFF packages import straight into the
+        library; EFMI directories/archives stage under the EFMI mods area
+        and are reported back so the frontend can offer conversion."""
+        if not isinstance(params, dict) or not isinstance(params.get('paths'), list):
+            raise invalid_params('library.drop requires a "paths" list')
+        from studio.core.mod_library.drop import classify_and_prepare_drop
+        staging_root = ctx.data_root / 'inputs' / 'efmi-mods' / '_staging'
+        staging_root.mkdir(parents=True, exist_ok=True)
+        outcomes = []
+        for raw in params['paths']:
+            src_path = Path(str(raw))
+            if not src_path.exists():
+                outcomes.append({'path': str(raw), 'kind': 'missing'})
+                continue
+            try:
+                kind, targets = classify_and_prepare_drop(src_path, staging_root)
+            except Exception as exc:  # noqa: BLE001 - per-file isolation
+                outcomes.append({'path': str(src_path), 'kind': 'error', 'error': str(exc)[:200]})
+                continue
+            if kind == 'eff':
+                with _MUTATION_LOCK:
+                    plugin = _plugin_dir(ctx, params)
+                    imported = []
+                    for target in targets or [src_path]:
+                        imported.extend(import_eff_source(Path(target), plugin, overwrite=False))
+                outcomes.append({'path': str(src_path), 'kind': 'eff', 'imported': [str(p) for p in imported]})
+            elif kind == 'efmi':
+                outcomes.append({
+                    'path': str(src_path),
+                    'kind': 'efmi',
+                    'staged': [str(t) for t in targets],
+                })
+            else:
+                outcomes.append({'path': str(src_path), 'kind': 'unknown'})
+        if any(o['kind'] == 'eff' for o in outcomes):
+            _changed(ctx)
+        return {'outcomes': outcomes}
+
+    def library_efmi_batch(ctx: ServerContext, params):
+        """Enqueue conversions for all mods found by efmi.scan (or a subset)."""
+        if not isinstance(params, dict):
+            params = {}
+        from studio.server.methods.queue import queue_for
+        base = params.get('dir') or ctx.settings().get('efmi_mods_dir') or str(ctx.data_root / 'inputs' / 'efmi-mods')
+        from studio.core.mod_library.efmi_scan import scan_efmi_mods_dir
+        mods = scan_efmi_mods_dir(Path(str(base)))
+        names = params.get('names')
+        if isinstance(names, list) and names:
+            mods = [m for m in mods if m.get('name') in names]
+        if not mods:
+            return {'added': []}
+        items = []
+        for mod in mods:
+            item = {'modDir': mod['path'], 'name': mod.get('name', '')}
+            if params.get('character'):
+                item['character'] = str(params['character'])
+            if params.get('installDir'):
+                item['installDir'] = str(params['installDir'])
+            items.append(item)
+        return {'added': queue_for(ctx).add(items)}
+
+    registry['library.scan'] = library_scan
+    registry['library.activate'] = library_activate
+    registry['library.deactivate'] = library_deactivate
+    registry['library.archive'] = library_archive
+    registry['library.delete'] = library_delete
+    registry['library.import'] = library_import
+    registry['library.getSwitches'] = library_get_switches
+    registry['library.saveSwitches'] = library_save_switches
+    registry['library.optimizeTextures'] = library_optimize_textures
+    registry['library.drop'] = library_drop
+    registry['library.efmiBatch'] = library_efmi_batch

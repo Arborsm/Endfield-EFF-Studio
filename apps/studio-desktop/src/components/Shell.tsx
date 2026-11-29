@@ -46,6 +46,7 @@ const NAV_ITEMS = [
     { path: '/', key: 'nav.home' },
     { path: '/workspace', key: 'nav.workspace' },
     { path: '/queue', key: 'nav.queue' },
+    { path: '/library', key: 'nav.library' },
     { path: '/deps', key: 'nav.deps' },
     { path: '/logs', key: 'nav.logs' },
 ] as const;

@@ -150,24 +150,24 @@ def plural_key(key: str, params: dict[str, Any], catalog: dict[str, str]) -> str
     return key
 
 
-def tr(key: str, namespace: str = _NAMESPACE, language: str | None = None, **params: Any) -> str:
-    """Translate ``key`` with named parameters and zh-CN/en-US fallback.
+def tr(message_key: str, namespace: str = _NAMESPACE, language: str | None = None, **params: Any) -> str:
+    """Translate ``message_key`` with named parameters and zh-CN/en-US fallback.
 
-    Fallback order is target language -> zh-CN -> en-US -> the key itself. Missing
+    Fallback order is target language -> zh-CN -> en-US -> the message_key itself. Missing
     keys are remembered for development diagnostics but never raise at runtime.
     """
     lang = normalize_language(language) or current_language()
     if lang not in SUPPORTED_LANGUAGES:
         lang = DEFAULT_LANGUAGE
     source_catalog = load_catalog(lang, namespace)
-    selected_key = plural_key(key, params, source_catalog)
+    selected_key = plural_key(message_key, params, source_catalog)
     template, _found_language = _lookup(selected_key, lang, namespace)
-    if template is None and selected_key != key:
-        template, _found_language = _lookup(key, lang, namespace)
-        selected_key = key
+    if template is None and selected_key != message_key:
+        template, _found_language = _lookup(message_key, lang, namespace)
+        selected_key = message_key
     if template is None:
-        _missing.add((key, lang))
-        template = key
+        _missing.add((message_key, lang))
+        template = message_key
     try:
         return template.format(**params)
     except Exception:

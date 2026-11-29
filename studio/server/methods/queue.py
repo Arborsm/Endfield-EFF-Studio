@@ -128,14 +128,15 @@ class SessionQueue:
         self._changed()
 
 
-def register(registry: dict) -> None:
-    queues: dict[int, SessionQueue] = {}
+def queue_for(ctx: ServerContext) -> SessionQueue:
+    existing = getattr(ctx, '_session_queue', None)
+    if existing is None:
+        existing = SessionQueue(ctx)
+        ctx._session_queue = existing  # noqa: SLF001 - deliberate cross-module cache
+    return existing
 
-    def queue_for(ctx: ServerContext) -> SessionQueue:
-        key = id(ctx)
-        if key not in queues:
-            queues[key] = SessionQueue(ctx)
-        return queues[key]
+
+def register(registry: dict) -> None:
 
     def queue_list(ctx: ServerContext, params):
         q = queue_for(ctx)
