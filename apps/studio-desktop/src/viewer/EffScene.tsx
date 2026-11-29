@@ -5,8 +5,14 @@
  * floor rings, optional grid, camera framing presets, turntable rotation,
  * animation playback, and 1x/2x screenshot capture.
  */
-import { useEffect, useRef } from 'react';
+import { PotentialParticles, type Emitter } from './potential';
+import { StudioCamera } from './studioCamera';
+import { MotionAudio } from './motionAudio';
+import { MotionPlayer, type MotionPlayback } from './motionProgram';
+import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { ViewAxes } from './ViewAxes';
+import { captureBackdrop } from './stageBackdrop';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ViewerAnimator, type PlaybackState } from './animation';
 import { FaceExpressionRig, type WarfarinFaceRigData } from './faceRig';
@@ -34,6 +40,24 @@ export interface ScenePart {
     defaultVisible?: boolean;
 }
 
+export function disposeSceneParts(parts: ScenePart[]) {
+    const materials = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
+    for (const part of parts) {
+        part.geometry.dispose();
+        part.skeleton?.dispose();
+        for (const material of part.materials ?? []) materials.add(material);
+    }
+    for (const material of materials) {
+        const uniforms = (material as THREE.ShaderMaterial).uniforms ?? {};
+        for (const { value } of Object.values(uniforms)) {
+            if (value instanceof THREE.Texture) textures.add(value);
+        }
+        material.dispose();
+    }
+    for (const texture of textures) texture.dispose();
+}
+
 export interface PerfStats {
     frameAvgMs: number;
     frameP95Ms: number;
@@ -48,13 +72,16 @@ export interface PerfStats {
     dpr: number;
 }
 
-export type CameraPreset = 'full' | 'upper' | 'face' | 'back' | 'left' | 'right';
+export type CameraPreset = 'portrait' | 'full' | 'upper' | 'face' | 'back' | 'left' | 'right';
 
 export interface StageOptions {
     studioLight: boolean;
     showFloorRings: boolean;
     showGroundShadow: boolean;
     showGrid: boolean;
+    shadows?:boolean;
+    skeleton?:boolean;
+    orbitCenter?:boolean;
     backgroundCss?: string;
 }
 
@@ -66,13 +93,22 @@ export interface EffSceneHandle {
     setStageOptions: (opts: StageOptions) => void;
     setFov: (fov: number) => void;
     setCameraLocked: (locked: boolean) => void;
+    setCameraFrozen: (value: boolean) => void;
+    setOrthographic: (value:boolean) => void;
+    setUseCameraTracks: (value:boolean) => void;
+    setDecorVisibility: (props: boolean, effects: boolean, particles: boolean) => void;
+    setAudio: (muted: boolean, language: string, volume:number) => void;
+    setResolution: (scale:number) => void;
+    setParticles: (rootId:string,specs:Emitter[])=>void;
+    playProgram: (program:MotionPlayback) => void;
     setTurntable: (enabled: boolean, speed?: number) => void;
     setCameraPreset: (preset: CameraPreset) => void;
     fitView: () => void;
     screenshot: (backgroundCss?: string, scale?: 1 | 2) => string | null;
-    playClip: (clip: THREE.AnimationClip, loop: boolean) => void;
+    playClip: (clip: THREE.AnimationClip, loop: boolean, frameOpening?: boolean) => void;
     stopClip: () => void;
     togglePause: () => boolean;
+    stepFrame: (direction: number) => void;
     seekClip: (seconds: number) => void;
     setTimeScale: (scale: number) => void;
     setLoop: (loop: boolean) => void;
@@ -150,6 +186,7 @@ export function EffScene({
     onStats?: (stats: PerfStats) => void;
     onPlayback?: (state: PlaybackState) => void;
 }) {
+    const [orbit, setOrbit] = useState<StudioCamera | null>(null);
     const mountRef = useRef<HTMLDivElement>(null);
     const onStatsRef = useRef(onStats);
     const onPlaybackRef = useRef(onPlayback);
@@ -187,8 +224,7 @@ export function EffScene({
         grid: THREE.GridHelper;
         floorLightTex: THREE.CanvasTexture;
         floorDarkTex: THREE.CanvasTexture;
-        turntable: boolean;
-        turntableSpeed: number;
+        framePortrait: () => void;
     } | null>(null);
 
     useEffect(() => {
@@ -202,18 +238,26 @@ export function EffScene({
         const renderer = new THREE.WebGLRenderer({
             alpha: true,
             antialias: true,
-            preserveDrawingBuffer: true,
+            preserveDrawingBuffer: false,
         });
         renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.setClearColor(0x000000, 0);
         renderer.shadowMap.enabled = true;
-        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.shadowMap.type = THREE.PCFShadowMap;
         mount.appendChild(renderer.domElement);
 
         const controls = new OrbitControls(camera, renderer.domElement);
         controls.target.set(0, 0.9, 0);
         controls.enableDamping = true;
+        const studioCam = new StudioCamera(camera, controls, renderer.domElement);
+        let motion: MotionPlayer | null = null;
+        let particles:PotentialParticles | null=null;
+        const audio = new MotionAudio();
+        let showProps=true, showEffects=true, showParticles=true;
+        let cameraTracks = true;
+        let lastFacePart = -1;
+        setOrbit(studioCam);
         controls.dampingFactor = 0.08;
 
         const hemi = new THREE.HemisphereLight(0xffffff, 0x3a3f4a, 1.15);
@@ -221,7 +265,7 @@ export function EffScene({
         const shadowLight = new THREE.DirectionalLight(0xffffff, 1.4);
         shadowLight.position.set(2, 4, 3);
         shadowLight.castShadow = true;
-        shadowLight.shadow.mapSize.set(1024, 1024);
+        shadowLight.shadow.mapSize.set(2048, 2048);
         shadowLight.shadow.camera.near = 0.2;
         shadowLight.shadow.camera.far = 12;
         const d = 1.6;
@@ -229,7 +273,12 @@ export function EffScene({
         shadowLight.shadow.camera.right = d;
         shadowLight.shadow.camera.top = d;
         shadowLight.shadow.camera.bottom = -d;
-        shadowLight.shadow.bias = -0.0005;
+        // The character pass offsets receivers by 3 texels towards the light
+        // and 6 along the normal. Three's depth bias is in normalized units.
+        const shadowCamera = shadowLight.shadow.camera;
+        const worldTexel = (shadowCamera.right - shadowCamera.left) / shadowLight.shadow.mapSize.x;
+        shadowLight.shadow.bias = -3 * worldTexel / (shadowCamera.far - shadowCamera.near);
+        shadowLight.shadow.normalBias = 6 * worldTexel;
         scene.add(shadowLight);
         const fill = new THREE.DirectionalLight(0xcfd8ff, 0.5);
         fill.position.set(-3, 1.5, -2);
@@ -237,10 +286,11 @@ export function EffScene({
 
         const floorLightTex = createFloorRingsTexture(true);
         const floorDarkTex = createFloorRingsTexture(false);
-        const floorGeo = new THREE.PlaneGeometry(5.5, 5.5);
+        const floorGeo = new THREE.PlaneGeometry(18, 18);
         floorGeo.rotateX(-Math.PI / 2);
         const floorMat = new THREE.MeshBasicMaterial({
             map: floorLightTex,
+            toneMapped: false,
             transparent: true,
             depthWrite: false,
         });
@@ -250,7 +300,7 @@ export function EffScene({
 
         const shadowPlaneGeo = new THREE.PlaneGeometry(4.5, 4.5);
         shadowPlaneGeo.rotateX(-Math.PI / 2);
-        const shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.22 });
+        const shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.10 });
         const shadowPlane = new THREE.Mesh(shadowPlaneGeo, shadowPlaneMat);
         shadowPlane.position.y = 0.0008;
         shadowPlane.receiveShadow = true;
@@ -261,6 +311,7 @@ export function EffScene({
         shadowGeo.rotateX(-Math.PI / 2);
         const shadowMat = new THREE.MeshBasicMaterial({
             map: shadowTex,
+            toneMapped: false,
             transparent: true,
             depthWrite: false,
         });
@@ -277,6 +328,27 @@ export function EffScene({
         const outlines = new Map<string, THREE.Mesh>();
         const eyeOverlays = new Map<string, THREE.Mesh>();
         const partVisibility = new Map<string, boolean>();
+        const centerMark = new THREE.Mesh(new THREE.SphereGeometry(.016,12,8),
+            new THREE.MeshBasicMaterial({color:0x448eff,depthTest:false}));
+        centerMark.visible = false;
+        centerMark.renderOrder = 100;
+        centerMark.name = 'Orbit center';
+        scene.add(centerMark);
+        let bones: THREE.SkeletonHelper | undefined;
+        const syncHelpers = () => {
+            const st=stateRef.current;
+            if (!st) return;
+            if (bones && bones.root!==st.skeletonRootRef) {
+                bones.removeFromParent();bones.dispose();bones=undefined;
+            }
+            if (st.stage.skeleton && st.skeletonRootRef && !bones) {
+                bones=new THREE.SkeletonHelper(st.skeletonRootRef);
+                bones.name='Character skeleton';
+                st.scene.add(bones);
+            }
+            if (bones) bones.visible=Boolean(st.stage.skeleton);
+            centerMark.visible=Boolean(st.stage.orbitCenter);
+        };
         const animator = new ViewerAnimator();
         let companionMixer: THREE.AnimationMixer | null = null;
         let companionAction: THREE.AnimationAction | null = null;
@@ -311,32 +383,38 @@ export function EffScene({
             grid,
             floorLightTex,
             floorDarkTex,
-            turntable: false,
-            turntableSpeed: 0.6,
+            framePortrait: () => { cachedBounds.clear(); syncHelpers(); applyPreset('portrait'); },
         };
         (window as unknown as { __effScene: unknown }).__effScene = { scene, meshes };
 
         const resize = () => {
             const width = mount.clientWidth || 1;
             const height = mount.clientHeight || 1;
-            camera.aspect = width / height;
-            camera.updateProjectionMatrix();
+            studioCam.resize(width / height);
             renderer.setSize(width, height);
         };
         resize();
         const observer = new ResizeObserver(resize);
         observer.observe(mount);
 
-        const computeBounds = () => {
+        const cachedBounds = new Map<boolean, THREE.Box3>();
+        const computeBounds = (characterOnly: boolean) => {
+            const cached = cachedBounds.get(characterOnly);
+            if (cached) return cached;
+            scene.updateMatrixWorld(true);
             const box = new THREE.Box3();
             for (const mesh of meshes.values()) {
-                if (mesh.visible) box.expandByObject(mesh);
+                if (!mesh.visible || (characterOnly && mesh.userData.packageIndex > 0)) continue;
+                // expandByObject normally reuses the rest-pose bounding box. A clip can
+                // rotate the root and move facial/cloth bones before this camera cut.
+                box.expandByObject(mesh, true);
             }
+            cachedBounds.set(characterOnly, box);
             return box;
         };
 
-        const applyPreset = (preset: CameraPreset) => {
-            const box = computeBounds();
+        const applyPreset = (preset: CameraPreset, animate = false) => {
+            const box = computeBounds(preset === 'portrait' || preset === 'upper' || preset === 'face');
             if (box.isEmpty()) return;
             const center = box.getCenter(new THREE.Vector3());
             const sizeVec = box.getSize(new THREE.Vector3());
@@ -348,7 +426,12 @@ export function EffScene({
 
             let target = center.clone();
             let offset = new THREE.Vector3(dist * 0.25, height * 0.08, dist);
-            if (preset === 'upper') {
+            if (preset === 'portrait') {
+                target.y = box.max.y - height * 0.25;
+                if (stateRef.current?.companionSkeletonRootRef) target.x -= height * 0.055;
+                // A level front camera keeps the coat, companion and face in the overview.
+                offset.set(verticalDist * 0.075, height * 0.015, verticalDist * 0.67);
+            } else if (preset === 'upper') {
                 target = new THREE.Vector3(center.x, box.min.y + height * 0.68, center.z);
                 offset = new THREE.Vector3(dist * 0.16, height * 0.05, dist * 0.56);
             } else if (preset === 'face') {
@@ -362,8 +445,8 @@ export function EffScene({
                 offset = new THREE.Vector3(dist, height * 0.08, dist * 0.15);
             }
 
-            controls.target.copy(target);
-            camera.position.copy(target).add(offset);
+            if (preset === 'portrait' && !animate) studioCam.setHome(stateRef.current?.skeletonRootRef, target, offset.length());
+            studioCam.transition(offset.add(target),target,animate);
             camera.near = Math.max(0.005, dist / 120);
             camera.far = Math.max(50, dist * 12);
             camera.updateProjectionMatrix();
@@ -385,8 +468,17 @@ export function EffScene({
 
             const st = stateRef.current;
             if (st) {
-                animator.update();
-                const playback = animator.getPlaybackState();
+                if(motion) motion.tick(Math.min(dt/1000,0.1)); else animator.update();
+                if (motion) {
+                    motion.updateDecor(showProps,showEffects,showParticles);
+                    audio.tick(motion);
+                }
+                const playback = motion?.state() ?? animator.getPlaybackState();
+                particles?.update(motion?.time ?? (playback.active ? playback.currentTime : now/1000));
+                if(motion && lastFacePart!==motion.partIndex){
+                    lastFacePart=motion.partIndex;
+                    st.faceRig?.setClipFaceAnim(motion.part.face ?? null);
+                }
                 if (companionAction && companionMixer) {
                     const clipDuration = companionAction.getClip().duration || 1;
                     const sourceTime = playback.active ? playback.currentTime : 0;
@@ -394,20 +486,16 @@ export function EffScene({
                     companionMixer.update(0);
                 }
                 if (st.faceRig) {
-                    st.faceRig.update(dt / 1000, playback.active ? playback.currentTime : 0);
+                    st.faceRig.update(dt / 1000, motion?.sourceTime ?? (playback.active ? playback.currentTime : 0), motion?.part.embeddedFace);
                 }
-                if (st.turntable && st.controls.enabled) {
-                    const offset = st.camera.position.clone().sub(st.controls.target);
-                    offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), st.turntableSpeed * (dt / 1000));
-                    st.camera.position.copy(st.controls.target).add(offset);
-                }
-                st.controls.update();
+                const cue = cameraTracks && motion ? (motion.part.camera.find(c=>motion!.sourceTime>=c.at && motion!.sourceTime<c.at+c.duration) ?? motion.program.camera) : undefined;
+                studioCam.tick(Math.min(dt/1000,0.1),cue,cue === motion?.program.camera ? (motion?.time ?? 0) : (motion?.sourceTime ?? 0));
 
                 const dpr = st.renderer.getPixelRatio();
                 const vw = Math.max(1, (mount.clientWidth || 1) * dpr);
                 const vh = Math.max(1, (mount.clientHeight || 1) * dpr);
 
-                const lDir = computeLightDirection(st.camera, st.shading);
+                const lDir = computeLightDirection(studioCam.active, st.shading);
                 st.shadowLight.position.copy(st.controls.target).addScaledVector(lDir, 4.5);
                 st.shadowLight.target.position.copy(st.controls.target);
                 st.shadowLight.target.updateMatrixWorld();
@@ -420,8 +508,9 @@ export function EffScene({
                     axes.right.copy(axes.right0).transformDirection(axes.delta).normalize();
                 }
 
-                st.scene.traverse((obj) => {
-                    const mesh = obj as THREE.Mesh;
+                for (const mesh of [...st.meshes.values(),...st.outlines.values(),...st.eyeOverlays.values()]) {
+                    if (!mesh.visible) continue;
+
                     if (mesh.isMesh) {
                         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
                         for (const mat of mats) {
@@ -430,11 +519,12 @@ export function EffScene({
                                 shader.uniforms.faceForward.value.copy(st.faceAxes.forward);
                                 shader.uniforms.faceRight.value.copy(st.faceAxes.right);
                             }
-                            updateEffToonFrame(mat, st.camera, st.shading, vw, vh);
+                            updateEffToonFrame(mat, studioCam.active, st.shading, vw, vh, lDir);
                         }
                     }
-                });
-                st.renderer.render(st.scene, st.camera);
+                }
+                if(centerMark.visible)centerMark.position.copy(controls.target);
+                st.renderer.render(st.scene, studioCam.active);
 
                 if (onStatsRef.current && now - lastStatsPush > 240) {
                     lastStatsPush = now;
@@ -458,7 +548,7 @@ export function EffScene({
 
                 if (onPlaybackRef.current && now - lastPlaybackPush > 66) {
                     lastPlaybackPush = now;
-                    onPlaybackRef.current(animator.getPlaybackState());
+                    onPlaybackRef.current(playback);
                 }
             }
             raf = requestAnimationFrame(tick);
@@ -525,6 +615,8 @@ export function EffScene({
                     ? st.floorLightTex
                     : st.floorDarkTex;
                 (st.floorMesh.material as THREE.MeshBasicMaterial).needsUpdate = true;
+                st.shadowLight.castShadow = opts.shadows ?? true;
+                syncHelpers();
                 st.shadowMesh.visible = opts.showGroundShadow;
                 st.shadowPlane.visible = opts.showGroundShadow;
                 st.grid.visible = opts.showGrid;
@@ -532,21 +624,35 @@ export function EffScene({
             setFov: (fov) => {
                 const st = stateRef.current;
                 if (!st) return;
-                st.camera.fov = Math.max(12, Math.min(85, fov));
+                st.camera.fov = THREE.MathUtils.clamp(fov, 10, 80);
                 st.camera.updateProjectionMatrix();
             },
             setCameraLocked: (locked) => {
                 const st = stateRef.current;
-                if (st) st.controls.enabled = !locked;
+                if (st) studioCam.setLocked(locked);
             },
-            setTurntable: (enabled, speed = 0.6) => {
-                const st = stateRef.current;
-                if (!st) return;
-                st.turntable = enabled;
-                st.turntableSpeed = speed;
+            setDecorVisibility: (props,effects,emitters) => {showProps=props;showEffects=effects;showParticles=emitters;},
+            setAudio: (muted,language,volume) => audio.configure(muted,language,volume),
+            setParticles:(rootId,specs)=>{
+                particles?.dispose();particles=null;
+                const root=stateRef.current?.skeletonRootRef;
+                if(root && specs.length)particles=new PotentialParticles(root,rootId,specs);
             },
-            setCameraPreset: applyPreset,
-            fitView: () => applyPreset('full'),
+            setOrthographic: value=>studioCam.setProjection(value),
+            setUseCameraTracks: value=>{cameraTracks=value;if(value)studioCam.beginCue();},
+            setResolution: scale=>{renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1,2)*scale);resize();},
+            playProgram: program=>{
+                const st=stateRef.current;
+                if(!st?.skeletonRootRef)return;
+                const speed=motion?.speed ?? animator.getPlaybackState().timeScale;
+                motion?.dispose();animator.stop();companionMixer?.stopAllAction();companionMixer=null;companionAction=null;
+                motion=new MotionPlayer(program,st.skeletonRootRef,st.companionSkeletonRootRef);motion.speed=speed;
+                lastFacePart=-1;motion.seek(0);studioCam.beginCue();onPlaybackRef.current?.(motion.state());
+            },
+            setTurntable: (enabled, speed = 0.6) => studioCam.setTurntable(enabled, speed),
+            setCameraFrozen: value => studioCam.setFrozen(value),
+            setCameraPreset: preset => applyPreset(preset, true),
+            fitView: () => applyPreset('portrait',true),
             screenshot: (backgroundCss, scale = 1) => {
                 const st = stateRef.current;
                 if (!st) return null;
@@ -558,7 +664,7 @@ export function EffScene({
                         st.renderer.setPixelRatio(Math.min(origDpr * scale, 4));
                         st.renderer.setSize(width, height, false);
                     }
-                    st.renderer.render(st.scene, st.camera);
+                    st.renderer.render(st.scene, studioCam.active);
                     const glCanvas = st.renderer.domElement;
                     if (!backgroundCss) return glCanvas.toDataURL('image/png');
                     const out = document.createElement('canvas');
@@ -566,21 +672,7 @@ export function EffScene({
                     out.height = glCanvas.height;
                     const ctx = out.getContext('2d');
                     if (!ctx) return glCanvas.toDataURL('image/png');
-                    if (backgroundCss.startsWith('linear-gradient') || backgroundCss.startsWith('radial-gradient')) {
-                        const grad = ctx.createLinearGradient(0, 0, 0, out.height);
-                        if (st.stage.studioLight) {
-                            grad.addColorStop(0, '#D4D6DC');
-                            grad.addColorStop(0.65, '#ECEEF2');
-                            grad.addColorStop(1, '#CFD3DA');
-                        } else {
-                            grad.addColorStop(0, '#141820');
-                            grad.addColorStop(0.65, '#1D222D');
-                            grad.addColorStop(1, '#12151C');
-                        }
-                        ctx.fillStyle = grad;
-                    } else {
-                        ctx.fillStyle = backgroundCss;
-                    }
+                    ctx.fillStyle = captureBackdrop(ctx, backgroundCss, out.height);
                     ctx.fillRect(0, 0, out.width, out.height);
                     ctx.drawImage(glCanvas, 0, 0);
                     return out.toDataURL('image/png');
@@ -593,32 +685,45 @@ export function EffScene({
                     }
                 }
             },
-            playClip: (clip, loop) => {
+            playClip: (clip, loop, frameOpening) => {
                 const st = stateRef.current;
                 if (!st) return;
                 const rootBone = st.skeletonRootRef ?? st.scene;
                 animator.attach(rootBone);
                 animator.play(clip, loop);
+                if (frameOpening && st.controls.enabled) {
+                    animator.seek(0);
+                    st.framePortrait();
+                }
                 onPlaybackRef.current?.(animator.getPlaybackState());
             },
             stopClip: () => {
+                motion?.dispose();motion=null;audio.stop();studioCam.beginCue();
                 animator.stop();
                 onPlaybackRef.current?.(animator.getPlaybackState());
             },
             togglePause: () => {
+                if(motion){if(motion.paused && motion.time>=motion.duration)motion.seek(0);motion.paused=!motion.paused;onPlaybackRef.current?.(motion.state());return !motion.paused;}
                 const playing = animator.togglePause();
                 onPlaybackRef.current?.(animator.getPlaybackState());
                 return playing;
             },
+            stepFrame: direction => {
+                motion?.stepFrame(direction);
+                if (motion) onPlaybackRef.current?.(motion.state());
+            },
             seekClip: (seconds) => {
+                if(motion){motion.seekVisible(seconds);onPlaybackRef.current?.(motion.state());return;}
                 animator.seek(seconds);
                 onPlaybackRef.current?.(animator.getPlaybackState());
             },
             setTimeScale: (scale) => {
+                if(motion) {motion.speed=scale;onPlaybackRef.current?.(motion.state());return;}
                 animator.setTimeScale(scale);
                 onPlaybackRef.current?.(animator.getPlaybackState());
             },
             setLoop: (loop) => {
+                if(motion){motion.loop=loop;onPlaybackRef.current?.(motion.state());return;}
                 animator.setLoop(loop);
                 onPlaybackRef.current?.(animator.getPlaybackState());
             },
@@ -636,18 +741,21 @@ export function EffScene({
             },
             setExpression: (name) => {
                 stateRef.current?.faceRig?.setPickedExpression(name);
+                motion?.refreshPose();
             },
             setAutoBlink: (enabled) => {
                 stateRef.current?.faceRig?.setAutoBlink(enabled);
             },
             setFollowClipFace: (enabled) => {
                 stateRef.current?.faceRig?.setFollowClipFace(enabled);
+                motion?.refreshPose();
             },
             setClipFaceAnim: (animName) => {
                 stateRef.current?.faceRig?.setClipFaceAnim(animName);
             },
             setCompanionClip: (clip, loop = true) => {
                 const st = stateRef.current;
+                companionMixer?.stopAllAction();
                 companionMixer = null;
                 companionAction = null;
                 companionLoop = loop;
@@ -674,13 +782,13 @@ export function EffScene({
             stateRef.current?.faceRig?.dispose();
             for (const mesh of meshes.values()) {
                 scene.remove(mesh);
-                mesh.geometry.dispose();
             }
             for (const outline of outlines.values()) scene.remove(outline);
             for (const overlay of eyeOverlays.values()) scene.remove(overlay);
             meshes.clear();
             outlines.clear();
             eyeOverlays.clear();
+            bones?.dispose();centerMark.geometry.dispose();centerMark.material.dispose();
             floorGeo.dispose();
             floorMat.dispose();
             floorLightTex.dispose();
@@ -690,6 +798,7 @@ export function EffScene({
             shadowGeo.dispose();
             shadowMat.dispose();
             shadowTex.dispose();
+            audio.dispose();particles?.dispose();motion?.dispose();studioCam.dispose();
             controls.dispose();
             renderer.dispose();
             mount.removeChild(renderer.domElement);
@@ -719,6 +828,8 @@ export function EffScene({
         st.partVisibility.clear();
         st.faceRig?.dispose();
         st.faceRig = null;
+        st.skeletonRootRef?.removeFromParent();
+        st.companionSkeletonRootRef?.removeFromParent();
         st.skeletonRootRef = undefined;
         st.companionSkeletonRootRef = undefined;
         st.faceAxes = null;
@@ -754,9 +865,15 @@ export function EffScene({
             const primaryMat = partMats[0];
             const initialVisible = part.defaultVisible !== false;
             mesh.castShadow = !primaryMat?.userData?.noCast;
-            mesh.receiveShadow = false;
+            // Prop programs render outside the character shadow pass. The Ardelia
+            // sheep has the same 21,303 indices in both the reference draw and EFF.
+            mesh.receiveShadow = !part.packageIndex && primaryMat?.userData?.role !== 'brow';
             mesh.renderOrder = primaryMat?.userData?.isOverlay ? 3 : primaryMat?.userData?.role === 'hairt' ? 2 : 0;
             mesh.name = part.name;
+            // The per-mesh bind sphere can sit below the camera after an overview
+            // or prop clip moves the rig. All passes must use the same visibility.
+            mesh.frustumCulled = !part.skeleton;
+            mesh.userData.packageIndex = part.packageIndex ?? 0;
             mesh.visible = initialVisible;
             st.scene.add(mesh);
             st.meshes.set(part.name, mesh);
@@ -795,6 +912,7 @@ export function EffScene({
                     outlineMesh.morphTargetInfluences = mesh.morphTargetInfluences;
                     (outlineMesh as unknown as { morphTargetsRelative: boolean }).morphTargetsRelative = true;
                 }
+                outlineMesh.frustumCulled = mesh.frustumCulled;
                 outlineMesh.name = `${part.name}__outline`;
                 outlineMesh.visible = initialVisible && st.shading.outlineEnabled;
                 st.scene.add(outlineMesh);
@@ -806,6 +924,10 @@ export function EffScene({
             if ((role === 'eye' || role === 'brow') && !primaryMat?.userData?.isOverlay) {
                 const overlayMats = partMats.map((m) => {
                     const cloned = (m as THREE.ShaderMaterial).clone();
+                    // Uniform cloning creates texture copies. Both draws sample the same maps.
+                    for (const [key, uniform] of Object.entries((m as THREE.ShaderMaterial).uniforms)) {
+                        if (uniform.value instanceof THREE.Texture) cloned.uniforms[key].value = uniform.value;
+                    }
                     cloned.transparent = true;
                     cloned.depthWrite = false;
                     cloned.depthFunc = THREE.GreaterDepth;
@@ -828,6 +950,7 @@ export function EffScene({
                     overlayMesh.morphTargetInfluences = mesh.morphTargetInfluences;
                     (overlayMesh as unknown as { morphTargetsRelative: boolean }).morphTargetsRelative = true;
                 }
+                overlayMesh.frustumCulled = mesh.frustumCulled;
                 overlayMesh.renderOrder = 4;
                 overlayMesh.name = `${part.name}__eyeoverlay`;
                 overlayMesh.visible = initialVisible && st.shading.eyeThroughHair;
@@ -856,10 +979,15 @@ export function EffScene({
             }
         }
 
+        if (parts.length) st.framePortrait();
         if (st.faceRigData && st.skeletonRootRef) {
             st.faceRig = new FaceExpressionRig(st.faceRigData, st.skeletonRootRef);
         }
+        return () => disposeSceneParts(parts);
     }, [parts, materials]);
 
-    return <div ref={mountRef} style={{ width: '100%', height: '100%' }} />;
+    return <>
+        <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
+        {orbit && parts.length > 0 && <ViewAxes rig={orbit} />}
+    </>;
 }

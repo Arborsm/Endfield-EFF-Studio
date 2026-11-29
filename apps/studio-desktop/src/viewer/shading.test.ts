@@ -43,6 +43,26 @@ describe('Warfarin/Nahida EFMI viewer shading & outline materials', () => {
         expect(classifyMaterialRole('M_actor_ardelia_hairt_01')).toBe('hairt');
     });
 
+    it('writes solid canvas coverage for opaque iris and skin masks', () => {
+        for (const role of ['eye', 'skin', 'hairt'] as const) {
+            const mat = createEffToonMaterial({
+                role, lighting: LIINO_LIGHTING, diffuse: null, light: null, sdf: null, ramp: null,
+                baseColor: [1, 1, 1, 0.5],
+            });
+            expect(mat.uniforms.blendDiffuseAlpha.value).toBe(role === 'hairt');
+            if (role !== 'hairt') expect(mat.uniforms.roleOpacity.value).toBe(1);
+        }
+    });
+
+    it('uses authored linear iris colors and the matcap tint including its alpha', () => {
+        const mat = createEffToonMaterial({
+            role: 'eye', lighting: LIINO_LIGHTING, diffuse: null, light: null, sdf: null, ramp: null,
+            eyeScatteringColor: [6, 2, 1.8, 1], eyeMatcapColor: [0, 0.56, 0.926, 0.64],
+        });
+        expect(mat.uniforms.eyeScatteringColor.value.toArray()).toEqual([6, 2, 1.8]);
+        expect(mat.uniforms.eyeMatcapColor.value.toArray()).toEqual([0, 0.56, 0.926, 0.64]);
+    });
+
     it('resolves per-character lighting presets including aliases', () => {
         expect(resolveCharacterLighting('ardelia').yaw).toBe(12);
         expect(resolveCharacterLighting('zhuangfy').yaw).toBe(12);
@@ -129,6 +149,17 @@ describe('Warfarin/Nahida EFMI viewer shading & outline materials', () => {
         updateEffToonFrame(mat, camB, { lockLight: false, lightYaw: 0, lightPitch: 30 }, 1280, 720);
         const relB = (mat.uniforms.lightDir.value as THREE.Vector3).clone();
         expect(relA.distanceTo(relB)).toBeGreaterThan(0.3);
+    });
+
+    it('uses the view-dependent stocking dye only on flagged cloth', () => {
+        const inputs = {diffuse:null, ramp:null, light:null, sdf:null, lighting:LIINO_LIGHTING};
+        const dye: [number,number,number,number] = [0.22352937,0.19424832,0.19215682,1];
+        const material = createEffToonMaterial({...inputs, role:'cloth', silkStockings:true, stockingColor:dye, stockingMax:0.9});
+        expect(material.defines.SILK_STOCKINGS).toBe(1);
+        expect(material.uniforms.stockingRange.value.toArray()).toEqual([0,0.9]);
+        expect(material.uniforms.stockingColor.value.x).toBeCloseTo(new THREE.Color().setRGB(dye[0], dye[1], dye[2], THREE.SRGBColorSpace).r);
+        expect(createEffToonMaterial({...inputs,role:'cloth'}).defines.SILK_STOCKINGS).toBeUndefined();
+        expect(createEffToonMaterial({...inputs,role:'face',silkStockings:true}).defines.SILK_STOCKINGS).toBeUndefined();
     });
 
     it('gates emission strictly on _UseEmission and creates multiply shadow overlays', () => {

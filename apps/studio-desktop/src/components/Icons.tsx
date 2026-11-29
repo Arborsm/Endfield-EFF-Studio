@@ -452,3 +452,5 @@ export const SaveIcon = (p: IconProps) => (
         <rect x="7" y="13" width="10" height="7" />
     </Svg>
 );
+
+export const VoiceIcon = (p: IconProps) => <Svg {...p}><path d="M3 10v4m4-7v10m5-14v18m5-15v12m4-9v6"/></Svg>;

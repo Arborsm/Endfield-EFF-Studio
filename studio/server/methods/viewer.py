@@ -7,6 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from studio.core.characters import list_characters
 from studio.core.effres import EffresError, read_material_resource, read_mesh_resource_meta
 from studio.core.warfarin_clips import (
     ensure_clip_downloaded,
@@ -235,10 +236,9 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
         elif '_Cutoff' in floats:
             props['cutoff'] = floats['_Cutoff']
 
-        if '_AlphaClip' in floats:
-            props['alphaClip'] = floats['_AlphaClip'] > 0.5
-        elif '_EnableAlphaTest' in floats:
-            props['alphaClip'] = floats['_EnableAlphaTest'] > 0.5
+        if '_AlphaClip' in floats or '_EnableAlphaTest' in floats:
+            # EFF cloth decals and cutout hair can set only _EnableAlphaTest.
+            props['alphaClip'] = max(floats.get('_AlphaClip', 0), floats.get('_EnableAlphaTest', 0)) > 0.5
         if any('ALPHATEST' in kw.upper() for kw in keywords):
             props['alphaClip'] = True
 
@@ -293,6 +293,7 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
             ('_UseSDFLightmap', 'useSdf'),
             ('_UseLineMap', 'useLineMap'),
             ('_UseMatcap', 'useMatcap'),
+            ('_SilkStockings', 'silkStockings'),
             ('_FurDyeEnable', 'furDyeEnable'),
             ('_FurDirMapEnable', 'furDirMapEnable'),
             ('_EnableOutline', 'enableOutline'),
@@ -308,6 +309,9 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
             ('_ShadowColorBrightness', 'shadowBrightness'),
             ('_ShadowColorSaturation', 'shadowSaturation'),
             ('_Specular', 'specular'),
+            ('_MatcapNormalScale', 'eyeMatcapScale'),
+            ('_SilkStockingsMinAffect', 'stockingMin'),
+            ('_SilkStockingsMaxAffect', 'stockingMax'),
             ('_Metallic', 'metallic'),
             ('_BumpScale', 'bumpScale'),
             ('_Anisotropy', 'anisotropy'),
@@ -333,6 +337,12 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
 
         if '_SDFRimColor' in colors:
             props['sdfRimColor'] = colors['_SDFRimColor']
+        if '_SilkStockingsColor' in colors:
+            props['stockingColor'] = colors['_SilkStockingsColor']
+        if '_SilkStockingsDryColor' in colors:
+            props['stockingDryColor'] = colors['_SilkStockingsDryColor']
+        if '_MatcapColor' in colors:
+            props['eyeMatcapColor'] = colors['_MatcapColor']
         if '_EyeHighLightColor' in colors:
             props['eyeHighlightColor'] = colors['_EyeHighLightColor']
         if '_EyeScatteringColor' in colors:
@@ -823,6 +833,24 @@ def register(registry: dict) -> None:
         root_id = ctx.register_dynamic_root('warfarin-clips', dest.parent)
         return {'rootId': root_id, 'relativePath': dest.name, 'file': dest.name, 'character': chr_key}
 
+    def viewer_motion_asset(ctx: ServerContext, params):
+        from studio.core.warfarin_clips import motion_asset, motion_textures
+        try:
+            path = motion_asset(ctx.data_root, params['kind'], params['file'])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise invalid_params(str(exc))
+        refs = {}
+        if params['kind'] in ('props', 'effects'):
+            for uri, tex in motion_textures(ctx.data_root, path).items():
+                refs[uri] = {'rootId': ctx.register_dynamic_root('warfarin-motion', tex.parent), 'relativePath': tex.name}
+        return {'rootId': ctx.register_dynamic_root('warfarin-motion', path.parent), 'relativePath': path.name, 'dependencies': refs}
+
+    def viewer_potential(ctx: ServerContext, params):
+        from studio.core.viewer_potential import potential_emitters
+        emitters, directory = potential_emitters(ctx.data_root,str(params.get('character') or ''))
+        root = ctx.register_dynamic_root('warfarin-potential', directory) if directory else None
+        return {'rootId': root, 'emitters': emitters}
+
     def viewer_deco_clip(ctx: ServerContext, params):
         """Resolve/cache the companion animation paired with one character clip."""
         if not isinstance(params, dict):
@@ -932,6 +960,7 @@ def register(registry: dict) -> None:
         official_roots: list[Path] = [ctx.data_root / 'inputs' / 'eff-character-sources']
         if resource_root and Path(resource_root) != ctx.data_root:
             official_roots.append(Path(resource_root) / 'inputs' / 'eff-character-sources')
+        roster = {entry['internal'].casefold(): entry for entry in list_characters()}
         for base in official_roots:
             if not base.is_dir():
                 continue
@@ -944,6 +973,13 @@ def register(registry: dict) -> None:
                 seen_paths.add(resolved.lower())
                 m_actor = re.match(r'^chr_\d+_([a-z0-9]+?)_', d.name, re.I)
                 char_disp = m_actor.group(1) if m_actor else d.name
+                character = roster.get(d.stem.removesuffix('_postmodel').casefold())
+                portrait = None
+                if character:
+                    char_disp = character['display_name']
+                    icon_name = f"{character['id']}.png"
+                    if resource_root and (Path(resource_root) / 'assets' / 'character_icons' / icon_name).is_file():
+                        portrait = ctx.roots.ref('resource', 'assets', 'character_icons', icon_name)
                 packages.append({
                     'name': d.name,
                     'path': resolved,
@@ -952,7 +988,7 @@ def register(registry: dict) -> None:
                     'active': False,
                     'sizeMb': 0,
                     'switchCount': 0,
-                    'preview': None,
+                    'preview': portrait,
                 })
 
         packages.sort(key=lambda item: (order.get(item['source'], 9), item['name'].lower()))
@@ -969,6 +1005,8 @@ def register(registry: dict) -> None:
 
     registry['viewer.describe'] = viewer_describe
     registry['viewer.texture'] = viewer_texture
+    registry['viewer.motionAsset'] = viewer_motion_asset
+    registry['viewer.potential'] = viewer_potential
     registry['viewer.clips'] = viewer_clips
     registry['viewer.fetchClip'] = viewer_fetch_clip
     registry['viewer.decoClip'] = viewer_deco_clip

@@ -1,13 +1,7 @@
-/**
- * Warfarin + Nahida full-bleed EFF 3D Studio Viewer:
- * - Studio cyclorama backdrop + directional shadow map + floor rings + contact shadow
- * - Top-left Package Picker + monospace Perf HUD
- * - Top-right quick bar + frameless fullscreen exit bar
- * - Right context-sensitive frosted panel (Nahida 2-col switch grid + component tree + full Warfarin shading)
- * - Bottom-center Playback scrubber pill + 7-tab Warfarin Dock Bar
- * - Bottom-right Light-Yaw & FOV vertical frosted sliders
- */
+/** Fullscreen EFF stage with motion, inspector and package controls. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLanguageToggle } from '../../i18n/useLanguageToggle';
+import { useNavigate } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
 import { FluentProvider, Spinner, Text } from '@fluentui/react-components';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
@@ -25,20 +19,23 @@ import {
 import { resolveCharacterLighting } from '../../viewer/data/efmiLighting';
 import type { WarfarinFaceRigData } from '../../viewer/faceRig';
 import { parseEffSkeleton, rebuildSkeleton, skeletonForMesh } from '../../viewer/skeleton';
-import { loadClip, bakeClipForSkeleton, fillMissingSameRigRestTracks, type ClipInfo, type PlaybackState } from '../../viewer/animation';
+import { MotionDecor } from '../../viewer/motionDecor';
+import { ClipCache, embeddedFaces, bakeStats } from '../../viewer/clipCache';
+import type { MotionCatalog, MotionPart } from '../../viewer/motionProgram';
+import type { Emitter } from '../../viewer/potential';
+import { type ClipInfo, type PlaybackState } from '../../viewer/animation';
 import { studioFileUrl } from '../../files/studioFileUrl';
 import type { EffMesh } from '../../viewer/effmesh';
 import { evaluateVisibility } from '../../viewer/expression';
-import { EffScene, type EffSceneHandle, type PerfStats, type ScenePart } from '../../viewer/EffScene';
+import { EffScene, disposeSceneParts, type EffSceneHandle, type PerfStats, type ScenePart } from '../../viewer/EffScene';
 import {
-    ActivityIcon,
+    ActivityIcon, FolderIcon, WireframeIcon, ChevronRightIcon,
     BulbIcon,
     CameraIcon,
-    ChevronDownIcon,
     EyeIcon,
     EyeOffIcon,
     FilmIcon,
-    FolderIcon,
+    VoiceIcon,
     HomeIcon,
     ImageIcon,
     LockIcon,
@@ -52,15 +49,19 @@ import {
     RotateCcwIcon,
     SkipNextIcon,
     SkipPrevIcon,
+    GridIcon,
+    GlobeIcon,
     SlidersIcon,
     SmileIcon,
     SunIcon,
     UnlockIcon,
     VideoIcon,
     ViewerIcon,
-    WireframeIcon,
+
 } from '../../components/Icons';
-import { PackagePickerModal, PackageSelectorContent } from './PackagePickerModal';
+import { PackageSelectorContent } from './PackagePickerModal';
+import './viewer.css';
+import { BackdropChoices } from './BackdropChoices';
 import { ViewerPanels } from './ViewerPanels';
 import {
     BACKDROP_PRESETS,
@@ -82,6 +83,18 @@ function formatTime(sec: number): string {
 
 export function ViewerPage() {
     const { t } = useTranslation();
+    const navigate = useNavigate();
+    const { isEn, toggleLanguage } = useLanguageToggle();
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    useEffect(() => {
+        if (!settingsOpen) return;
+        const dismiss = (event: PointerEvent) => {
+            if (event.target instanceof Element && !event.target.closest('.wf-settings,[data-settings-button]')) setSettingsOpen(false);
+        };
+        document.addEventListener('pointerdown', dismiss);
+        return () => document.removeEventListener('pointerdown', dismiss);
+    }, [settingsOpen]);
+    const [showProps, setShowProps] = useState(true);
     const viewerTarget = useAppStore((s) => s.viewerTarget);
     const setViewerTarget = useAppStore((s) => s.setViewerTarget);
     const viewerFullscreen = useAppStore((s) => s.viewerFullscreen);
@@ -101,6 +114,7 @@ export function ViewerPage() {
 
     const [packages, setPackages] = useState<ViewerPackageItem[]>([]);
     const [loadingPackages, setLoadingPackages] = useState(false);
+    const [backdropOpen,setBackdropOpen]=useState(false);
     const [pickerOpen, setPickerOpen] = useState(false);
     const [dragOver, setDragOver] = useState(false);
 
@@ -132,24 +146,118 @@ export function ViewerPage() {
     const [autoBlink, setAutoBlink] = useState(true);
     const [followClipFace, setFollowClipFace] = useState(true);
     const [morphValues, setMorphValues] = useState<Record<string, number>>({});
-    const [activeTab, setActiveTab] = useState<ViewerTab | null>(null);
+    const [rightTab, setRightTab] = useState<ViewerTab | null>(null);
+    const [motionOpen, setMotionOpen] = useState(true);
+    const [frontPanel, setFrontPanel] = useState<'left' | 'right'>('left');
+    const viewport = useRef<HTMLDivElement>(null);
+    const [compact, setCompact] = useState(false);
+    useEffect(() => {
+        const el = viewport.current;
+        if (!el) return;
+        const observer = new ResizeObserver(() => setCompact(el.clientWidth < 900));
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, []);
+    const leftVisible = motionOpen && (!compact || !rightTab || frontPanel === 'left');
+    const rightVisible = rightTab && (!compact || !motionOpen || frontPanel === 'right');
+    const panels: ViewerTab[] = [...(leftVisible ? ['animation' as const] : []), ...(rightVisible && rightTab ? [rightTab] : [])];
+    const togglePanel = (tab: ViewerTab) => {
+        if(tab==='voice'){setVoiceOpen(v=>!v);setBackdropOpen(false);setPickerOpen(false);return;}
+        setVoiceOpen(false);
+        if(tab==='backdrop'){setBackdropOpen(v=>!v);setPickerOpen(false);return;}
+        setBackdropOpen(false);
+        if (compact) setPickerOpen(false);
+        if (tab === 'animation') {
+            setFrontPanel('left');
+            setMotionOpen(!leftVisible);
+        } else {
+            setFrontPanel('right');
+            setRightTab(rightVisible && rightTab === tab ? null : tab);
+        }
+    };
     const [showHud, setShowHud] = useState(true);
     const [showPerf, setShowPerf] = useState(true);
     const [perfStats, setPerfStats] = useState<PerfStats | null>(null);
 
     const [backdropId, setBackdropId] = useState<string>('studio-light');
     const [customBg, setCustomBg] = useState<string>('#242938');
-    const [showFloorRings, setShowFloorRings] = useState(true);
+    const [ringOverride, setShowFloorRings] = useState<boolean | null>(null);
+    const showFloorRings = ringOverride ?? backdropId.startsWith('studio-');
+    const [shadows,setShadows]=useState(true);
+    const [showSkeleton,setShowSkeleton]=useState(false);
+    const [showCenter,setShowCenter]=useState(false);
     const [showGroundShadow, setShowGroundShadow] = useState(true);
-    const [showGrid, setShowGrid] = useState(false);
+    const [gridOverride, setShowGrid] = useState<boolean | null>(null);
+    const showGrid = gridOverride ?? backdropId === 'grid';
+    const selectBackdrop = (id:string) => { setBackdropId(id); setShowFloorRings(null); setShowGrid(null); };
 
     const [shading, setShading] = useState<EffShadingConfig>({ ...DEFAULT_SHADING_CONFIG });
-    const [fov, setFov] = useState(22);
+    const [fov, setFov] = useState(20);
     const [turntable, setTurntable] = useState(false);
     const [turntableSpeed, setTurntableSpeed] = useState(0.6);
-    const [cameraLocked, setCameraLocked] = useState(false);
+    const [cameraFrozen, setCameraFrozen] = useState(false);
+    const changeTurntable = (enabled:boolean) => {
+        if (enabled) setCameraFrozen(false);
+        setTurntable(enabled);
+    };
+    const freezeView = (enabled:boolean) => {
+        if (enabled) setTurntable(false);
+        setCameraFrozen(enabled);
+    };
+    useEffect(() => sceneHandle.current?.setCameraFrozen(cameraFrozen), [cameraFrozen]);
+    const [cameraLocked, setCameraLocked] = useState(true);
+    const [useCameraTracks,setUseCameraTracks]=useState(true);
+    const [orthographic,setOrthographic]=useState(false);
+    const [potential,setPotential]=useState(false);
+    const [hasPotential,setHasPotential]=useState(false);
+    const [muted,setMuted]=useState(false);
+    const [voiceLanguage,setVoiceLanguage]=useState('CN');
+    const [volume,setVolume]=useState(0.8);
+    const [voiceOpen,setVoiceOpen]=useState(false);
+    useEffect(()=>sceneHandle.current?.setAudio(muted,voiceLanguage,volume),[muted,voiceLanguage,volume]);
+    const [effects,setEffects]=useState(true);
+    const [particles,setParticles]=useState(true);
+    const [resolution,setResolution]=useState(1);
+    const [showAxes,setShowAxes]=useState(true);
+    const [showFaders,setShowFaders]=useState(true);
+    const [showPlayback,setShowPlayback]=useState(true);
+    const catalog=useRef<MotionCatalog|null>(null);
+    const decoration=useRef<MotionDecor|null>(null);
+    const cache=useRef<ClipCache|null>(null);
+    const lastPage=useRef('overview');
+    useEffect(()=>()=>{cache.current?.dispose();decoration.current?.dispose();},[]);
+    useEffect(()=>sceneHandle.current?.setOrthographic(orthographic),[orthographic]);
+    useEffect(()=>sceneHandle.current?.setUseCameraTracks(useCameraTracks),[useCameraTracks]);
+    useEffect(()=>sceneHandle.current?.setResolution(resolution),[resolution]);
+    useEffect(()=>{
+        const key=(e:KeyboardEvent)=>{
+            if(e.target instanceof HTMLElement && (e.target.matches('input,textarea,select') || e.target.isContentEditable))return;
+            if(e.code==='KeyC' && !e.ctrlKey && !e.metaKey && !e.altKey)setCameraLocked(v=>!v);
+        };
+        window.addEventListener('keydown',key);return ()=>window.removeEventListener('keydown',key);
+    },[]);
 
+    const packageRequest = useRef(0);
+    const clipRequest = useRef(0);
+    useEffect(() => () => {
+        ++packageRequest.current;
+        ++clipRequest.current;
+    }, []);
     const sceneHandle = useRef<EffSceneHandle | null>(null);
+
+    useEffect(() => {
+        function escape(event: KeyboardEvent) {
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+            if (settingsOpen) setSettingsOpen(false);
+            else if(voiceOpen)setVoiceOpen(false);
+            else if(backdropOpen)setBackdropOpen(false);
+            else if (pickerOpen) setPickerOpen(false);
+            else if (!showHud) setShowHud(true);
+            else if (viewerFullscreen) setViewerFullscreen(false);
+        }
+        window.addEventListener('keydown', escape);
+        return () => window.removeEventListener('keydown', escape);
+    }, [pickerOpen, voiceOpen, backdropOpen, settingsOpen, showHud, viewerFullscreen, setViewerFullscreen]);
 
     const fallbackMaterials = useMemo(() => {
         const base = new THREE.MeshStandardMaterial({
@@ -184,6 +292,7 @@ export function ViewerPage() {
     }, [refreshPackages]);
 
     useEffect(() => {
+        setViewerFullscreen(true);
         return () => setViewerFullscreen(false);
     }, [setViewerFullscreen]);
 
@@ -195,11 +304,11 @@ export function ViewerPage() {
         sceneHandle.current?.setStageOptions({
             studioLight: activeBackdrop.studioLight,
             showFloorRings,
-            showGroundShadow,
+            showGroundShadow,shadows,skeleton:showSkeleton,orbitCenter:showCenter,
             showGrid,
             backgroundCss: activeBackdrop.css,
         });
-    }, [activeBackdrop, showFloorRings, showGroundShadow, showGrid]);
+    }, [activeBackdrop, backdropId, showFloorRings, showGroundShadow, showGrid, shadows,showSkeleton,showCenter]);
 
     useEffect(() => {
         sceneHandle.current?.setFov(fov);
@@ -240,9 +349,6 @@ export function ViewerPage() {
             }
         }
         setPartVisibility(visibility);
-        for (const [name, visible] of Object.entries(visibility)) {
-            sceneHandle.current?.setPartVisible(name, visible);
-        }
     }, []);
 
     const loadPresetsForPackage = useCallback((pkgId: string) => {
@@ -266,6 +372,15 @@ export function ViewerPage() {
 
     const loadPackage = useCallback(
         async (describeParams: { path?: string; folder?: string; inMods?: boolean }, texSizeOverride?: number) => {
+            const request = ++packageRequest.current;
+            ++clipRequest.current;
+            decoration.current?.dispose();decoration.current=null;cache.current?.dispose();cache.current=null;catalog.current=null;lastPage.current='overview';
+            setHasPotential(false);setPotential(false);
+            sceneHandle.current?.stopClip();
+            sceneHandle.current?.setCompanionClip(null);
+            setModel(null);
+            setLoadingClipFile('');
+            setLoadProgress('');
             setLoading(true);
             setError('');
             setParts([]);
@@ -285,7 +400,7 @@ export function ViewerPage() {
             const texLimit = texSizeOverride ?? shading.maxTextureSize;
             try {
                 const result = await call<PackageModel>('viewer.describe', describeParams);
-                setModel(result);
+                if (request !== packageRequest.current) return;
                 if (result.packageDir) setPathInput(result.packageDir);
                 loadPresetsForPackage(result.id);
 
@@ -360,13 +475,14 @@ export function ViewerPage() {
                             const loadedName = packageIndex === 0 ? partName : `companion${packageIndex - 1}_${partName}`;
                             decoded.set(loadedName, { mesh, part, pkg, packageIndex, factory: factories[packageIndex] });
                         } catch (err) {
-                            setError((prev) => prev || `mesh decode failed for ${partName}: ${String(err).slice(0, 100)}`);
+                            if (request === packageRequest.current) setError((prev) => prev || `mesh decode failed for ${partName}: ${String(err).slice(0, 100)}`);
                         }
                         done++;
-                        setLoadProgress(`${done}/${meshJobs.length}`);
+                        if (request === packageRequest.current) setLoadProgress(`${done}/${meshJobs.length}`);
                     }),
                 );
 
+                if (request !== packageRequest.current) return;
                 const skeletonRestGroups = await Promise.all(
                     packageModels.map(async (pkg) => {
                         const entries = Object.values(pkg.skeletons ?? {}).filter((item) => item.path);
@@ -464,6 +580,11 @@ export function ViewerPage() {
                         });
                     }),
                 );
+                if (request !== packageRequest.current) {
+                    disposeSceneParts(loaded);
+                    return;
+                }
+                setModel(result);
                 setParts(loaded);
 
                 const actorHint =
@@ -476,22 +597,24 @@ export function ViewerPage() {
                 if (actorHint) {
                     const shouldAutoPlay = window.localStorage.getItem('viewer.autoPlayDefaultClip') !== '0';
                     void Promise.all([
-                        call<{
+                        call<MotionCatalog & {
                             matched?: string;
                             clips: ClipInfo[];
                             defaultClip?: string | null;
                             featured?: FeaturedClipGroup[];
+                            programs:MotionCatalog['programs'];camera:MotionCatalog['camera'];deco:MotionCatalog['deco'];potential:boolean;
                             rootId: string | null;
                         }>('viewer.clips', { character: actorHint }).catch(() => null),
                         call<{ matched?: string; face?: WarfarinFaceRigData | null }>('viewer.faceRig', {
                             character: actorHint,
                         }).catch(() => null),
                     ]).then(([clipResult, faceResult]) => {
+                        if (request !== packageRequest.current) return;
                         if (faceResult?.face) {
                             setFaceEmotionNames(Object.keys(faceResult.face.emotions ?? {}));
                             sceneHandle.current?.setFaceRigData(faceResult.face);
-                            sceneHandle.current?.setAutoBlink(true);
-                            sceneHandle.current?.setFollowClipFace(true);
+                            sceneHandle.current?.setAutoBlink(autoBlink);
+                            sceneHandle.current?.setFollowClipFace(followClipFace);
                         }
                         if (clipResult) {
                             const fetched = clipResult.clips ?? [];
@@ -499,37 +622,39 @@ export function ViewerPage() {
                             setFeaturedClips(clipResult.featured ?? []);
                             const matched = clipResult.matched ?? actorHint;
                             setMatchedCharacter(matched);
+                            catalog.current=clipResult;
+                            setHasPotential(clipResult.potential);
+                            const bodyRoot=packageSkeletons.get(0)?.root;
+                            if(bodyRoot) {
+                                decoration.current = new MotionDecor(bodyRoot,clipResult,matched);
+                                cache.current = new ClipCache(matched, bodyRoot, packageSkeletons.get(1)?.root, decoration.current.mounts, faceResult?.face?.bones, file => {
+                                    if (request !== packageRequest.current) return;
+                                    setClips(list => list.some(c => c.file === file && !c.downloaded)
+                                        ? list.map(c => c.file === file ? {...c, downloaded:true} : c) : list);
+                                });
+                            }
                             if (fetched.length) {
                                 const defFile = clipResult.defaultClip;
-                                const initialClip =
-                                    (defFile && fetched.find((c) => c.file === defFile)) ||
-                                    fetched.find((c) => c.name.includes('overview_loop')) ||
-                                    fetched.find((c) => c.name.includes('idle_loop')) ||
-                                    fetched[0];
-                                setSelectedClip(initialClip.file);
-                                const characterRoot = packageSkeletons.get(0)?.root;
-                                if (shouldAutoPlay && characterRoot) {
-                                    void playClipFileRef.current?.(initialClip.file, fetched, matched, characterRoot);
-                                }
+                                const initialFile=defFile || fetched[0].file;
+                                setSelectedClip(initialFile);
+                                if(shouldAutoPlay)void playClipFileRef.current?.(initialFile,fetched);
                             }
                         }
                     });
                 }
 
                 setFirstRenderMs(performance.now() - startedAt);
-                setActiveTab((cur) => cur ?? 'model');
                 evaluateAll(initialVars, result);
                 requestAnimationFrame(() => {
-                    sceneHandle.current?.setShadingConfig(nextShading);
-                    sceneHandle.current?.fitView();
+                    if (request === packageRequest.current) sceneHandle.current?.setShadingConfig(nextShading);
                 });
             } catch (err) {
-                setError(String(err));
+                if (request === packageRequest.current) setError(String(err));
             } finally {
-                setLoading(false);
+                if (request === packageRequest.current) setLoading(false);
             }
         },
-        [evaluateAll, loadPresetsForPackage, shading],
+        [evaluateAll, loadPresetsForPackage, shading, autoBlink, followClipFace],
     );
 
     const pickFolder = useCallback(async () => {
@@ -580,95 +705,66 @@ export function ViewerPage() {
         );
     }, [viewerTarget, setViewerTarget, loadPackage]);
 
-    const playClipFile = useCallback(
-        async (
-            clipFile: string,
-            clipsOverride?: ClipInfo[],
-            characterOverride?: string,
-            skeletonRootOverride?: THREE.Bone | null,
-        ) => {
-            const clipList = clipsOverride ?? clips;
-            const clip = clipList.find((c) => c.file === clipFile);
-            if (!clip || !sceneHandle.current) return;
-            setSelectedClip(clipFile);
-            setLoadingClipFile(clipFile);
-            try {
-                let rootId = clip.rootId;
-                let relPath = clip.file;
-                if (!clip.downloaded || !rootId) {
-                    setClipStatus(t('viewer.fetchingClip', '正在按需获取动作数据…'));
-                    const dl = await call<{ rootId: string; relativePath: string }>('viewer.fetchClip', {
-                        character: characterOverride || matchedCharacter || model?.actor || '',
-                        file: clip.file,
-                    });
-                    rootId = dl.rootId;
-                    relPath = dl.relativePath;
-                    setClips((prev) =>
-                        prev.map((c) => (c.file === clipFile ? { ...c, rootId, downloaded: true } : c)),
-                    );
-                    setFeaturedClips((prev) =>
-                        prev.map((grp) => ({
-                            ...grp,
-                            items: grp.items.map((it) =>
-                                it.file === clipFile ? { ...it, downloaded: true } : it,
-                            ),
-                        })),
-                    );
-                }
-                if (!rootId) return;
-                setClipStatus(t('viewer.loadingClip', '正在烘焙骨骼动作…'));
-                const url = studioFileUrl(rootId, relPath);
-                const loadedClip = await loadClip(url);
-                const root = skeletonRootOverride ?? parts.find((part) => (part.packageIndex ?? 0) === 0 && part.skeletonRoot)?.skeletonRoot;
-                if (!root) {
-                    setClipStatus(t('viewer.noSkeleton', '该包不含骨架'));
-                    return;
-                }
-                const { clip: baked, resolved, unresolved } = bakeClipForSkeleton(loadedClip, root);
-                setClipStatus(`${resolved} bones baked (${unresolved.length} aux)`);
-                sceneHandle.current.playClip(baked, clip.loop);
-                sceneHandle.current.setClipFaceAnim(clip.face?.anim ?? null);
-                const companionCharacter = characterOverride || matchedCharacter || model?.actor || '';
-                const companionRequest = ++companionRequestRef.current;
-                void (async () => {
-                    const deco = await call<{
-                        clip?: { file?: string; loop?: boolean; rootId?: string; relativePath?: string } | null;
-                    }>('viewer.decoClip', { character: companionCharacter, file: clip.file });
-                    if (companionRequest !== companionRequestRef.current || !sceneHandle.current) return;
-                    const companion = deco?.clip;
-                    if (!companion?.rootId || !companion.relativePath) {
-                        sceneHandle.current.setCompanionClip(null);
-                        return;
-                    }
-                    const loadedCompanion = await loadClip(studioFileUrl(companion.rootId, companion.relativePath));
-                    if (companionRequest === companionRequestRef.current) {
-                        const companionRoot = parts.find((part) => (part.packageIndex ?? 0) > 0 && part.skeletonRoot)?.skeletonRoot;
-                        if (!companionRoot) {
-                            sceneHandle.current.setCompanionClip(null);
-                            return;
-                        }
-                        sceneHandle.current.setCompanionClip(fillMissingSameRigRestTracks(loadedCompanion.clip, companionRoot), companion.loop !== false);
-                    }
-                })().catch(() => {
-                    if (companionRequest === companionRequestRef.current) sceneHandle.current?.setCompanionClip(null);
-                });
-            } catch (err) {
-                setClipStatus(`clip error: ${String(err).slice(0, 80)}`);
-            } finally {
-                setLoadingClipFile('');
-            }
-        },
-        [clips, matchedCharacter, model?.actor, parts, t],
-    );
+    const playClipFile = useCallback(async (file:string, override?:ClipInfo[])=>{
+        const library=catalog.current, loader=cache.current, scene=sceneHandle.current;
+        if (!library || !scene) return;
+        if (!loader) { setClipStatus(t('viewer.noSkeleton')); return; }
+        const clipList=override ?? clips;
+        const raw=clipList.find(c=>c.file===file);
+        const recipe = Object.hasOwn(library.programs, file) ? library.programs[file] : undefined;
+        if(!raw && !recipe)return;
+        const request=++clipRequest.current;
+        const previous=lastPage.current, page=file.slice(1);
+        const source:MotionPart[]=recipe?.routes?.[previous] ?? recipe?.parts ?? [{
+            file,at:0,offset:0,length:raw!.duration,speed:1,fade:0,camera:[],
+        }];
+        const pendingDownloads = new Set(source.filter(p => !clipList.find(c => c.file === p.file)?.downloaded).map(p => p.file));
+        setLoadingClipFile(file);
+        setClipStatus(t(pendingDownloads.size ? 'viewer.fetchingClip' : 'viewer.loadingClip'));
+        try {
+            const prepared=await Promise.all(source.map(async (part,index)=>{
+                const companion=library.deco[part.file];
+                const [body,prop,assets]=await Promise.all([
+                    loader.get(part.file, false, () => {
+                        pendingDownloads.delete(part.file);
+                        if (request === clipRequest.current && !pendingDownloads.size) setClipStatus(t('viewer.loadingClip'));
+                    }),companion?loader.get(companion,true):undefined,
+                    decoration.current?.prepare(part.file,part.effectCues),
+                ]);
+                const track = library.tracks?.rows?.[page]?.parts[String(index)] ?? library.tracks?.clips?.[part.file];
+                return {...part,body,prop,decor:assets?.decor,missing:assets?.missing ?? [],track,embeddedFace:embeddedFaces.has(body),sounds:part.sounds ?? library.sounds?.[part.file],face:clipList.find(c=>c.file===part.file)?.face?.anim};
+            }));
+            if(request!==clipRequest.current)return;
+            const frames=library.camera.moves?.[previous+'_'+page] ?? library.camera.poses?.[page];
+            const camera=frames?{at:0,rate:library.camera.rate||30,duration:Infinity,frames}:undefined;
+            scene.playProgram({parts:prepared,loop:recipe?.loop ?? Boolean(raw?.loop),
+                loopTail:Boolean(recipe?.loop && prepared.length>1 && (recipe.loopTail ?? false)),camera});
+            lastPage.current=library.camera.poses?.[page]?page:'overview';
+            setSelectedClip(file);
+            const missing=prepared.flatMap(part=>part.missing);
+            const stats = !recipe && bakeStats.get(prepared[0].body);
+            setClipStatus(missing.length ? t('viewer.missingMotionAssets',{count:missing.length}) : stats ? t('viewer.bakeStats', {resolved: stats.resolved, aux: stats.aux}) : '');
+        }catch(error){if(request===clipRequest.current)setClipStatus('clip error: '+String(error));}
+        finally{if(request===clipRequest.current)setLoadingClipFile('');}
+    },[clips,t]);
     const playClipFileRef = useRef(playClipFile);
     playClipFileRef.current = playClipFile;
-    const companionRequestRef = useRef(0);
 
+
+
+    const featuredWithCache = useMemo(() => {
+        const cached = new Set(clips.filter(c => c.downloaded).map(c => c.file));
+        return featuredClips.map(group => ({...group, items: group.items.map(item => {
+            const parts = catalog.current?.programs[item.file]?.parts;
+            return {...item, downloaded: parts?.length ? parts.every(p => cached.has(p.file)) : cached.has(item.file)};
+        })}));
+    }, [clips, featuredClips]);
     const stepClip = (dir: -1 | 1) => {
-        if (!clips.length) return;
-        const idx = clips.findIndex((c) => c.file === selectedClip);
-        const nextIdx = idx < 0 ? 0 : (idx + dir + clips.length) % clips.length;
-        void playClipFile(clips[nextIdx].file);
+        const file = loadingClipFile || selectedClip;
+        const files = file.startsWith('@') ? featuredClips.flatMap(group => group.items.map(item => item.file)) : clips.map(c => c.file);
+        if (!files.length) return;
+        const index = files.indexOf(file);
+        void playClipFile(files[index < 0 ? (dir > 0 ? 0 : files.length - 1) : (index + dir + files.length) % files.length]);
     };
 
     const cycleSpeed = () => {
@@ -740,24 +836,102 @@ export function ViewerPage() {
         return [...names];
     }, [parts]);
 
+    useEffect(() => {
+        for (const p of parts) {
+            const visible = partVisibility[p.name] ?? (p.defaultVisible !== false);
+            const isEffect = /vfxpart|toppotential/i.test(p.name);
+            sceneHandle.current?.setPartVisible(p.name, (isEffect ? effects && (potential || visible) : visible)
+                && ((p.packageIndex ?? 0) === 0 || showProps));
+        }
+    }, [parts, partVisibility, potential, effects, showProps]);
+
+    useEffect(()=>{
+        let current=true;
+        sceneHandle.current?.setParticles('',[]);
+        if(potential && effects && particles && matchedCharacter) {
+            void call<{rootId:string;emitters:Emitter[]}>('viewer.potential',{character:matchedCharacter}).then(r=>{
+                if(current && r.rootId)sceneHandle.current?.setParticles(r.rootId,r.emitters);
+            }).catch(e=>{if(current)setClipStatus('clip error: '+String(e));});
+        }
+        return ()=>{current=false;};
+    },[parts,potential,effects,particles,matchedCharacter]);
+    useEffect(()=>sceneHandle.current?.setDecorVisibility(showProps,effects,particles),[showProps,effects,particles]);
+    const hasProps = Boolean(Object.keys(catalog.current?.assets ?? {}).length) || parts.some(p => (p.packageIndex ?? 0) > 0);
+
+
     const patchShading = (patch: Partial<EffShadingConfig>) => {
         setShading((prev) => ({ ...prev, ...patch }));
     };
 
     const pillCls = darkGlass ? 'wf-glass-dark' : 'wf-glass';
 
-    const DOCK_TABS: Array<{ id: ViewerTab; labelKey: string; fb: string; Icon: typeof FilmIcon }> = [
+    const pickerProps = {
+        packages, loadingPackages, pathInput, onPathInputChange: setPathInput,
+        onLoadPath: (path: string) => void loadPackage({ path: path.trim() }),
+        onLoadPackageItem: (item: ViewerPackageItem) => void loadPackage(item.folderName
+            ? { folder: item.folderName, inMods: item.inMods ?? true } : { path: item.path }),
+        onPickFolder: () => void pickFolder(),
+        onRefreshPackages: refreshPackages,
+    };
+
+    const swatches=<BackdropChoices id={backdropId} color={customBg} select={selectBackdrop} custom={color=>{setCustomBg(color);selectBackdrop('custom');}}/>;
+    const setting=(label:string,checked:boolean,toggle:(v:boolean)=>void)=><label key={label} className="wf-setting-row"><span>{label}</span><input type="checkbox" role="switch" checked={checked} onChange={e=>toggle(e.target.checked)}/></label>;
+    const shadingSetting=(key: keyof EffShadingConfig,label:string)=>setting(label,Boolean(shading[key]),v=>patchShading({[key]:v}));
+    const characterLight = resolveCharacterLighting(model?.actor);
+    // The stage fader is an offset from the character's authored key light.
+    const relativeYaw = shading.lightYaw - characterLight.yaw;
+    const stageYaw = Math.abs(relativeYaw) <= 180 ? relativeYaw : THREE.MathUtils.euclideanModulo(relativeYaw + 180, 360) - 180;
+    const setStageYaw = (value:number) => patchShading({lightYaw: characterLight.yaw + value});
+    const resetSettings = () => {
+        setShading({...DEFAULT_SHADING_CONFIG, lightYaw: characterLight.yaw, lightPitch: characterLight.pitch,
+            strength: characterLight.strength, ambient: characterLight.ambient});
+        setResolution(1);
+        setCameraLocked(true);
+        setCameraFrozen(false);
+        setFov(20);
+        setTurntable(false);
+        setTurntableSpeed(0.6);
+        setUseCameraTracks(true);
+        setOrthographic(false);
+        setShowAxes(true);
+        setShowFaders(true);
+        selectBackdrop('studio-light');
+        setShowGroundShadow(true);
+        setShadows(true);
+        setShowCenter(false);
+        setShowSkeleton(false);
+        setEffects(true);
+        setParticles(true);
+        setShowProps(true);
+        setPotential(false);
+        setMuted(false);
+        setVolume(0.8);
+        setVoiceLanguage('CN');
+        setShowPlayback(true);
+        setShowPerf(true);
+        setAutoBlink(true);
+        setAutoPlayDefaultClip(true);
+        window.localStorage.setItem('viewer.autoPlayDefaultClip', '1');
+        sceneHandle.current?.fitView();
+    };
+    const extras=(zh:string,en:string)=>isEn?en:zh;
+    const inspectors = [['model',extras('部件与变量','Parts and variables'),ViewerIcon],
+                               ['shading',extras('材质参数','Material settings'),PaletteIcon],
+                               ['lighting',extras('环境光','Scene lighting'),BulbIcon],
+                               ['camera',extras('摄影','Camera'),VideoIcon]] as const;
+    const DOCK_TABS: Array<{ id: ViewerTab | 'packages'; labelKey: string; fb: string; Icon: typeof FilmIcon }> = [
         { id: 'animation', labelKey: 'viewer.dock.animation', fb: '动画', Icon: FilmIcon },
-        { id: 'model', labelKey: 'viewer.dock.model', fb: '模型', Icon: ViewerIcon },
+        { id: 'packages', labelKey: 'viewer.dock.model', fb: '模型', Icon: ViewerIcon },
         { id: 'backdrop', labelKey: 'viewer.dock.backdrop', fb: '背景', Icon: ImageIcon },
+        { id: 'voice', labelKey:'viewer.voiceMenu', fb:extras('游戏语音','Game voice'), Icon: VoiceIcon },
         { id: 'expression', labelKey: 'viewer.dock.expression', fb: '表情', Icon: SmileIcon },
         { id: 'shading', labelKey: 'viewer.dock.shading', fb: '着色', Icon: PaletteIcon },
-        { id: 'lighting', labelKey: 'viewer.dock.lighting', fb: '环境光', Icon: BulbIcon },
-        { id: 'camera', labelKey: 'viewer.dock.camera', fb: '摄影', Icon: VideoIcon },
+
+
     ];
 
     return (
-        <div
+        <div ref={viewport} className="wf-viewport" data-hud={showHud} data-axes={showAxes}
             style={{
                 position: 'relative',
                 width: '100%',
@@ -772,7 +946,7 @@ export function ViewerPage() {
                 onReady={(handle) => {
                     sceneHandle.current = handle;
                 }}
-                onStats={setPerfStats}
+                onStats={showPerf ? setPerfStats : undefined}
                 onPlayback={setPlayback}
             />
 
@@ -812,31 +986,14 @@ export function ViewerPage() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                                 <ViewerIcon size={22} />
                                 <Text size={500} weight="semibold">
-                                    Warfarin · EFF 3D Studio
+                                    {t('viewer.pickerTitle')}
                                 </Text>
                             </div>
                             <Text size={200} style={{ opacity: 0.75 }}>
                                 {t('viewer.welcomeHint', '从已安装或已导出的 EFF 模组包中选择，或点击「选择文件夹…」/直接拖入模组文件夹开始预览。')}
                             </Text>
 
-                            <PackageSelectorContent
-                                darkGlass={darkGlass}
-                                packages={packages}
-                                loadingPackages={loadingPackages}
-                                pathInput={pathInput}
-                                onPathInputChange={setPathInput}
-                                onLoadPath={(p) => void loadPackage({ path: p.trim() })}
-                                onLoadPackageItem={(item) =>
-                                    void loadPackage(
-                                        item.folderName
-                                            ? { folder: item.folderName, inMods: item.inMods ?? true }
-                                            : { path: item.path },
-                                    )
-                                }
-                                onPickFolder={() => void pickFolder()}
-                                onRefreshPackages={refreshPackages}
-                                maxGridHeight={270}
-                            />
+                            <PackageSelectorContent {...pickerProps} />
 
                             {error ? (
                                 <Text size={200} style={{ color: '#EF4444' }}>
@@ -883,50 +1040,31 @@ export function ViewerPage() {
                 ) : null}
 
                 {showHud ? (
-                    <div style={{ position: 'absolute', top: 14, left: 14, zIndex: 20, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start', pointerEvents: 'auto' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <button
-                                type="button"
-                                className={pillCls}
-                                onClick={() => setPickerOpen(true)}
-                                title={t('viewer.pickerTitle', '选择 EFF 模组包')}
-                                style={{ width: 34, height: 34, borderRadius: 10, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                            >
-                                <HomeIcon size={16} />
+                    <div className="wf-head-left">
+                        <button type="button" className={pillCls + ' wf-top-action'} onClick={() => void navigate({ to: '/' })} title={t('nav.home')}>
+                            <HomeIcon size={17} />
+                        </button>
+                        {model && <>
+                            <button type="button" className={pillCls+' wf-top-action'} onClick={() => void pickFolder()} title={t('viewer.pickFolder')}><FolderIcon size={16}/></button>
+                            <button type="button" className={pillCls+' wf-package-name'} title={t('viewer.switchPkg')+' · '+model.packageDir}
+                                aria-expanded={pickerOpen} onClick={() => {setPickerOpen(!pickerOpen);setVoiceOpen(false);setBackdropOpen(false);}}>
+                                <span>{t('viewer.packages')}</span><strong>{model.id}</strong>
                             </button>
-                            <button
-                                type="button"
-                                className={pillCls}
-                                onClick={() => void pickFolder()}
-                                title={t('viewer.pickFolder', '选择文件夹…')}
-                                style={{ width: 34, height: 34, borderRadius: 10, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                            >
-                                <FolderIcon size={15} />
-                            </button>
-                            {model ? (
-                                <button
-                                    type="button"
-                                    className={pillCls}
-                                    onClick={() => setPickerOpen(true)}
-                                    title={t('viewer.switchPkg', '切换模组')}
-                                    style={{ borderRadius: 10, padding: '6px 11px', fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
-                                >
-                                    <span>{model.id}</span>
-                                    <ChevronDownIcon size={13} />
-                                </button>
-                            ) : null}
-                        </div>
-
-                        {showPerf && perfStats ? (
+                            <nav className={pillCls+' wf-inspector-bar'} aria-label={extras('查看器工具','Viewer tools')}>
+                                {inspectors.map(([tab,label,Icon]) => <button type="button" key={tab} title={label} aria-label={label} aria-pressed={Boolean(rightVisible && rightTab === tab)}
+                                    onClick={() => {setPickerOpen(false);togglePanel(tab);}}><Icon size={15}/><span>{label}</span></button>)}
+                            </nav>
+                        </>}
+                        {model && showPerf && perfStats ? (
                             <div
-                                className={pillCls}
+                                className={pillCls + ' wf-perf'}
                                 style={{
-                                    borderRadius: 12,
+                                    borderRadius: 8,
                                     padding: '9px 12px',
                                     fontFamily: 'Consolas, "Cascadia Mono", monospace',
                                     fontSize: 11,
                                     lineHeight: 1.5,
-                                    minWidth: 218,
+                                    minWidth: 208,
                                 }}
                             >
                                 <div style={{ display: 'grid', gridTemplateColumns: '64px 1fr', gap: '0 8px' }}>
@@ -956,40 +1094,81 @@ export function ViewerPage() {
                     </div>
                 ) : null}
 
-                <div
-                    className={pillCls}
-                    style={{
-                        position: 'absolute',
-                        top: 14,
-                        right: 16,
-                        zIndex: 25,
-                        borderRadius: 12,
-                        padding: '4px 6px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 2,
-                        pointerEvents: 'auto',
-                    }}
-                >
+                <div className={'wf-quick ' + (darkGlass ? 'wf-dark' : '')}>
                     <button type="button" className="wf-icon-btn" onClick={() => setShowHud((v) => !v)} title={showHud ? t('viewer.hideHud', '隐藏 HUD') : t('viewer.showHud', '显示 HUD')}>
                         {showHud ? <EyeIcon size={15} /> : <EyeOffIcon size={15} />}
                     </button>
-                    <button type="button" className="wf-icon-btn" onClick={() => setShowPerf((v) => !v)} title={t('viewer.togglePerf', '性能统计')} style={{ color: showPerf ? '#2563EB' : undefined }}>
-                        <ActivityIcon size={15} />
-                    </button>
+                    <button type="button" className="wf-icon-btn" aria-pressed={showPerf} title={t('viewer.togglePerf')} onClick={() => setShowPerf(v=>!v)}><ActivityIcon size={15}/></button>
+                    <button type="button" className="wf-icon-btn" aria-pressed={shading.wireframe} title={t('viewer.shading.wireframe')} onClick={() => patchShading({wireframe:!shading.wireframe})}><WireframeIcon size={15}/></button>
                     <button type="button" className="wf-icon-btn" onClick={() => shoot(1)} title={t('viewer.screenshot', '截图')}>
                         <CameraIcon size={15} />
                     </button>
                     <button type="button" className="wf-icon-btn" onClick={() => setViewerFullscreen(!viewerFullscreen)} title={viewerFullscreen ? t('viewer.exitFullscreen', '退出全屏') : t('viewer.fullscreen', '沉浸全屏')}>
                         {viewerFullscreen ? <MinimizeIcon size={15} /> : <MaximizeIcon size={15} />}
                     </button>
-                    <button type="button" className="wf-icon-btn" onClick={() => setBackdropId((id) => (id === 'studio-light' ? 'studio-dark' : 'studio-light'))} title={t('viewer.toggleStudioTheme', '切换浅/深摄影棚')}>
+                    <button type="button" className="wf-icon-btn" onClick={() => selectBackdrop(backdropId === 'studio-light' ? 'studio-dark' : 'studio-light')} title={t('viewer.toggleStudioTheme', '切换浅/深摄影棚')}>
                         {activeBackdrop.studioLight ? <MoonIcon size={15} /> : <SunIcon size={15} />}
                     </button>
+                    <button type="button" className="wf-icon-btn wf-labeled" title={t('common.language')} onClick={() => void toggleLanguage().then(refreshPackages)}>
+                        <GlobeIcon size={15} /><span>{isEn ? 'English' : '简体中文'}</span>
+                    </button>
+                    <button type="button" className="wf-icon-btn wf-labeled" data-settings-button aria-expanded={settingsOpen} onClick={() => setSettingsOpen(!settingsOpen)}>
+                        <SlidersIcon size={15} /><span>{t('viewer.settings')}</span>
+                    </button>
+                    {settingsOpen && <section className={pillCls+' wf-settings'} aria-label={t('viewer.settings')}>
+                        <h3>{t('viewer.dock.shading')}</h3>
+                        {shadingSetting('toonEnabled',t('viewer.dock.shading'))}
+                        {shadingSetting('outlineEnabled',extras('描边','Outlines'))}
+                        {shadingSetting('litOutlines',extras('光照描边','Lit outlines'))}
+                        {shadingSetting('useNormalMap',extras('表面细节','Surface details'))}
+                        {shadingSetting('useHairHighlight',extras('头发高光','Hair highlights'))}
+                        {shadingSetting('eyeThroughHair',extras('眼睛透过头发','Eyes through hair'))}
+                        {shadingSetting('saturationLift',extras('鲜艳高光','Vivid highlights'))}
+                        {shadingSetting('useEmission',extras('发光','Emission'))}
+                        {setting(t('viewer.effects'),effects,setEffects)}
+                        {setting(extras('粒子','Particles'),particles,setParticles)}
+                        <h3>{extras('光照','Lighting')}</h3>
+                        {setting(t('viewer.shadow'),shadows,setShadows)}
+                        {shadingSetting('overlayShadows',extras('头发与眼部阴影','Hair and eye shadows'))}
+                        {shadingSetting('lockLight',t('viewer.shading.lockLight'))}
+                        {shadingSetting('rimEnabled',t('viewer.rim'))}
+                        {setting(t('viewer.shading.groundShadow'),showGroundShadow,setShowGroundShadow)}
+                        <label>{t('viewer.shading.brightness')} <output>{shading.brightness.toFixed(2)}</output><input type="range" min=".5" max="3.5" step=".05" value={shading.brightness} onChange={e=>patchShading({brightness:+e.target.value})}/></label>
+                        <label>{t('viewer.lighting.yaw')} <output>{stageYaw}°</output><input type="range" min="-180" max="180" value={stageYaw} onChange={e=>setStageYaw(+e.target.value)}/></label>
+                        <h3>{extras('镜头','Camera')}</h3>{setting(t('viewer.cameraTracks'),useCameraTracks,setUseCameraTracks)}
+                        {setting(extras('显示旋转中心','Show orbit center'),showCenter,setShowCenter)}
+                        {setting(extras('视图坐标轴','View axes'),showAxes,setShowAxes)}
+                        {setting(extras('镜头与光照控制','Camera and light controls'),showFaders,setShowFaders)}
+                        {setting(t('viewer.ortho'),orthographic,setOrthographic)}
+                        <label>FOV <output>{fov}°</output><input type="range" min="10" max="80" value={fov} onChange={e=>setFov(+e.target.value)}/></label>
+                        <h3>{t('viewer.dock.backdrop')}</h3>{swatches}{setting(t('viewer.backdrop.grid'),showGrid,setShowGrid)}
+                        <h3>{extras('播放','Playback')}</h3>{setting(extras('播放栏','Playback bar'),showPlayback,setShowPlayback)}
+                        {setting(t('viewer.anim.autoPlayDefault'),autoPlayDefaultClip,v=>{setAutoPlayDefaultClip(v);window.localStorage.setItem('viewer.autoPlayDefaultClip',v?'1':'0');})}
+                        {setting(t('viewer.face.autoBlink','自动眨眼'),autoBlink,setAutoBlink)}
+                        {setting(extras('动画音效','Animation audio'),!muted,on=>setMuted(!on))}
+                        <label>{extras('动画音量','Animation volume')} <output>{Math.round(volume*100)}%</output><input type="range" min="0" max="1" step=".01" value={volume} onChange={e=>setVolume(+e.target.value)}/></label>
+                        <label className="wf-setting-row">{extras('游戏语音','Voice language')}
+                            <select value={voiceLanguage} onChange={e=>setVoiceLanguage(e.target.value)}>
+                                {Object.entries({CN:'中文',EN:'English',JP:'日本語',KR:'한국어'}).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+                            </select>
+                        </label>
+                        <h3>{extras('分辨率','Resolution')}</h3><div className="wf-quality">{[0.75,1,1.5].map((v,i)=><button key={v} aria-pressed={resolution===v} onClick={()=>setResolution(v)}>{(isEn?['Performance','Standard','High']:['性能','标准','高'])[i]}</button>)}</div>
+                        <h3>{extras('其他','Other')}</h3>{setting(t('viewer.props'),showProps,setShowProps)}
+                        {setting(extras('骨骼','Skeleton'),showSkeleton,setShowSkeleton)}
+                        {shadingSetting('wireframe',extras('线框','Wireframe'))}{setting(t('viewer.togglePerf'),showPerf,setShowPerf)}
+                        <div className="wf-inspector-links">
+                            {inspectors.map(([tab,label,Icon])=>
+                                   <button type="button" key={tab} onClick={()=>{setFrontPanel('right');setRightTab(tab);setSettingsOpen(false);}}><Icon size={15}/>{label}</button>)}
+                        </div>
+                        <button onClick={()=>shoot(2)} disabled={!model}><CameraIcon size={15}/>{t('viewer.screenshot2x')}</button>
+                        <button onClick={resetSettings}>{extras('重置设置','Reset settings')}</button>
+                    </section>}
                 </div>
 
-                {showHud && activeTab ? (
-                    <ViewerPanels
+                {showHud && model && !loading && !(compact && pickerOpen) && panels.map((activeTab) => (
+                    <ViewerPanels key={activeTab}
+                        useCameraTracks={useCameraTracks} onCameraTracks={setUseCameraTracks}
+                        potential={potential} onPotential={setPotential} hasPotential={hasPotential}
                         activeTab={activeTab}
                         darkGlass={darkGlass}
                         model={model}
@@ -1015,21 +1194,19 @@ export function ViewerPage() {
                         }}
                         onTogglePart={(partName, visible) => {
                             setPartVisibility((prev) => ({ ...prev, [partName]: visible }));
-                            sceneHandle.current?.setPartVisible(partName, visible);
                         }}
                         onShowAllParts={(visible) => {
                             if (!model) return;
                             const next: Record<string, boolean> = {};
                             for (const p of Object.keys(model.parts)) {
                                 next[p] = visible;
-                                sceneHandle.current?.setPartVisible(p, visible);
                             }
                             setPartVisibility(next);
                         }}
                         onOpenPicker={() => setPickerOpen(true)}
                         onPickFolder={() => void pickFolder()}
                         clips={clips}
-                        featuredGroups={featuredClips}
+                        featuredGroups={featuredWithCache}
                         autoPlayDefaultClip={autoPlayDefaultClip}
                         onToggleAutoPlayDefaultClip={(val) => {
                             setAutoPlayDefaultClip(val);
@@ -1040,11 +1217,14 @@ export function ViewerPage() {
                             }
                         }}
                         matchedCharacter={matchedCharacter}
-                        selectedClip={selectedClip}
+                        selectedClip={selectedClip} progress={playback.duration ? playback.currentTime/playback.duration : 0}
                         loadingClipFile={loadingClipFile}
                         clipStatus={clipStatus}
                         onSelectAndPlayClip={(f) => void playClipFile(f)}
                         onStopClip={() => {
+                            ++clipRequest.current;
+                            setSelectedClip('');setClipStatus('');setLoadingClipFile('');
+                            sceneHandle.current?.setCompanionClip(null);
                             sceneHandle.current?.stopClip();
                             sceneHandle.current?.setClipFaceAnim(null);
                         }}
@@ -1070,10 +1250,10 @@ export function ViewerPage() {
                         showFloorRings={showFloorRings}
                         showGroundShadow={showGroundShadow}
                         showGrid={showGrid}
-                        onSelectBackdrop={setBackdropId}
+                        onSelectBackdrop={selectBackdrop}
                         onCustomBgChange={(c) => {
                             setCustomBg(c);
-                            setBackdropId('custom');
+                            selectBackdrop('custom');
                         }}
                         onToggleFloorRings={setShowFloorRings}
                         onToggleGroundShadow={setShowGroundShadow}
@@ -1089,54 +1269,51 @@ export function ViewerPage() {
                         onChangeFov={setFov}
                         turntable={turntable}
                         turntableSpeed={turntableSpeed}
-                        onToggleTurntable={setTurntable}
+                        onToggleTurntable={changeTurntable}
+                        cameraFrozen={cameraFrozen} onCameraFreeze={freezeView}
                         onChangeTurntableSpeed={setTurntableSpeed}
                         cameraLocked={cameraLocked}
                         onToggleCameraLock={setCameraLocked}
                         onCameraPreset={(preset) => sceneHandle.current?.setCameraPreset(preset)}
                         onFitView={() => sceneHandle.current?.fitView()}
                         onScreenshotHiRes={() => shoot(2)}
-                        onClose={() => setActiveTab(null)}
+                        onClose={() => activeTab === 'animation' ? setMotionOpen(false) : setRightTab(null)}
                     />
-                ) : null}
+                ))}
 
-                {showHud ? (
-                    <div className={pillCls} style={{ position: 'absolute', bottom: 16, left: 14, zIndex: 20, borderRadius: 11, padding: '4px 5px', display: 'flex', alignItems: 'center', gap: 2, pointerEvents: 'auto' }}>
-                        <button type="button" className="wf-icon-btn" onClick={() => setPickerOpen(true)} title={t('viewer.switchPkg', '切换模组')}>
-                            <SlidersIcon size={15} />
-                        </button>
-                        <button type="button" className="wf-icon-btn" onClick={() => sceneHandle.current?.fitView()} title={t('viewer.dock.resetView', '重置视角')}>
-                            <RotateCcwIcon size={15} />
-                        </button>
-                        <button type="button" className="wf-icon-btn" onClick={() => patchShading({ wireframe: !shading.wireframe })} title={t('viewer.shading.wireframe', '网格线框')} style={{ color: shading.wireframe ? '#2563EB' : undefined }}>
-                            <WireframeIcon size={15} />
-                        </button>
-                        <button type="button" className="wf-icon-btn" onClick={() => shoot(1)} title={t('viewer.screenshot', '截图')}>
-                            <CameraIcon size={15} />
-                        </button>
-                    </div>
-                ) : null}
-
-                {showHud ? (
-                    <div
-                        style={{
-                            position: 'absolute',
-                            bottom: 14,
-                            left: '50%',
-                            transform: 'translateX(-50%)',
-                            zIndex: 22,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'center',
-                            gap: 8,
-                            maxWidth: 'calc(100% - 260px)',
-                            pointerEvents: 'auto',
-                        }}
-                    >
-                        {clips.length > 0 ? (
-                            <div className={pillCls} style={{ borderRadius: 12, padding: '5px 12px', display: 'flex', alignItems: 'center', gap: 8, width: 'min(520px, 90vw)' }}>
-                                <button type="button" className="wf-icon-btn" onClick={() => stepClip(-1)} title="Previous">
-                                    <SkipPrevIcon size={13} />
+                {error && model ? <div role="alert" className={pillCls + ' wf-load-error'}>{error}</div> : null}
+                {showHud && model && !loading ? (
+                    <div className="wf-console">
+                        <div className={pillCls + ' wf-stage-shortcuts'}>
+                            <button type="button" className="wf-icon-btn" title={t('viewer.switchPkg')} onClick={() => {setBackdropOpen(false);setVoiceOpen(false);setPickerOpen(!pickerOpen);}}><ViewerIcon size={15}/></button>
+                            <button type="button" className="wf-icon-btn" title={t('viewer.dock.resetView')} onClick={() => sceneHandle.current?.fitView()}><RotateCcwIcon size={15}/></button>
+                            <button type="button" className="wf-icon-btn" title={t('viewer.shading.wireframe')} aria-pressed={shading.wireframe} onClick={() => patchShading({wireframe:!shading.wireframe})}><WireframeIcon size={15}/></button>
+                            <button type="button" className="wf-icon-btn" title={t('viewer.screenshot')} onClick={() => shoot(1)}><CameraIcon size={15}/></button>
+                        </div>
+                        {voiceOpen && <section className={pillCls+' wf-background-tray wf-voice-tray'}>
+                            <h3>{extras('游戏语音','Game voice')}</h3>
+                            <div className="wf-language-options" role="radiogroup" aria-label={extras('游戏语音','Game voice')}>
+                                {Object.entries({CN:'中文',EN:'English',JP:'日本語',KR:'한국어'}).map(([value,label])=>
+                                    <button type="button" role="radio" aria-checked={voiceLanguage===value} key={value} onClick={()=>setVoiceLanguage(value)}>
+                                        {voiceLanguage===value?'✓ ':''}{label}</button>)}
+                            </div>
+                        </section>}
+                        {backdropOpen && <section className={pillCls+' wf-background-tray'}><h3>{t('viewer.dock.backdrop')}</h3>{swatches}
+                            <div className="wf-stage-choices">
+                                {setting(t('viewer.backdrop.floorRings'), showFloorRings, setShowFloorRings)}
+                                {setting(t('viewer.shading.groundShadow'), showGroundShadow, setShowGroundShadow)}
+                                {setting(t('viewer.backdrop.grid'), showGrid, setShowGrid)}
+                            </div></section>}
+                        {pickerOpen && (
+                            <section className={pillCls + ' wf-picker'} aria-label={t('viewer.pickerTitle')}>
+                                <PackageSelectorContent {...pickerProps} currentPath={model.packageDir} onClose={() => setPickerOpen(false)} />
+                            </section>
+                        )}
+                        {clips.length > 0 && showPlayback ? (
+                            <div className={pillCls + ' wf-playback'} aria-label={t('viewer.timeline')}>
+                                <button type="button" className="wf-icon-btn" title={t('viewer.previousClip')} onClick={() => stepClip(-1)}><SkipPrevIcon size={15}/></button>
+                                <button type="button" className="wf-icon-btn" onClick={() => sceneHandle.current?.stepFrame(-1)} title={extras('上一帧','Previous frame')}>
+                                    <ChevronRightIcon size={13} style={{transform:"rotate(180deg)"}} />
                                 </button>
                                 <button
                                     type="button"
@@ -1149,16 +1326,18 @@ export function ViewerPage() {
                                 >
                                     {playback.playing ? <PauseIcon size={13} /> : <PlayIcon size={13} />}
                                 </button>
-                                <button type="button" className="wf-icon-btn" onClick={() => stepClip(1)} title="Next">
-                                    <SkipNextIcon size={13} />
+                                <button type="button" className="wf-icon-btn" onClick={() => sceneHandle.current?.stepFrame(1)} title={extras('下一帧','Next frame')}>
+                                    <ChevronRightIcon size={13} />
                                 </button>
+                                <button type="button" className="wf-icon-btn" title={t('viewer.nextClip')} onClick={() => stepClip(1)}><SkipNextIcon size={15}/></button>
                                 <button type="button" className="wf-icon-btn" onClick={cycleSpeed} style={{ width: 34, fontSize: 11, fontWeight: 700, fontFamily: 'Consolas, monospace' }} title="Speed">
                                     {playback.timeScale}x
                                 </button>
                                 <input
                                     type="range"
                                     className="wf-range"
-                                    style={{ flex: 1 }}
+                                    aria-label={t('viewer.timeline')}
+                                    style={{ flex: 1, minWidth: 30 }}
                                     min={0}
                                     max={Math.max(0.01, playback.duration || clips.find((c) => c.file === selectedClip)?.duration || 1)}
                                     step={0.01}
@@ -1172,18 +1351,31 @@ export function ViewerPage() {
                                 <button type="button" className="wf-icon-btn" onClick={() => sceneHandle.current?.setLoop(!playback.loop)} style={{ color: playback.loop ? '#2563EB' : undefined }} title="Loop">
                                     <RepeatIcon size={13} />
                                 </button>
+                                <button type="button" className="wf-icon-btn" aria-pressed={muted}
+                                    title={muted ? extras('开启动画声音','Unmute animation audio') : extras('静音动画声音','Mute animation audio')}
+                                    onClick={()=>setMuted(v=>!v)}>
+                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                                        <path d="M3 9h4l5-4v14l-5-4H3z"/>
+                                        <path d={muted ? 'm16 9 6 6m0-6-6 6' : 'M16 8q4 4 0 8m3-11q6 7 0 14'}/>
+                                    </svg>
+                                </button>
                             </div>
                         ) : null}
 
-                        <div className={pillCls} style={{ borderRadius: 14, padding: '5px 8px', display: 'flex', alignItems: 'center', gap: 2 }}>
+                        <div className={pillCls + ' wf-dock'}>
                             {DOCK_TABS.map(({ id, labelKey, fb, Icon }) => {
-                                const active = activeTab === id;
+                                const active = id==='packages' ? pickerOpen : id==='voice' ? voiceOpen : id==='backdrop' ? backdropOpen : id==='shading' ? shading.toonEnabled : panels.includes(id) && !(compact && pickerOpen);
                                 return (
                                     <button
                                         key={id}
                                         type="button"
                                         className="wf-dock-btn"
-                                        onClick={() => setActiveTab((cur) => (cur === id ? null : id))}
+                                        aria-expanded={active}
+                                        onClick={() => {
+                                            if(id==='packages'){setBackdropOpen(false);setVoiceOpen(false);setPickerOpen(!pickerOpen);}
+                                            else if(id==='shading')patchShading({toonEnabled:!shading.toonEnabled});
+                                            else togglePanel(id);
+                                        }}
                                         style={{
                                             backgroundColor: active ? 'rgba(37, 99, 235, 0.14)' : undefined,
                                             color: active ? '#2563EB' : undefined,
@@ -1196,11 +1388,20 @@ export function ViewerPage() {
                                 );
                             })}
 
+                            <button type="button" className="wf-dock-btn" aria-pressed={shading.rimEnabled} onClick={()=>patchShading({rimEnabled:!shading.rimEnabled})}><BulbIcon size={16}/><span>{t('viewer.rim')}</span></button>
+                            <button type="button" className="wf-dock-btn" aria-pressed={shadows} onClick={() => setShadows(!shadows)}>
+                                <SunIcon size={16} /><span>{t('viewer.shadow')}</span>
+                            </button>
+                            {hasProps && <button type="button" className="wf-dock-btn" aria-pressed={showProps} onClick={() => setShowProps(!showProps)}>
+                                <ViewerIcon size={16} /><span>{t('viewer.props')}</span>
+                            </button>}
+                            <button type="button" className="wf-dock-btn" aria-pressed={effects} onClick={()=>setEffects(!effects)}><PaletteIcon size={16}/><span>{t('viewer.effects')}</span></button>
                             <div style={{ width: 1, height: 28, backgroundColor: 'rgba(128,140,160,0.24)', margin: '0 4px' }} />
 
                             <button
                                 type="button"
                                 className="wf-dock-btn"
+                                aria-pressed={cameraLocked} title={t(cameraLocked?'viewer.panLocked':'viewer.panFree')}
                                 onClick={() => setCameraLocked((v) => !v)}
                                 style={{
                                     backgroundColor: cameraLocked ? 'rgba(37, 99, 235, 0.14)' : undefined,
@@ -1214,7 +1415,8 @@ export function ViewerPage() {
                                 type="button"
                                 className="wf-dock-btn"
                                 onClick={() => {
-                                    setCameraLocked(false);
+                                    setFov(20);
+                                    sceneHandle.current?.setFov(20);
                                     sceneHandle.current?.fitView();
                                 }}
                             >
@@ -1226,51 +1428,33 @@ export function ViewerPage() {
                 ) : null}
 
                 {showHud ? (
-                    <div style={{ position: 'absolute', bottom: 16, right: 16, zIndex: 20, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, pointerEvents: 'auto' }}>
+                    <div className="wf-faders" hidden={!showFaders}>
                         <div className={pillCls} style={{ borderRadius: 11, padding: 4, display: 'flex', gap: 4 }}>
                             <button type="button" className="wf-icon-btn" onClick={() => patchShading({ lockLight: !shading.lockLight })} title={t('viewer.shading.lockLight', '固定光源')} style={{ color: shading.lockLight ? '#2563EB' : undefined }}>
                                 <BulbIcon size={15} />
                             </button>
-                            <button type="button" className="wf-icon-btn" onClick={() => setTurntable((v) => !v)} title={t('viewer.camera.turntable', '自动旋转展示')} style={{ color: turntable ? '#2563EB' : undefined }}>
-                                <RotateCcwIcon size={15} />
+                            <button type="button" className="wf-icon-btn" aria-pressed={turntable} title={t('viewer.camera.turntable')} onClick={() => changeTurntable(!turntable)}><RotateCcwIcon size={15}/></button>
+                            <button type="button" className="wf-icon-btn" aria-pressed={orthographic} title={t(orthographic?'viewer.toPerspective':'viewer.toOrtho')} onClick={()=>setOrthographic(!orthographic)}>
+                                <GridIcon size={15}/>
                             </button>
                         </div>
 
                         <div style={{ display: 'flex', gap: 8 }}>
                             <div className={pillCls} style={{ borderRadius: 12, padding: '8px 6px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
                                 <BulbIcon size={13} />
-                                <input type="range" className="wf-vslider" min={-180} max={180} step={1} value={shading.lightYaw} onChange={(e) => patchShading({ lightYaw: Number(e.target.value) })} aria-label="Light Yaw" />
-                                <span style={{ fontSize: 10, fontFamily: 'Consolas, monospace', opacity: 0.75 }}>{Math.round(shading.lightYaw)}°</span>
+                                <input type="range" className="wf-vslider" min={-180} max={180} step={1} value={stageYaw} onChange={e => setStageYaw(Number(e.target.value))} aria-label="Light Yaw" />
+                                <span style={{ fontSize: 10, fontFamily: 'Consolas, monospace', opacity: 0.75 }}>{Math.round(stageYaw)}°</span>
                             </div>
 
                             <div className={pillCls} style={{ borderRadius: 12, padding: '8px 6px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
                                 <span style={{ fontSize: 9.5, fontWeight: 700, opacity: 0.72 }}>FOV</span>
-                                <input type="range" className="wf-vslider" min={15} max={75} step={1} value={fov} onChange={(e) => setFov(Number(e.target.value))} aria-label="FOV" />
+                                <input type="range" className="wf-vslider" min={10} max={80} step={1} value={fov} onChange={(e) => setFov(Number(e.target.value))} aria-label="FOV" />
                                 <span style={{ fontSize: 10, fontFamily: 'Consolas, monospace', opacity: 0.75 }}>{Math.round(fov)}°</span>
                             </div>
                         </div>
                     </div>
                 ) : null}
 
-                <PackagePickerModal
-                    open={pickerOpen}
-                    darkGlass={darkGlass}
-                    packages={packages}
-                    loadingPackages={loadingPackages}
-                    pathInput={pathInput}
-                    onPathInputChange={setPathInput}
-                    onLoadPath={(p) => void loadPackage({ path: p.trim() })}
-                    onLoadPackageItem={(item) =>
-                        void loadPackage(
-                            item.folderName
-                                ? { folder: item.folderName, inMods: item.inMods ?? true }
-                                : { path: item.path },
-                        )
-                    }
-                    onPickFolder={() => void pickFolder()}
-                    onRefreshPackages={refreshPackages}
-                    onClose={() => setPickerOpen(false)}
-                />
             </FluentProvider>
         </div>
     );

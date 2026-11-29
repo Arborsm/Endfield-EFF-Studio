@@ -1,11 +1,14 @@
 /** Shared types and backdrop presets for the Warfarin-style EFF Studio Viewer. */
 import type { MaterialProps } from '../../viewer/materials';
 
+import { studioBackdrop } from '../../viewer/stageBackdrop';
+
 export type ViewerTab =
     | 'animation'
     | 'model'
     | 'backdrop'
     | 'expression'
+    | 'voice'
     | 'shading'
     | 'lighting'
     | 'camera';
@@ -132,42 +135,40 @@ export const BACKDROP_PRESETS: BackdropPreset[] = [
         id: 'studio-light',
         labelKey: 'viewer.backdrop.studioLight',
         fallback: '浅灰摄影棚',
-        css: 'linear-gradient(180deg, #D5D7DD 0%, #ECEEF2 58%, #CFD3DA 100%)',
+        css: studioBackdrop(true),
         studioLight: true,
     },
     {
         id: 'studio-dark',
         labelKey: 'viewer.backdrop.studioDark',
         fallback: '深色摄影棚',
-        css: 'linear-gradient(180deg, #13161F 0%, #1D222E 58%, #10131A 100%)',
+        css: studioBackdrop(false),
+        studioLight: false,
+    },
+    {
+        id:'grid',labelKey:'viewer.backdrop.grid',fallback:'网格',css:'#393939',studioLight:false,
+    },
+    {
+        id: 'black',
+        labelKey: 'viewer.backdrop.black',
+        fallback: '纯黑背景',
+        css: '#000000',
         studioLight: false,
     },
     {
         id: 'white',
         labelKey: 'viewer.backdrop.white',
         fallback: '纯白背景',
-        css: '#F8FAFC',
+        css: '#ffffff',
         studioLight: true,
     },
     {
-        id: 'black',
-        labelKey: 'viewer.backdrop.black',
-        fallback: '纯黑背景',
-        css: '#0B0D12',
-        studioLight: false,
+        id:'chroma-green',labelKey:'viewer.backdrop.green',fallback:'绿幕',css:'#00B140',studioLight:false,
     },
     {
-        id: 'chroma-green',
-        labelKey: 'viewer.backdrop.green',
-        fallback: '绿幕抠像',
-        css: '#00B140',
-        studioLight: false,
+        id:'chroma-blue',labelKey:'viewer.backdrop.blue',fallback:'蓝幕',css:'#0047BB',studioLight:false,
     },
     {
-        id: 'chroma-blue',
-        labelKey: 'viewer.backdrop.blue',
-        fallback: '蓝幕抠像',
-        css: '#0047BB',
-        studioLight: false,
+        id:'gray',labelKey:'viewer.backdrop.gray',fallback:'灰色',css:'#808080',studioLight:true,
     },
 ];

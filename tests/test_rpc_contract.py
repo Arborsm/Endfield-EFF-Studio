@@ -35,7 +35,7 @@ EXPECTED_METHODS = {
     'library.scan', 'library.activate', 'library.deactivate', 'library.archive',
     'library.delete', 'library.import', 'library.getSwitches', 'library.saveSwitches',
     'library.optimizeTextures', 'library.drop', 'library.efmiBatch',
-    'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.decoClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig',
+    'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.potential', 'viewer.motionAsset', 'viewer.decoClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig',
     'gb.categories', 'gb.feed', 'gb.detail', 'gb.posts', 'gb.postReplies', 'gb.updates',
     'gb.download.start', 'gb.download.list', 'gb.download.cancel', 'gb.download.remove', 'gb.download.clear',
 }
@@ -58,6 +58,34 @@ class MethodSurfaceTest(unittest.TestCase):
         proc = subprocess.run([sys.executable, str(helper)], capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
         self.assertIn('clean', proc.stdout)
+
+
+class ViewerMaterialPropsTest(unittest.TestCase):
+    def test_stocking_material_uses_authored_silk_switch_and_dye(self):
+        from studio.server.methods.viewer import _extract_material_props
+
+        material = '\n'.join([
+            'float._SilkStockings=1', 'float._Pantyhose=0',
+            'float._SilkStockingsMinAffect=0', 'float._SilkStockingsMaxAffect=0.9',
+            'value4._SilkStockingsColor=0.22352937,0.19424832,0.19215682,1',
+            'value4._SilkStockingsDryColor=1,1,1,1',
+        ])
+        props = _extract_material_props({'cloth': material})['cloth']
+        self.assertTrue(props['silkStockings'])
+        self.assertEqual((props['stockingMin'], props['stockingMax']), (0, 0.9))
+        self.assertEqual(props['stockingColor'], [0.22352937, 0.19424832, 0.19215682, 1])
+        self.assertEqual(props['stockingDryColor'], [1, 1, 1, 1])
+
+    def test_alpha_test_flags_on_cloth_decals_and_opaque_skin(self):
+        from studio.server.methods.viewer import _extract_material_props
+
+        props = _extract_material_props({
+            'decal': 'float._AlphaClip=0\nfloat._EnableAlphaTest=1\nfloat._AlphaClipThreshold=0.5',
+            'skin': 'float._AlphaClip=0\nfloat._EnableAlphaTest=0',
+        })
+        self.assertTrue(props['decal']['alphaClip'])
+        self.assertEqual(props['decal']['cutoff'], 0.5)
+        self.assertFalse(props['skin']['alphaClip'])
 
 
 class ConvertCommandTest(unittest.TestCase):

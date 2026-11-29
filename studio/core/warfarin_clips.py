@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import re
+import struct
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -184,6 +186,46 @@ def _clip_roots(data_root: Path, resource_root: Path | None) -> list[Path]:
     return roots
 
 
+def _write_cached(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        temp = Path(tmp.name)
+    try:
+        temp.write_bytes(data)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def motion_asset(data_root: Path, kind: str, file: str) -> Path:
+    suffixes = {'props': 'bin', 'effects': 'bin', 'data': 'json', 'audio': 'm4a', 'textures':'bin'}
+    if kind not in suffixes or not re.fullmatch(r'[0-9a-f]{16}\.' + suffixes[kind], file):
+        raise ValueError('invalid motion asset')
+    cache = data_root / 'work' / 'warfarin-cache'
+    dest = cache / kind / file
+    if not dest.is_file():
+        version = _discover_version(cache)
+        _write_cached(dest, _http_get(f'https://assets.warfarin.wiki/studio/{version}/{kind}/{file}'))
+    return dest
+
+
+def motion_textures(data_root: Path, glb: Path) -> dict[str, Path]:
+    # Warfarin keeps images in bufferViews. Some of those views point into a
+    # separate, hashed texture buffer rather than the binary chunk of this GLB.
+    blobs = {}
+    with glb.open('rb') as stream:
+        header = stream.read(20)
+        if len(header) != 20 or header[:4] != b'glTF':
+            return blobs
+        document = json.loads(stream.read(struct.unpack_from('<I', header, 12)[0]))
+    for buffer in document.get('buffers', []):
+        uri = buffer.get('uri', '')
+        match = re.fullmatch(r'\.\./textures/([0-9a-f]{16})(?:\.bin)?', uri)
+        if match:
+            blobs[uri] = motion_asset(data_root, 'textures', match[1] + '.bin')
+    return blobs
+
+
 def _fetch_and_cache_data_json(cache_path: Path, data_hash: str, version: str, cache_dir: Path) -> dict | None:
     if cache_path.is_file():
         try:
@@ -206,9 +248,7 @@ def _fetch_and_cache_data_json(cache_path: Path, data_hash: str, version: str, c
         return None
     try:
         parsed = json.loads(raw)
-        tmp = cache_path.with_suffix('.tmp')
-        tmp.write_bytes(raw)
-        tmp.replace(cache_path)
+        _write_cached(cache_path, raw)
         return parsed
     except Exception:
         return None
@@ -346,6 +386,7 @@ def list_character_clips(data_root: Path, resource_root: Path | None, character_
     entries: list[dict] = []
     clips_dir = None
     char_dir = local_chars.get(chr_key)
+    metadata: dict = {}
     menu_data: dict | None = None
     opening_data: dict | None = None
 
@@ -359,7 +400,8 @@ def list_character_clips(data_root: Path, resource_root: Path | None, character_
         meta_file = char_dir / 'metadata.json'
         if meta_file.is_file():
             try:
-                menu_data = json.loads(meta_file.read_text(encoding='utf-8')).get('menu')
+                metadata = json.loads(meta_file.read_text(encoding='utf-8'))
+                menu_data = metadata.get('menu')
             except Exception:
                 menu_data = None
         if menu_data is None and (char_dir / 'menu.json').is_file():
@@ -425,8 +467,55 @@ def list_character_clips(data_root: Path, resource_root: Path | None, character_
             item['face'] = c['face']
         clips.append(item)
 
-    default_clip, featured = _build_featured_groups(clips, menu_data, opening_data)
+    from studio.core.viewer_motion import featured_motion
+    if not models:
+        catalog, version = _load_catalog(cache_dir)
+        models = catalog.get('models') or {}
+    entry = models.get(chr_key) or {}
+    def manifest(key):
+        local = metadata.get(key)
+        if isinstance(local, dict):
+            return local
+        return _fetch_and_cache_data_json(cache_dir / chr_key / (key + '.json'), entry.get(key, ''), version, cache_dir) or {}
+
+    moves = manifest('moves')
+    deco = manifest('deco')
+    fx = manifest('decoEffects')
+    sounds = manifest('sounds')
+    tracks = manifest('tracks')
+    programs, featured = featured_motion(clips, menu_data or {}, moves, deco, fx, sounds, tracks)
+    default_clip = '@overview' if '@overview' in programs else None
+    if not default_clip:
+        default_clip, fallback = _build_featured_groups(clips, menu_data, opening_data)
+        featured = featured or fallback
+    assets = [item for item in deco.get('items', []) if item.get('kind') == 'static'] + fx.get('items', [])
+    ids = {str(item['n']) for item in assets}
+    links = {}
+    for source in (deco, fx):
+        for file, configs in source.get('clips', {}).items():
+            enabled = {n: cfg for n, cfg in configs.items() if n in ids and cfg.get('shows', True)}
+            if enabled:
+                links.setdefault(file, {}).update(enabled)
+    descriptors = {str(it['n']): it for it in assets}
+    for row in moves.get('rows', []):
+        for part in row.get('parts', []):
+            for index, cue in enumerate((part.get('events') or {}).get('effects', [])):
+                effect = moves.get('effects', {}).get(cue.get('effect'), {})
+                if not effect.get('model') or cue.get('target', {}).get('type') not in (None, 'self'):
+                    continue
+                mount = cue.get('mountPoint') or ''
+                name = f"{cue['effect']}:{mount}:{index}"
+                descriptors[name] = dict(kind='particles', file=effect['model'], mount=mount,
+                                         particles=effect.get('particles'), animation=effect.get('animation'),
+                                         systems=effect.get('systems'))
     return {
+        'sounds': sounds.get('clips', {}), 'tracks': tracks,
+        'assets': descriptors, 'assetClips': links,
+        'programs': programs, 'camera': manifest('camera').get('pages', {}),
+        'deco': {f: next((cfg['file'] for it in deco.get('items', []) if it.get('kind') == 'deco'
+                          and (cfg := configs.get(str(it.get('n')), {})).get('file') and cfg.get('shows', True)), None)
+                 for f,configs in deco.get('clips', {}).items()},
+        'potential': bool(entry.get('potential')),
         'characters': all_chars,
         'matched': chr_key,
         'clips': clips,
@@ -539,7 +628,7 @@ def ensure_clip_downloaded(
     character_key: str,
     clip_file: str,
 ) -> Path:
-    if not character_key or '/' in clip_file or '\\' in clip_file or '..' in clip_file:
+    if not re.fullmatch(r'chr_[A-Za-z0-9_]+', character_key) or not re.fullmatch(r'[A-Za-z0-9_.-]+', clip_file) or '/' in clip_file or '\\' in clip_file or '..' in clip_file:
         raise ValueError('invalid character or clip filename')
     for root in _clip_roots(data_root, resource_root):
         candidate = root / character_key / 'clips' / clip_file
@@ -560,7 +649,5 @@ def ensure_clip_downloaded(
             data = _http_get(f'https://assets.warfarin.wiki/studio/{version}/clips/{clip_file}', timeout=60)
         else:
             raise
-    tmp = dest.with_suffix('.tmp')
-    tmp.write_bytes(data)
-    tmp.replace(dest)
+    _write_cached(dest, data)
     return dest

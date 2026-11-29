@@ -88,6 +88,38 @@ describe('skeleton pass-through & facial expression rig', () => {
         expect(jaw.position.y).toBeCloseTo(2, 5);
     });
 
+    it('keeps the sampled clip pose until the user takes control of the expression', () => {
+        const root = new THREE.Group();
+        const jaw = new THREE.Bone();
+        jaw.name = 'faceMdJawDnJoint';
+        root.add(jaw);
+        const rig = new FaceExpressionRig({
+            bones: [jaw.name],
+            base: [[0, 0, 0, 0, 0, 0, 1, 1, 1]],
+            ctrls: { smile: [[0, -0.02, 0, 0, 0, 0, 0, 0, 0, 0]] },
+            emotions: {
+                normala: { parts: {} },
+                happy: { parts: { mouth: [['smile', 1]] } },
+            },
+        }, root);
+        jaw.position.set(0.1, 0.2, 0.3);
+        rig.update(1 / 60, 2.4, true);
+        expect(jaw.position.toArray()).toEqual([0.1, 0.2, 0.3]);
+
+        rig.setPickedExpression('happy');
+        rig.update(1 / 60, 2.4, true);
+        expect(jaw.position.x).toBeCloseTo(0.02);
+        rig.setPickedExpression(null);
+        jaw.position.x = 0.15;
+        rig.update(1 / 60, 2.5, true);
+        expect(jaw.position.x).toBe(0.15);
+
+        rig.setFollowClipFace(false);
+        rig.update(1 / 60, 2.5, true);
+        expect(jaw.position.x).toBeCloseTo(0);
+        rig.dispose();
+    });
+
     it('preserves child world transform under unbound parent pass-through eyeRtJoint', () => {
         const faceHead = new THREE.Bone();
         faceHead.name = 'face_Head';

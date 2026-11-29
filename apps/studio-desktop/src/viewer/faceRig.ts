@@ -387,7 +387,11 @@ export class FaceExpressionRig {
         this.weights[ctrl] = value;
     }
 
-    update(dt: number, clipTime: number): void {
+    update(dt: number, clipTime: number, embeddedFace = false): void {
+        if (embeddedFace && this.followClipFace && !this.pickedEmotion && !this.clipAnimName) {
+            this.shownTargetKey = '';
+            return;
+        }
         if (!this.bones.length) return;
         const clampedDt = Math.min(Math.max(dt, 0), 0.1);
 

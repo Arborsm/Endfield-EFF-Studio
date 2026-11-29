@@ -411,6 +411,8 @@
     }
   },
   "viewer": {
+    "voiceMenu": "Game voice",
+    "missingMotionAssets": "{{count}} motion assets could not load. Select the animation to retry.",
     "packagePath": "Path to an exported EFF package directory",
     "load": "Load",
     "loadingPkg": "Loading EFF assets…",
@@ -418,6 +420,13 @@
     "noSkeleton": "No skeleton in package",
     "screenshot": "Screenshot",
     "screenshot2x": "2x Hi-Res Shot",
+    "previousClip": "Previous animation",
+    "nextClip": "Next animation",
+    "freezeView": "Freeze camera controls",
+    "clipCount": "{{count}} animations",
+    "cached": "Cached locally",
+    "onDemand": "Download on demand",
+    "bakeStats": "{{resolved}} bones baked · {{aux}} unmatched auxiliary bones",
     "fetchingClip": "Fetching clip on demand…",
     "resetPose": "Reset T-Pose",
     "clipIdle": "Idle",

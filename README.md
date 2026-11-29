@@ -113,6 +113,7 @@ powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip   # fu
 
 ## Documentation
 
+- [Ardelia viewer implementation and verification notes (Chinese)](docs/ardelia-viewer.md)
 - [EFF Mod Switcher plugin docs](plugins/eff-mod-switcher/README.md) · [Conversion pipeline notes](docs/conversion-pipeline.md) · [Input format facts](docs/efmi-input-format.md) · [Sample status](docs/sample-status.md)
 - Screenshots are reproducible: `scripts/dev/capture_gui_screenshots.py` (Studio) and `eff_mod_switcher_preview.exe --screenshot` (in-game overlay).
 

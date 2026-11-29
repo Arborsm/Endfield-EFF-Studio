@@ -28,7 +28,7 @@ import {
 
 function SectionTitle({ children }: { children: string }) {
     return (
-        <div
+        <div className="wf-section-heading"
             style={{
                 fontSize: 11,
                 fontWeight: 700,
@@ -57,7 +57,7 @@ function ToggleRow({
     disabled?: boolean;
 }) {
     return (
-        <div
+        <div className="wf-toggle-row"
             style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -103,6 +103,7 @@ function SliderRow({
             <input
                 type="range"
                 className="wf-range"
+                aria-label={label}
                 min={min}
                 max={max}
                 step={step}
@@ -148,10 +149,13 @@ export function ViewerPanels({
     onPickFolder,
     clips,
     featuredGroups,
+    useCameraTracks,onCameraTracks,potential,onPotential,hasPotential,
+
+
+    selectedClip, progress,
     autoPlayDefaultClip,
     onToggleAutoPlayDefaultClip,
     matchedCharacter,
-    selectedClip,
     loadingClipFile,
     clipStatus,
     onSelectAndPlayClip,
@@ -187,6 +191,7 @@ export function ViewerPanels({
     turntableSpeed,
     onToggleTurntable,
     onChangeTurntableSpeed,
+    cameraFrozen, onCameraFreeze,
     cameraLocked,
     onToggleCameraLock,
     onCameraPreset,
@@ -214,10 +219,11 @@ export function ViewerPanels({
     onPickFolder: () => void;
     clips: ClipInfo[];
     featuredGroups: FeaturedClipGroup[];
+    useCameraTracks:boolean;onCameraTracks:(v:boolean)=>void;potential:boolean;onPotential:(v:boolean)=>void;hasPotential:boolean;
     autoPlayDefaultClip: boolean;
     onToggleAutoPlayDefaultClip: (val: boolean) => void;
     matchedCharacter: string;
-    selectedClip: string;
+    selectedClip: string; progress: number;
     loadingClipFile: string;
     clipStatus: string;
     onSelectAndPlayClip: (clipFile: string) => void;
@@ -253,6 +259,8 @@ export function ViewerPanels({
     turntableSpeed: number;
     onToggleTurntable: (val: boolean) => void;
     onChangeTurntableSpeed: (speed: number) => void;
+    cameraFrozen: boolean;
+    onCameraFreeze: (value:boolean) => void;
     cameraLocked: boolean;
     onToggleCameraLock: (val: boolean) => void;
     onCameraPreset: (preset: CameraPreset) => void;
@@ -280,7 +288,7 @@ export function ViewerPanels({
                     (it) =>
                         !q ||
                         it.name.toLowerCase().includes(q) ||
-                        t(it.labelKey, it.id).toLowerCase().includes(q),
+                        t(it.labelKey, it.name).toLowerCase().includes(q),
                 ),
             }))
             .filter((g) => g.items.length > 0);
@@ -367,6 +375,7 @@ export function ViewerPanels({
         animation: 'viewer.dock.animation',
         model: 'viewer.dock.model',
         backdrop: 'viewer.dock.backdrop',
+        voice: 'viewer.voiceMenu',
         expression: 'viewer.dock.expression',
         shading: 'viewer.dock.shading',
         lighting: 'viewer.dock.lighting',
@@ -377,34 +386,17 @@ export function ViewerPanels({
         animation: '动画',
         model: '模型',
         backdrop: '背景',
+        voice: i18n.language.startsWith('zh')?'游戏语音':'Game voice',
         expression: '表情',
         shading: '着色',
         lighting: '环境光',
         camera: '摄影',
     };
 
-    const panelWidth = activeTab === 'model' ? 324 : 292;
-
     return (
-        <aside
-            className={darkGlass ? 'wf-glass-dark' : 'wf-glass'}
-            style={{
-                position: 'absolute',
-                top: 60,
-                right: 16,
-                width: panelWidth,
-                maxHeight: 'calc(100% - 296px)',
-                borderRadius: 14,
-                padding: '12px 14px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-                zIndex: 20,
-                overflow: 'hidden',
-                pointerEvents: 'auto',
-            }}
-        >
-            <div
+        <aside data-panel={activeTab} aria-label={t(tabTitleKey[activeTab], tabFallbacks[activeTab])}
+            className={`${darkGlass ? 'wf-glass-dark' : 'wf-glass'} wf-panel wf-panel-${activeTab === 'animation' ? 'left' : 'right'}`}>
+            <div className="wf-panel-title"
                 style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -422,7 +414,7 @@ export function ViewerPanels({
                 </button>
             </div>
 
-            <div style={{ overflowY: 'auto', paddingRight: 3, display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div className={activeTab === 'animation' ? 'wf-animation-content' : undefined} style={{ overflowY: 'auto', paddingRight: 3, display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {activeTab === 'shading' ? (
                     <>
                         <SectionTitle>{t('viewer.shading.sectionShading', '着色')}</SectionTitle>
@@ -485,7 +477,7 @@ export function ViewerPanels({
                     <>
                         <SectionTitle>{t('viewer.lighting.direction', '方向与强度')}</SectionTitle>
                         <ToggleRow label={t('viewer.shading.lockLight', '固定光源')} checked={shading.lockLight} onChange={(v) => onChangeShading({ lockLight: v })} darkGlass={darkGlass} />
-                        <SliderRow label={t('viewer.lighting.yaw', '水平角度 (Yaw)')} value={shading.lightYaw} min={-180} max={180} step={1} suffix="°" onChange={(v) => onChangeShading({ lightYaw: v })} />
+                        <SliderRow label={t('viewer.lighting.yaw', '水平角度 (Yaw)')} value={Math.abs(shading.lightYaw) <= 180 ? shading.lightYaw : ((shading.lightYaw + 540) % 360) - 180} min={-180} max={180} step={1} suffix="°" onChange={(v) => onChangeShading({ lightYaw: v })} />
                         <SliderRow label={t('viewer.lighting.pitch', '俯仰角度 (Pitch)')} value={shading.lightPitch} min={-30} max={85} step={1} suffix="°" onChange={(v) => onChangeShading({ lightPitch: v })} />
                         <SliderRow label={t('viewer.lighting.strength', '光照强度')} value={shading.strength} min={0.3} max={2.0} step={0.05} onChange={(v) => onChangeShading({ strength: v })} />
                         <SliderRow label={t('viewer.lighting.ambient', '环境光')} value={shading.ambient} min={0.1} max={1.2} step={0.02} onChange={(v) => onChangeShading({ ambient: v })} />
@@ -815,45 +807,21 @@ export function ViewerPanels({
 
                 {activeTab === 'animation' ? (
                     <>
-                        <ToggleRow
-                            label={t('viewer.anim.autoPlayDefault', '加载后自动播放默认动作')}
-                            checked={autoPlayDefaultClip}
-                            onChange={onToggleAutoPlayDefaultClip}
-                            darkGlass={darkGlass}
-                        />
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 2 }}>
-                            <Text size={100} style={{ opacity: 0.72 }}>
-                                {matchedCharacter || model?.actor || '—'} · {clips.length} 动作
-                            </Text>
-                            <Button size="small" appearance="subtle" onClick={onStopClip}>
-                                {t('viewer.resetPose', 'T-Pose 复位')}
-                            </Button>
-                        </div>
-
+                        <ToggleRow label={t('viewer.cameraTracks')} checked={useCameraTracks} onChange={onCameraTracks} darkGlass={darkGlass}/>
+                        {hasPotential && <ToggleRow label={t('viewer.potential')} checked={potential} onChange={onPotential} darkGlass={darkGlass}/>}
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 2 }}>
-                            <Button
-                                size="small"
-                                appearance={clipViewMode === 'featured' ? 'primary' : 'secondary'}
-                                onClick={() => setClipViewMode('featured')}
-                            >
+                            <button type="button" className="wf-segment" aria-pressed={clipViewMode === 'featured'} onClick={() => setClipViewMode('featured')}>
                                 {t('viewer.anim.tabFeatured', '精选')}
-                            </Button>
-                            <Button
-                                size="small"
-                                appearance={clipViewMode === 'all' ? 'primary' : 'secondary'}
-                                onClick={() => setClipViewMode('all')}
-                            >
+                            </button>
+                            <button type="button" className="wf-segment" aria-pressed={clipViewMode === 'all'} onClick={() => setClipViewMode('all')}>
                                 {t('viewer.anim.all', '全部动画')}
-                            </Button>
+                            </button>
                         </div>
 
-                        <Input
-                            size="small"
-                            contentBefore={<SearchIcon size={13} />}
+                        <input className="wf-motion-search" aria-label={t('viewer.searchClips')}
                             placeholder={t('viewer.searchClips', '搜索动画…')}
                             value={clipSearch}
                             onChange={(e) => setClipSearch(e.target.value)}
-                            style={{ marginTop: 2 }}
                         />
 
                         {clipStatus ? (
@@ -863,7 +831,7 @@ export function ViewerPanels({
                         ) : null}
 
                         {clipViewMode === 'featured' ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 330, overflowY: 'auto', marginTop: 4 }}>
+                            <div className="wf-motion-list">
                                 {filteredFeaturedGroups.length === 0 ? (
                                     <Text size={200} style={{ opacity: 0.6, padding: '8px 2px' }}>
                                         {t('viewer.noClips', '当前角色暂无可用动作数据')}
@@ -872,31 +840,19 @@ export function ViewerPanels({
                                     filteredFeaturedGroups.map((grp) => {
                                         const isCollapsed = collapsedAnimGroups[grp.id] ?? false;
                                         return (
-                                            <div key={grp.id} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                                            <div key={grp.id} className="wf-motion-group">
                                                 <button
-                                                    type="button"
+                                                    type="button" className="wf-motion-heading" aria-expanded={!isCollapsed}
                                                     onClick={() =>
                                                         setCollapsedAnimGroups((prev) => ({
                                                             ...prev,
                                                             [grp.id]: !prev[grp.id],
                                                         }))
                                                     }
-                                                    style={{
-                                                        width: '100%',
-                                                        display: 'flex',
-                                                        alignItems: 'center',
-                                                        gap: 5,
-                                                        padding: '4px 6px',
-                                                        borderRadius: 6,
-                                                        border: 'none',
-                                                        background: 'rgba(128,140,160,0.12)',
-                                                        color: 'inherit',
-                                                        cursor: 'pointer',
-                                                        fontSize: 11.5,
-                                                        fontWeight: 600,
-                                                    }}
                                                 >
-                                                    {isCollapsed ? <ChevronRightIcon size={12} /> : <ChevronDownIcon size={12} />}
+                                                    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" aria-hidden="true">
+                                                        <circle cx="8" cy="5" r="3"/><path d="M2.5 14c0-6.4 11-6.4 11 0"/>
+                                                    </svg>
                                                     <span style={{ flex: 1, textAlign: 'left' }}>{t(grp.labelKey, grp.id)}</span>
                                                     <span style={{ opacity: 0.65, fontSize: 10.5 }}>{grp.items.length}</span>
                                                 </button>
@@ -904,44 +860,21 @@ export function ViewerPanels({
                                                     ? grp.items.map((item) => {
                                                           const active = item.file === selectedClip;
                                                           const isBusy = loadingClipFile === item.file;
-                                                          const sizeText = item.bytes > 0 ? `${(item.bytes / (1024 * 1024)).toFixed(1)} MB` : '';
+                                                          const sizeText = item.bytes > 0 ? `${(item.bytes / 1000000).toFixed(1)} MB` : '';
                                                           return (
                                                               <button
                                                                   key={item.id}
                                                                   type="button"
+                                                                  className="wf-option"
+                                                                  aria-pressed={active}
                                                                   onClick={() => onSelectAndPlayClip(item.file)}
                                                                   title={item.name}
-                                                                  style={{
-                                                                      textAlign: 'left',
-                                                                      padding: '7px 9px',
-                                                                      borderRadius: 9,
-                                                                      border: active
-                                                                          ? '1px solid #2563EB'
-                                                                          : '1px solid rgba(128,140,160,0.16)',
-                                                                      background: active
-                                                                          ? darkGlass
-                                                                              ? '#2563EB'
-                                                                              : '#111827'
-                                                                          : 'rgba(128,140,160,0.06)',
-                                                                      color: active ? '#FFFFFF' : 'inherit',
-                                                                      cursor: 'pointer',
-                                                                      display: 'flex',
-                                                                      alignItems: 'center',
-                                                                      gap: 8,
-                                                                  }}
+                                                                  style={{'--wf-progress': (100 * progress) + '%'} as React.CSSProperties}
                                                               >
-                                                                  <span
-                                                                      style={{
-                                                                          width: 6,
-                                                                          height: 6,
-                                                                          borderRadius: '50%',
-                                                                          background: item.downloaded ? '#10B981' : '#94A3B8',
-                                                                          flexShrink: 0,
-                                                                      }}
-                                                                  />
+                                                                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M3 2.4c0-.6.6-.9 1.1-.6l9 5.5c.5.3.5 1 0 1.3l-9 5.5c-.5.3-1.1 0-1.1-.6z"/></svg>
                                                                   <div style={{ flex: 1, minWidth: 0 }}>
                                                                       <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-                                                                          {t(item.labelKey, item.id)}
+                                                                          {t(item.labelKey, item.name)}
                                                                       </div>
                                                                       {sizeText ? (
                                                                           <div style={{ fontSize: 10.5, opacity: active ? 0.8 : 0.62 }}>
@@ -949,7 +882,7 @@ export function ViewerPanels({
                                                                           </div>
                                                                       ) : null}
                                                                   </div>
-                                                                  {isBusy ? <Spinner size="extra-tiny" /> : null}
+                                                                  {isBusy ? <Spinner size="extra-tiny" /> : <span className="wf-cache-dot" data-cached={item.downloaded} title={t(item.downloaded ? 'viewer.cached' : 'viewer.onDemand')} />}
                                                               </button>
                                                           );
                                                       })
@@ -980,7 +913,7 @@ export function ViewerPanels({
                                         </Button>
                                     ))}
                                 </div>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 280, overflowY: 'auto', marginTop: 4 }}>
+                                <div className="wf-motion-list wf-raw-list">
                                     {filteredClips.length === 0 ? (
                                         <Text size={200} style={{ opacity: 0.6, padding: '8px 2px' }}>
                                             {t('viewer.noClips', '当前角色暂无可用动作数据')}
@@ -994,14 +927,13 @@ export function ViewerPanels({
                                                 <button
                                                     key={c.file}
                                                     type="button"
+                                                    className="wf-option"
+                                                    aria-pressed={active}
                                                     onClick={() => onSelectAndPlayClip(c.file)}
                                                     style={{
                                                         textAlign: 'left',
                                                         padding: '6px 8px',
-                                                        borderRadius: 8,
-                                                        border: active ? '1px solid #3B82F6' : '1px solid transparent',
-                                                        background: active ? 'rgba(59, 130, 246, 0.16)' : 'transparent',
-                                                        color: 'inherit',
+
                                                         cursor: 'pointer',
                                                         display: 'flex',
                                                         alignItems: 'center',
@@ -1017,7 +949,7 @@ export function ViewerPanels({
                                                             background: c.downloaded ? '#10B981' : '#94A3B8',
                                                             flexShrink: 0,
                                                         }}
-                                                        title={c.downloaded ? 'Cached locally' : 'On-demand download'}
+                                                        title={t(c.downloaded ? 'viewer.cached' : 'viewer.onDemand')}
                                                     />
                                                     <span
                                                         style={{
@@ -1045,52 +977,43 @@ export function ViewerPanels({
                                 </div>
                             </>
                         )}
+                        <ToggleRow label={t('viewer.anim.autoPlayDefault')} checked={autoPlayDefaultClip} onChange={onToggleAutoPlayDefaultClip} darkGlass={darkGlass} />
+                        <div className="wf-motion-footer"><small>{matchedCharacter || model?.actor} · {t('viewer.clipCount', {count:clips.length})}</small>
+                            <Button size="small" onClick={onStopClip}>{t('viewer.resetPose')}</Button>
+                        </div>
                     </>
                 ) : null}
+
 
                 {activeTab === 'expression' ? (
                     <>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-                            <Button
-                                size="small"
-                                appearance={exprViewMode === 'featured' ? 'primary' : 'secondary'}
-                                onClick={() => setExprViewMode('featured')}
-                            >
+                            <button type="button" className="wf-segment" aria-pressed={exprViewMode === 'featured'} onClick={() => setExprViewMode('featured')}>
                                 {t('viewer.expr.featured', '精选')}
-                            </Button>
-                            <Button
-                                size="small"
-                                appearance={exprViewMode === 'all' ? 'primary' : 'secondary'}
-                                onClick={() => setExprViewMode('all')}
-                            >
+                            </button>
+                            <button type="button" className="wf-segment" aria-pressed={exprViewMode === 'all'} onClick={() => setExprViewMode('all')}>
                                 {t('viewer.expr.all', '全部表情')}
-                            </Button>
+                            </button>
                         </div>
 
-                        <Input
-                            size="small"
-                            contentBefore={<SearchIcon size={13} />}
+                        <input className="wf-motion-search" aria-label={t('viewer.expr.search')}
                             placeholder={t('viewer.expr.search', '搜索表情…')}
                             value={exprSearch}
                             onChange={(e) => setExprSearch(e.target.value)}
                             style={{ marginTop: 2 }}
                         />
 
-                        <ToggleRow label={t('viewer.expr.autoBlink', '自动眨眼')} checked={autoBlink} onChange={onToggleAutoBlink} darkGlass={darkGlass} />
-                        <ToggleRow label={t('viewer.expr.followClip', '跟随动画表情')} checked={followClipFace} onChange={onToggleFollowClipFace} darkGlass={darkGlass} />
-
                         {faceEmotionNames.length > 0 ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 280, overflowY: 'auto', marginTop: 4 }}>
+                            <div className="wf-expression-list">
                                 <button
                                     type="button"
+                                    className="wf-option"
+                                    aria-pressed={selectedExpression === null}
                                     onClick={() => onSelectExpression(null)}
                                     style={{
                                         textAlign: 'left',
                                         padding: '7px 9px',
-                                        borderRadius: 9,
-                                        border: selectedExpression === null ? '1px solid #2563EB' : '1px solid rgba(128,140,160,0.16)',
-                                        background: selectedExpression === null ? (darkGlass ? '#2563EB' : '#111827') : 'rgba(128,140,160,0.06)',
-                                        color: selectedExpression === null ? '#FFFFFF' : 'inherit',
+
                                         cursor: 'pointer',
                                         fontSize: 12.5,
                                         fontWeight: 600,
@@ -1104,14 +1027,13 @@ export function ViewerPanels({
                                         <button
                                             key={item.id}
                                             type="button"
+                                            className="wf-option"
+                                            aria-pressed={active}
                                             onClick={() => onSelectExpression(item.id)}
                                             style={{
                                                 textAlign: 'left',
                                                 padding: '6px 9px',
-                                                borderRadius: 9,
-                                                border: active ? '1px solid #2563EB' : '1px solid transparent',
-                                                background: active ? (darkGlass ? '#2563EB' : '#111827') : 'transparent',
-                                                color: active ? '#FFFFFF' : 'inherit',
+
                                                 cursor: 'pointer',
                                             }}
                                         >
@@ -1128,6 +1050,9 @@ export function ViewerPanels({
                                 {t('viewer.expr.noRig', '该角色暂未加载到面部骨骼表情数据。')}
                             </Text>
                         )}
+
+                        <ToggleRow label={t('viewer.expr.autoBlink', '自动眨眼')} checked={autoBlink} onChange={onToggleAutoBlink} darkGlass={darkGlass} />
+                        <ToggleRow label={t('viewer.expr.followClip', '跟随动画表情')} checked={followClipFace} onChange={onToggleFollowClipFace} darkGlass={darkGlass} />
 
                         {morphNames.length > 0 ? (
                             <>
@@ -1212,6 +1137,7 @@ export function ViewerPanels({
 
                 {activeTab === 'camera' ? (
                     <>
+                        <Button size="small" onClick={onStopClip}>{t('viewer.resetPose')}</Button>
                         <SectionTitle>{t('viewer.camera.presets', '视角预设')}</SectionTitle>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
                             {(
@@ -1231,11 +1157,12 @@ export function ViewerPanels({
                         </div>
 
                         <SectionTitle>{t('viewer.camera.lens', '镜头与控制')}</SectionTitle>
-                        <SliderRow label="FOV" value={fov} min={15} max={75} step={1} suffix="°" onChange={onChangeFov} />
+                        <SliderRow label="FOV" value={fov} min={10} max={80} step={1} suffix="°" onChange={onChangeFov} />
                         <ToggleRow label={t('viewer.camera.turntable', '自动旋转展示')} checked={turntable} onChange={onToggleTurntable} darkGlass={darkGlass} />
                         {turntable ? (
                             <SliderRow label={t('viewer.camera.turntableSpeed', '旋转速度')} value={turntableSpeed} min={0.1} max={2.0} step={0.1} onChange={onChangeTurntableSpeed} />
                         ) : null}
+                        <ToggleRow label={t('viewer.freezeView')} checked={cameraFrozen} onChange={onCameraFreeze} darkGlass={darkGlass} />
                         <ToggleRow label={t('viewer.dock.lockCamera', '锁定镜头')} checked={cameraLocked} onChange={onToggleCameraLock} darkGlass={darkGlass} />
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 4 }}>
                             <Button size="small" icon={<RotateCcwIcon size={13} />} onClick={onFitView}>

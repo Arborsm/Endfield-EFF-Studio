@@ -113,6 +113,7 @@ powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip   # �
 
 ## 文档
 
+- [艾尔黛拉查看器复刻记录](docs/ardelia-viewer.md)
 - [EFF Mod Switcher 插件文档](plugins/eff-mod-switcher/README.md) · [转换管线技术笔记](docs/conversion-pipeline.md) · [输入格式事实](docs/efmi-input-format.md) · [样例状态](docs/sample-status.md)
 - 截图可复现：`scripts/dev/capture_gui_screenshots.py`（Studio）与 `eff_mod_switcher_preview.exe --screenshot`（游戏内面板）。
 

@@ -129,6 +129,8 @@ export function bakeClipForSkeleton(
     loaded: LoadedClip,
     effRoot: THREE.Bone,
     fps = 30,
+    mounts: string[] = [],
+    faceNames: string[] = [],
 ): { clip: THREE.AnimationClip; resolved: number; unresolved: string[] } {
     const { clip, nodes } = loaded;
 
@@ -201,9 +203,27 @@ export function bakeClipForSkeleton(
     // Align GLB rest world basis to EFF rest world basis per bone:
     //   effWorld(t) = glbWorld(t) * (glbRestWorld^-1 * effRestWorld)
     // Guarantees zero twist at rest pose and preserves +Z forward orientation.
+    const sourceNodes = new Map<string, THREE.Object3D>();
+    nodes.traverse(node => { if (!sourceNodes.has(node.name)) sourceNodes.set(node.name,node); });
+    // Facial controls use the same authored local frame as face.json. Mesh
+    // inverse binds collapse some undrawn eye containers into their children.
+    // Apply the same parent compensation as FaceExpressionRig to GLB locals.
+    const facial = new Map<THREE.Bone,{node:THREE.Object3D; base:THREE.Matrix4; inverse:THREE.Matrix4; collapsed:boolean}>();
+    const faceLocal = (node:THREE.Object3D, result:THREE.Matrix4) => {
+        const p=node.position, q=node.quaternion, s=node.scale;
+        return result.compose(pos.set(p.x,p.z,-p.y),quat.set(q.x,q.z,-q.y,q.w),scale.set(s.x,s.z,s.y));
+    };
+    for (const name of faceNames) {
+        const node=sourceNodes.get(name), bone=effByName.get(name);
+        if (!node || !bone) continue;
+        const base=faceLocal(node,new THREE.Matrix4());
+        const collapsed=bone.position.lengthSq()<1e-8 && Math.abs(Math.abs(bone.quaternion.w)-1)<1e-5 && node.position.lengthSq()>1e-8;
+        facial.set(bone,{node,base,inverse:base.clone().invert(),collapsed});
+        if (!targetBones.includes(bone)) targetBones.push(bone);
+    }
     const boneAdapters = new Map<THREE.Bone, THREE.Matrix4>();
     for (const bone of targetBones) {
-        const glbNode = nodes.getObjectByName(bone.name);
+        const glbNode = sourceNodes.get(bone.name);
         const effRest = effRestWorld.get(bone);
         if (glbNode && effRest) {
             boneAdapters.set(bone, glbNode.matrixWorld.clone().invert().multiply(effRest));
@@ -212,9 +232,11 @@ export function bakeClipForSkeleton(
 
     const mixer = new THREE.AnimationMixer(nodes);
     const action = mixer.clipAction(clip);
+    action.setLoop(THREE.LoopOnce,1);
+    action.clampWhenFinished = true;
     action.play();
 
-    const frameCount = Math.max(2, Math.round(clip.duration * fps) + 1);
+    const frameCount = Math.max(2, Math.ceil(clip.duration * fps) + 1);
     const times: number[] = [];
     const posData = new Map<string, number[]>();
     const quatData = new Map<string, number[]>();
@@ -225,6 +247,12 @@ export function bakeClipForSkeleton(
         scaleData.set(bone.name, []);
     }
 
+    // EFF palettes omit unweighted attachment nodes. Bake their authored world
+    // pose relative to the retargeted character root, without inventing rest bones.
+    const sockets = mounts.flatMap(name => {
+        const node = sourceNodes.get(name);
+        return node ? [{node, name: 'wf_mount_' + name, p: [] as number[], q: [] as number[], s: [] as number[]}] : [];
+    });
     for (let f = 0; f < frameCount; f++) {
         const t = Math.min(clip.duration, f / fps);
         times.push(t);
@@ -233,7 +261,7 @@ export function bakeClipForSkeleton(
 
         const effWorlds = new Map<THREE.Bone, THREE.Matrix4>();
         for (const bone of targetBones) {
-            const glbNode = nodes.getObjectByName(bone.name);
+            const glbNode = sourceNodes.get(bone.name);
             const adapter = boneAdapters.get(bone);
             if (!glbNode || !adapter) continue;
             effWorld.copy(glbNode.matrixWorld).multiply(adapter);
@@ -258,10 +286,24 @@ export function bakeClipForSkeleton(
             }
         }
 
+        for (const socket of sockets) {
+            local.copy(frameWorlds.get(effRoot)!).invert().multiply(socket.node.matrixWorld).decompose(pos, quat, scale);
+            socket.p.push(pos.x, pos.y, pos.z);
+            socket.q.push(quat.x, quat.y, quat.z, quat.w);
+            socket.s.push(scale.x, scale.y, scale.z);
+        }
         for (const bone of targetBones) {
             const drivenLocal = drivenLocals.get(bone);
             if (!drivenLocal) continue;
-            local.copy(drivenLocal);
+            const face = facial.get(bone);
+            if (face) {
+                faceLocal(face.node,local);
+                if(face.collapsed)local.multiply(face.inverse);
+                else {
+                    const parent=facial.get(bone.parent as THREE.Bone);
+                    if(parent?.collapsed)local.premultiply(parent.base);
+                }
+            } else local.copy(drivenLocal);
             local.decompose(pos, quat, scale);
             posData.get(bone.name)!.push(pos.x, pos.y, pos.z);
             quatData.get(bone.name)!.push(quat.x, quat.y, quat.z, quat.w);
@@ -280,6 +322,11 @@ export function bakeClipForSkeleton(
     effRoot.updateMatrixWorld(true);
 
     const tracks: THREE.KeyframeTrack[] = [];
+    for (const socket of sockets) {
+        tracks.push(new THREE.VectorKeyframeTrack(socket.name + '.position', times, socket.p));
+        tracks.push(new THREE.QuaternionKeyframeTrack(socket.name + '.quaternion', times, socket.q));
+        tracks.push(new THREE.VectorKeyframeTrack(socket.name + '.scale', times, socket.s));
+    }
     let resolved = 0;
     for (const bone of targetBones) {
         const positions = posData.get(bone.name)!;
@@ -289,7 +336,7 @@ export function bakeClipForSkeleton(
         const scales = scaleData.get(bone.name)!;
         tracks.push(new THREE.VectorKeyframeTrack(`${bone.name}.position`, times.slice(0, positions.length / 3), positions));
         tracks.push(new THREE.QuaternionKeyframeTrack(`${bone.name}.quaternion`, times.slice(0, quats.length / 4), quats));
-        if (scaleDrivenNames.has(bone.name)) {
+        if (scaleDrivenNames.has(bone.name) || facial.has(bone)) {
             tracks.push(new THREE.VectorKeyframeTrack(`${bone.name}.scale`, times.slice(0, scales.length / 3), scales));
         }
     }

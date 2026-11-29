@@ -56,6 +56,13 @@ export interface MaterialProps {
     useSdf?: boolean;
     useLineMap?: boolean;
     useMatcap?: boolean;
+    eyeMatcapColor?: [number, number, number, number];
+    silkStockings?: boolean;
+    stockingMin?: number;
+    stockingMax?: number;
+    stockingColor?: [number, number, number, number];
+    stockingDryColor?: [number, number, number, number];
+    eyeMatcapScale?: number;
     furDyeEnable?: boolean;
     furDirMapEnable?: boolean;
     furDyeIntensity?: number;
@@ -85,8 +92,8 @@ export interface MaterialProps {
 const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 const textureLoader = new THREE.TextureLoader();
 
-function loadThreeTexture(url: string, clamp = false, mipmaps = true): THREE.Texture {
-    const texture = textureLoader.load(url);
+async function loadThreeTexture(url: string, clamp = false, mipmaps = true): Promise<THREE.Texture> {
+    const texture = await textureLoader.loadAsync(url);
     // Shader handles sRGB->linear decoding explicitly for diffuse/ramp/emissive maps.
     texture.colorSpace = THREE.NoColorSpace;
     texture.flipY = true;
@@ -162,7 +169,7 @@ export class MaterialFactory {
                 key,
                 (async () => {
                     try {
-                        return loadThreeTexture(studioFileUrl(this.packageRootId, relPath), clamp, mipmaps);
+                        return await loadThreeTexture(studioFileUrl(this.packageRootId, relPath), clamp, mipmaps);
                     } catch {
                         return null;
                     }
@@ -188,7 +195,7 @@ export class MaterialFactory {
                                     maxSize: this.maxTextureSize,
                                     flipY: true,
                                 });
-                                return loadThreeTexture(studioFileUrl(this.texCacheRootId, decoded.relativePath));
+                                return await loadThreeTexture(studioFileUrl(this.texCacheRootId, decoded.relativePath));
                             } catch {
                                 // Fall through to texconv backend if an exotic DXGI format fails
                             }
@@ -199,7 +206,7 @@ export class MaterialFactory {
                             maxSize: this.maxTextureSize,
                             flipY: true,
                         });
-                        return loadThreeTexture(studioFileUrl(ref.rootId, ref.relativePath));
+                        return await loadThreeTexture(studioFileUrl(ref.rootId, ref.relativePath));
                     } catch {
                         return null;
                     }
@@ -218,7 +225,7 @@ export class MaterialFactory {
                 key,
                 (async () => {
                     try {
-                        return loadThreeTexture(studioFileUrl(entry.rootId, entry.relativePath), clamp, mipmaps);
+                        return await loadThreeTexture(studioFileUrl(entry.rootId, entry.relativePath), clamp, mipmaps);
                     } catch {
                         return null;
                     }
@@ -336,7 +343,7 @@ export class MaterialFactory {
                 ? this.resolveSlot(materialKey, section, ['_SpecRampMap'], true, true, false)
                 : Promise.resolve(null),
             this.resolveSlot(materialKey, section, ['_LineMap'], false, false, true),
-            this.resolveSlot(materialKey, section, ['_MatcapTex'], true, true, false),
+            props.useMatcap === false ? null : this.resolveSlot(materialKey, section, ['_MatcapTex'], true, true, false),
         ]);
 
         const role = classifyMaterialRole(
@@ -346,9 +353,10 @@ export class MaterialFactory {
         const furInfo = role === 'fur' && props.furDyeEnable === true
             ? await this.resolveSlot(materialKey, section, ['_FurDyeMap'], false)
             : null;
-        const transparent = Boolean(props.transparent) || role === 'hairt';
-        // Avoid discarding opaque cloth/skin whose alpha stores a shading mask rather than opacity.
-        const alphaCutoff = !transparent && props.alphaClip && !rule?.tile ? (props.cutoff ?? 0.35) : 0;
+        // Cutout hair retains Unity's blend factors even when its draw uses MASK.
+        // For opaque skin/iris, alpha carries lighting masks instead of coverage.
+        const alphaCutoff = props.alphaClip ? (props.cutoff ?? 0.35) : 0;
+        const transparent = !props.alphaClip && (Boolean(props.transparent) || role === 'hairt');
         const side = props.cull === 2 ? THREE.FrontSide : THREE.DoubleSide;
 
         const material = createEffToonMaterial({
@@ -387,6 +395,13 @@ export class MaterialFactory {
             specular: props.specular,
             metallic: props.metallic,
             sdfRimColor: props.sdfRimColor,
+            eyeMatcapColor: props.eyeMatcapColor,
+            silkStockings: props.silkStockings,
+            stockingMin: props.stockingMin,
+            stockingMax: props.stockingMax,
+            stockingColor: props.stockingColor,
+            stockingDryColor: props.stockingDryColor,
+            eyeMatcapScale: props.eyeMatcapScale,
             eyeHighlightColor: props.eyeHighlightColor,
             eyeScatteringColor: props.eyeScatteringColor,
             anisotropyIntensity: props.anisotropyIntensity,
