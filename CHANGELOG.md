@@ -2,6 +2,11 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
+## [1.0.6] - 2026-11-30
+
+### 修复
+- 修复 v1.0.5 依赖探测性能回退：Blender 内嵌 Python 完整性烟测改为直接运行 `5.2/python/bin/python.exe`，不再每次启动完整 Blender 后台运行时；首页、工作台、队列页与依赖页切换时的后端探测延迟由数秒降至亚秒级，同时保留 `unicodedata.pyd` 等关键支持文件校验。
+
 ## [1.0.5] - 2026-11-30
 
 ### 修复
