@@ -3,6 +3,8 @@ import { Shell } from './components/Shell';
 import { HomePage } from './pages/home/HomePage';
 import { DepsPage } from './pages/deps/DepsPage';
 import { LogsPage } from './pages/logs/LogsPage';
+import { WorkspacePage } from './pages/workspace/WorkspacePage';
+import { QueuePage } from './pages/queue/QueuePage';
 
 const rootRoute = createRootRoute({
     component: () => (
@@ -14,9 +16,11 @@ const rootRoute = createRootRoute({
 
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: HomePage });
 const depsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/deps', component: DepsPage });
+const workspaceRoute = createRoute({ getParentRoute: () => rootRoute, path: '/workspace', component: WorkspacePage });
+const queueRoute = createRoute({ getParentRoute: () => rootRoute, path: '/queue', component: QueuePage });
 const logsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/logs', component: LogsPage });
 
-const routeTree = rootRoute.addChildren([homeRoute, depsRoute, logsRoute]);
+const routeTree = rootRoute.addChildren([homeRoute, workspaceRoute, queueRoute, depsRoute, logsRoute]);
 
 export const router = createRouter({ routeTree });
 
