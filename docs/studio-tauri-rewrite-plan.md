@@ -704,7 +704,7 @@ V3 验收必须包含同 mod、同姿态、同相机截图 diff；不允许只�
 | V1 静态查看器 | 完成并验收 | `321c79b`（梨诺纹理渲染 869ms 首渲、KeySwitch 切换正确） |
 | V2 蒙皮/动画 | 核心验收达成 | `cca9c92`（858/858 骨骼恒等）、`54b9e39`（烘焙重定向 idle 播放） |
 | V2 形状滑条 | 管线就绪、无样本验收 | morph pipeline 已实现（morphTargetsRelative），但梨诺 blend frames=0 且无其他含 ShapeControl 的导出包；需先用管线转换一个带 shape 的角色（如庄方宜）再验收 |
-| V3 卡通着色 | 未开始 | 数据链缺口：包内只有 diffuse/normal/lightmap，ramp/SDF/cutout 在官方 `.mat` 与 `inputs/eff-character-sources`，需先解析 `.mat` 格式 |
+| V3 卡通着色 | 侦察完成、可实现 | 见下「V3 侦察结论」 |
 | V4 对比/审计 | 未开始 | 依赖 V3 |
 | G1 GameBanana | 完成并验收 | `5c04119`（feed 1320 mods、15/15 缩略图、下载→MD5→drop 分类 staging 实测） |
 

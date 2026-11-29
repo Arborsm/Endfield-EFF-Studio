@@ -40,6 +40,8 @@
 - Studio viewer (V2) verified facts: EFFMESH `bindposes` are inverse bind matrices in row-vector layout — reinterpret as column-major once, never transpose twice. Inverse binds are per-mesh private, never merge across meshes. three.js skeletons must be explicitly parented into the scene graph or `matrixWorld` stays identity. Warfarin GLB clip retargeting only works as world-space baking (`world_eff = rotY(-90°) · world_glb`); local TRS transplant is mathematically impossible across these rigs.
 - GameBanana apiv13 has no anonymous text search; `Mod/Index` requires `_aFilters[Generic_Category]`. Thumbnails live at `_aPreviewContent.screenshot` (`_sBaseUrl` + `_sFile530`).
 
+- Viewer V3 facts: `.mat`/EFFMAT effres are text (`format=EFFMAT` + key=value) with an embedded `EFF_MATERIAL_IMPORT` Unity JSON dump containing `m_ValidKeywords`/`m_TexEnvs`/`m_Floats`. Ramp/SDF/LUT textures are NOT in export packages — they live in `inputs/eff-character-sources/<chr>/textures/*.png` (already PNG). Reference `TextureT_x_N` maps to file `T_x.png` (drop `exture` prefix and trailing `_<digits>`).
+
 ## Verification requirements
 
 Minimum gate for routine Python/i18n refactors:
