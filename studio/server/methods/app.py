@@ -194,6 +194,40 @@ def register(registry: dict) -> None:
         paths = [line.strip() for line in raw.splitlines() if line.strip()]
         return {'path': paths[0] if paths else '', 'paths': paths}
 
+    def app_pick_save_file(ctx: ServerContext, params):
+        """Open a native Windows save-file picker without importing Qt."""
+        import subprocess
+        opts = params if isinstance(params, dict) else {}
+        title = str(opts.get('title') or 'Export File').replace("'", "''")
+        file_filter = str(opts.get('filter') or 'All files (*.*)|*.*').replace("'", "''")
+        default_name = str(opts.get('defaultFileName') or opts.get('fileName') or '').replace("'", "''")
+        initial_raw = str(opts.get('initialDir') or '').strip()
+        desktop = Path.home() / 'Desktop'
+        initial = Path(initial_raw) if initial_raw and Path(initial_raw).is_dir() else (desktop if desktop.is_dir() else ctx.data_root)
+        initial_esc = str(initial).replace("'", "''")
+        ps_script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.SaveFileDialog; "
+            f"$d.Title = '{title}'; "
+            f"$d.Filter = '{file_filter}'; "
+            f"$d.InitialDirectory = '{initial_esc}'; "
+            f"$d.FileName = '{default_name}'; "
+            "$d.AddExtension = $true; "
+            "$d.OverwritePrompt = $true; "
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
+            "[Console]::WriteLine($d.FileName) }"
+        )
+        cp = subprocess.run(
+            ['powershell.exe', '-NoProfile', '-STA', '-Command', ps_script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=180,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        picked = cp.stdout.decode('utf-8', errors='replace').strip().splitlines()
+        return {'path': picked[0].strip() if picked else ''}
+
     def app_open_path(ctx: ServerContext, params):
         """Open a local directory or reveal a file in Windows Explorer."""
         import os
@@ -222,5 +256,6 @@ def register(registry: dict) -> None:
     registry['app.setLauncherDataRoot'] = app_set_launcher_data_root
     registry['app.pickDirectory'] = app_pick_directory
     registry['app.pickFile'] = app_pick_file
+    registry['app.pickSaveFile'] = app_pick_save_file
     registry['app.openPath'] = app_open_path
     registry['fs.roots'] = fs_roots

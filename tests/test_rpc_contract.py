@@ -22,7 +22,7 @@ sys.path.insert(0, str(REPO))
 
 EXPECTED_METHODS = {
     'app.info', 'app.shutdown', 'app.setLanguage', 'app.checkUpdates',
-    'app.launcherState', 'app.setLauncherDataRoot', 'app.pickDirectory', 'app.pickFile', 'app.openPath', 'fs.roots',
+    'app.launcherState', 'app.setLauncherDataRoot', 'app.pickDirectory', 'app.pickFile', 'app.pickSaveFile', 'app.openPath', 'fs.roots',
     'settings.get', 'settings.set',
     'env.probe',
     'deps.list', 'deps.install', 'deps.cancel',
@@ -30,7 +30,7 @@ EXPECTED_METHODS = {
     'efmi.detectDirs', 'efmi.scan', 'efmi.inspect', 'efmi.convert', 'efmi.preparePaths',
     'profile.get', 'profile.save',
     'queue.list', 'queue.add', 'queue.ingest', 'queue.update', 'queue.clear', 'queue.retryFailed', 'queue.remove', 'queue.reorder', 'queue.start', 'queue.cancel',
-    'logs.list', 'logs.read',
+    'logs.list', 'logs.read', 'logs.export', 'logs.exportDiagnostic',
     'job.status', 'job.cancel',
     'library.scan', 'library.activate', 'library.deactivate', 'library.archive',
     'library.delete', 'library.import', 'library.getSwitches', 'library.saveSwitches',
@@ -199,7 +199,16 @@ class JobLifecycleTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.session = SidecarSession(Path(self.tmp.name))
+        root = Path(self.tmp.name)
+        # Isolate machine-dependent game auto-detection: viewer/library scans
+        # must use an empty fixture plugin tree, never the developer's real game.
+        (root / 'fake-game' / 'plugin' / 'mods').mkdir(parents=True)
+        (root / 'fake-game' / 'plugin' / 'mod_library').mkdir(parents=True)
+        (root / 'work').mkdir(parents=True)
+        (root / 'work' / 'gui-settings.json').write_text(
+            json.dumps({'game_dir': str(root / 'fake-game')}), encoding='utf-8',
+        )
+        self.session = SidecarSession(root)
         self.session.next_frame()  # fs.roots
 
     def tearDown(self):

@@ -22,6 +22,34 @@ class DetectionMixin:
     def valid_blender(path):
         return path and Path(path).is_file() and Path(path).name.lower() == 'blender.exe'
     @staticmethod
+    def blender_missing_support_files(path):
+        """Return Blender 5.2 support files missing beside ``blender.exe``.
+
+        ``blender --version`` can still work when a portable install was only
+        partially copied, because the root executable/DLLs are present while
+        the embedded Python and datafiles trees are not. The conversion path
+        needs those support files (notably ``unicodedata.pyd``), so version
+        detection alone is not a sufficient health check.
+        """
+        if not path:
+            return []
+        root = Path(path).expanduser().resolve().parent
+        required = (
+            '5.2/scripts/modules/addon_utils.py',
+            '5.2/datafiles/fonts/Inter.woff2',
+            '5.2/python/bin/python.exe',
+            '5.2/python/DLLs/unicodedata.pyd',
+        )
+        missing = []
+        for rel in required:
+            target = root.joinpath(*rel.split('/'))
+            try:
+                if not target.is_file() or target.stat().st_size <= 0:
+                    missing.append(rel)
+            except OSError:
+                missing.append(rel)
+        return missing
+    @staticmethod
     def blender_version(path):
         try:
             cp = subprocess.run([str(path), '--version'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -30,6 +58,23 @@ class DetectionMixin:
             return None
         match = re.search(r'Blender\s+(\d+)\.(\d+)\.(\d+)', cp.stdout or '')
         return tuple(int(x) for x in match.groups()) if match else None
+    @staticmethod
+    def blender_python_error(path):
+        """Return a short error when Blender's embedded Python cannot import unicodedata."""
+        marker = 'EFMI_BLENDER_PY_OK'
+        try:
+            cp = subprocess.run(
+                [str(path), '-b', '--factory-startup', '-noaudio', '--python-expr', f'import unicodedata; print("{marker}")'],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding='utf-8', errors='replace', timeout=20,
+            )
+        except Exception as exc:
+            return str(exc)
+        output = cp.stdout or ''
+        if cp.returncode != 0 or marker not in output:
+            tail = ' | '.join(line.strip() for line in output.splitlines() if line.strip())[-500:]
+            return f'exit {cp.returncode}: {tail or "embedded Python smoke test produced no output"}'
+        return None
     def usable_blender(self, path):
         if not self.valid_blender(path):
             return False
@@ -39,6 +84,14 @@ class DetectionMixin:
             return False
         if version[:2] != (5, 2):
             self.log(f'ignoring Blender {version}; need 5.2.x: {path}')
+            return False
+        missing = self.blender_missing_support_files(path)
+        if missing:
+            self.log(f'ignoring incomplete Blender {path}; missing {", ".join(missing)}')
+            return False
+        python_error = self.blender_python_error(path)
+        if python_error:
+            self.log(f'ignoring Blender with broken embedded Python {path}: {python_error}')
             return False
         return True
     @staticmethod
@@ -332,7 +385,9 @@ class DetectionMixin:
                 cand = cand / 'blender.exe'
             if self.valid_blender(cand):
                 ver = self.blender_version(cand)
-                if ver and ver[:2] == (5, 2):
+                missing = self.blender_missing_support_files(cand)
+                python_error = self.blender_python_error(cand) if ver and ver[:2] == (5, 2) and not missing else None
+                if ver and ver[:2] == (5, 2) and not missing and not python_error:
                     b_found = str(cand.resolve())
                     b_ver = '.'.join(map(str, ver))
                     break

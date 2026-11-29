@@ -3,8 +3,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { makeStyles, Text, Button, Checkbox, Input } from '@fluentui/react-components';
 import { useJobStore } from '../../stores/jobStore';
+import { call } from '../../rpc/client';
 import { PageContainer, StudioCard, PageHeader, StudioSelect } from '../../components/StudioPrimitives';
-import { CopyIcon, SearchIcon, TrashIcon } from '../../components/Icons';
+import { CopyIcon, DownloadIcon, SaveIcon, SearchIcon, TrashIcon } from '../../components/Icons';
 
 const useStyles = makeStyles({
     toolbar: {
@@ -54,6 +55,12 @@ function classifyLine(line: string): { fg?: string; bg?: string; bold?: boolean 
     return {};
 }
 
+function exportTimestamp(): string {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
 export function LogsPage() {
     const styles = useStyles();
     const { t } = useTranslation();
@@ -65,6 +72,8 @@ export function LogsPage() {
     const [onlyIssues, setOnlyIssues] = useState(false);
     const [autoscroll, setAutoscroll] = useState(true);
     const [copied, setCopied] = useState(false);
+    const [exporting, setExporting] = useState<'log' | 'zip' | null>(null);
+    const [notice, setNotice] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
     const streamRef = useRef<HTMLDivElement>(null);
 
     const visible = useMemo(() => {
@@ -95,12 +104,69 @@ export function LogsPage() {
         setTimeout(() => setCopied(false), 1600);
     };
 
+    const fullConsoleText = () => logs.map((entry) => `[${entry.jobId}] ${entry.line}`).join('\n') + (logs.length ? '\n' : '');
+
+    const exportFile = async (kind: 'log' | 'zip') => {
+        if (exporting) return;
+        setExporting(kind);
+        setNotice(null);
+        try {
+            const ts = exportTimestamp();
+            const isLog = kind === 'log';
+            const picked = await call<{ path: string }>('app.pickSaveFile', {
+                title: isLog ? t('logs.pickExportLogTitle') : t('logs.pickExportDiagnosticTitle'),
+                filter: isLog
+                    ? 'Log Files (*.log;*.txt)|*.log;*.txt|All files (*.*)|*.*'
+                    : 'ZIP Archive (*.zip)|*.zip|All files (*.*)|*.*',
+                defaultFileName: isLog ? `eff-studio-${ts}.log` : `eff-studio-diag-${ts}.zip`,
+            });
+            if (!picked.path) return;
+            const result = await call<{ path: string; fileCount?: number }>(
+                isLog ? 'logs.export' : 'logs.exportDiagnostic',
+                {
+                    destination: picked.path,
+                    consoleText: fullConsoleText(),
+                },
+            );
+            setNotice({
+                tone: 'ok',
+                text: isLog
+                    ? t('logs.exportedLog', { path: result.path })
+                    : t('logs.exportedDiagnostic', { path: result.path, count: result.fileCount ?? 0 }),
+            });
+        } catch (error) {
+            setNotice({
+                tone: 'warn',
+                text: t('logs.exportFailed', { error: error instanceof Error ? error.message : String(error) }),
+            });
+        } finally {
+            setExporting(null);
+        }
+    };
+
     return (
         <PageContainer fullHeight>
             <PageHeader
                 title={t('logs.title')}
                 actions={
                     <>
+                        <Button
+                            size="small"
+                            icon={<SaveIcon size={14} />}
+                            disabled={exporting !== null}
+                            onClick={() => void exportFile('log')}
+                        >
+                            {exporting === 'log' ? t('logs.exporting') : t('logs.exportLog')}
+                        </Button>
+                        <Button
+                            size="small"
+                            appearance="primary"
+                            icon={<DownloadIcon size={14} />}
+                            disabled={exporting !== null}
+                            onClick={() => void exportFile('zip')}
+                        >
+                            {exporting === 'zip' ? t('logs.exporting') : t('logs.exportDiagnostic')}
+                        </Button>
                         <Button size="small" icon={<CopyIcon size={14} />} onClick={() => void copyAll()}>
                             {copied ? t('logs.copied', '已复制') : t('logs.copy', '复制')}
                         </Button>
@@ -146,6 +212,12 @@ export function LogsPage() {
                     onChange={(_, data) => setAutoscroll(data.checked === true)}
                 />
             </div>
+
+            {notice ? (
+                <StudioCard tone={notice.tone} padding="7px 10px" style={{ marginBottom: 10, flexShrink: 0 }}>
+                    <Text size={200}>{notice.text}</Text>
+                </StudioCard>
+            ) : null}
 
             <StudioCard padding="10px 12px" className={styles.streamCard}>
                 <div className={styles.stream} ref={streamRef}>

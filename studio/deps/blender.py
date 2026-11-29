@@ -50,4 +50,10 @@ class BlenderMixin:
         archive = self.download('Blender 5.2.5 portable', BLENDER_URL, BLENDER_SHA256)
         install = self.deps_dir / 'blender'
         self.install_archive('Blender', archive, install, 'blender.exe')
-        return (install / 'blender.exe').resolve()
+        installed = (install / 'blender.exe').resolve()
+        missing = self.blender_missing_support_files(installed)
+        python_error = None if missing else self.blender_python_error(installed)
+        if missing or python_error:
+            detail = ', '.join(missing) if missing else str(python_error)
+            raise RuntimeError(tr('deps.errors.incomplete_blender_install', path=installed, detail=detail))
+        return installed

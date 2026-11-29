@@ -162,7 +162,7 @@ orchestrator 按顺序执行 slot map、几何重建、骨骼命名、官方包�
 
 CLI 依赖解析规则：
 
-- Blender 5.2：`--blender` → `EFMI_BLENDER` → `dependencies/blender/blender.exe` → 本机安装；缺失时先提示，确认后下载 Blender 5.2.5 portable 并校验 SHA256。
+- Blender 5.2：`--blender` → `EFMI_BLENDER` → `dependencies/blender/blender.exe` → 本机安装；缺失时先提示，确认后下载 Blender 5.2.5 portable 并校验 SHA256。探测不再只跑 `blender --version`：还会检查 `5.2/datafiles`、嵌入式 Python/`unicodedata.pyd` 等关键支持文件，并执行一次 `import unicodedata` 后台烟测；半解压/半拷贝的便携版会被视为缺失并自动重新安装。依赖解包先在同级 staging 目录完成，再用同卷 rename 原子替换旧目录，避免中断后留下能被浅层版本探测误认的半成品。
 - EFF_Blender addon：`--eff-addon`/`EFMI_EFF_ADDON`、依赖目录或本机 addon；缺失时确认后通过上游 continuous update feed 下载 main-channel 构建（当前 v0.50.39/`91eddf2`，按 SHA256 校验）。
 - EFF shared native tools：使用 addon 自带 `ensure_native_tools()`；缺少时先提示再下载准备，且应与 EFF runtime v2.0.20+ 配套更新。
 - AnimeStudio：只在需要生成官方 source 时解析；缺失时确认后下载 v1.9.9。

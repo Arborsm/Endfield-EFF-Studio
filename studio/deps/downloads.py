@@ -101,6 +101,7 @@ class DownloadMixin:
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True, exist_ok=True)
+        backup = None
         try:
             self.safe_extract(archive, staging, name=name)
             if name == 'EFF_Blender':
@@ -108,19 +109,35 @@ class DownloadMixin:
                 if not markers:
                     raise RuntimeError(f'{name} archive does not contain EFF_Blender/__init__.py')
                 source = markers[0].parent
-                if install_dir.exists():
-                    shutil.rmtree(install_dir)
-                install_dir.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(source, install_dir)
             else:
                 markers = list(staging.rglob(marker_file))
                 if not markers:
                     raise RuntimeError(f'{name} archive does not contain {marker_file}')
                 source = markers[0].parent
-                if install_dir.exists():
-                    shutil.rmtree(install_dir)
-                install_dir.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(source, install_dir)
+
+            # The extracted source and destination are siblings on the same
+            # volume, so rename is atomic and avoids the old second full-copy
+            # phase. Interruption can therefore leave either the old install
+            # or the complete new install, never a half-copied tree that later
+            # passes the shallow blender.exe probe.
+            install_dir.parent.mkdir(parents=True, exist_ok=True)
+            if install_dir.exists():
+                backup = install_dir.parent / f'{install_dir.name}.replaced-{os.getpid()}-{time.time_ns()}'
+                install_dir.rename(backup)
+            try:
+                source.rename(install_dir)
+            except Exception:
+                if backup is not None and backup.exists() and not install_dir.exists():
+                    try:
+                        backup.rename(install_dir)
+                    except OSError as rollback_exc:
+                        self.log(f'warning: could not restore previous {name} install {backup}: {rollback_exc}')
+                raise
+            if backup is not None and backup.exists():
+                try:
+                    shutil.rmtree(backup)
+                except OSError as exc:
+                    self.log(f'warning: could not remove previous {name} backup {backup}: {exc}')
             self.log(f'installed {name} -> {install_dir}')
         finally:
             if staging.exists():

@@ -121,6 +121,7 @@
     "deps.download_blocked": "禁止",
     "deps.errors.delete_file_busy": "无法删除 {path}（文件被占用）。请先关闭终末地游戏后再卸载。",
     "deps.errors.github_asset_missing": "GitHub {repo} 最新 Release 中未找到 *{suffix} 资产",
+    "deps.errors.incomplete_blender_install": "Blender 安装不完整或损坏（{detail}）：{path}。请重新下载安装或修复该依赖。",
     "deps.errors.invalid_blender_path": "路径无效或不是 Blender 5.2: {path}",
     "deps.errors.invalid_index_package": "请指定有效的本地索引包 (.effindex.gz)",
     "deps.errors.no_eff_dll": "{asset} 中未找到 eff.dll",

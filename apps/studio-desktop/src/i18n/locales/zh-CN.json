@@ -131,7 +131,15 @@
     "onlyIssues": "仅看警告/错误",
     "autoscroll": "自动滚动",
     "filterJob": "按任务过滤",
-    "all": "全部任务"
+    "all": "全部任务",
+    "exportLog": "导出日志",
+    "exportDiagnostic": "导出诊断包",
+    "exporting": "导出中…",
+    "pickExportLogTitle": "导出运行日志",
+    "pickExportDiagnosticTitle": "导出诊断日志包",
+    "exportedLog": "日志已导出：{{path}}",
+    "exportedDiagnostic": "诊断包已导出：{{path}}（共 {{count}} 个文件）",
+    "exportFailed": "导出失败：{{error}}"
   },
   "jobs": {
     "pending": "等待中",

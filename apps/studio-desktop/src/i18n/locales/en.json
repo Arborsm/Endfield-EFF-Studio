@@ -131,7 +131,15 @@
     "onlyIssues": "Warnings / Errors",
     "autoscroll": "Auto-scroll",
     "filterJob": "Filter by job",
-    "all": "All jobs"
+    "all": "All jobs",
+    "exportLog": "Export log",
+    "exportDiagnostic": "Export diagnostic package",
+    "exporting": "Exporting…",
+    "pickExportLogTitle": "Export run log",
+    "pickExportDiagnosticTitle": "Export diagnostic log package",
+    "exportedLog": "Log exported: {{path}}",
+    "exportedDiagnostic": "Diagnostic package exported: {{path}} ({{count}} files)",
+    "exportFailed": "Export failed: {{error}}"
   },
   "jobs": {
     "pending": "Pending",

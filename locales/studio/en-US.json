@@ -121,6 +121,7 @@
     "deps.download_blocked": "Block",
     "deps.errors.delete_file_busy": "Cannot delete {path} because the file is in use. Close Endfield before uninstalling.",
     "deps.errors.github_asset_missing": "No asset matching *{suffix} was found in the latest GitHub release for {repo}",
+    "deps.errors.incomplete_blender_install": "The Blender installation is incomplete or damaged ({detail}): {path}. Reinstall or repair the dependency.",
     "deps.errors.invalid_blender_path": "Path is invalid or is not Blender 5.2: {path}",
     "deps.errors.invalid_index_package": "Specify a valid local index package (.effindex.gz)",
     "deps.errors.no_eff_dll": "eff.dll was not found in {asset}",
