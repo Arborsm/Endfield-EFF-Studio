@@ -72,6 +72,23 @@ import {
     type ViewerTab,
 } from './types';
 
+function useViewerPreference<T extends string | boolean | number | null>(key: string, fallback: T) {
+    const storageKey = 'viewer.preferences.' + key;
+    const [value, setValue] = useState<T>(() => {
+        try {
+            const raw = localStorage.getItem(storageKey);
+            if (raw === null) return fallback;
+            const saved = JSON.parse(raw);
+            return (fallback === null ? saved === null || typeof saved === 'boolean' : typeof saved === typeof fallback)
+                ? saved as T : fallback;
+        } catch { return fallback; }
+    });
+    useEffect(() => {
+        try { localStorage.setItem(storageKey, JSON.stringify(value)); } catch { /* Storage may be unavailable. */ }
+    }, [storageKey, value]);
+    return [value, setValue] as const;
+}
+
 function formatTime(sec: number): string {
     if (!Number.isFinite(sec) || sec < 0) return '0:00.0';
     const mins = Math.floor(sec / 60);
@@ -94,7 +111,7 @@ export function ViewerPage() {
         document.addEventListener('pointerdown', dismiss);
         return () => document.removeEventListener('pointerdown', dismiss);
     }, [settingsOpen]);
-    const [showProps, setShowProps] = useState(true);
+    const [showProps, setShowProps] = useViewerPreference<boolean>('showProps', true);
     const viewerTarget = useAppStore((s) => s.viewerTarget);
     const setViewerTarget = useAppStore((s) => s.setViewerTarget);
     const viewerFullscreen = useAppStore((s) => s.viewerFullscreen);
@@ -140,14 +157,38 @@ export function ViewerPage() {
         timeScale: 1,
         loop: true,
     });
+    // Per-frame timeline DOM channel: the slider, time label and active clip
+    // progress bar are written directly from the render loop so the timeline
+    // feels continuous, while React state stays throttled for button states.
+    const progressSliderRef = useRef<HTMLInputElement>(null);
+    const progressTimeRef = useRef<HTMLSpanElement>(null);
+    const progressBarRef = useRef<HTMLElement | null>(null);
+    const handleProgressFrame = useCallback((time: number, duration: number) => {
+        const slider = progressSliderRef.current;
+        if (slider && document.activeElement !== slider) {
+            slider.value = String(Math.min(time, duration || time));
+        }
+        if (progressTimeRef.current) {
+            progressTimeRef.current.textContent = formatTime(time) + ' / ' + formatTime(duration);
+        }
+        let bar = progressBarRef.current;
+        if (!bar || !bar.isConnected || bar.getAttribute('aria-pressed') !== 'true') {
+            bar = document.querySelector('.wf-motion-list .wf-option[aria-pressed="true"]') as HTMLElement | null;
+            progressBarRef.current = bar;
+        }
+        if (bar) {
+            const pct = duration > 0 ? Math.min(100, (100 * time) / duration) : 0;
+            bar.style.setProperty('--wf-progress', pct + '%');
+        }
+    }, []);
 
     const [faceEmotionNames, setFaceEmotionNames] = useState<string[]>([]);
     const [selectedExpression, setSelectedExpression] = useState<string | null>(null);
-    const [autoBlink, setAutoBlink] = useState(true);
-    const [followClipFace, setFollowClipFace] = useState(true);
+    const [autoBlink, setAutoBlink] = useViewerPreference<boolean>('autoBlink', true);
+    const [followClipFace, setFollowClipFace] = useViewerPreference<boolean>('followClipFace', true);
     const [morphValues, setMorphValues] = useState<Record<string, number>>({});
     const [rightTab, setRightTab] = useState<ViewerTab | null>(null);
-    const [motionOpen, setMotionOpen] = useState(true);
+    const [motionOpen, setMotionOpen] = useViewerPreference<boolean>('motionOpen', true);
     const [frontPanel, setFrontPanel] = useState<'left' | 'right'>('left');
     const viewport = useRef<HTMLDivElement>(null);
     const [compact, setCompact] = useState(false);
@@ -176,26 +217,38 @@ export function ViewerPage() {
         }
     };
     const [showHud, setShowHud] = useState(true);
-    const [showPerf, setShowPerf] = useState(true);
+    const [showPerf, setShowPerf] = useViewerPreference<boolean>('showPerf', true);
     const [perfStats, setPerfStats] = useState<PerfStats | null>(null);
 
-    const [backdropId, setBackdropId] = useState<string>('studio-light');
-    const [customBg, setCustomBg] = useState<string>('#242938');
-    const [ringOverride, setShowFloorRings] = useState<boolean | null>(null);
+    const [backdropId, setBackdropId] = useViewerPreference<string>('backdropId', 'studio-light');
+    const [customBg, setCustomBg] = useViewerPreference<string>('customBg', '#242938');
+    const [ringOverride, setShowFloorRings] = useViewerPreference<boolean | null>('ringOverride', null);
     const showFloorRings = ringOverride ?? backdropId.startsWith('studio-');
-    const [shadows,setShadows]=useState(true);
-    const [showSkeleton,setShowSkeleton]=useState(false);
-    const [showCenter,setShowCenter]=useState(false);
-    const [showGroundShadow, setShowGroundShadow] = useState(true);
-    const [gridOverride, setShowGrid] = useState<boolean | null>(null);
+    const [shadows,setShadows]=useViewerPreference<boolean>('shadows', true);
+    const [showSkeleton,setShowSkeleton]=useViewerPreference<boolean>('showSkeleton', false);
+    const [showCenter,setShowCenter]=useViewerPreference<boolean>('showCenter', false);
+    const [showGroundShadow, setShowGroundShadow] = useViewerPreference<boolean>('showGroundShadow', true);
+    const [gridOverride, setShowGrid] = useViewerPreference<boolean | null>('gridOverride', null);
     const showGrid = gridOverride ?? backdropId === 'grid';
     const selectBackdrop = (id:string) => { setBackdropId(id); setShowFloorRings(null); setShowGrid(null); };
 
-    const [shading, setShading] = useState<EffShadingConfig>({ ...DEFAULT_SHADING_CONFIG });
-    const [fov, setFov] = useState(20);
-    const [turntable, setTurntable] = useState(false);
-    const [turntableSpeed, setTurntableSpeed] = useState(0.6);
-    const [cameraFrozen, setCameraFrozen] = useState(false);
+    const overrides = useRef<Partial<EffShadingConfig> | null>(null);
+    if (!overrides.current) {
+        let saved: Partial<EffShadingConfig> = {};
+        try {
+            const entries = Object.entries(JSON.parse(localStorage.getItem('viewer.shadingOverrides') ?? '{}'));
+            saved = Object.fromEntries(entries.filter(([key, value]) =>
+                Object.prototype.hasOwnProperty.call(DEFAULT_SHADING_CONFIG, key) && typeof value === typeof DEFAULT_SHADING_CONFIG[key as keyof EffShadingConfig]));
+        } catch { /* Use the authored defaults. */ }
+        overrides.current = saved;
+    }
+    const [shading, setShading] = useState<EffShadingConfig>(() => ({ ...DEFAULT_SHADING_CONFIG, ...overrides.current }));
+    const shadingRef = useRef(shading);
+    shadingRef.current = shading;
+    const [fov, setFov] = useViewerPreference<number>('fov', 20);
+    const [turntable, setTurntable] = useViewerPreference<boolean>('turntable', false);
+    const [turntableSpeed, setTurntableSpeed] = useViewerPreference<number>('turntableSpeed', 0.6);
+    const [cameraFrozen, setCameraFrozen] = useViewerPreference<boolean>('cameraFrozen', false);
     const changeTurntable = (enabled:boolean) => {
         if (enabled) setCameraFrozen(false);
         setTurntable(enabled);
@@ -205,22 +258,22 @@ export function ViewerPage() {
         setCameraFrozen(enabled);
     };
     useEffect(() => sceneHandle.current?.setCameraFrozen(cameraFrozen), [cameraFrozen]);
-    const [cameraLocked, setCameraLocked] = useState(true);
-    const [useCameraTracks,setUseCameraTracks]=useState(true);
-    const [orthographic,setOrthographic]=useState(false);
+    const [cameraLocked, setCameraLocked] = useViewerPreference<boolean>('cameraLocked', true);
+    const [useCameraTracks,setUseCameraTracks]=useViewerPreference<boolean>('useCameraTracks', true);
+    const [orthographic,setOrthographic]=useViewerPreference<boolean>('orthographic', false);
     const [potential,setPotential]=useState(false);
     const [hasPotential,setHasPotential]=useState(false);
-    const [muted,setMuted]=useState(false);
-    const [voiceLanguage,setVoiceLanguage]=useState('CN');
-    const [volume,setVolume]=useState(0.8);
+    const [muted,setMuted]=useViewerPreference<boolean>('muted', false);
+    const [voiceLanguage,setVoiceLanguage]=useViewerPreference<string>('voiceLanguage', 'CN');
+    const [volume,setVolume]=useViewerPreference<number>('volume', 0.8);
     const [voiceOpen,setVoiceOpen]=useState(false);
     useEffect(()=>sceneHandle.current?.setAudio(muted,voiceLanguage,volume),[muted,voiceLanguage,volume]);
-    const [effects,setEffects]=useState(true);
-    const [particles,setParticles]=useState(true);
-    const [resolution,setResolution]=useState(1);
-    const [showAxes,setShowAxes]=useState(true);
-    const [showFaders,setShowFaders]=useState(true);
-    const [showPlayback,setShowPlayback]=useState(true);
+    const [effects,setEffects]=useViewerPreference<boolean>('effects', true);
+    const [particles,setParticles]=useViewerPreference<boolean>('particles', true);
+    const [resolution,setResolution]=useViewerPreference<number>('resolution', 1);
+    const [showAxes,setShowAxes]=useViewerPreference<boolean>('showAxes', true);
+    const [showFaders,setShowFaders]=useViewerPreference<boolean>('showFaders', true);
+    const [showPlayback,setShowPlayback]=useViewerPreference<boolean>('showPlayback', true);
     const catalog=useRef<MotionCatalog|null>(null);
     const decoration=useRef<MotionDecor|null>(null);
     const cache=useRef<ClipCache|null>(null);
@@ -290,11 +343,6 @@ export function ViewerPage() {
     useEffect(() => {
         refreshPackages();
     }, [refreshPackages]);
-
-    useEffect(() => {
-        setViewerFullscreen(true);
-        return () => setViewerFullscreen(false);
-    }, [setViewerFullscreen]);
 
     useEffect(() => {
         sceneHandle.current?.setShadingConfig(shading);
@@ -421,10 +469,10 @@ export function ViewerPage() {
                 const nextShading: EffShadingConfig = {
                     ...shading,
                     maxTextureSize: texLimit,
-                    lightYaw: charLight.yaw,
-                    lightPitch: charLight.pitch,
-                    ambient: charLight.ambient,
-                    strength: charLight.strength,
+                    lightYaw: charLight.yaw + (overrides.current?.lightYaw ?? 0),
+                    lightPitch: charLight.pitch + (overrides.current?.lightPitch ?? 0),
+                    ambient: charLight.ambient + (overrides.current?.ambient ?? 0),
+                    strength: charLight.strength + (overrides.current?.strength ?? 0),
                 };
                 setShading(nextShading);
 
@@ -662,7 +710,7 @@ export function ViewerPage() {
                             setHasPotential(clipResult.potential);
                             const bodyRoot=packageSkeletons.get(0)?.root;
                             if(bodyRoot) {
-                                decoration.current = new MotionDecor(bodyRoot,clipResult,matched,!!packageSkeletons.get(1)?.root);
+                                decoration.current = new MotionDecor(bodyRoot,clipResult,matched,!!packageSkeletons.get(1)?.root, () => shadingRef.current);
                                 cache.current = new ClipCache(matched, bodyRoot, packageSkeletons.get(1)?.root, decoration.current.mounts, faceResult?.face?.bones, file => {
                                     if (request !== packageRequest.current) return;
                                     setClips(list => list.some(c => c.file === file && !c.downloaded)
@@ -896,6 +944,14 @@ export function ViewerPage() {
 
 
     const patchShading = (patch: Partial<EffShadingConfig>) => {
+        const light = resolveCharacterLighting(model?.actor);
+        const saved = { ...overrides.current, ...patch };
+        for (const [key, base] of [['lightYaw', light.yaw], ['lightPitch', light.pitch],
+            ['strength', light.strength], ['ambient', light.ambient]] as const) {
+            if (patch[key] !== undefined) saved[key] = patch[key]! - base;
+        }
+        overrides.current = saved;
+        try { localStorage.setItem('viewer.shadingOverrides', JSON.stringify(saved)); } catch { /* Storage may be unavailable. */ }
         setShading((prev) => ({ ...prev, ...patch }));
     };
 
@@ -918,9 +974,17 @@ export function ViewerPage() {
     const relativeYaw = shading.lightYaw - characterLight.yaw;
     const stageYaw = Math.abs(relativeYaw) <= 180 ? relativeYaw : THREE.MathUtils.euclideanModulo(relativeYaw + 180, 360) - 180;
     const setStageYaw = (value:number) => patchShading({lightYaw: characterLight.yaw + value});
-    const resetSettings = () => {
+    const resetShading = () => {
+        overrides.current = {};
+        try { localStorage.removeItem('viewer.shadingOverrides'); } catch { /* Storage may be unavailable. */ }
         setShading({...DEFAULT_SHADING_CONFIG, lightYaw: characterLight.yaw, lightPitch: characterLight.pitch,
             strength: characterLight.strength, ambient: characterLight.ambient});
+    };
+    const resetSettings = () => {
+        resetShading();
+        setMotionOpen(true);
+        setFollowClipFace(true);
+        setCustomBg('#242938');
         setResolution(1);
         setCameraLocked(true);
         setCameraFrozen(false);
@@ -984,6 +1048,7 @@ export function ViewerPage() {
                 }}
                 onStats={showPerf ? setPerfStats : undefined}
                 onPlayback={setPlayback}
+                onProgressFrame={handleProgressFrame}
             />
 
             <FluentProvider
@@ -1257,7 +1322,7 @@ export function ViewerPage() {
                             }
                         }}
                         matchedCharacter={matchedCharacter}
-                        selectedClip={selectedClip} progress={playback.duration ? playback.currentTime/playback.duration : 0}
+                        selectedClip={selectedClip}
                         loadingClipFile={loadingClipFile}
                         clipStatus={clipStatus}
                         onSelectAndPlayClip={(f) => void playClipFile(f)}
@@ -1300,7 +1365,7 @@ export function ViewerPage() {
                         onToggleGrid={setShowGrid}
                         shading={shading}
                         onChangeShading={patchShading}
-                        onResetShading={() => setShading({ ...DEFAULT_SHADING_CONFIG })}
+                        onResetShading={resetShading}
                         onChangeMaxTexSize={(maxSize) => {
                             patchShading({ maxTextureSize: maxSize });
                             if (model) void loadPackage({ path: model.packageDir }, maxSize);
@@ -1324,12 +1389,6 @@ export function ViewerPage() {
                 {error && model ? <div role="alert" className={pillCls + ' wf-load-error'}>{error}</div> : null}
                 {showHud && model && !loading ? (
                     <div className="wf-console">
-                        <div className={pillCls + ' wf-stage-shortcuts'}>
-                            <button type="button" className="wf-icon-btn" title={t('viewer.switchPkg')} onClick={() => {setBackdropOpen(false);setVoiceOpen(false);setPickerOpen(!pickerOpen);}}><ViewerIcon size={15}/></button>
-                            <button type="button" className="wf-icon-btn" title={t('viewer.dock.resetView')} onClick={() => sceneHandle.current?.fitView()}><RotateCcwIcon size={15}/></button>
-                            <button type="button" className="wf-icon-btn" title={t('viewer.shading.wireframe')} aria-pressed={shading.wireframe} onClick={() => patchShading({wireframe:!shading.wireframe})}><WireframeIcon size={15}/></button>
-                            <button type="button" className="wf-icon-btn" title={t('viewer.screenshot')} onClick={() => shoot(1)}><CameraIcon size={15}/></button>
-                        </div>
                         {voiceOpen && <section className={pillCls+' wf-background-tray wf-voice-tray'}>
                             <h3>{extras('游戏语音','Game voice')}</h3>
                             <div className="wf-language-options" role="radiogroup" aria-label={extras('游戏语音','Game voice')}>
@@ -1381,12 +1440,11 @@ export function ViewerPage() {
                                     min={0}
                                     max={Math.max(0.01, playback.duration || clips.find((c) => c.file === selectedClip)?.duration || 1)}
                                     step={0.01}
-                                    value={playback.currentTime}
+                                    ref={progressSliderRef}
                                     onChange={(e) => sceneHandle.current?.seekClip(Number(e.target.value))}
                                 />
-                                <span style={{ fontSize: 11, fontFamily: 'Consolas, monospace', opacity: 0.78, whiteSpace: 'nowrap' }}>
-                                    {formatTime(playback.currentTime)} /{' '}
-                                    {formatTime(playback.duration || clips.find((c) => c.file === selectedClip)?.duration || 0)}
+                                <span ref={progressTimeRef} style={{ fontSize: 11, fontFamily: 'Consolas, monospace', opacity: 0.78, whiteSpace: 'nowrap' }}>
+                                    {'0:00 / 0:00'}
                                 </span>
                                 <button type="button" className="wf-icon-btn" onClick={() => sceneHandle.current?.setLoop(!playback.loop)} style={{ color: playback.loop ? '#2563EB' : undefined }} title="Loop">
                                     <RepeatIcon size={13} />

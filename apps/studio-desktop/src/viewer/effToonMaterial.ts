@@ -230,6 +230,8 @@ uniform sampler2D materialMap;
 uniform sampler2D highlightMap;
 uniform sampler2D emissionMap;
 uniform sampler2D shadowLutMap;
+uniform float shadowLutSize;
+uniform float shadowLutInvertV;
 uniform sampler2D specRampMap;
 uniform sampler2D lineMap;
 uniform sampler2D matcapMap;
@@ -360,13 +362,15 @@ vec3 finishDisplay(vec3 hdrLinear) {
 }
 
 vec3 sampleShadowLut3D(vec3 srgbCol) {
-    vec3 c = clamp(srgbCol, vec3(0.0), vec3(1.0)) * 31.0;
+    float n = shadowLutSize;
+    vec3 c = clamp(srgbCol, vec3(0.0), vec3(1.0)) * (n - 1.0);
     float b0 = floor(c.b);
-    float b1 = min(b0 + 1.0, 31.0);
+    float b1 = min(b0 + 1.0, n - 1.0);
     float bf = c.b - b0;
-    float u0 = (b0 * 32.0 + c.r + 0.5) / 1024.0;
-    float u1 = (b1 * 32.0 + c.r + 0.5) / 1024.0;
-    float vCoord = (c.g + 0.5) / 32.0;
+    float u0 = (b0 * n + c.r + 0.5) / (n * n);
+    float u1 = (b1 * n + c.r + 0.5) / (n * n);
+    float vCoord = (c.g + 0.5) / n;
+    if (shadowLutInvertV > 0.5) vCoord = 1.0 - vCoord;
     vec3 s0 = texture2D(shadowLutMap, vec2(u0, vCoord)).rgb;
     vec3 s1 = texture2D(shadowLutMap, vec2(u1, vCoord)).rgb;
     return srgbToLinear3(mix(s0, s1, bf));
@@ -879,6 +883,7 @@ export interface EffToonMaterialOptions {
     outlineMask?: THREE.Texture | null;
     emissionMap?: THREE.Texture | null;
     shadowLut?: THREE.Texture | null;
+    shadowLutInvertV?: boolean;
     specRamp?: THREE.Texture | null;
     lineMap?: THREE.Texture | null;
     lineMapScale?: [number, number];
@@ -998,6 +1003,8 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
             highlightMap: { value: opts.highlightMap ?? null },
             emissionMap: { value: opts.emissionMap ?? null },
             shadowLutMap: { value: opts.shadowLut ?? null },
+            shadowLutSize: { value: (opts.shadowLut?.image as {height?: number} | undefined)?.height || 32 },
+            shadowLutInvertV: { value: Number(opts.shadowLutInvertV === true) },
             specRampMap: { value: opts.specRamp ?? null },
             lineMap: { value: opts.lineMap ?? null },
             matcapMap: { value: opts.matcap ?? null },

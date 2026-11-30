@@ -190,19 +190,23 @@ export function EffScene({
     onReady,
     onStats,
     onPlayback,
+    onProgressFrame,
 }: {
     parts: ScenePart[];
     materials: THREE.Material[];
     onReady: (handle: EffSceneHandle) => void;
     onStats?: (stats: PerfStats) => void;
     onPlayback?: (state: PlaybackState) => void;
+    onProgressFrame?: (time: number, duration: number) => void;
 }) {
     const [orbit, setOrbit] = useState<StudioCamera | null>(null);
     const mountRef = useRef<HTMLDivElement>(null);
     const onStatsRef = useRef(onStats);
     const onPlaybackRef = useRef(onPlayback);
+    const onProgressFrameRef = useRef(onProgressFrame);
     onStatsRef.current = onStats;
     onPlaybackRef.current = onPlayback;
+    onProgressFrameRef.current = onProgressFrame;
 
     const stateRef = useRef<{
         scene: THREE.Scene;
@@ -621,6 +625,10 @@ export function EffScene({
                     cpuTotal = cpuSamples = gpuTotal = gpuSamples = 0;
                 }
 
+                // The timeline slider and clip progress bar need per-frame DOM
+                // updates to feel continuous; the React state push stays throttled
+                // because it re-renders the whole clip list.
+                onProgressFrameRef.current?.(playback.currentTime, playback.duration);
                 if (onPlaybackRef.current && now - lastPlaybackPush > 66) {
                     lastPlaybackPush = now;
                     onPlaybackRef.current(playback);

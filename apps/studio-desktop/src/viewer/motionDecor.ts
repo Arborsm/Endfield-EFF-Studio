@@ -12,8 +12,9 @@ export async function loadStudioGltf(kind: string, file: string) {
 }
 import { call } from '../rpc/client';
 import { particleMaterial } from './particleMaterial';
-import { createEffToonMaterial, updateEffToonFrame } from './effToonMaterial';
+import { applyShadingConfig, createEffOutlineMaterial, createEffToonMaterial, updateEffToonFrame, type EffShadingConfig } from './effToonMaterial';
 import { resolveCharacterLighting } from './data/efmiLighting';
+import { computeSmoothedOutlineNormals } from './EffLoader';
 import { createMeshEffectMaterial } from './meshEffectMaterial';
 import { loadClip } from './animation';
 import { studioFileUrl } from '../files/studioFileUrl';
@@ -26,7 +27,7 @@ export interface DecorAsset {
     animation?: {file?:string;loop?:boolean;visible?:Record<string,Keys>}; systems?:string[];
     materials?: {node: number; slot: number; curves: Curve[]}[];
 }
-export interface DecorCue {file?:string|null; loop?:boolean;visible?: Record<string, Keys>; start?: number; end?: number; shows?: boolean; offset?:number[]; spawnPose?:{pos:number[];rot:number[]}; rootPath?:{rate:number;pos:number[];rot:number[]}}
+export interface DecorCue {file?:string|null; loop?:boolean;visible?: Record<string, Keys>; start?: number; end?: number; shows?: boolean; offset?:number[]; spawnPose?:{pos:number[];rot:number[]}; rootPath?:{rate:number;pos:number[];rot:number[]}; hide?: Array<[number, number]>}
 export interface DecorCatalog {assets: Record<string, DecorAsset>; assetClips: Record<string, Record<string, DecorCue>>}
 export interface PreparedDecoration {montage?:boolean;object: THREE.Group; kind: DecorAsset['kind']; sample: (time: number, cue: DecorCue) => void; cue: DecorCue}
 
@@ -369,7 +370,8 @@ export class MotionDecor {
     private groups = new Set<THREE.Group>();
     private textures = new Set<THREE.Texture>();
     private disposed = false;
-    constructor(private root: THREE.Object3D, private library: DecorCatalog, private character:string, private hasCompanionRig = false) {
+    constructor(private root: THREE.Object3D, private library: DecorCatalog, private character:string, private hasCompanionRig = false,
+        private getShading?: () => EffShadingConfig) {
         this.mounts = [...new Set(Object.values(library.assets ?? {}).map(it=>it.mount).filter((m): m is string => !!m))];
         for (const name of this.mounts) {
             const socket = new THREE.Group();
@@ -415,6 +417,11 @@ export class MotionDecor {
             const loading: Promise<void>[] = [];
             group.traverse(object => {
                 if (!(object instanceof THREE.Mesh)) return;
+                // Skinned props are animated by bones far away from their bind pose
+                // (the honeycake flies in from a Root offset 13m out). Frustum culling
+                // uses the static bind-pose bounds, so the prop stays culled for the
+                // entire performance unless the camera happens to see the rest position.
+                object.frustumCulled = false;
                 const materials = Array.isArray(object.material) ? object.material : [object.material];
                 for (const material of materials) {
                     const index = gltf.parser.associations.get(material)?.materials;
@@ -456,6 +463,13 @@ export class MotionDecor {
                         };
                         loading.push(apply());
                     }
+                    if ((material.name || '').startsWith('M_fxui') && extra?.shader !== 'Qtqg' && extra?.shader !== 'Qrkk') {
+                        // fxui variants duplicate the base geometry with effect-only
+                        // shaders we cannot drive (fresnel shells etc). Left visible they
+                        // render as untextured grey shells covering the real prop.
+                        object.visible = false;
+                        continue;
+                    }
                     if (extra?.shader !== 'Qrkk') continue;
                     // The companion's depth pass occludes later translucent effects.
                     material.colorWrite = false;
@@ -466,6 +480,106 @@ export class MotionDecor {
             });
             await Promise.all(loading);
         }
+        // Qpgh prop materials apply to every kind (static weapons, deco props,
+        // effects alike): Yvonne's funnel robot is a static mount and renders
+        // flat dark PBR without this toon assembly.
+        {
+            const propMaterials: Promise<void>[] = [];
+            const lighting = resolveCharacterLighting(this.character);
+            group.traverse(object=>{
+                if (!(object instanceof THREE.Mesh)) return;
+                const original = object.material;
+                if (!(original instanceof THREE.MeshStandardMaterial) || original.userData.shader !== 'Qpgh') return;
+                const {textures:slots={},floats={},colors={}}=original.userData;
+                const loadSlot = async (index:number|undefined) => {
+                    if(index==null)return null;
+                    const tex:THREE.Texture=await gltf.parser.getDependency('texture',index);
+                    this.textures.add(tex);
+                    return tex;
+                };
+                propMaterials.push((async()=>{
+                    const enabledSlot = (flag: string, slot: string) => loadSlot(floats[flag] === 1 ? slots[slot] : undefined);
+                    const [normal,packed,lut,emission,authoredRamp,specRamp]=await Promise.all([
+                        loadSlot(slots.Qzd7),enabledSlot('Qqvq','Qy3l'),enabledSlot('Qmg6','Qtvf'),
+                        enabledSlot('Qhyr','Q58x'),enabledSlot('Q40d','Qlc8'),enabledSlot('Q8vz','Qwcx')]);
+                    const lutImage = lut?.image as {width: number; height: number} | undefined;
+                    const shadowLut = lutImage && lutImage.height > 0 && lutImage.width === lutImage.height ** 2 ? lut : null;
+                    let ramp = authoredRamp;
+                    if (!ramp && floats.Q40d === 1) {
+                        ramp = new THREE.DataTexture(new Uint8Array([255,255,255,255]),1,1);
+                        ramp.needsUpdate = true;
+                        this.textures.add(ramp);
+                    }
+                    const diffuse=original.map?.clone() ?? null;
+                    if(diffuse){diffuse.colorSpace=THREE.NoColorSpace;diffuse.needsUpdate=true;this.textures.add(diffuse);this.textures.add(original.map!);}
+                    // Qtvf carries the shared body shadow LUT (T_actor_common_body_lut)
+                    // without which the toon shading renders flat and unshaded; Q58x is
+                    // the emission overlay (T_*_E) that drives LED faces like the
+                    // funnel robot's eyes. Qlc8/Qwcx are the RD/RS diffuse and specular
+                    // ramps shipped inside the prop GLB itself.
+                    const material=createEffToonMaterial({role:'cloth',lighting,diffuse,diffuseSrgb:true,
+                        ramp,light:packed,sdf:null,normal,bumpScale:floats.Q8oz,
+                        side:original.side,alphaCutoff:original.alphaTest,
+                        shadowLut,shadowLutInvertV:true,emissionMap:emission,
+                        emissionColor:colors.Qea8,emissionBrightness:floats.Qz4u,specRamp});
+                    const viewport = new THREE.Vector2();
+                    const syncFrame = (shader: THREE.ShaderMaterial, renderer: THREE.WebGLRenderer, camera: THREE.Camera) => {
+                        const config = this.getShading?.();
+                        if (config && shader.userData.lastConfig !== config) {
+                            applyShadingConfig(shader, config);
+                            shader.userData.lastConfig = config;
+                        }
+                        renderer.getDrawingBufferSize(viewport);
+                        updateEffToonFrame(shader, camera, config, viewport.x, viewport.y);
+                    };
+                    material.onBeforeRender=(renderer,_scene,camera)=>syncFrame(material,renderer,camera);
+                    object.material=material;
+                    original.dispose();
+                    // Inverted-hull outline, same treatment the character pipeline
+                    // gives every toon part in EffScene: props get no special-cased
+                    // rendering path. Parented under the source mesh so visibility
+                    // and bone-driven transforms follow it automatically.
+                    const geometry = object.geometry;
+                    if (!geometry.hasAttribute('aOutlineNormal')) {
+                        const position = geometry.getAttribute('position');
+                        if (!geometry.hasAttribute('normal')) geometry.computeVertexNormals();
+                        const normal = geometry.getAttribute('normal');
+                        // glTF attributes may be interleaved or normalized.
+                        const positions = new Float32Array(position.count * 3);
+                        const normals = new Float32Array(position.count * 3);
+                        for (let i = 0; i < position.count; i++) {
+                            positions[i * 3] = position.getX(i);
+                            positions[i * 3 + 1] = position.getY(i);
+                            positions[i * 3 + 2] = position.getZ(i);
+                            normals[i * 3] = normal.getX(i);
+                            normals[i * 3 + 1] = normal.getY(i);
+                            normals[i * 3 + 2] = normal.getZ(i);
+                        }
+                        geometry.setAttribute('aOutlineNormal', new THREE.BufferAttribute(
+                            computeSmoothedOutlineNormals(positions, normals), 3));
+                    }
+                    const outlineMaterial=createEffOutlineMaterial({
+                        diffuse,diffuseSrgb:true,ramp,
+                        alphaCutoff:original.alphaTest,role:'cloth',lighting,
+                    });
+                    let hull: THREE.Mesh;
+                    if ((object as THREE.SkinnedMesh).isSkinnedMesh) {
+                        const src=object as THREE.SkinnedMesh;
+                        const skinned=new THREE.SkinnedMesh(src.geometry, outlineMaterial);
+                        skinned.bind(src.skeleton, src.bindMatrix);
+                        hull=skinned;
+                    } else {
+                        hull=new THREE.Mesh(object.geometry, outlineMaterial);
+                    }
+                    hull.frustumCulled=false;
+                    hull.name=object.name+'__outline';
+                    outlineMaterial.onBeforeRender=(renderer,_scene,camera)=>syncFrame(outlineMaterial,renderer,camera);
+                    object.onBeforeRender = () => { hull.visible = this.getShading?.().outlineEnabled ?? true; };
+                    object.add(hull);
+                })());
+            });
+            await Promise.all(propMaterials);
+        }
         try {
             if (asset.kind==='particles' && asset.particles) {
                 const response = await fetch(await fileUrl('data',asset.particles));
@@ -474,32 +588,6 @@ export class MotionDecor {
                 const enabled=asset.systems?.length?systems.filter(s=>asset.systems!.some(path=>(path===s.path || path.endsWith('/'+s.path)))):systems;
                 sampleParticles = await Promise.all(enabled.map(system=>particleSampler(gltf,system,this.textures,Q4b0,this.root.parent ?? this.root)));
             } else if (asset.kind==='effect') {
-                const propMaterials: Promise<void>[] = [];
-                const lighting = resolveCharacterLighting(this.character);
-                group.traverse(object=>{
-                    if (!(object instanceof THREE.Mesh)) return;
-                    const original = object.material;
-                    if (!(original instanceof THREE.MeshStandardMaterial) || original.userData.shader !== 'Qpgh') return;
-                    const {textures:slots={},floats={}}=original.userData;
-                    const loadSlot = async (index:number|undefined) => {
-                        if(index==null)return null;
-                        const tex:THREE.Texture=await gltf.parser.getDependency('texture',index);
-                        this.textures.add(tex);
-                        return tex;
-                    };
-                    propMaterials.push((async()=>{
-                        const [normal,packed]=await Promise.all([loadSlot(slots.Qzd7),loadSlot(slots.Qy3l)]);
-                        const diffuse=original.map?.clone() ?? null;
-                        if(diffuse){diffuse.colorSpace=THREE.NoColorSpace;diffuse.needsUpdate=true;this.textures.add(diffuse);this.textures.add(original.map!);}
-                        const material=createEffToonMaterial({role:'cloth',lighting,diffuse,diffuseSrgb:true,
-                            ramp:null,light:null,sdf:null,normal,bumpScale:floats.Q8oz,
-                            materialMap:floats.Qqvq===1?packed:null,side:original.side,alphaCutoff:original.alphaTest});
-                        material.onBeforeRender=(_renderer,_scene,camera)=>updateEffToonFrame(material,camera);
-                        object.material=material;
-                        original.dispose();
-                    })());
-                });
-                await Promise.all(propMaterials);
                 for (const entry of asset.materials ?? []) {
                     const owner: THREE.Object3D = await gltf.parser.getDependency('node',entry.node);
                     // GLTFLoader creates one child mesh per primitive when a

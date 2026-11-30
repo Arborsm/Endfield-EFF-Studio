@@ -250,16 +250,28 @@ export function rebuildSkeleton(
     const worldOf = (path: string): THREE.Matrix4 => {
         const direct = worldByPath.get(path);
         if (direct) return direct;
+        // Pass-through containers (e.g. `face_Head` under `Bip001_Head`) have an
+        // identity local in the EFFSKEL rest hierarchy — they exist purely as
+        // organizational parents. Deriving their local from the rest world would
+        // inject the parent chain's rest-vs-bind deviation into them, which both
+        // misplaces them and breaks the face rig's unbound-bone detection (it keys
+        // off an identity rest pose). Keep them glued to the nearest ancestor
+        // world instead, exactly like containers missing from EFFSKEL entirely.
+        const restNode = restByPath.get(path);
+        const restIsIdentity = !!restNode
+            && restNode.position.lengthSq() < 1e-8
+            && Math.abs(Math.abs(restNode.quaternion.w) - 1) < 1e-5
+            && Math.abs(restNode.scale.x - 1) < 1e-5
+            && Math.abs(restNode.scale.y - 1) < 1e-5
+            && Math.abs(restNode.scale.z - 1) < 1e-5;
         const rest = restWorldByPath.get(path);
-        if (rest) return rest;
-        // Pass-through containers (e.g. `face_Head` under `Bip001_Head`) have
-        // no inverse-bind matrix in mesh palettes; inherit the nearest bound
-        // ancestor's world transform so child facial joints keep game-accurate
-        // local rest poses.
+        if (rest && !restIsIdentity) return rest;
+        // Inherit the nearest available ancestor world transform so child facial
+        // joints keep game-accurate local rest poses.
         let cursor = path;
         while (cursor.includes('/')) {
             cursor = cursor.slice(0, cursor.lastIndexOf('/'));
-            const ancestor = worldByPath.get(cursor);
+            const ancestor = worldOf(cursor);
             if (ancestor) return ancestor;
         }
         return new THREE.Matrix4();
@@ -283,16 +295,21 @@ export function rebuildSkeleton(
         const world = worldOf(path);
         if (parent) {
             parent.add(bone);
-            const rest = restByPath.get(path);
-            if (rest && !worldByPath.has(path)) {
-                bone.position.copy(rest.position);
-                bone.quaternion.copy(rest.quaternion);
-                bone.scale.copy(rest.scale);
-            } else {
-                const parentWorld = worldOf(parentPath);
-                const local = new THREE.Matrix4().copy(parentWorld).invert().multiply(world);
-                local.decompose(bone.position, bone.quaternion, bone.scale);
-            }
+            // Always derive the local transform as parentWorld^-1 * world.
+            // EFFSKEL rest TRS and inverse-bind rest worlds are two different
+            // pose conventions (per-bone rotation deltas are not constant, so
+            // they are not a fixed frame change): copying EFFSKEL locals onto
+            // unweighted nodes (e.g. Bip001_L_Thigh, which carries no skin
+            // weights because legs are skinned through twist/corrective bones)
+            // underneath a bind-derived parent silently breaks the world
+            // transform of every bound descendant — feet end up displaced by
+            // decimeters and legs cross (chr_0040_sweetpie). Recomputing the
+            // local here keeps each bone's actual world matrix identical to
+            // worldOf(path), so weighted bones always match their inverse
+            // binds exactly regardless of which data source the parent used.
+            const parentWorld = worldOf(parentPath);
+            const local = new THREE.Matrix4().copy(parentWorld).invert().multiply(world);
+            local.decompose(bone.position, bone.quaternion, bone.scale);
         } else {
             localRootAttach(bone, world);
         }

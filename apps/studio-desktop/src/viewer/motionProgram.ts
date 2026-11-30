@@ -114,7 +114,14 @@ export class MotionPlayer {
                 if(part!==current && !item.montage)continue;
                 const enabled = item.kind === 'static' || item.kind === 'deco' ? props : effects && (item.kind !== 'particles' || particles);
                 const time = part.offset + (this.time-part.at)*part.speed;
-                if(enabled && time >= (item.cue.start ?? 0) && time <= (item.cue.end ?? Infinity)){
+                // Warfarin deco `hide` windows are normalized clip-time ranges in
+                // which the item stays hidden ([0,1] = the whole clip, [0,0] =
+                // zero-width = never). Without this, weapons that only belong to
+                // special relax/eating performances stay visible in every overview
+                // and weapon loop, overlapping the real performance props.
+                const normalized = part.length > 0 ? time / part.length : 0;
+                const hidden = item.cue.hide?.some((window) => normalized >= window[0] && normalized <= window[1]);
+                if(enabled && !hidden && time >= (item.cue.start ?? 0) && time <= (item.cue.end ?? Infinity)){
                     item.object.visible=true;item.sample(time,item.cue);
                 }
             }

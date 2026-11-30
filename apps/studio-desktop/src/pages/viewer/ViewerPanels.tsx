@@ -152,7 +152,7 @@ export function ViewerPanels({
     useCameraTracks,onCameraTracks,potential,onPotential,hasPotential,
 
 
-    selectedClip, progress,
+    selectedClip,
     autoPlayDefaultClip,
     onToggleAutoPlayDefaultClip,
     matchedCharacter,
@@ -223,7 +223,7 @@ export function ViewerPanels({
     autoPlayDefaultClip: boolean;
     onToggleAutoPlayDefaultClip: (val: boolean) => void;
     matchedCharacter: string;
-    selectedClip: string; progress: number;
+    selectedClip: string;
     loadingClipFile: string;
     clipStatus: string;
     onSelectAndPlayClip: (clipFile: string) => void;
@@ -889,7 +889,6 @@ export function ViewerPanels({
                                                                   aria-pressed={active}
                                                                   onClick={() => onSelectAndPlayClip(item.file)}
                                                                   title={item.name}
-                                                                  style={{'--wf-progress': (100 * progress) + '%'} as React.CSSProperties}
                                                               >
                                                                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M3 2.4c0-.6.6-.9 1.1-.6l9 5.5c.5.3.5 1 0 1.3l-9 5.5c-.5.3-1.1 0-1.1-.6z"/></svg>
                                                                   <div style={{ flex: 1, minWidth: 0 }}>
