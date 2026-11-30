@@ -27,10 +27,10 @@ jobs:
         run: |
           $headSha = (git rev-parse HEAD).Trim()
           $shortSha = (git rev-parse --short HEAD).Trim()
-          $nightlySha = ""
-          try {
-            $nightlySha = (git rev-parse "refs/tags/nightly" 2>$null).Trim()
-          } catch {}
+          # for-each-ref exits 0 with empty output when the tag is missing —
+          # rev-parse would leave $LASTEXITCODE=128 and fail the whole step.
+          $nightlySha = (git for-each-ref "refs/tags/nightly" "--format=%(objectname)" | Select-Object -First 1)
+          if ($null -eq $nightlySha) { $nightlySha = "" }
           $shouldBuild = ("${{ github.event_name }}" -eq "workflow_dispatch") -or ($headSha -ne $nightlySha)
           echo "should_build=$($shouldBuild.ToString().ToLower())" >> $env:GITHUB_OUTPUT
           echo "short_sha=$shortSha" >> $env:GITHUB_OUTPUT
