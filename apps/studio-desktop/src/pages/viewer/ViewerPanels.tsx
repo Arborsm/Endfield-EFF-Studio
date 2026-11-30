@@ -1,5 +1,5 @@
 /** Warfarin + Nahida context-sensitive floating inspector drawer for all 7 dock tabs. */
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Input, Spinner, Text } from '@fluentui/react-components';
 import { PillToggle, StudioSelect } from '../../components/StudioPrimitives';
@@ -276,6 +276,8 @@ export function ViewerPanels({
     const [exprViewMode, setExprViewMode] = useState<'featured' | 'all'>('featured');
     const [exprSearch, setExprSearch] = useState('');
     const [partSearch, setPartSearch] = useState('');
+    const drag = useRef<{id:number; x:number; y:number} | null>(null);
+    const [position,setPosition] = useState<{left:number;top:number} | null>(null);
     const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
     const [presetDraft, setPresetDraft] = useState('');
 
@@ -395,13 +397,31 @@ export function ViewerPanels({
 
     return (
         <aside data-panel={activeTab} aria-label={t(tabTitleKey[activeTab], tabFallbacks[activeTab])}
+            style={position ? {left:`clamp(0px, ${position.left}px, 100% - var(--wf-panel-width))`,top:position.top,right:'auto',transform:'none'} : undefined}
             className={`${darkGlass ? 'wf-glass-dark' : 'wf-glass'} wf-panel wf-panel-${activeTab === 'animation' ? 'left' : 'right'}`}>
             <div className="wf-panel-title"
+                onPointerDown={event=>{
+                    if(event.button!==0 || (event.target as Element).closest('button'))return;
+                    const box=event.currentTarget.parentElement!.getBoundingClientRect();
+                    drag.current={id:event.pointerId,x:event.clientX-box.left,y:event.clientY-box.top};
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                }}
+                onPointerMove={event=>{
+                    const held=drag.current;
+                    if(!held || held.id!==event.pointerId)return;
+                    const panel=event.currentTarget.parentElement!;
+                    const bounds=panel.offsetParent?.getBoundingClientRect();
+                    if(!bounds)return;
+                    setPosition({left:Math.max(0,Math.min(bounds.width-panel.offsetWidth,event.clientX-bounds.left-held.x)),
+                        top:Math.max(0,Math.min(bounds.height-panel.offsetHeight,event.clientY-bounds.top-held.y))});
+                }}
+                onLostPointerCapture={()=>{drag.current=null;}}
                 style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     paddingBottom: 6,
+                    touchAction:'none', userSelect:'none', cursor:'grab',
                     borderBottom: '1px solid rgba(128,140,160,0.18)',
                     flexShrink: 0,
                 }}

@@ -157,9 +157,21 @@ export class StudioCamera {
         this.controls.update();
     }
     align(direction: THREE.Vector3) {
+        if (this.frozen) return;
         this.interrupt();
         const target=this.controls.target.clone();
         this.transition(target.clone().addScaledVector(direction,this.controls.getDistance()),target,true);
+    }
+    orbitBy(dx:number, dy:number) {
+        if (this.frozen) return;
+        this.interrupt();
+        const offset=this.orbit.position.clone().sub(this.controls.target);
+        const angles=new THREE.Spherical().setFromVector3(offset);
+        angles.theta-=dx;
+        angles.phi=clamp(angles.phi-dy,this.controls.minPolarAngle,this.controls.maxPolarAngle);
+        angles.makeSafe();
+        this.orbit.position.copy(this.controls.target).add(offset.setFromSpherical(angles));
+        this.controls.update();
     }
     beginCue() { this.interrupted = false; this.wheel = 0; }
     private sampleCue(cue: CameraCue, time: number) {

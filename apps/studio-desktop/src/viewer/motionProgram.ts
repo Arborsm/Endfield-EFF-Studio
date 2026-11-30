@@ -27,6 +27,8 @@ export class MotionPlayer {
     private bodyMixer: THREE.AnimationMixer;
     private propMixer?: THREE.AnimationMixer;
     private previous = new Set<THREE.AnimationAction>();
+    private repeatedTail = false;
+    get inRepeatedTail() { return this.repeatedTail; }
     private decorObjects: Set<THREE.Group>;
     time = 0;
     speed = 1;
@@ -48,7 +50,11 @@ export class MotionPlayer {
     }
     get part() { return this.program.parts[this.partIndex]; }
     get sourceTime() { return this.part.offset + (this.time - this.part.at) * this.part.speed; }
-    seek(t: number) { this.time = THREE.MathUtils.clamp(t, 0, this.duration); this.sample(); }
+    seek(t: number) {
+        this.time = THREE.MathUtils.clamp(t, 0, this.duration);
+        if (this.partIndex < this.program.parts.length - 1) this.repeatedTail = false;
+        this.sample();
+    }
     refreshPose() {
         this.bodyMixer.stopAllAction();
         this.bodyMixer.uncacheRoot(this.bodyMixer.getRoot());
@@ -68,6 +74,7 @@ export class MotionPlayer {
         if (this.time >= this.duration) {
             if (this.loop) {
                 const start = this.program.loopTail ? this.program.parts[this.program.parts.length-1].at : 0;
+                this.repeatedTail = this.program.loopTail;
                 this.time = start + (this.time-this.duration) % Math.max(0.001, this.duration-start);
             } else { this.time = this.duration; this.paused = true; }
         }
@@ -75,7 +82,7 @@ export class MotionPlayer {
     }
     private sample() {
         const i = this.partIndex, current = this.program.parts[i], prev = this.program.parts[i-1];
-        const blend = prev && current.fade > 0 ? Math.min(1, (this.time-current.at)/current.fade) : 1;
+        const blend = prev && !this.repeatedTail && current.fade > 0 ? Math.min(1, (this.time-current.at)/current.fade) : 1;
         const playing = new Set<THREE.AnimationAction>();
         const pose = (p: PreparedPart, weight: number) => {
             const t = p.offset + Math.max(0,this.time-p.at) * p.speed;
@@ -102,9 +109,10 @@ export class MotionPlayer {
         for (const object of this.decorObjects) object.visible = false;
         for (const part of this.program.parts) {
             if(part.at>this.time)break;
+            if(this.repeatedTail && part!==current)continue;
             for (const item of part.decor ?? []) {
                 if(part!==current && !item.montage)continue;
-                const enabled = item.kind === 'static' ? props : effects && (item.kind !== 'particles' || particles);
+                const enabled = item.kind === 'static' || item.kind === 'deco' ? props : effects && (item.kind !== 'particles' || particles);
                 const time = part.offset + (this.time-part.at)*part.speed;
                 if(enabled && time >= (item.cue.start ?? 0) && time <= (item.cue.end ?? Infinity)){
                     item.object.visible=true;item.sample(time,item.cue);

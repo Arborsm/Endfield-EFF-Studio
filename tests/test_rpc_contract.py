@@ -35,7 +35,7 @@ EXPECTED_METHODS = {
     'library.scan', 'library.activate', 'library.deactivate', 'library.archive',
     'library.delete', 'library.import', 'library.getSwitches', 'library.saveSwitches',
     'library.optimizeTextures', 'library.drop', 'library.efmiBatch',
-    'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.potential', 'viewer.motionAsset', 'viewer.decoClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig',
+    'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.potential', 'viewer.motionAsset', 'viewer.stage', 'viewer.decoClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig',
     'gb.categories', 'gb.feed', 'gb.detail', 'gb.posts', 'gb.postReplies', 'gb.updates',
     'gb.download.start', 'gb.download.list', 'gb.download.cancel', 'gb.download.remove', 'gb.download.clear',
 }
@@ -393,7 +393,11 @@ class JobLifecycleTest(unittest.TestCase):
             '[MeshS_face_lod1]\npath=meshes/body_lod1.mesh\n'
             '[RenderS_actor_ardelia_face_01_lod0_0]\nasset=S_actor_ardelia_face_01_lod0\nmesh=MeshS_face_lod0\nmaterial.0=MaterialM_face\n'
             '[RenderS_actor_ardelia_face_01_lod1_1]\nasset=S_actor_ardelia_face_01_lod1\nmesh=MeshS_face_lod1\nmaterial.0=MaterialM_face\n'
-            '[RenderS_actor_ardelia_vfxpart_01_lod0_2]\nasset=S_actor_ardelia_vfxpart_01_lod0\nmesh=MeshS_face_lod0\nmaterial.0=MaterialM_vfx\n',
+            '[RenderS_actor_ardelia_vfxpart_01_lod0_2]\nasset=S_actor_ardelia_vfxpart_01_lod0\nmesh=MeshS_face_lod0\nmaterial.0=MaterialM_vfx\n'
+            '[RenderFur0]\nasset=S_actor_ardelia_fur_01_lod0_20\nmesh=MeshS_face_lod0\nmaterial.0=MaterialM_face\n'
+            '[RenderFur1]\nasset=S_actor_ardelia_fur_01_lod1_8\nmesh=MeshS_face_lod1\nmaterial.0=MaterialM_face\n'
+            '[RenderSkill]\nasset=S_actor_ardelia_skill_01_lod0\nmesh=MeshS_face_lod0\nmaterial.0=MaterialM_vfx\n'
+            '[RenderWeapon]\nasset=S_wpn_sword_0003_01_lod0\nmesh=MeshS_face_lod0\nmaterial.0=MaterialM_face\n',
             encoding='utf-8',
         )
 
@@ -405,6 +409,10 @@ class JobLifecycleTest(unittest.TestCase):
         self.assertIn('face_01', m['parts'])
         self.assertNotIn('face_01_lod1', m['parts'])
         self.assertFalse(m['parts']['vfxpart_01']['defaultVisible'])
+        self.assertTrue(m['parts']['fur_01_lod0_20']['defaultVisible'])
+        self.assertNotIn('fur_01_lod1_8', m['parts'])
+        self.assertFalse(m['parts']['skill_01']['defaultVisible'])
+        self.assertFalse(m['parts']['S_wpn_sword_0003_01']['defaultVisible'])
         self.assertFalse(m['materialProps']['MaterialM_face']['useEmission'])
         self.assertTrue(m['materialProps']['MaterialM_vfx']['useEmission'])
         self.assertEqual(m['materialProps']['MaterialM_face']['cull'], 2)

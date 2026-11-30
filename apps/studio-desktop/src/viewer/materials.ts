@@ -21,6 +21,7 @@ import {
 } from './effToonMaterial';
 import { resolveCharacterLighting } from './data/efmiLighting';
 import { lookupEfmiMaterialRule } from './data/efmiMaterials';
+import { createMeshEffectMaterial, type MeshEffectProperties } from './meshEffectMaterial';
 
 export interface TextureSection {
     dds?: string;
@@ -37,6 +38,9 @@ export interface MaterialSection {
 export interface MaterialProps {
     name?: string;
     source?: string;
+    shaderFamily?: 'surface' | 'hair' | 'skin' | 'mesh-effect';
+    meshEffect?: MeshEffectProperties;
+    characterFur?: boolean;
     renderQueue?: number;
     cutoff?: number;
     alphaClip?: boolean;
@@ -69,6 +73,7 @@ export interface MaterialProps {
     shadowBrightness?: number;
     shadowSaturation?: number;
     specular?: number;
+    specRampIridescence?: number;
     metallic?: number;
     bumpScale?: number;
     anisotropy?: number;
@@ -76,6 +81,15 @@ export interface MaterialProps {
     anisotropyValue?: number;
     anisotropyValue2?: number;
     anisotropyEdgeFade?: number;
+    anisotropyDirectionX?: number;
+    anisotropyRange2?: number;
+    anisotropyColor2?: [number, number, number, number];
+    specBumpScale?: number;
+    lineAmount?: number;
+    lineValue?: number;
+    lineIntensity?: number;
+    lineRange?: number;
+    lineSaturation?: number;
     lineMapScale?: [number, number];
     lineMapOffset?: [number, number];
     enableOutline?: boolean;
@@ -123,8 +137,11 @@ export function parseEffmatBindings(payload: string): Record<string, string> {
     return bindings;
 }
 
-export function classifyMaterialRole(materialKey: string, sourceName = ''): ToonRole {
+export function classifyMaterialRole(materialKey: string, sourceName = '', props: MaterialProps = {}): ToonRole {
     const lower = `${materialKey} ${sourceName}`.toLowerCase();
+    if (props.shaderFamily === 'surface') return props.characterFur ? 'fur' : 'cloth';
+    if (props.shaderFamily === 'hair') return lower.includes('hairt') ? 'hairt' : 'hair';
+    if (props.shaderFamily === 'skin') return props.useSdf || lower.includes('face') ? 'face' : 'skin';
     if (lower.includes('hairt')) return 'hairt';
     if (lower.includes('fur')) return 'fur';
     if (lower.includes('hair')) return 'hair';
@@ -290,6 +307,14 @@ export class MaterialFactory {
         const props = this.materialProps[materialKey] ?? {};
         const rule = lookupEfmiMaterialRule(props.name || materialKey);
 
+        if (props.meshEffect) {
+            const slots = ['_MainTex', '_MaskTex', '_BlendTex', '_DisturbTex1'];
+            const layers = await Promise.all(slots.map(slot => this.resolveSlot(materialKey, section, [slot], slot !== '_DisturbTex1')));
+            const material = createMeshEffectMaterial(props.meshEffect, layers);
+            this.materialCache.set(cacheKey, material);
+            return Array(Math.max(1, slotCount)).fill(material);
+        }
+
         if (props.isShadowOverlay) {
             const maskInfo = await this.resolveSlot(materialKey, section, ['_BaseMap', '_BaseColorMap'], false);
             const overlayMat = createEffShadowOverlayMaterial({
@@ -305,6 +330,11 @@ export class MaterialFactory {
         const allowSpecRamp = props.useSpecRamp !== false;
         const allowLut = props.useShadowLut !== false;
         const allowSdf = props.useSdf !== false;
+        const role = classifyMaterialRole(
+            materialKey,
+            `${props.name ?? ''} ${props.source ?? ''} ${section?.sourcePath ?? ''}`,
+            props,
+        );
 
         const [
             albedoInfo,
@@ -320,6 +350,7 @@ export class MaterialFactory {
             specRampInfo,
             lineMapInfo,
             matcapInfo,
+            splitNormalInfo,
         ] = await Promise.all([
             this.resolveSlot(materialKey, section, ['_BaseMap', '_BaseColorMap'], true),
             this.resolveSlot(materialKey, section, ['_MetallicGlossMap', '_LightMap'], false),
@@ -344,20 +375,19 @@ export class MaterialFactory {
                 : Promise.resolve(null),
             this.resolveSlot(materialKey, section, ['_LineMap'], false, false, true),
             props.useMatcap === false ? null : this.resolveSlot(materialKey, section, ['_MatcapTex'], true, true, false),
+            role === 'hair' || role === 'hairt'
+                ? this.resolveSlot(materialKey, section, ['_SplitNormalMap'], false)
+                : null,
         ]);
 
-        const role = classifyMaterialRole(
-            materialKey,
-            `${props.name ?? ''} ${props.source ?? ''} ${section?.sourcePath ?? ''}`,
-        );
         const furInfo = role === 'fur' && props.furDyeEnable === true
             ? await this.resolveSlot(materialKey, section, ['_FurDyeMap'], false)
             : null;
         // Cutout hair retains Unity's blend factors even when its draw uses MASK.
         // For opaque skin/iris, alpha carries lighting masks instead of coverage.
-        const alphaCutoff = props.alphaClip ? (props.cutoff ?? 0.35) : 0;
-        const transparent = !props.alphaClip && (Boolean(props.transparent) || role === 'hairt');
-        const side = props.cull === 2 ? THREE.FrontSide : THREE.DoubleSide;
+        const alphaCutoff = props.alphaClip ? (props.cutoff ?? rule?.cutoff ?? 0.35) : (rule?.cutoff ?? 0);
+        const transparent = !alphaCutoff && (Boolean(props.transparent) || role === 'hairt');
+        const side = props.cull === 2 ? THREE.FrontSide : props.cull === 1 ? THREE.BackSide : THREE.DoubleSide;
 
         const material = createEffToonMaterial({
             diffuse: albedoInfo?.texture ?? null,
@@ -365,6 +395,8 @@ export class MaterialFactory {
             ramp: rampInfo?.texture ?? null,
             light: lightInfo?.texture ?? null,
             normal: role === 'fur' ? null : normalInfo?.texture ?? null,
+            splitNormal: splitNormalInfo?.texture ?? null,
+            specBumpScale: props.specBumpScale,
             furMap: furInfo?.texture ?? null,
             furMix: props.furDyeEnable === false ? 0 : (props.furDyeIntensity ?? 0),
             sdf: sdfInfo?.texture ?? null,
@@ -393,6 +425,7 @@ export class MaterialFactory {
             shadowSaturation: props.shadowSaturation,
             bumpScale: props.bumpScale,
             specular: props.specular,
+            specRampIridescence: props.specRampIridescence,
             metallic: props.metallic,
             sdfRimColor: props.sdfRimColor,
             eyeMatcapColor: props.eyeMatcapColor,
@@ -408,6 +441,15 @@ export class MaterialFactory {
             anisotropyValue: props.anisotropyValue,
             anisotropyValue2: props.anisotropyValue2,
             anisotropyEdgeFade: props.anisotropyEdgeFade,
+            anisotropyDirectionX: props.anisotropyDirectionX,
+            anisotropyRange2: props.anisotropyRange2,
+            anisotropyColor2: props.anisotropyColor2,
+            lineAmount: props.lineAmount,
+            lineValue: props.lineValue,
+            lineIntensity: props.lineIntensity,
+            lineRange: props.lineRange,
+            lineSaturation: props.lineSaturation,
+            useLineTexture: props.useLineMap,
             enableOutline: props.enableOutline,
             outlineWidthScale: props.outlineWidth !== undefined ? Math.max(0.25, props.outlineWidth / 0.5) : 1.0,
             outlineBrightnessScale: props.outlineBrightness !== undefined ? Math.max(0.2, props.outlineBrightness / 0.4) : 1.0,

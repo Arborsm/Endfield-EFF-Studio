@@ -82,7 +82,7 @@ function formatTime(sec: number): string {
 }
 
 export function ViewerPage() {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const navigate = useNavigate();
     const { isEn, toggleLanguage } = useLanguageToggle();
     const [settingsOpen, setSettingsOpen] = useState(false);
@@ -281,11 +281,11 @@ export function ViewerPage() {
 
     const refreshPackages = useCallback(() => {
         setLoadingPackages(true);
-        call<{ packages: ViewerPackageItem[] }>('viewer.listPackages', {})
+        call<{ packages: ViewerPackageItem[] }>('viewer.listPackages', {language: i18n.language})
             .then((res) => setPackages(res.packages ?? []))
             .catch(() => setPackages([]))
             .finally(() => setLoadingPackages(false));
-    }, []);
+    }, [i18n]);
 
     useEffect(() => {
         refreshPackages();
@@ -303,6 +303,7 @@ export function ViewerPage() {
     useEffect(() => {
         sceneHandle.current?.setStageOptions({
             studioLight: activeBackdrop.studioLight,
+            studioBackground: backdropId.startsWith('studio-'),
             showFloorRings,
             showGroundShadow,shadows,skeleton:showSkeleton,orbitCenter:showCenter,
             showGrid,
@@ -371,7 +372,7 @@ export function ViewerPage() {
     }, []);
 
     const loadPackage = useCallback(
-        async (describeParams: { path?: string; folder?: string; inMods?: boolean }, texSizeOverride?: number) => {
+        async (describeParams: { path?: string; folder?: string; inMods?: boolean; prefab?: string }, texSizeOverride?: number) => {
             const request = ++packageRequest.current;
             ++clipRequest.current;
             decoration.current?.dispose();decoration.current=null;cache.current?.dispose();cache.current=null;catalog.current=null;lastPage.current='overview';
@@ -626,7 +627,7 @@ export function ViewerPage() {
                             setHasPotential(clipResult.potential);
                             const bodyRoot=packageSkeletons.get(0)?.root;
                             if(bodyRoot) {
-                                decoration.current = new MotionDecor(bodyRoot,clipResult,matched);
+                                decoration.current = new MotionDecor(bodyRoot,clipResult,matched,!!packageSkeletons.get(1)?.root);
                                 cache.current = new ClipCache(matched, bodyRoot, packageSkeletons.get(1)?.root, decoration.current.mounts, faceResult?.face?.bones, file => {
                                     if (request !== packageRequest.current) return;
                                     setClips(list => list.some(c => c.file === file && !c.downloaded)
@@ -868,7 +869,7 @@ export function ViewerPage() {
     const pickerProps = {
         packages, loadingPackages, pathInput, onPathInputChange: setPathInput,
         onLoadPath: (path: string) => void loadPackage({ path: path.trim() }),
-        onLoadPackageItem: (item: ViewerPackageItem) => void loadPackage(item.folderName
+        onLoadPackageItem: (item: ViewerPackageItem) => void loadPackage(item.prefab ? {prefab:item.prefab} : item.folderName
             ? { folder: item.folderName, inMods: item.inMods ?? true } : { path: item.path }),
         onPickFolder: () => void pickFolder(),
         onRefreshPackages: refreshPackages,
@@ -1074,6 +1075,10 @@ export function ViewerPage() {
                                     </span>
                                     <span style={{ opacity: 0.6 }}>fps</span>
                                     <span>{perfStats.fps}</span>
+                                    <span style={{ opacity: 0.6 }}>cpu</span>
+                                    <span>{perfStats.cpuMs.toFixed(1)} ms</span>
+                                    <span style={{ opacity: 0.6 }}>gpu</span>
+                                    <span>{perfStats.gpuMs === null ? 'N/A' : perfStats.gpuMs.toFixed(1) + ' ms'}</span>
                                     <span style={{ opacity: 0.6 }}>draws</span>
                                     <span>
                                         {perfStats.drawCalls} · {(perfStats.triangles / 1000).toFixed(1)} k tris

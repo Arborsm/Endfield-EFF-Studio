@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import ssl
 import struct
 import tempfile
 import time
@@ -100,8 +101,16 @@ ACTOR_TO_WARFARIN_KEY: dict[str, str] = {
 
 def _http_get(url: str, timeout: int = 30) -> bytes:
     req = urllib.request.Request(url, headers={'User-Agent': UA, 'Referer': REFERER})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
+            reason = getattr(exc, 'reason', exc)
+            if attempt == 2 or not isinstance(reason, (ConnectionError, TimeoutError, ssl.SSLEOFError)):
+                raise
+            time.sleep(0.25 * (attempt + 1))
+    raise AssertionError('unreachable')
 
 
 def _discover_version(cache_dir: Path) -> str:
@@ -198,7 +207,7 @@ def _write_cached(path: Path, data: bytes) -> None:
 
 
 def motion_asset(data_root: Path, kind: str, file: str) -> Path:
-    suffixes = {'props': 'bin', 'effects': 'bin', 'data': 'json', 'audio': 'm4a', 'textures':'bin'}
+    suffixes = {'props': 'bin', 'effects': 'bin', 'data': 'json', 'audio': 'm4a', 'textures':'bin', 'models': 'bin'}
     if kind not in suffixes or not re.fullmatch(r'[0-9a-f]{16}\.' + suffixes[kind], file):
         raise ValueError('invalid motion asset')
     cache = data_root / 'work' / 'warfarin-cache'
@@ -207,6 +216,12 @@ def motion_asset(data_root: Path, kind: str, file: str) -> Path:
         version = _discover_version(cache)
         _write_cached(dest, _http_get(f'https://assets.warfarin.wiki/studio/{version}/{kind}/{file}'))
     return dest
+
+
+def studio_stage_asset(data_root: Path) -> Path | None:
+    catalog, _ = _load_catalog(data_root / 'work' / 'warfarin-cache')
+    stage = catalog.get('stage')
+    return motion_asset(data_root, 'models', stage) if stage else None
 
 
 def motion_textures(data_root: Path, glb: Path) -> dict[str, Path]:
@@ -488,7 +503,7 @@ def list_character_clips(data_root: Path, resource_root: Path | None, character_
     if not default_clip:
         default_clip, fallback = _build_featured_groups(clips, menu_data, opening_data)
         featured = featured or fallback
-    assets = [item for item in deco.get('items', []) if item.get('kind') == 'static'] + fx.get('items', [])
+    assets = [item for item in deco.get('items', []) if item.get('kind') in ('static', 'deco')] + fx.get('items', [])
     ids = {str(item['n']) for item in assets}
     links = {}
     for source in (deco, fx):
@@ -497,6 +512,14 @@ def list_character_clips(data_root: Path, resource_root: Path | None, character_
             if enabled:
                 links.setdefault(file, {}).update(enabled)
     descriptors = {str(it['n']): it for it in assets}
+    primary = next((w for w in moves.get('weapons', []) if w.get('index') == 0), {})
+    weapon_file = models.get(primary.get('weapon'), {}).get('model', {}).get('glb')
+    if weapon_file and primary.get('fight'):
+        descriptors['menu-weapon'] = dict(kind='static', assetKind='models', file=weapon_file,
+                                           mount=primary['fight'], scale=primary.get('scale', 1))
+        for state, definition in (menu_data or {}).get('states', {}).items():
+            if state.startswith('Weapon.') and definition.get('clip'):
+                links.setdefault(definition['clip'], {})['menu-weapon'] = dict(shows=True)
     for row in moves.get('rows', []):
         for part in row.get('parts', []):
             for index, cue in enumerate((part.get('events') or {}).get('effects', [])):

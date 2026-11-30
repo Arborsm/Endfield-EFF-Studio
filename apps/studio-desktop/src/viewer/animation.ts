@@ -226,7 +226,12 @@ export function bakeClipForSkeleton(
         const glbNode = sourceNodes.get(bone.name);
         const effRest = effRestWorld.get(bone);
         if (glbNode && effRest) {
-            boneAdapters.set(bone, glbNode.matrixWorld.clone().invert().multiply(effRest));
+            // Preserve the EFF bone basis while placing its pivot at the
+            // animated GLB joint. Side-facing rest meshes can otherwise carry
+            // their bind-pose displacement through every animation frame.
+            const adapter = glbNode.matrixWorld.clone().invert().multiply(effRest);
+            adapter.setPosition(0,0,0);
+            boneAdapters.set(bone, adapter);
         }
     }
 

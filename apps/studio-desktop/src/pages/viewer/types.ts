@@ -110,6 +110,8 @@ export interface PackageModel {
 }
 
 export interface ViewerPackageItem {
+    category?: string;
+    prefab?: string;
     name: string;
     path: string;
     source: 'mods' | 'library' | 'exports' | 'official';

@@ -44,4 +44,22 @@ describe('authored playback',()=>{
         expect(actor.position.x).toBe(4);
         player.dispose();
     });
+    it('uses the entrance fade once across repeated idle loops',()=>{
+        const actor=new THREE.Group(), prop=new THREE.Group();
+        const idle=part('idle',5.7184,2.5,0);
+        idle.fade=1.6543;
+        const player=new MotionPlayer({parts:[part('start',0,6.6667,9),idle],loop:true,loopTail:true},actor,prop);
+        player.seek(idle.at+.01);
+        expect(actor.position.x).toBeGreaterThan(1);
+        player.tick(idle.length);
+        for(let loop=0;loop<3;loop++){
+            expect(actor.position.x).toBeCloseTo(0);
+            expect(prop.position.x).toBeCloseTo(0);
+            player.tick(idle.length);
+        }
+        player.seek(0);
+        player.seek(idle.at+.01);
+        expect(actor.position.x).toBeGreaterThan(1);
+        player.dispose();
+    });
 });

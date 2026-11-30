@@ -1,23 +1,27 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Quaternion, Vector3 } from 'three';
+import { useTranslation } from 'react-i18next';
 import type { StudioCamera } from './studioCamera';
 
 const axes = [
-    { name: 'X', color: '#db5963', direction: new Vector3(1, 0, 0) },
-    { name: 'Y', color: '#58a84e', direction: new Vector3(0, 1, 0) },
-    { name: 'Z', color: '#3980d8', direction: new Vector3(0, 0, 1) },
+    { name: 'X', color: '#ff3755', direction: new Vector3(1, 0, 0), views: ['right','left'] },
+    { name: 'Y', color: '#95ce00', direction: new Vector3(0, 0, -1), views: ['back','front'] },
+    { name: 'Z', color: '#2695ff', direction: new Vector3(0, 1, 0), views: ['top','bottom'] },
 ];
 
 function project(rig: StudioCamera) {
     const inverse = rig.active.quaternion.clone().invert();
-    return axes.flatMap(({ name, color, direction }) => [1, -1].map(sign => {
+    return axes.flatMap(({ name, color, direction, views }) => [1, -1].map(sign => {
         const normal = direction.clone().multiplyScalar(sign);
         const point = normal.clone().applyQuaternion(inverse);
-        return { label: sign > 0 ? name : '−' + name, color, normal, x: point.x * 25, y: -point.y * 25, z: point.z };
+        return { label: sign > 0 ? name : '−' + name, positive:sign > 0, view:views[sign > 0 ? 0 : 1], color, normal, x: point.x * 26, y: -point.y * 26, z: point.z };
     })).sort((a, b) => a.z - b.z);
 }
 
 export function ViewAxes({ rig }: { rig: StudioCamera }) {
+    const {t} = useTranslation();
+    const pointer = useRef<{id:number;x:number;y:number} | null>(null);
+    const dragged = useRef(false);
     const [directions, setDirections] = useState(() => project(rig));
     useEffect(() => {
         const last = new Quaternion();
@@ -34,14 +38,31 @@ export function ViewAxes({ rig }: { rig: StudioCamera }) {
     }, [rig]);
 
     const align = (direction: Vector3) => rig.align(direction);
-    return <div className="wf-axes">
-        <svg viewBox="0 0 72 72" width="72" height="72" aria-hidden="true">
-            {directions.map(d => <line key={d.label} x1="36" y1="36" x2={36 + d.x} y2={36 + d.y} stroke={d.color} opacity={d.z < 0 ? 0.45 : 1} />)}
+    return <div className="wf-axes"
+        onPointerDown={e=>{
+            if(e.button!==0 || pointer.current) return;
+            pointer.current={id:e.pointerId,x:e.clientX,y:e.clientY};
+            dragged.current=false;
+        }}
+        onPointerMove={e=>{
+            const p=pointer.current;
+            if(!p || p.id!==e.pointerId) return;
+            const dx=e.clientX-p.x, dy=e.clientY-p.y;
+            if(!dragged.current && Math.hypot(dx,dy)<3) return;
+            if(!dragged.current) e.currentTarget.setPointerCapture(e.pointerId);
+            dragged.current=true;
+            p.x=e.clientX; p.y=e.clientY;
+            rig.orbitBy(dx*.01,dy*.01);
+        }}
+        onPointerLeave={()=>{if(!dragged.current) pointer.current=null;}}
+        onPointerUp={()=>{pointer.current=null;}} onPointerCancel={()=>{pointer.current=null;}}>
+        <svg viewBox="0 0 80 80" width="80" height="80" aria-hidden="true">
+            {directions.filter(d=>d.positive).map(d => <line key={d.label} x1="40" y1="40" x2={40 + d.x} y2={40 + d.y} stroke={d.color} strokeWidth="2" />)}
         </svg>
-        {directions.map(d => <button type="button" key={d.label} title={d.label} aria-label={d.label}
-            onClick={() => align(d.normal)}
-            style={{ left: 36 + d.x, top: 36 + d.y, borderColor: d.color, background: d.z >= 0 ? d.color : 'var(--wf-paper)' }}>
-            {d.z >= 0 ? d.label : ''}
+        {directions.map(d => <button type="button" key={d.label} aria-label={t('viewer.axisViews.'+d.view)} data-positive={d.positive}
+            onClick={e => {if(e.detail===0 || !dragged.current) align(d.normal);}}
+            style={{ left: 40 + d.x, top: 40 + d.y, borderColor: d.color, background: d.positive ? d.color : 'color-mix(in srgb,'+d.color+' 28%, #ddd)' }}>
+            {d.positive ? d.label : ''}
         </button>)}
     </div>;
 }

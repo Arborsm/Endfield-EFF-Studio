@@ -127,13 +127,22 @@ export function buildGeometry(mesh: EffMesh, conversionMode: MeshConversionMode 
     if (mesh.colors.length >= positions.length && mesh.colors.some((v) => v !== 0)) {
         geometry.setAttribute('color', new THREE.BufferAttribute(mesh.colors.slice(), 3));
     }
-    const uv = mesh.uvs[0];
-    if (uv && uv.length >= mesh.vertexCount * 2) {
-        geometry.setAttribute('uv', new THREE.BufferAttribute(uv.slice(), 2));
-    }
-    const uv1 = mesh.uvs[1];
-    if (uv1 && uv1.length >= mesh.vertexCount * 2) {
-        geometry.setAttribute('uv1', new THREE.BufferAttribute(uv1.slice(), 2));
+    for (const [channel, attribute] of ['uv', 'uv1'].entries()) {
+        const values = mesh.uvs[channel];
+        if (!values?.length || !mesh.vertexCount) continue;
+        const stride = values.length / mesh.vertexCount;
+        if (!Number.isInteger(stride) || stride < 2 || stride > 4) continue;
+        if (stride === 2) {
+            geometry.setAttribute(attribute, new THREE.BufferAttribute(values.slice(), 2));
+            continue;
+        }
+        // Unity UV channels can pack extra shader data after each vertex's U and V.
+        const coordinates = new Float32Array(mesh.vertexCount * 2);
+        for (let vertex = 0; vertex < mesh.vertexCount; vertex++) {
+            coordinates[vertex * 2] = values[vertex * stride];
+            coordinates[vertex * 2 + 1] = values[vertex * stride + 1];
+        }
+        geometry.setAttribute(attribute, new THREE.BufferAttribute(coordinates, 2));
     }
 
     const indices = mesh.indices.slice();

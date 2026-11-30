@@ -231,6 +231,25 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
         if effmat_textures:
             props['effmatTextures'] = effmat_textures
 
+        # The official exports include the shader's full property layout.
+        # Body, face and hair in asset names can also denote cloth/fur geometry.
+        if '_EnableOIT' in floats:
+            props['shaderFamily'] = 'surface'
+        elif '_SplitNormalMap' in tex_scales or '_LineMap' in effmat_textures:
+            props['shaderFamily'] = 'hair'
+        elif '_SDFLightmap' in tex_scales:
+            props['shaderFamily'] = 'skin'
+        elif '_MainTex' in effmat_textures and '_ProcedureAlpha' in floats and '_DisturbTex1' in effmat_textures:
+            props['shaderFamily'] = 'mesh-effect'
+            props['meshEffect'] = {
+                'floats': floats,
+                'colors': colors,
+                'scales': tex_scales,
+                'offsets': tex_offsets,
+            }
+        if '_UseCharacterFur' in floats:
+            props['characterFur'] = floats['_UseCharacterFur'] > 0.5
+
         if '_AlphaClipThreshold' in floats:
             props['cutoff'] = floats['_AlphaClipThreshold']
         elif '_Cutoff' in floats:
@@ -267,7 +286,7 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
         use_gray_alpha = floats.get('_UseGrayAsAlpha', 0.0) > 0.5
         if '_UseGrayAsAlpha' in floats:
             props['useGrayAsAlpha'] = use_gray_alpha
-        if use_gray_alpha or re.search(r'(?:eyeshadow|eyewhiteshadow|hairshadow)', mat_id_text):
+        if '_ShadowOverIris' in floats or use_gray_alpha or re.search(r'(?:eyeshadow|eyewhiteshadow|hairshadow|clothshadow)', mat_id_text):
             props['isShadowOverlay'] = True
 
         if '_BaseColor' in colors:
@@ -309,6 +328,7 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
             ('_ShadowColorBrightness', 'shadowBrightness'),
             ('_ShadowColorSaturation', 'shadowSaturation'),
             ('_Specular', 'specular'),
+            ('_SpecRampIridescentMode', 'specRampIridescence'),
             ('_MatcapNormalScale', 'eyeMatcapScale'),
             ('_SilkStockingsMinAffect', 'stockingMin'),
             ('_SilkStockingsMaxAffect', 'stockingMax'),
@@ -319,7 +339,14 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
             ('_AnisotropyValue', 'anisotropyValue'),
             ('_AnisotropyValue2', 'anisotropyValue2'),
             ('_AnisotropyRange2', 'anisotropyRange2'),
+            ('_AnisotropyDirX', 'anisotropyDirectionX'),
             ('_AnisotropyEdgeFade', 'anisotropyEdgeFade'),
+            ('_SpecBumpScale', 'specBumpScale'),
+            ('_LineAmount', 'lineAmount'),
+            ('_LineValue', 'lineValue'),
+            ('_LineIntensity', 'lineIntensity'),
+            ('_LineRange', 'lineRange'),
+            ('_LineSaturation', 'lineSaturation'),
             ('_FurDyeIntensity', 'furDyeIntensity'),
             ('_OutlineWidth', 'outlineWidth'),
             ('_OutlineColorBrightness', 'outlineBrightness'),
@@ -334,6 +361,8 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
             props['lineMapScale'] = tex_scales['_LineMap']
         if '_LineMap' in tex_offsets:
             props['lineMapOffset'] = tex_offsets['_LineMap']
+        if '_AnisotropyColor2' in colors:
+            props['anisotropyColor2'] = colors['_AnisotropyColor2']
 
         if '_SDFRimColor' in colors:
             props['sdfRimColor'] = colors['_SDFRimColor']
@@ -617,14 +646,21 @@ def describe_package(pkg_dir: Path) -> dict:
     # Synthesize LOD0 parts from official [Render*] sections when no [Part*] exists
     if not parts and renders:
         synth_groups: dict[str, dict] = {}
+        has_actor_meshes = any(r['asset'].lower().startswith('s_actor_') for r in renders.values())
         for rkey, rinfo in renders.items():
             asset = rinfo.get('asset') or rkey
-            if re.search(r'_lod[1-9]\b', asset, re.I):
+            # Layered fur uses names such as fur_01_lod0_20 and fur_01_lod1_8.
+            # The number after the LOD is part of the mesh name.
+            if re.search(r'_lod[1-9]\d*(?:_|$)', asset, re.I):
                 continue
             pname = re.sub(r'^S_actor_(?:lod_)?[a-z0-9]+_', '', asset, flags=re.I)
             pname = re.sub(r'_lod0$', '', pname, flags=re.I) or asset
             lower_asset = asset.lower()
-            default_visible = not ('vfx' in lower_asset or 'toppotential' in lower_asset)
+            effect = 'vfx' in lower_asset or 'toppotential' in lower_asset or '_skill_' in lower_asset
+            # Character prefabs may carry weapons which the motion controller
+            # shows only during a cue. A standalone prop can consist entirely of S_wpn meshes.
+            weapon = has_actor_meshes and lower_asset.startswith('s_wpn_')
+            default_visible = not (effect or weapon)
             parts[pname] = {
                 'mesh': rinfo.get('mesh') or '',
                 'visible': '',
@@ -639,7 +675,7 @@ def describe_package(pkg_dir: Path) -> dict:
                 gkey, glabel = ('hair', 'Hair')
             elif 'body' in lower_asset:
                 gkey, glabel = ('body', 'Body')
-            elif 'vfx' in lower_asset or 'toppotential' in lower_asset:
+            elif effect:
                 gkey, glabel = ('vfx', 'Effects')
             else:
                 gkey, glabel = ('cloth', 'Outfit')
@@ -680,7 +716,10 @@ def register(registry: dict) -> None:
         if not isinstance(params, dict):
             raise invalid_params('viewer.describe expects an object')
         raw_path = str(params.get('path') or '').strip()
-        if raw_path:
+        if params.get('prefab'):
+            from studio.core.viewer_index import export_package
+            pkg_dir = export_package(ctx.data_root, str(params['prefab']), ctx.settings().get('game_dir'))
+        elif raw_path:
             pkg_dir = Path(raw_path)
         else:
             folder = str(params.get('folder') or '')
@@ -840,7 +879,7 @@ def register(registry: dict) -> None:
         except (ValueError, KeyError, TypeError) as exc:
             raise invalid_params(str(exc))
         refs = {}
-        if params['kind'] in ('props', 'effects'):
+        if params['kind'] in ('props', 'effects', 'models'):
             for uri, tex in motion_textures(ctx.data_root, path).items():
                 refs[uri] = {'rootId': ctx.register_dynamic_root('warfarin-motion', tex.parent), 'relativePath': tex.name}
         return {'rootId': ctx.register_dynamic_root('warfarin-motion', path.parent), 'relativePath': path.name, 'dependencies': refs}
@@ -850,6 +889,13 @@ def register(registry: dict) -> None:
         emitters, directory = potential_emitters(ctx.data_root,str(params.get('character') or ''))
         root = ctx.register_dynamic_root('warfarin-potential', directory) if directory else None
         return {'rootId': root, 'emitters': emitters}
+
+    def viewer_stage(ctx: ServerContext, params):
+        from studio.core.warfarin_clips import studio_stage_asset
+        path = studio_stage_asset(ctx.data_root)
+        if path is None:
+            return None
+        return {'rootId': ctx.register_dynamic_root('warfarin-stage', path.parent), 'relativePath': path.name}
 
     def viewer_deco_clip(ctx: ServerContext, params):
         """Resolve/cache the companion animation paired with one character clip."""
@@ -927,6 +973,8 @@ def register(registry: dict) -> None:
         if resource_root and Path(resource_root) != ctx.data_root:
             export_roots.append(Path(resource_root) / 'outputs' / 'exports')
 
+        from studio.core.mod_library.scanner import _build_char_token_map, _match_char_from_ini
+        tokens = _build_char_token_map(Path(resource_root or ctx.data_root))
         for base in export_roots:
             if not base.is_dir():
                 continue
@@ -948,7 +996,7 @@ def register(registry: dict) -> None:
                     'name': d.name,
                     'path': resolved,
                     'source': 'exports',
-                    'charDisplay': '导出产物',
+                    'charDisplay': _match_char_from_ini(d / 'mod.ini', tokens)[1],
                     'active': False,
                     'sizeMb': round(total_bytes / (1024 * 1024), 2),
                     'switchCount': 0,
@@ -956,6 +1004,8 @@ def register(registry: dict) -> None:
                 })
 
         order = {'mods': 0, 'exports': 1, 'library': 2, 'official': 3}
+
+        from studio.core.viewer_index import FACILITY_ORDER, MAJOR_POSTMODELS, OPERATOR_ORDER, PROP_ORDER, WEAPON_ORDER, prefab_catalog, package_path
 
         official_roots: list[Path] = [ctx.data_root / 'inputs' / 'eff-character-sources']
         if resource_root and Path(resource_root) != ctx.data_root:
@@ -966,6 +1016,8 @@ def register(registry: dict) -> None:
                 continue
             for d in sorted(base.iterdir(), key=lambda p: p.name.lower()):
                 if not d.is_dir() or not d.name.endswith('.eff') or not (d / 'mod.ini').is_file():
+                    continue
+                if not d.name.startswith('chr_') and d.stem not in PROP_ORDER:
                     continue
                 resolved = str(d.resolve())
                 if resolved.lower() in seen_paths:
@@ -985,13 +1037,90 @@ def register(registry: dict) -> None:
                     'path': resolved,
                     'source': 'official',
                     'charDisplay': char_disp,
+                    'category': 'operator' if d.name.startswith('chr_') else 'prop',
                     'active': False,
                     'sizeMb': 0,
                     'switchCount': 0,
                     'preview': portrait,
                 })
 
-        packages.sort(key=lambda item: (order.get(item['source'], 9), item['name'].lower()))
+        locale_index = 2 if str((params or {}).get('language', '')).startswith('en') else 1
+        local_major = set()
+        operator_copies = []
+        for item in packages:
+            stem = Path(item['name']).stem
+            if item['source'] == 'official' and stem in MAJOR_POSTMODELS:
+                if stem.removesuffix('_postmodel') in OPERATOR_ORDER:
+                    operator_copies.append(item.copy())
+                local_major.add(stem)
+                order_index, *_ = MAJOR_POSTMODELS[stem]
+                item.update(category='npc', catalogOrder=order_index, charDisplay=MAJOR_POSTMODELS[stem][locale_index])
+        packages.extend(operator_copies)
+        preview_dir = ctx.data_root / 'work' / 'viewer-previews' / 'weapon-icons'
+        name_file = preview_dir.parent / 'weapon-names.json'
+        enemy_file = preview_dir.parent / 'enemy-names.json'
+        enemy_icons = preview_dir.parent / 'Texture2D'
+        enemy_root = ctx.register_dynamic_root('viewer-enemy-icons', enemy_icons) if enemy_icons.is_dir() else None
+        lang = 'en' if locale_index == 2 else 'zh'
+        enemy_labels = json.loads(enemy_file.read_text(encoding='utf-8')).get(lang, {}) if enemy_file.is_file() else {}
+        npc_file = preview_dir.parent / 'npc-characters.json'
+        npc_characters = json.loads(npc_file.read_text(encoding='utf-8')) if npc_file.is_file() else {}
+        names = {}
+        if name_file.is_file():
+            translations = json.loads(name_file.read_text(encoding='utf-8'))
+            language = str((params or {}).get('language') or 'zh')
+            names = translations.get('en' if language.startswith('en') else 'zh', {})
+        preview_root = ctx.register_dynamic_root('viewer-official-icons', preview_dir) if preview_dir.is_dir() else None
+        local_names = {p['name'].casefold() for p in packages if p['source'] == 'official'}
+        for prefab, category in prefab_catalog(ctx.data_root).items():
+            stem = Path(prefab).stem
+            if category == 'npc' and (stem not in MAJOR_POSTMODELS or stem in local_major):
+                continue
+            if category == 'weapon' and stem not in WEAPON_ORDER:
+                continue
+            if category == 'prop' and stem + '.eff' in local_names:
+                continue
+            local_source_dirs = {
+                'assets/beyond/dynamicassets/gameplay/actors/postmodels/characters',
+                'assets/beyond/dynamicassets/gameplay/actors/postmodels/abilityentities',
+            }
+            if prefab.rsplit('/', 1)[0] in local_source_dirs and stem.casefold() + '.eff' in local_names:
+                continue
+            preview = None
+            display = names.get(stem, stem.removesuffix('_postmodel'))
+            if category == 'enemy':
+                enemy_id = stem.removesuffix('_postmodel')
+                display = enemy_labels.get(enemy_id) or enemy_id
+                icon = f'adventure_{enemy_id}.png'
+                if enemy_root and (enemy_icons / icon).is_file():
+                    preview = {'rootId': enemy_root, 'relativePath': icon}
+            if category == 'npc':
+                template = 'npc_' + stem.removesuffix('_postmodel')
+                character = roster.get(npc_characters.get(template, ''))
+                if character:
+                    display = character['display_name']
+                    icon_name = f"{character['id']}.png"
+                    if resource_root and (Path(resource_root) / 'assets/character_icons' / icon_name).is_file():
+                        preview = ctx.roots.ref('resource', 'assets', 'character_icons', icon_name)
+            if category == 'weapon' and preview_root and (preview_dir / (stem + '.png')).is_file():
+                preview = {'rootId': preview_root, 'relativePath': stem + '.png'}
+            packages.append({'source': 'official', 'category': category, 'name': stem,
+                             'charDisplay': MAJOR_POSTMODELS[stem][locale_index] if category == 'npc' else display,
+                             'catalogOrder': MAJOR_POSTMODELS[stem][0] if category == 'npc' else 0, 'active': False,
+                             'path': str(package_path(ctx.data_root, prefab)), 'prefab': prefab, 'preview': preview})
+        packages = [item for item in packages if item.get('category') != 'operator'
+                    or Path(item['name']).stem.removesuffix('_postmodel') in OPERATOR_ORDER]
+        for item in packages:
+            if item.get('category') == 'operator':
+                item['catalogOrder'] = OPERATOR_ORDER[Path(item['name']).stem.removesuffix('_postmodel')]
+            elif item.get('category') == 'prop':
+                item['catalogOrder'] = PROP_ORDER[Path(item['name']).stem]
+            elif item.get('category') == 'facility':
+                item['catalogOrder'] = FACILITY_ORDER[item['name']]
+        packages.sort(key=lambda item: (order.get(item['source'], 9),
+                                        WEAPON_ORDER.get(item['name'], len(WEAPON_ORDER))
+                                        if item.get('category') == 'weapon' else item.get('catalogOrder', 0),
+                                        item['name'].lower()))
         return {'packages': packages}
 
     def viewer_face_rig(ctx: ServerContext, params):
@@ -1007,6 +1136,7 @@ def register(registry: dict) -> None:
     registry['viewer.texture'] = viewer_texture
     registry['viewer.motionAsset'] = viewer_motion_asset
     registry['viewer.potential'] = viewer_potential
+    registry['viewer.stage'] = viewer_stage
     registry['viewer.clips'] = viewer_clips
     registry['viewer.fetchClip'] = viewer_fetch_clip
     registry['viewer.decoClip'] = viewer_deco_clip

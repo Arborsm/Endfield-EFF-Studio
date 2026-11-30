@@ -12,7 +12,9 @@ import { MotionPlayer, type MotionPlayback } from './motionProgram';
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { ViewAxes } from './ViewAxes';
+import { ParticleDepth, depthByRenderer } from './particleDepth';
 import { captureBackdrop } from './stageBackdrop';
+import { loadStudioStage } from './studioStage';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ViewerAnimator, type PlaybackState } from './animation';
 import { FaceExpressionRig, type WarfarinFaceRigData } from './faceRig';
@@ -28,6 +30,7 @@ import {
 } from './effToonMaterial';
 
 export interface ScenePart {
+    catalogMesh?: THREE.Mesh;
     name: string;
     geometry: THREE.BufferGeometry;
     materialSlotCount: number;
@@ -47,6 +50,11 @@ export function disposeSceneParts(parts: ScenePart[]) {
         part.geometry.dispose();
         part.skeleton?.dispose();
         for (const material of part.materials ?? []) materials.add(material);
+        if (part.catalogMesh) {
+            for (const material of part.materials ?? [])
+                for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value);
+            if (part.catalogMesh instanceof THREE.SkinnedMesh) part.catalogMesh.skeleton.dispose();
+        }
     }
     for (const material of materials) {
         const uniforms = (material as THREE.ShaderMaterial).uniforms ?? {};
@@ -59,6 +67,8 @@ export function disposeSceneParts(parts: ScenePart[]) {
 }
 
 export interface PerfStats {
+    cpuMs: number;
+    gpuMs: number | null;
     frameAvgMs: number;
     frameP95Ms: number;
     fps: number;
@@ -76,6 +86,7 @@ export type CameraPreset = 'portrait' | 'full' | 'upper' | 'face' | 'back' | 'le
 
 export interface StageOptions {
     studioLight: boolean;
+    studioBackground?: boolean;
     showFloorRings: boolean;
     showGroundShadow: boolean;
     showGrid: boolean;
@@ -236,6 +247,7 @@ export function EffScene({
         camera.position.set(0.9, 1.35, 4.7);
 
         const renderer = new THREE.WebGLRenderer({
+            stencil: true,
             alpha: true,
             antialias: true,
             preserveDrawingBuffer: false,
@@ -297,6 +309,20 @@ export function EffScene({
         const floorMesh = new THREE.Mesh(floorGeo, floorMat);
         floorMesh.position.y = 0.0005;
         scene.add(floorMesh);
+        let studioStage: Awaited<ReturnType<typeof loadStudioStage>> = null;
+        let stageDisposed = false;
+        const syncStudio = (opts: StageOptions) => {
+            const active = opts.studioBackground ?? true;
+            studioStage?.configure(active, opts.studioLight, opts.showFloorRings);
+            floorMesh.visible = opts.showFloorRings && !(active && studioStage);
+        };
+        void loadStudioStage().then(loaded => {
+            if (stageDisposed) { loaded?.dispose(); return; }
+            if (!loaded || !stateRef.current) return;
+            studioStage = loaded;
+            scene.add(loaded.model);
+            syncStudio(stateRef.current.stage);
+        }).catch(() => { /* The procedural floor also works offline without a cached studio. */ });
 
         const shadowPlaneGeo = new THREE.PlaneGeometry(4.5, 4.5);
         shadowPlaneGeo.rotateX(-Math.PI / 2);
@@ -454,6 +480,21 @@ export function EffScene({
         };
 
         const frameTimes: number[] = [];
+        const softDepth = new ParticleDepth();
+        depthByRenderer.set(renderer,softDepth);
+        const gl = renderer.getContext() as WebGL2RenderingContext;
+        let timer: {TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number} | null | undefined;
+        let query: WebGLQuery | null = null;
+        let pending = false;
+        let cpuTotal = 0, cpuSamples = 0, gpuTotal = 0, gpuSamples = 0;
+        const resetTiming = () => {
+            if (query) gl.deleteQuery(query);
+            query = null;
+            pending = false;
+            timer = undefined;
+            cpuTotal = cpuSamples = gpuTotal = gpuSamples = 0;
+        };
+        renderer.domElement.addEventListener('webglcontextlost', resetTiming);
         let lastFrameAt = performance.now();
         let lastStatsPush = 0;
         let lastPlaybackPush = 0;
@@ -518,13 +559,43 @@ export function EffScene({
                             if (st.faceAxes && shader.uniforms?.faceForward && shader.uniforms?.faceRight) {
                                 shader.uniforms.faceForward.value.copy(st.faceAxes.forward);
                                 shader.uniforms.faceRight.value.copy(st.faceAxes.right);
+                                shader.uniforms.hairHeadBasis?.value.setFromMatrix4(st.faceAxes.delta);
                             }
                             updateEffToonFrame(mat, studioCam.active, st.shading, vw, vh, lDir);
                         }
                     }
                 }
                 if(centerMark.visible)centerMark.position.copy(controls.target);
+                const measuring = Boolean(onStatsRef.current);
+                if (!measuring && timer !== undefined) resetTiming();
+                if (measuring && timer === undefined && !gl.isContextLost()) {
+                    timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+                    if (timer) query = gl.createQuery();
+                }
+                if (timer && query && pending) {
+                    if (gl.getParameter(timer.GPU_DISJOINT_EXT)) {
+                        gl.deleteQuery(query);
+                        query = gl.createQuery();
+                        gpuTotal = gpuSamples = 0;
+                        pending = false;
+                    } else if (gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
+                        gpuTotal += gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;
+                        gpuSamples++;
+                        pending = false;
+                    }
+                }
+                const activeQuery = pending ? null : query;
+                if (timer && activeQuery) gl.beginQuery(timer.TIME_ELAPSED_EXT, activeQuery);
+                softDepth.capture(st.renderer,st.scene,studioCam.active);
                 st.renderer.render(st.scene, studioCam.active);
+                if (timer && activeQuery) {
+                    gl.endQuery(timer.TIME_ELAPSED_EXT);
+                    pending = true;
+                }
+                if (measuring) {
+                    cpuTotal += performance.now() - now;
+                    cpuSamples++;
+                }
 
                 if (onStatsRef.current && now - lastStatsPush > 240) {
                     lastStatsPush = now;
@@ -532,6 +603,8 @@ export function EffScene({
                     const avg = sorted.reduce((acc, v) => acc + v, 0) / Math.max(1, sorted.length);
                     const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? avg;
                     onStatsRef.current({
+                        cpuMs: cpuTotal / cpuSamples,
+                        gpuMs: gpuSamples ? gpuTotal / gpuSamples : null,
                         frameAvgMs: avg,
                         frameP95Ms: p95,
                         fps: avg > 0 ? Math.round(1000 / avg) : 0,
@@ -544,6 +617,7 @@ export function EffScene({
                         height: mount.clientHeight || 1,
                         dpr,
                     });
+                    cpuTotal = cpuSamples = gpuTotal = gpuSamples = 0;
                 }
 
                 if (onPlaybackRef.current && now - lastPlaybackPush > 66) {
@@ -610,7 +684,7 @@ export function EffScene({
                 const st = stateRef.current;
                 if (!st) return;
                 st.stage = { ...opts };
-                st.floorMesh.visible = opts.showFloorRings;
+                syncStudio(opts);
                 (st.floorMesh.material as THREE.MeshBasicMaterial).map = opts.studioLight
                     ? st.floorLightTex
                     : st.floorDarkTex;
@@ -777,6 +851,9 @@ export function EffScene({
 
         return () => {
             cancelAnimationFrame(raf);
+            softDepth.dispose();
+            renderer.domElement.removeEventListener('webglcontextlost', resetTiming);
+            resetTiming();
             observer.disconnect();
             animator.stop();
             stateRef.current?.faceRig?.dispose();
@@ -790,6 +867,8 @@ export function EffScene({
             eyeOverlays.clear();
             bones?.dispose();centerMark.geometry.dispose();centerMark.material.dispose();
             floorGeo.dispose();
+            stageDisposed = true;
+            studioStage?.dispose();
             floorMat.dispose();
             floorLightTex.dispose();
             floorDarkTex.dispose();
@@ -834,9 +913,29 @@ export function EffScene({
         st.companionSkeletonRootRef = undefined;
         st.faceAxes = null;
         const addedSkeletonRoots = new Set<THREE.Bone>();
+        const catalogRoots = new Set<THREE.Object3D>();
 
         for (const part of parts) {
+            if (part.catalogMesh) {
+                const mesh = part.catalogMesh;
+                let root: THREE.Object3D = mesh;
+                while (root.parent && root.parent !== st.scene) root = root.parent;
+                if (!catalogRoots.has(root)) {st.scene.add(root); catalogRoots.add(root);}
+                st.meshes.set(part.name, mesh);
+                st.partVisibility.set(part.name, mesh.visible);
+                continue;
+            }
             const partMats = part.materials ?? materials;
+            for (const material of partMats) {
+                const role = material.userData.role;
+                const hair = role === 'hair' || role === 'hairt';
+                if (hair || material.depthWrite) {
+                    material.stencilWrite = true;
+                    material.stencilWriteMask = 1;
+                    material.stencilRef = hair ? 1 : 0;
+                    material.stencilZPass = THREE.ReplaceStencilOp;
+                }
+            }
             let mesh: THREE.Mesh;
             if (part.skeleton) {
                 const skinned = new THREE.SkinnedMesh(part.geometry, partMats);
@@ -931,6 +1030,12 @@ export function EffScene({
                     cloned.transparent = true;
                     cloned.depthWrite = false;
                     cloned.depthFunc = THREE.GreaterDepth;
+                    // Only hair may reveal an otherwise occluded eye or brow.
+                    cloned.stencilWrite = true;
+                    cloned.stencilWriteMask = 0;
+                    cloned.stencilFuncMask = 1;
+                    cloned.stencilRef = 1;
+                    cloned.stencilFunc = THREE.EqualStencilFunc;
                     if (cloned.uniforms?.roleOpacity) {
                         cloned.uniforms.roleOpacity.value = role === 'eye' ? 0.34 : 0.24;
                     }
@@ -983,7 +1088,10 @@ export function EffScene({
         if (st.faceRigData && st.skeletonRootRef) {
             st.faceRig = new FaceExpressionRig(st.faceRigData, st.skeletonRootRef);
         }
-        return () => disposeSceneParts(parts);
+        return () => {
+            for (const root of catalogRoots) root.removeFromParent();
+            disposeSceneParts(parts);
+        };
     }, [parts, materials]);
 
     return <>

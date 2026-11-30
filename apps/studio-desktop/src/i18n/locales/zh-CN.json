@@ -411,6 +411,7 @@
     }
   },
   "viewer": {
+    "axisViews": {"right":"右视图","left":"左视图","top":"顶视图","bottom":"底视图","front":"前视图","back":"后视图"},
     "voiceMenu": "游戏语音",
     "missingMotionAssets": "有 {{count}} 项动作素材加载失败，点击动作可重试。",
     "packagePath": "输入已导出的 EFF 模组包目录路径",

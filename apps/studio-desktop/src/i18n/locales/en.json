@@ -411,6 +411,7 @@
     }
   },
   "viewer": {
+    "axisViews": {"right":"Right view","left":"Left view","top":"Top view","bottom":"Bottom view","front":"Front view","back":"Back view"},
     "voiceMenu": "Game voice",
     "missingMotionAssets": "{{count}} motion assets could not load. Select the animation to retry.",
     "packagePath": "Path to an exported EFF package directory",

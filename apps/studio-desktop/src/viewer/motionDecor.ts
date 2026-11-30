@@ -1,18 +1,32 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+
+export async function loadStudioGltf(kind: string, file: string) {
+    type Ref = {rootId:string; relativePath:string};
+    const ref = await call<Ref & {dependencies: Record<string,Ref>}>('viewer.motionAsset', {kind,file});
+    const url = studioFileUrl(ref.rootId, ref.relativePath);
+    const urls = new Map(Object.entries(ref.dependencies ?? {}).map(([uri,r]) =>
+        [new URL(uri,url).href, studioFileUrl(r.rootId,r.relativePath)]));
+    const manager = new THREE.LoadingManager().setURLModifier(request => urls.get(new URL(request,url).href) ?? request);
+    return new GLTFLoader(manager).loadAsync(url);
+}
 import { call } from '../rpc/client';
 import { particleMaterial } from './particleMaterial';
+import { createEffToonMaterial, updateEffToonFrame } from './effToonMaterial';
+import { resolveCharacterLighting } from './data/efmiLighting';
+import { createMeshEffectMaterial } from './meshEffectMaterial';
 import { loadClip } from './animation';
 import { studioFileUrl } from '../files/studioFileUrl';
 
 type Keys = number[][];
 interface Curve {property: string; component?: string; points: Keys}
 export interface DecorAsset {
-    file: string; kind: 'static' | 'effect' | 'particles'; mount?: string; particles?: string;
+    assetKind?: 'models'; scale?:number;
+    file: string; kind: 'static' | 'deco' | 'effect' | 'particles'; mount?: string; particles?: string;
     animation?: {file?:string;loop?:boolean;visible?:Record<string,Keys>}; systems?:string[];
     materials?: {node: number; slot: number; curves: Curve[]}[];
 }
-export interface DecorCue {visible?: Record<string, Keys>; start?: number; end?: number; shows?: boolean; offset?:number[]; spawnPose?:{pos:number[];rot:number[]}; rootPath?:{rate:number;pos:number[];rot:number[]}}
+export interface DecorCue {file?:string|null; loop?:boolean;visible?: Record<string, Keys>; start?: number; end?: number; shows?: boolean; offset?:number[]; spawnPose?:{pos:number[];rot:number[]}; rootPath?:{rate:number;pos:number[];rot:number[]}}
 export interface DecorCatalog {assets: Record<string, DecorAsset>; assetClips: Record<string, Record<string, DecorCue>>}
 export interface PreparedDecoration {montage?:boolean;object: THREE.Group; kind: DecorAsset['kind']; sample: (time: number, cue: DecorCue) => void; cue: DecorCue}
 
@@ -30,21 +44,32 @@ export function sampleCurve(keys: Keys | undefined, time: number, fallback: numb
 }
 
 interface Range {min?: number; max?: number; c?: number}
+interface SheetCurve {m: number; min?: number | Keys; max?: number | Keys; mul?: number; c?: number}
+function sheetValue(curve: SheetCurve | undefined, time: number, rand: number) {
+    const value = (side: number | Keys | undefined) => Array.isArray(side)
+        ? sampleCurve(side, time, 0) * (curve?.mul ?? 1) : side ?? 0;
+    if (!curve?.m) return curve?.c ?? 0;
+    return curve.m === 1 ? value(curve.max) : THREE.MathUtils.lerp(value(curve.min), value(curve.max), rand);
+}
 interface Gradient {c: Keys; a: Keys}
 interface ParticleColor {c?: number[]; max?: Gradient | number[]; min?: number[]}
 function gradientChannels(gradient?: Gradient) {
     return [1, 2, 3].map(channel => gradient?.c.map(row => [row[0], row[channel]]));
 }
 interface ParticleSystem {
-    path:string; node: number; main: {startDelay?: Range; randomSeed: number; looping: boolean; Qn7r: number};
-    renderer: {materials: number[];meshes?:number[];mode: number};
-    initial: {Q3n9: Range; Q9ld: Range; Q7p2: Range; Q9no?: ParticleColor; Qfr0?: Range; Q18p?: number;
+    path:string; node: number; main: {startDelay?: Range; randomSeed: number; looping: boolean; Qn7r: number; Qjjk?:number; Qz99?:number; Ql3g?:number};
+    renderer: {materials: number[];meshes?:number[];mode: number;align?:number;maxSize?:number;Qix9?:number;pivot?:number[];Qu76?:number;Qcy0?:number};
+    initial: {Q3n9: Range; Q9ld: Range; Q7p2: Range; Q9no?: ParticleColor; Qfr0?: Range; Q18p?: number; Q54s?:SheetCurve;
         Qtd8?: boolean; Quy5?: Range; Q1ya?: Range; Qh46?: boolean; Q6wq?: Range; Qc9n?: Range};
     modules: {
+        Qyiz?: {mode: number; Qpij: number; Qo6r: number; Q829: number; Qrvy?: number; randomRow?: boolean;
+            rowIndex: number; cycles: number; Q6wc: number; fps: number; Qf8n: SheetCurve; startFrame: SheetCurve;
+            Qdd1?: number; Qn0k?: number};
         Q334?: {Qrse?: Range; Qogt?: {time: number; Qtjr: Range; Qsoo?: number; Q13s?: number; probability?: number}[]};
-        Q3ft?: {radius?: {value: number}; angle?: number};
+        Q3ft?: {type?: number; radius?: {value: number}; angle?: number; arc?: {value?: number; mode?: number; speed?: SheetCurve; spread?: number}; Qrqm?: number};
         Q57w?: {gradient?: {max?: {a: Keys; c: Keys}}};
         Qt08?: {curve: {max?: Keys; mul?: number}};
+        Qhky?: {x?:Range; y?:Range; curve?:Range; Q50k?:boolean};
     };
 }
 async function fileUrl(kind: string, file: string) {
@@ -79,9 +104,11 @@ export function particleBirthSlots(times: number[], capacity: number, lifetime: 
     return slots;
 }
 
-async function particleSampler(gltf: GLTF, system: ParticleSystem, textures: Set<THREE.Texture>) {
+type MountPath = NonNullable<DecorCue['rootPath']>;
+async function particleSampler(gltf: GLTF, system: ParticleSystem, textures: Set<THREE.Texture>,
+    paths: Record<string, MountPath>, modelSpace: THREE.Object3D) {
     const node: THREE.Object3D = await gltf.parser.getDependency('node', system.node);
-    if(!system.renderer || system.renderer.materials[0]==null)return ()=>{};
+    if(!system.renderer || system.renderer.materials[0]==null || system.renderer.mode===5)return ()=>{};
     const meshIndex=system.renderer.mode===4?system.renderer.meshes?.[0]:undefined;
     const template:THREE.Mesh | undefined=meshIndex == null ? undefined : await gltf.parser.getDependency('mesh',meshIndex);
     if(system.renderer.mode===4 && !template?.isMesh)return ()=>{};
@@ -110,6 +137,73 @@ async function particleSampler(gltf: GLTF, system: ParticleSystem, textures: Set
         const sprite = template ? new THREE.Mesh(template.geometry, new THREE.MeshBasicMaterial({...settings,side:THREE.DoubleSide}))
             : new THREE.Sprite(new THREE.SpriteMaterial(settings));
         effect.configure(sprite.material);
+        if (modules.Qyiz?.mode === 0) {
+            const frame = new THREE.Vector4(0, 0, 1, 1);
+            sprite.userData.sheetFrame = frame;
+            const material = sprite.material;
+            const configure = material.onBeforeCompile.bind(material);
+            const programKey = material.customProgramCacheKey();
+            material.customProgramCacheKey = () => programKey + '-sheet';
+            material.onBeforeCompile = (shader, renderer) => {
+                configure(shader, renderer);
+                shader.uniforms.sheetFrame = {value: frame};
+                shader.vertexShader = 'uniform vec4 sheetFrame;\n' + shader.vertexShader.replace(
+                    '#include <uv_vertex>', `#include <uv_vertex>
+                    vMapUv.x = sheetFrame.x + vMapUv.x * sheetFrame.z;
+                    vMapUv.y = 1.0 - (sheetFrame.y + (1.0 - vMapUv.y) * sheetFrame.w);`);
+            };
+        }
+        if (sprite instanceof THREE.Sprite && system.renderer.mode === 1) {
+            const {pivot = [0,0,0], Qix9 = 0, maxSize = 0.5, Qu76 = 2, Qcy0 = 0} = system.renderer;
+            const material = sprite.material;
+            const configure = material.onBeforeCompile.bind(material);
+            const programKey = material.customProgramCacheKey();
+            const velocity = new THREE.Vector3();
+            sprite.userData.stretchVelocity = velocity;
+            material.customProgramCacheKey = () => programKey + '-velocity-stretch';
+            material.onBeforeCompile = (shader, renderer) => {
+                configure(shader, renderer);
+                shader.uniforms.localVelocity = {value:velocity};
+                shader.uniforms.stretchSettings = {value:new THREE.Vector4(Qix9,maxSize,Qu76,Qcy0)};
+                shader.uniforms.stretchPivot = {value:new THREE.Vector2(pivot[0],pivot[1])};
+                shader.vertexShader = 'uniform vec3 localVelocity; uniform vec4 stretchSettings; uniform vec2 stretchPivot;\n'
+                    + shader.vertexShader.replace('mvPosition.xy += rotatedPosition;', `
+                        vec3 velocity = mat3(viewMatrix) * (
+                            normalize(modelMatrix[0].xyz) * localVelocity.x +
+                            normalize(modelMatrix[1].xyz) * localVelocity.y +
+                            normalize(modelMatrix[2].xyz) * localVelocity.z);
+                        float speed = length(velocity);
+                        float viewWidth = 2.0 * (isPerspectiveMatrix(projectionMatrix) ? max(-mvPosition.z, 0.0001) : 1.0) / projectionMatrix[0][0];
+                        float largest = max(max(scale.x,scale.y), 0.000001);
+                        float width = scale.x * clamp(largest, stretchSettings.x*viewWidth, stretchSettings.y*viewWidth) / largest;
+                        vec3 head = mvPosition.xyz;
+                        vec3 tail = head;
+                        if (speed > 0.00001) {
+                            head += velocity / speed * (2.0 * stretchPivot.y * scale.y);
+                            tail = head - velocity * (stretchSettings.w + stretchSettings.z * scale.y / speed);
+                        }
+                        vec2 side = vec2(head.z*tail.y-head.y*tail.z,head.x*tail.z-head.z*tail.x);
+                        side = length(side)>0.00000001 ? normalize(side) : vec2(1.0,0.0);
+                        mvPosition.xyz = mix(head,tail,position.x+0.5);
+                        mvPosition.xy += side * width * (position.y+stretchPivot.x);`);
+            };
+        }
+        if (sprite instanceof THREE.Sprite && system.renderer.mode === 0 && !system.renderer.align) {
+            const {pivot = [0,0,0], Qix9 = 0, maxSize = 0.5} = system.renderer;
+            sprite.center.set(0.5 + pivot[0], 0.5 + pivot[1]);
+            const material = sprite.material;
+            const configure = material.onBeforeCompile.bind(material);
+            const programKey = material.customProgramCacheKey();
+            material.customProgramCacheKey = () => programKey + '-view-size';
+            material.onBeforeCompile = (shader, renderer) => {
+                configure(shader, renderer);
+                shader.uniforms.screenSizeRange = {value:new THREE.Vector2(Qix9, maxSize)};
+                shader.vertexShader = 'uniform vec2 screenSizeRange;\n' + shader.vertexShader.replace('vec2 alignedPosition =', `
+                    float viewWidth = 2.0 * (isPerspectiveMatrix(projectionMatrix) ? max(-mvPosition.z, 0.0001) : 1.0) / projectionMatrix[0][0];
+                    scale = clamp(scale, vec2(screenSizeRange.x * viewWidth), vec2(screenSizeRange.y * viewWidth));
+                    vec2 alignedPosition =`);
+            };
+        }
         sprite.renderOrder = effect.order;
         node.add(sprite);
         return sprite;
@@ -120,10 +214,42 @@ async function particleSampler(gltf: GLTF, system: ParticleSystem, textures: Set
     const upper = initialColor?.max;
     const birthGradient = Array.isArray(upper) ? undefined : upper;
     const birthColors = gradientChannels(birthGradient);
-    return (time: number) => {
+    const localMesh = template && system.renderer.align===2 && !main.Qz99;
+    const correction = new THREE.Matrix4(), inverse = new THREE.Matrix4();
+    const origin = new THREE.Vector3(), orientation = new THREE.Quaternion(), scale = new THREE.Vector3();
+    const birthMatrix = new THREE.Matrix4(), relativeEmitter = new THREE.Matrix4(), worldToEmitter = new THREE.Matrix4();
+    const birthPos = new THREE.Vector3(), nextPos = new THREE.Vector3(), birthRot = new THREE.Quaternion(), nextRot = new THREE.Quaternion();
+    const mountScale = new THREE.Vector3(), modelScale = new THREE.Vector3();
+    const gravityAxis = new THREE.Vector3(), inverseBasis = new THREE.Matrix3();
+    return (time: number, clipFile: string) => {
         effect.clock.value = time;
-        time -= main.startDelay?.c ?? 0;
+        const delay = main.startDelay?.c ?? 0;
+        const simulationSpeed = main.Ql3g || 1;
+        time = time * simulationSpeed - delay;
+        if(initial.Q54s){
+            node.updateWorldMatrix(true,false);
+            inverseBasis.setFromMatrix4(node.matrixWorld).invert();
+            gravityAxis.set(0,-9.81,0).applyMatrix3(inverseBasis);
+        }
+        const elapsed = time;
         if(main.looping && main.Qn7r>0 && time>0) time %= main.Qn7r;
+        const path = main.Qz99 === 1 ? paths[clipFile] : undefined;
+        if (path?.pos.length && gltf.scene.parent) {
+            node.updateWorldMatrix(true,false);
+            modelSpace.updateWorldMatrix(true,false);
+            worldToEmitter.copy(node.matrixWorld).invert();
+            relativeEmitter.copy(gltf.scene.matrixWorld).invert().multiply(node.matrixWorld);
+            mountScale.setFromMatrixScale(gltf.scene.parent.matrixWorld)
+                .divide(modelScale.setFromMatrixScale(modelSpace.matrixWorld));
+        }
+        if (localMesh) {
+            node.updateWorldMatrix(true,false);
+            node.matrixWorld.decompose(origin,orientation,scale);
+            if(main.Qjjk===1) scale.copy(node.scale);
+            if(main.Qjjk===2) scale.setScalar(1);
+            correction.compose(origin,orientation,scale);
+            correction.premultiply(inverse.copy(node.matrixWorld).invert());
+        }
         sprites.forEach((s,i)=>{
             const births = slots[i];
             const birth = births.find(b => b.end > time);
@@ -132,9 +258,74 @@ async function particleSampler(gltf: GLTF, system: ParticleSystem, textures: Set
             const {id, start, end} = birth;
             const seed = main.randomSeed, r = random(id, seed);
             const age = time-start, t = age/(end-start), az = random(id+1,seed)*Math.PI*2;
+            const sheet = modules.Qyiz;
+            const frame: THREE.Vector4 | undefined = s.userData.sheetFrame;
+            if (sheet && frame) {
+                const cols = Math.max(1, sheet.Qpij ?? 1), rows = Math.max(1, sheet.Qo6r ?? 1);
+                const oneRow = sheet.Q829 === 1;
+                const frames = oneRow ? cols : cols * rows;
+                const fpsMode = sheet.Q6wc === 2;
+                const sampleTime = fpsMode ? THREE.MathUtils.euclideanModulo(age * (sheet.fps ?? 30) / frames, 1) : t;
+                const progress = sheetValue(sheet.Qf8n, sampleTime, random(id+11,seed));
+                const offset = sheetValue(sheet.startFrame, start / main.Qn7r, random(id+12,seed));
+                const phase = progress * (fpsMode ? 1 : Math.max(0, sheet.cycles ?? 1)) + offset;
+                const index = Math.floor((phase - Math.floor(phase)) * frames);
+                const randomRow = sheet.Qrvy === 1 || (sheet.Qrvy == null && sheet.randomRow);
+                const row = oneRow ? (randomRow ? Math.floor(random(id+13,seed)*rows) : Math.min(sheet.rowIndex ?? 0, rows-1)) : Math.floor(index/cols);
+                const flipX = random(id+14,seed) < (sheet.Qdd1 ?? 0);
+                const flipY = random(id+15,seed) < (sheet.Qn0k ?? 0);
+                frame.set((index%cols + Number(flipX))/cols, 1-(row+1-Number(flipY))/rows,
+                    (flipX ? -1 : 1)/cols, (flipY ? -1 : 1)/rows);
+            }
             const angle = THREE.MathUtils.degToRad(modules.Q3ft?.angle ?? 0)*r;
             const speed = pick(initial.Q7p2,random(id+2,seed),0), radial = (modules.Q3ft?.radius?.value ?? 0)*Math.sqrt(r) + age*speed*Math.sin(angle);
             s.position.set(radial*Math.cos(az),radial*Math.sin(az),age*speed*Math.cos(angle));
+            const velocity: THREE.Vector3 | undefined = s.userData.stretchVelocity;
+            velocity?.set(Math.sin(angle)*Math.cos(az), Math.sin(angle)*Math.sin(az), Math.cos(angle)).multiplyScalar(speed);
+            const shape = modules.Q3ft;
+            if (shape && (shape.type===10 || shape.type===11 || shape.type===17)) {
+                const arc=shape.arc;
+                const turns=start*sheetValue(arc?.speed,0,.5);
+                let phase=random(id+1,seed);
+                if(arc?.mode===1 || arc?.mode===2) {
+                    phase=THREE.MathUtils.euclideanModulo(turns,1);
+                    if(arc.mode===2 && Math.floor(turns)%2===1) phase=1-phase;
+                }
+                if(arc?.spread && arc.spread>0) phase=Math.floor(phase/arc.spread)*arc.spread;
+                const theta=THREE.MathUtils.degToRad(arc?.value ?? 360)*phase;
+                const inner=Math.max(0,1-(shape.Qrqm ?? 1));
+                const radius=(shape.radius?.value ?? 1)*(shape.type===11?1:Math.sqrt(inner*inner+r*(1-inner*inner)));
+                const x=Math.cos(theta), y=Math.sin(theta);
+                s.position.set(x*(radius+age*speed),y*(radius+age*speed),0);
+                velocity?.set(x*speed,y*speed,0);
+            }
+            if (shape?.type === 4 && !shape.arc?.mode) {
+                const azimuth = random(id+1,seed) * THREE.MathUtils.degToRad(shape.arc?.value ?? 360);
+                const inner = Math.max(0,1-(shape.Qrqm ?? 1));
+                const fraction = Math.sqrt(inner*inner + r*(1-inner*inner));
+                const x = Math.cos(azimuth)*fraction, y = Math.sin(azimuth)*fraction;
+                const cone = THREE.MathUtils.degToRad(shape.angle ?? 25);
+                const dx = x*Math.sin(cone), dy = y*Math.sin(cone), dz = Math.cos(cone);
+                const rate = speed / (Math.hypot(dx,dy,dz) || 1);
+                const radius = shape.radius?.value ?? 1;
+                s.position.set(x*radius+age*dx*rate, y*radius+age*dy*rate, age*dz*rate);
+                velocity?.set(dx*rate,dy*rate,dz*rate);
+            }
+            if (path?.pos.length && gltf.scene.parent) {
+                const frame = THREE.MathUtils.clamp((elapsed-time+delay+start)*path.rate/simulationSpeed,0,path.pos.length/3-1);
+                const left = Math.floor(frame), right = Math.ceil(frame), mix = frame-left;
+                birthPos.fromArray(path.pos,left*3).lerp(nextPos.fromArray(path.pos,right*3),mix);
+                birthRot.fromArray(path.rot,left*4).slerp(nextRot.fromArray(path.rot,right*4),mix);
+                birthMatrix.compose(birthPos,birthRot,mountScale).multiply(relativeEmitter)
+                    .premultiply(modelSpace.matrixWorld).premultiply(worldToEmitter);
+                s.position.applyMatrix4(birthMatrix);
+                if (velocity) velocity.applyMatrix3(new THREE.Matrix3().setFromMatrix4(birthMatrix));
+            }
+            if(initial.Q54s){
+                const gravity=sheetValue(initial.Q54s,start/main.Qn7r,random(id+17,seed));
+                s.position.addScaledVector(gravityAxis,.5*gravity*age*age);
+                velocity?.addScaledVector(gravityAxis,gravity*age);
+            }
             const scale = modules.Qt08?.curve;
             const size = pick(initial.Q9ld, r, 0.05);
             const factor = (scale?.mul ?? 1) * sampleCurve(scale?.max, t, 1);
@@ -153,10 +344,19 @@ async function particleSampler(gltf: GLTF, system: ParticleSystem, textures: Set
                 THREE.SRGBColorSpace,
             );
             s.material.opacity = birthChannel(3) * sampleCurve(gradient?.a,t,1);
-            const rotation = pick(initial.Qfr0, r, 0);
+            const spin = modules.Qhky;
+            const rotation = pick(initial.Qfr0, r, 0) + age*pick(spin?.curve,r,0);
             if (s instanceof THREE.Sprite) s.material.rotation = -rotation;
-            else s.rotation.set(initial.Qtd8 ? pick(initial.Quy5, r, 0) : 0,
-                initial.Qtd8 ? -pick(initial.Q1ya, r, 0) : 0, -rotation);
+            else {
+                const x = (initial.Qtd8 ? pick(initial.Quy5,r,0) : 0) + (spin?.Q50k ? age*pick(spin.x,r,0) : 0);
+                const y = (initial.Qtd8 ? pick(initial.Q1ya,r,0) : 0) + (spin?.Q50k ? age*pick(spin.y,r,0) : 0);
+                s.rotation.set(x,-y,-rotation,'YXZ');
+                if(localMesh) {
+                    s.matrixAutoUpdate=false;
+                    s.updateMatrix();
+                    s.matrix.premultiply(correction);
+                }
+            }
 
         });
     };
@@ -164,12 +364,12 @@ async function particleSampler(gltf: GLTF, system: ParticleSystem, textures: Set
 
 export class MotionDecor {
     readonly mounts: string[];
-    private cache = new Map<string, Promise<Omit<PreparedDecoration,'cue'>>>();
+    private cache = new Map<string, ReturnType<MotionDecor['load']>>();
     private sockets = new Map<string, THREE.Group>();
     private groups = new Set<THREE.Group>();
     private textures = new Set<THREE.Texture>();
     private disposed = false;
-    constructor(private root: THREE.Object3D, private library: DecorCatalog, private character:string) {
+    constructor(private root: THREE.Object3D, private library: DecorCatalog, private character:string, private hasCompanionRig = false) {
         this.mounts = [...new Set(Object.values(library.assets ?? {}).map(it=>it.mount).filter((m): m is string => !!m))];
         for (const name of this.mounts) {
             const socket = new THREE.Group();
@@ -179,13 +379,20 @@ export class MotionDecor {
         }
     }
     async prepare(file: string, events: Record<string,DecorCue> = {}) {
-        const results=await Promise.allSettled(Object.entries({...this.library.assetClips?.[file],...events}).map(async ([id, cue])=>{
-            let pending = this.cache.get(id);
+        const cues = Object.entries({...this.library.assetClips?.[file],...events});
+        const localCompanion = this.hasCompanionRig ? cues.find(([id,cue])=>this.library.assets[id]?.kind==='deco' && cue.file)?.[0] : undefined;
+        const results=await Promise.allSettled(cues.filter(([id])=>id!==localCompanion).map(async ([id, cue])=>{
+            const asset=this.library.assets[id];
+            const animation=cue.file ? {file:cue.file,loop:cue.loop} : asset.animation;
+            const key=JSON.stringify([id,animation?.file,animation?.loop]);
+            let pending = this.cache.get(key);
             if (!pending) {
-                pending = this.load(this.library.assets[id]).catch(e=>{this.cache.delete(id);throw e;});
-                this.cache.set(id,pending);
+                pending = this.load({...asset,animation}).catch(e=>{this.cache.delete(key);throw e;});
+                this.cache.set(key,pending);
             }
-            return {...await pending, cue,montage:id in events};
+            const loaded = await pending;
+            return {...loaded, cue, montage:id in events,
+                sample:(time:number, activeCue:DecorCue)=>loaded.sample(time,activeCue,file)};
         }));
         const decor:PreparedDecoration[]=[];
         const missing:string[]=[];
@@ -195,40 +402,143 @@ export class MotionDecor {
         return {decor,missing};
     }
     private async load(asset: DecorAsset) {
-        type Ref = {rootId:string;relativePath:string};
-        const ref=await call<Ref & {dependencies: Record<string,Ref>}>('viewer.motionAsset',{
-            kind:asset.kind==='static'?'props':'effects', file:asset.file,
-        });
-        const url=studioFileUrl(ref.rootId,ref.relativePath);
-        const urls=new Map(Object.entries(ref.dependencies ?? {}).map(([uri,r])=>[new URL(uri,url).href,studioFileUrl(r.rootId,r.relativePath)]));
-        const manager=new THREE.LoadingManager().setURLModifier(request=>urls.get(new URL(request,url).href) ?? request);
-        const gltf=await new GLTFLoader(manager).loadAsync(url);
+        const gltf = await loadStudioGltf(asset.assetKind ?? (asset.kind==='static' || asset.kind==='deco' ? 'props':'effects'), asset.file);
         const group = gltf.scene;
-        group.name = asset.kind==='static' ? 'prop:'+asset.mount : 'fx:'+asset.file;
+        if(asset.scale!==undefined) group.scale.multiplyScalar(asset.scale);
+        group.name = asset.kind==='deco' ? 'deco:'+asset.file : asset.kind==='static' ? 'prop:'+asset.mount : 'fx:'+asset.file;
         group.visible = false;
         const perFrame: ((time:number)=>void)[] = [];
+        let sampleParticles: ((time:number,file:string)=>void)[] = [];
         const nodeNames = new Map<string,THREE.Object3D>();
         group.traverse(o=>nodeNames.set(o.userData.name ?? o.name,o));
+        if (asset.kind === 'deco') {
+            const loading: Promise<void>[] = [];
+            group.traverse(object => {
+                if (!(object instanceof THREE.Mesh)) return;
+                const materials = Array.isArray(object.material) ? object.material : [object.material];
+                for (const material of materials) {
+                    const index = gltf.parser.associations.get(material)?.materials;
+                    if (index === undefined) continue;
+                    const extra = gltf.parser.json.materials[index]?.extras;
+                    if (extra?.shader === 'Qtqg' && extra.Qq9m?.keywords.includes('Quyb')) {
+                        const apply = async () => {
+                            const [map, mask] = await Promise.all(['Qxgo','Qwge'].map(slot => fxTexture(gltf,index,slot)));
+                            if (!map || !mask) return;
+                            const f = extra.floats, c = extra.colors, source = extra.Qq9m;
+                            const mainSt = source.st.Qxgo ?? [1,1,0,0], maskSt = source.st.Qwge ?? [1,1,0,0];
+                            const layers = [map,mask].map((texture,i) => {
+                                this.textures.add(texture);
+                                const copy = texture.clone();
+                                copy.colorSpace = THREE.NoColorSpace;
+                                copy.needsUpdate = true;
+                                this.textures.add(copy);
+                                return {texture:copy,srgb:source.textures[i === 0 ? 'Qxgo' : 'Qwge'].srgb};
+                            });
+                            const colorPass = createMeshEffectMaterial({
+                                floats:{
+                                    _UseMask:1, _UseMainTexAsAlpha:f.Qn6n, _UseMaskTexAsAlpha:f.Qrzb,
+                                    _MaskScreenSpace:source.keywords.includes('Q4ex') && c.Qjap?.[3] === 1 && f.Qhvg > .5 ? 1 : 0,
+                                    _MaskWorldY:f.Q56w, _MaskDepthScale:f.Q76j, _MaskViewSpace:f.Qxsg,
+                                    _UseFresnel:Number(source.keywords.includes('Qgw2')), _FresnelBias:f.Qqgf,
+                                    _FresnelPower:f.Q1pp, _FresnelFlip:f.Q371, _FresnelAffectOpacity:f.Q2lh,
+                                    _TintColorAlpha:f.Q3d1, _TintColorIntensity:f.Qxtu, _CullMode:f.Qmbv,
+                                    _BlendMode:f.Qvm7, _ZWrite:f.Qero, _VertCameraOffset:f.Qfex,
+                                },
+                                colors:{_TintColor:c.Q431, _FresnelColor:c.Q3ya, _MainTexUVSpeed:c.Qcna,
+                                    _MainTexUVRotateMat:c.Qvvb, _MaskTexUVSpeed:c.Qvfi, _MaskTexUVRotateMat:c.Q4kw},
+                                scales:{_MainTex:mainSt.slice(0,2), _MaskTex:maskSt.slice(0,2)},
+                                offsets:{_MainTex:mainSt.slice(2), _MaskTex:maskSt.slice(2)},
+                            },layers,true);
+                            if (Array.isArray(object.material)) object.material[materials.indexOf(material)] = colorPass;
+                            else object.material = colorPass;
+                            object.renderOrder = extra.Q91f ?? 3000;
+                            material.dispose();
+                        };
+                        loading.push(apply());
+                    }
+                    if (extra?.shader !== 'Qrkk') continue;
+                    // The companion's depth pass occludes later translucent effects.
+                    material.colorWrite = false;
+                    material.depthWrite = true;
+                    material.transparent = true;
+                    object.renderOrder = extra.Q91f ?? 3000;
+                }
+            });
+            await Promise.all(loading);
+        }
         try {
             if (asset.kind==='particles' && asset.particles) {
                 const response = await fetch(await fileUrl('data',asset.particles));
                 if (!response.ok) throw Error('Particle manifest '+response.status);
-                const {systems} = await response.json() as {systems: ParticleSystem[]};
+                const {systems,Q4b0 = {}} = await response.json() as {systems: ParticleSystem[]; Q4b0?:Record<string,MountPath>};
                 const enabled=asset.systems?.length?systems.filter(s=>asset.systems!.some(path=>(path===s.path || path.endsWith('/'+s.path)))):systems;
-                const samples = await Promise.all(enabled.map(system=>particleSampler(gltf,system,this.textures)));
-                perFrame.push(...samples);
+                sampleParticles = await Promise.all(enabled.map(system=>particleSampler(gltf,system,this.textures,Q4b0,this.root.parent ?? this.root)));
             } else if (asset.kind==='effect') {
+                const propMaterials: Promise<void>[] = [];
+                const lighting = resolveCharacterLighting(this.character);
+                group.traverse(object=>{
+                    if (!(object instanceof THREE.Mesh)) return;
+                    const original = object.material;
+                    if (!(original instanceof THREE.MeshStandardMaterial) || original.userData.shader !== 'Qpgh') return;
+                    const {textures:slots={},floats={}}=original.userData;
+                    const loadSlot = async (index:number|undefined) => {
+                        if(index==null)return null;
+                        const tex:THREE.Texture=await gltf.parser.getDependency('texture',index);
+                        this.textures.add(tex);
+                        return tex;
+                    };
+                    propMaterials.push((async()=>{
+                        const [normal,packed]=await Promise.all([loadSlot(slots.Qzd7),loadSlot(slots.Qy3l)]);
+                        const diffuse=original.map?.clone() ?? null;
+                        if(diffuse){diffuse.colorSpace=THREE.NoColorSpace;diffuse.needsUpdate=true;this.textures.add(diffuse);this.textures.add(original.map!);}
+                        const material=createEffToonMaterial({role:'cloth',lighting,diffuse,diffuseSrgb:true,
+                            ramp:null,light:null,sdf:null,normal,bumpScale:floats.Q8oz,
+                            materialMap:floats.Qqvq===1?packed:null,side:original.side,alphaCutoff:original.alphaTest});
+                        material.onBeforeRender=(_renderer,_scene,camera)=>updateEffToonFrame(material,camera);
+                        object.material=material;
+                        original.dispose();
+                    })());
+                });
+                await Promise.all(propMaterials);
                 for (const entry of asset.materials ?? []) {
-                    const node: THREE.Mesh = await gltf.parser.getDependency('node',entry.node);
-                    if (!node.isMesh) continue;
-                    const original = Array.isArray(node.material)?node.material[entry.slot]:node.material;
+                    const owner: THREE.Object3D = await gltf.parser.getDependency('node',entry.node);
+                    // GLTFLoader creates one child mesh per primitive when a
+                    // glTF node has multiple material slots, even for reused materials.
+                    const node = owner instanceof THREE.Mesh ? owner : owner.children.find(child =>
+                        gltf.parser.associations.get(child)?.primitives === entry.slot);
+                    if (!(node instanceof THREE.Mesh)) continue;
+                    const slot = node === owner ? entry.slot : 0;
+                    const original = Array.isArray(node.material)?node.material[slot]:node.material;
+                    if (!original) continue;
                     const matId = gltf.parser.associations.get(original)?.materials;
                     if (matId==null) continue;
+                    const extra=gltf.parser.json.materials[matId].extras;
+                    if (extra?.shader === 'Qkxd') {
+                        const effect = await particleMaterial(gltf,matId,this.textures);
+                        if (effect && effect.baseTransform && effect.gain) {
+                            const material = new THREE.MeshBasicMaterial({map:effect.map,transparent:true});
+                            effect.configure(material);
+                            if(Array.isArray(node.material)) node.material[slot]=material;
+                            else node.material=material;
+                            node.renderOrder=effect.order;
+                            original.dispose();
+                            const uv=effect.baseTransform, gain=effect.gain;
+                            perFrame.push(time=>{
+                                effect.clock.value=time;
+                                for(const curve of entry.curves){
+                                    const axis='xyzw'.indexOf(curve.component ?? '-');
+                                    if(curve.property==='Qmc6' && axis>=0) uv.setComponent(axis,sampleCurve(curve.points,time,uv.getComponent(axis)));
+                                    if(curve.property==='Q3d1') gain.y=sampleCurve(curve.points,time,gain.y);
+                                    if(curve.property==='Qxtu') gain.x=sampleCurve(curve.points,time,gain.x);
+                                }
+                            });
+                            continue;
+                        }
+                    }
                     const [map,mask] = await Promise.all([fxTexture(gltf,matId),fxTexture(gltf,matId,'Qwge')]);
                     if (!map) {node.visible=false;continue;}
                     this.textures.add(map);
                     if(mask)this.textures.add(mask);
-                    const extra=gltf.parser.json.materials[matId].extras;
                     const mat = new THREE.ShaderMaterial({
                         transparent:true,depthWrite:false,side:THREE.DoubleSide,
                         uniforms:{
@@ -251,7 +561,8 @@ export class MotionDecor {
                                 gl_FragColor=vec4(clamp(texel.rgb*tint,0.0,1.0),alpha);
                             }`,
                     });
-                    if(Array.isArray(node.material))node.material[entry.slot]=mat;else node.material=mat;
+                    if(Array.isArray(node.material))node.material[slot]=mat;else node.material=mat;
+                    node.renderOrder = extra.Q91f ?? 3000;
                     original.dispose();
                     const alpha=entry.curves.find(c=>c.property==='Q3d1');
                     const transform=entry.curves.filter(c=>c.property==='Qmc6' || c.property==='Qjcp');
@@ -272,7 +583,8 @@ export class MotionDecor {
                 const action=mixer.clipAction(new THREE.AnimationClip(clip.name,clip.duration,tracks));
                 action.clampWhenFinished=true;action.setLoop(asset.animation.loop?THREE.LoopRepeat:THREE.LoopOnce,asset.animation.loop?Infinity:1);
                 action.play();action.paused=true;
-                perFrame.push(t=>{
+                // A particle system can depend on the animated emitter's world pose.
+                perFrame.unshift(t=>{
                     action.time=asset.animation?.loop?t%clip.duration:Math.min(t,clip.duration);
                     mixer.update(0);
                 });
@@ -284,7 +596,7 @@ export class MotionDecor {
         } finally {
             if (this.disposed) this.free(group);
         }
-        return {object: group,kind: asset.kind,sample: (t:number,cue:DecorCue)=>{
+        return {object: group,kind: asset.kind,sample: (t:number,cue:DecorCue,clipFile:string)=>{
             if(cue.spawnPose) {
                 group.position.fromArray(cue.spawnPose.pos);
                 group.quaternion.fromArray(cue.spawnPose.rot);
@@ -296,9 +608,10 @@ export class MotionDecor {
             if(cue.offset){group.position.x+=cue.offset[0];group.position.y+=cue.offset[1];group.position.z+=cue.offset[2];}
             for (const [name,keys] of Object.entries(cue.visible ?? asset.animation?.visible ?? {})) {
                 const node = nodeNames.get(name);
-                if (node) node.visible = (keys.reduce((value,k)=>k[0]<=t?k[1]:value,0))>0;
+                if (node) node.visible = (keys.reduce((value,k)=>k[0]<=t-(cue.start??0)?k[1]:value,0))>0;
             }
             for (const fn of perFrame) fn(t-(cue.start ?? 0));
+            for (const fn of sampleParticles) fn(t-(cue.start ?? 0),clipFile);
         }};
     }
     private free(group: THREE.Group) {

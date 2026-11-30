@@ -5,7 +5,7 @@ import type { MotionPlayer } from './motionProgram';
 export interface AudioTrack {versions: {file:string}[]; loopStart?:number; loopEnd?:number}
 interface VoiceChoice {weight?:number; sounds:string[]; volumes?:number[]; volume?:number}
 export interface SoundEvent {time:number; delay?:number; voice?:{languages:Record<string,VoiceChoice[]>}}
-interface Cue {file:string; at:number; until:number; gain:number; speed:number; offset:number; loopStart?:number; loopEnd?:number}
+interface Cue {partIndex:number; file:string; at:number; until:number; gain:number; speed:number; offset:number; loopStart?:number; loopEnd?:number}
 interface Source {node:AudioBufferSourceNode; gain:GainNode}
 
 function chooseVoice(choices:VoiceChoice[]) {
@@ -67,14 +67,14 @@ export class MotionAudio {
         player.program.parts.forEach((part,i)=>{
             const end = player.program.parts[i+1]?.at ?? player.duration;
             const file=part.track?.versions[0]?.file;
-            if(file)this.cues.push({file,at:part.at,until:end,gain:1,speed:part.speed,offset:part.offset,loopStart:part.track?.loopStart,loopEnd:part.track?.loopEnd});
+            if(file)this.cues.push({partIndex:i,file,at:part.at,until:end,gain:1,speed:part.speed,offset:part.offset,loopStart:part.track?.loopStart,loopEnd:part.track?.loopEnd});
             for(const event of part.sounds ?? []) {
                 const choices=event.voice?.languages[this.language];
                 if(!choices?.length)continue;
                 const choice=chooseVoice(choices);
                 const index=Math.floor(Math.random()*choice.sounds.length);
                 const start=part.at+(event.time+(event.delay ?? 0)-part.offset)/part.speed;
-                if(choice.sounds[index] && start < end)this.cues.push({file:choice.sounds[index],at:start,until:player.duration,gain:choice.volumes?.[index] ?? choice.volume ?? 1,speed:part.speed,offset:0});
+                if(choice.sounds[index] && start < end)this.cues.push({partIndex:i,file:choice.sounds[index],at:start,until:player.duration,gain:choice.volumes?.[index] ?? choice.volume ?? 1,speed:part.speed,offset:0});
             }
         });
         this.cues.forEach(c=>this.load(c.file));
@@ -94,6 +94,7 @@ export class MotionAudio {
         this.previousTime=t;this.previousClock=clock;this.previousSpeed=player.speed;
         if(player.paused)return;
         for(const cue of this.cues) {
+            if(player.inRepeatedTail && cue.partIndex!==player.partIndex){this.silence(cue);continue;}
             const buffer=this.buffers.get(cue.file);
             let offset=(t-cue.at)*cue.speed + cue.offset;
             const looping=cue.loopEnd!=null && cue.loopEnd>(cue.loopStart ?? 0) && cue.loopEnd<= (buffer?.duration ?? 0)+.05;

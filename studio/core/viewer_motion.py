@@ -83,6 +83,22 @@ def featured_motion(clips, menu, moves, deco, effects=None, sounds=None, tracks=
     for key,label,state in menus:
         prefix = state.partition('.')[0]
         routes = {s.partition('.From')[2].lower(): chain(s) for s in states if s.startswith(prefix+'.From')}
+        page_ids = {'overview': 0, 'weapon': 1, 'equip': 2, 'skill': 3, 'upgrade': 5}
+        if key in page_ids:
+            for previous, source_id in page_ids.items():
+                def select(a, b, cut=False):
+                    params = dict(Qisp=True, Q0yk=a, Qjyi=b, Q82n=cut)
+                    return next((edge['to'] for edge in menu.get('any', []) if edge.get('when')
+                                 and all(params.get(k) == v for k,v in edge['when'].items())), None)
+                dest_id = page_ids[key]
+                direct = chain(select(source_id, dest_id))
+                if direct:
+                    routes[previous] = direct
+                elif source_id != 0 and (outgoing := chain(select(source_id, 0))) and (incoming := chain(select(0, dest_id))):
+                    # The intermediate page hands off when its transition reaches idle.
+                    routes[previous] = outgoing[:-1] + [dict(p, at=p['at']+outgoing[-1]['at']) for p in incoming]
+                elif cut := chain(select(source_id, dest_id, True)):
+                    routes[previous] = cut
         row('menu',key,label,chain(state),True,routes if key in ('overview','weapon','equip','skill','upgrade') else None)
     labels = {'draw':'拔出武器','stance':'战斗待机','finisher':'重击','dive':'下落攻击','skill':'战技','combo':'连携技','ultimate':'终结技','hit':'受击','heavyHit':'重受击','launched':'击飞','stunned':'眩晕','defeat':'倒地','dash':'连续冲刺','jump':'跳跃'}
     singles = [('idle','待机','_idle_loop'),('relax','放松','_relax_loop'),('walk','行走','_walk_loop'),('run','奔跑','_run_loop'),('sprint','疾跑','_sprint_loop'),('sit','坐下','_interact_sit_start'),('sitSpecial','特殊坐下','_interact_sit_sp'),('photo','拍照动作','_interact_camera_01'),('gift','收到礼物','_interact_receive_gift')]

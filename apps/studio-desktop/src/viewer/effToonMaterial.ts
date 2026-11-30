@@ -147,9 +147,7 @@ varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying vec3 vViewNormal;
 varying vec3 vWorldTangent;
-#ifdef SILK_STOCKINGS
 varying float vTangentSign;
-#endif
 varying vec2 vUv;
 varying vec2 vUv1;
 varying vec3 vMeshOrigin;
@@ -179,10 +177,10 @@ void main() {
                 + boneMatW * vec4(objTan, 0.0) * skinWeight.w).xyz;
     #endif
     float tLen = dot(objTan, objTan);
-    vWorldTangent = tLen > 1e-8 ? normalize(mat3(modelMatrix) * objTan) : vec3(0.0);
-    #ifdef SILK_STOCKINGS
-        vTangentSign = tangent.w;
-    #endif
+    vec3 worldT = mat3(modelMatrix) * objTan;
+    worldT -= wNrm * dot(wNrm, worldT);
+    vWorldTangent = tLen > 1e-8 ? worldT * inversesqrt(max(dot(worldT, worldT), 1e-12)) : vec3(0.0);
+    vTangentSign = tangent.w;
     vMeshOrigin = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
     gl_Position = projectionMatrix * viewMatrix * worldPos;
 }
@@ -265,6 +263,7 @@ uniform float bumpScale;
 uniform float matShadowBrightness;
 uniform float matShadowSaturation;
 uniform float matSpecular;
+uniform float specRampIridescence;
 uniform float matMetallic;
 uniform vec3 sdfRimColor;
 #ifdef SILK_STOCKINGS
@@ -276,10 +275,18 @@ uniform vec3 eyeHighlightColor;
 uniform vec3 eyeScatteringColor;
 uniform vec4 eyeMatcapColor;
 uniform float eyeMatcapScale;
-uniform float anisoIntensity;
-uniform float anisoShift;
-uniform float anisoShift2;
-uniform float anisoEdgeFade;
+#ifdef HAIR_SHINE
+uniform mat3 hairHeadBasis;
+uniform vec4 hairAnisotropy; // primary shift, secondary shift, intensity, view falloff
+uniform vec4 hairSecondary; // linear colour and lobe exponent
+uniform float hairDirectionX;
+uniform vec4 hairLine; // texture/procedural mix, repetition, shift, intensity
+uniform vec2 hairLineShape; // exponent and shadow saturation
+#endif
+#ifdef SPLIT_HAIR_NORMAL
+uniform sampler2D splitNormalMap;
+uniform float specBumpScale;
+#endif
 uniform float useToneMapping;
 uniform float exposure;
 uniform float useSaturationLift;
@@ -316,9 +323,7 @@ varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying vec3 vViewNormal;
 varying vec3 vWorldTangent;
-#ifdef SILK_STOCKINGS
 varying float vTangentSign;
-#endif
 varying vec2 vUv;
 varying vec2 vUv1;
 varying vec3 vMeshOrigin;
@@ -375,13 +380,15 @@ vec3 perturbNormalArb(vec3 n, float faceSign, vec3 worldPos, vec2 uv, vec3 mapN)
     return normalize(t * (mapN.x * scale) + b * (mapN.y * scale) + n * mapN.z);
 }
 
-vec3 sampleTangentNormal(vec2 uv) {
-    vec3 texel = texture2D(normalMap, uv).xyz;
-    vec2 xy = (texel.xy * 2.0 - 1.0) * bumpScale;
-    float z = texel.z < 0.05
-        ? sqrt(max(0.0, 1.0 - min(dot(xy, xy), 0.999)))
-        : (texel.z * 2.0 - 1.0);
-    return normalize(vec3(xy.x, -xy.y, max(z, 0.001)));
+vec3 mappedNormal(vec2 packedXY, float scale, vec3 normal) {
+    vec2 xy = 2.0 * packedXY - 1.0;
+    float z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+    if (dot(vWorldTangent, vWorldTangent) > 1e-6) {
+        vec3 bitangent = cross(normal, vWorldTangent) * vTangentSign;
+        return normalize((vWorldTangent * xy.x + bitangent * xy.y) * scale + normal * z);
+    }
+    // Meshes without authored tangents use the derivative frame of the bottom-up EFF UVs.
+    return perturbNormalArb(normal, 1.0, vWorldPos, vUv, vec3(xy.x * scale, -xy.y * scale, z));
 }
 
 vec4 efmiRamp(float cosine, float hair) {
@@ -470,29 +477,72 @@ vec3 efmiFinish(vec3 color, vec3 albedo, vec3 n, vec3 v, vec3 worldPos,
     return color;
 }
 
+#ifdef HAIR_SHINE
+float strandLobe(vec3 strand, vec3 halfDirection, float exponent) {
+    float cosine = dot(strand, halfDirection);
+    return pow(max(sqrt(max(0.0, 1.0 - cosine * cosine)), 1e-4), exponent);
+}
+
+vec3 shadeHair(vec3 color, vec3 normal, vec3 view, vec3 light, vec4 mask, vec3 irradiance) {
+    vec3 right = normalize(hairHeadBasis[0]);
+    vec3 up = normalize(hairHeadBasis[1]);
+    vec3 forward = normalize(hairHeadBasis[2]);
+    vec3 comb = normalize(right * hairDirectionX + up);
+    vec3 strand = cross(normal, cross(normal, comb));
+    if (dot(vWorldTangent, vWorldTangent) > 1e-6) {
+        strand = cross(normal, mix(cross(normal, comb), -vWorldTangent, mask.r))
+               * mix(1.0, -vTangentSign, mask.r);
+    }
+    vec2 normalXZ = vec2(dot(normal, right), dot(normal, forward));
+    vec2 viewXZ = vec2(dot(view, right), dot(view, forward));
+    float azimuth = dot(normalXZ, viewXZ) * inversesqrt(max(dot(normalXZ,normalXZ)*dot(viewXZ,viewXZ), 1e-16));
+    float facing = pow(clamp(azimuth, 0.0, 1.0), hairAnisotropy.w);
+    vec3 projectedView = right*dot(view,right) + up*light.y + forward*dot(view,forward);
+    vec3 halfDirection = normalize(normalize(2.0*projectedView + light) + view);
+    vec3 primary = normalize(normal*(2.0*hairAnisotropy.x - 1.0) + strand);
+    float band = clamp(mask.g * strandLobe(primary,halfDirection,200.0), 0.0, 1.0);
+    float rampV = dot(primary,halfDirection)>0.0 ? facing*facing : 0.0;
+    vec3 primaryColor = useSpecRamp > 0.5
+        ? texture2D(specRampMap,clamp(vec2(band,rampV),0.002,0.998)).rgb : vec3(1.0);
+    primaryColor *= band * facing;
+    float peak = max(primaryColor.r,max(primaryColor.g,primaryColor.b));
+    if (useLineMap > 0.5) {
+        float line = texture2D(lineMap, vUv*lineMapST.xy + lineMapST.zw).r;
+        float stripes = ceil(max(fract(vUv.x*hairLine.y)-0.5,0.0));
+        float lineValue = mix(1.0, mix(stripes,1.0-line,hairLine.x),hairLine.w);
+        vec3 lineStrand = normalize(normal*(2.0*hairLine.z-1.0) + strand);
+        float value = 1.0 + mask.g*strandLobe(lineStrand,halfDirection,hairLineShape.x)*(mix(lineValue,1.0,peak)-1.0);
+        color *= value;
+        color = mix(vec3(efmiLuma(color)),color,mix(hairLineShape.y,1.0,value));
+    }
+    vec3 secondary = normalize(normal*(2.0*hairAnisotropy.y-1.0) + strand);
+    vec3 secondaryColor = mask.a * hairSecondary.rgb * strandLobe(secondary,halfDirection,hairSecondary.a) * facing*(1.0-peak);
+    return color + irradiance*(primaryColor*(0.2*mask.g*hairAnisotropy.z) + secondaryColor)*efmiSpecular;
+}
+#endif
+
 void main() {
     float faceSign = gl_FrontFacing ? 1.0 : -1.0;
     vec3 geometryNormal = normalize(vNormal) * faceSign;
-    vec3 n = geometryNormal;
-    if (useNormalMap > 0.5) {
-        #ifdef SILK_STOCKINGS
-            vec4 normalTexel = texture2D(normalMap, vUv);
-            vec2 xy = vec2(normalTexel.r * normalTexel.a, normalTexel.g) * 2.0 - 1.0;
-            float z = sqrt(max(1.0 - dot(xy, xy), 0.0));
-            vec3 localNormal = vec3(xy * bumpScale, z);
-            if (dot(vWorldTangent, vWorldTangent) > 1e-6) {
-                vec3 bitangent = cross(normalize(vNormal), vWorldTangent) * vTangentSign;
-                n = faceSign * normalize(vWorldTangent * localNormal.x + bitangent * localNormal.y + normalize(vNormal) * z);
-            } else {
-                // EFF uses bottom-up UVs, with authored tangent signs in the GLB frame.
-                localNormal.y *= -1.0;
-                n = perturbNormalArb(geometryNormal, faceSign, vWorldPos, vUv, localNormal);
-            }
-        #else
-            vec3 mapN = sampleTangentNormal(vUv);
-            n = perturbNormalArb(geometryNormal, faceSign, vWorldPos, vUv, mapN);
-        #endif
-    }
+    vec3 n = normalize(vNormal);
+    vec3 shineNormal = geometryNormal;
+    #ifdef SPLIT_HAIR_NORMAL
+        if (useNormalMap > 0.5) {
+            vec4 split = texture2D(splitNormalMap, vUv);
+            shineNormal = mappedNormal(split.ba, specBumpScale, n);
+            n = mappedNormal(split.rg, bumpScale, n);
+        }
+    #endif
+    #ifdef SURFACE_NORMAL
+        if (useNormalMap > 0.5) {
+            vec4 texel = texture2D(normalMap, vUv);
+            n = mappedNormal(vec2(texel.r * texel.a, texel.g), bumpScale, n);
+        }
+    #endif
+    n *= faceSign;
+    #ifndef SPLIT_HAIR_NORMAL
+        shineNormal = n;
+    #endif
 
     vec3 v = normalize(cameraPosition - vWorldPos);
     vec3 l = normalize(lightDir);
@@ -598,31 +648,11 @@ void main() {
                             + sampleColor.a * eyeMatcapColor.rgb;
             toon += reflection * highlightLight;
         }
-    } else if (hair > 0.5 && useHairHighlight > 0.5) {
-        vec3 baseT = dot(vWorldTangent, vWorldTangent) > 1e-6
-            ? normalize(vWorldTangent - n * dot(vWorldTangent, n))
-            : normalize(cross(n, vec3(1.0, 0.0, 0.0)));
-        vec3 bitan = normalize(cross(n, baseT));
-        float lineMask = useLineMap > 0.5 ? texture2D(lineMap, vUv * lineMapST.xy + lineMapST.zw).r : 0.65;
-        vec3 halfVec = normalize(l + v);
-        float shift1 = (anisoShift - 0.5) + (lineMask - 0.5) * 0.45;
-        vec3 t1 = normalize(bitan + n * shift1);
-        float dth1 = dot(t1, halfVec);
-        float spec1 = sqrt(max(0.0, 1.0 - dth1 * dth1));
-        spec1 = pow(spec1, 28.0) * anisoIntensity * 0.22;
-
-        float shift2 = (anisoShift2 - 0.5) + (lineMask - 0.5) * 0.3;
-        vec3 t2 = normalize(bitan + n * shift2);
-        float dth2 = dot(t2, halfVec);
-        float spec2 = sqrt(max(0.0, 1.0 - dth2 * dth2));
-        spec2 = pow(spec2, 72.0) * anisoIntensity * 0.16;
-
-        float edgeFade = pow(clamp(viewCosine, 0.0, 1.0), max(0.3, anisoEdgeFade * 0.35));
-        float hairMask = packedMap.b * clamp(0.45 + 0.55 * lit, 0.0, 1.0);
-        vec3 hairTint = useSpecRamp > 0.5
-            ? srgbToLinear3(texture2D(specRampMap, vec2(clamp(spec1 + spec2, 0.01, 0.99), 0.5)).rgb)
-            : mix(vec3(1.0), albedo * 1.15, 0.45);
-        toon += highlightLight * (spec1 + spec2) * hairTint * hairMask * edgeFade * efmiSpecular * matSpecular;
+    } else if (hair > 0.5) {
+        #ifdef HAIR_SHINE
+            if (useHairHighlight > 0.5) toon = shadeHair(toon,shineNormal,v,l,
+                useLightMap > 0.5 ? packedMap : vec4(1.0),highlightLight);
+        #endif
     } else {
         float roughness = 1.0 - packedMap.a;
         float alpha = max(roughness * roughness, 0.007812);
@@ -636,8 +666,8 @@ void main() {
         vec3 reflectance = mix(vec3(0.04 * packedMap.g * edge), albedo, vec3(packedMap.r));
         float specular = clamp(distribution * 0.5 / (2.0 * viewCosine + alpha + 0.0001) - 0.000061, 0.0, 20.0);
         if (useSpecRamp > 0.5) {
-            vec3 sRamp = srgbToLinear3(texture2D(specRampMap, vec2(clamp(halfCosine * 0.5 + 0.5, 0.01, 0.99), 0.5)).rgb);
-            reflectance *= mix(vec3(1.0), sRamp, 0.6);
+            float u = mix(distribution * (alphaSquared + 0.0001), viewCosine * viewCosine, specRampIridescence);
+            reflectance *= srgbToLinear3(texture2D(specRampMap, vec2(u, roughness * (1.0-packedMap.r))).rgb);
         }
         toon += highlightLight * specular * reflectance * efmiSpecular * matSpecular;
     }
@@ -818,6 +848,8 @@ export interface EffToonMaterialOptions {
     ramp: THREE.Texture | null;
     light: THREE.Texture | null;
     normal?: THREE.Texture | null;
+    splitNormal?: THREE.Texture | null;
+    specBumpScale?: number;
     furMap?: THREE.Texture | null;
     furMix?: number;
     sdf: THREE.Texture | null;
@@ -846,6 +878,7 @@ export interface EffToonMaterialOptions {
     shadowSaturation?: number;
     bumpScale?: number;
     specular?: number;
+    specRampIridescence?: number;
     metallic?: number;
     sdfRimColor?: [number, number, number, number];
     eyeMatcapColor?: [number, number, number, number];
@@ -861,6 +894,15 @@ export interface EffToonMaterialOptions {
     anisotropyValue?: number;
     anisotropyValue2?: number;
     anisotropyEdgeFade?: number;
+    anisotropyDirectionX?: number;
+    anisotropyRange2?: number;
+    anisotropyColor2?: [number, number, number, number];
+    lineAmount?: number;
+    lineValue?: number;
+    lineIntensity?: number;
+    lineRange?: number;
+    lineSaturation?: number;
+    useLineTexture?: boolean;
     enableOutline?: boolean;
     outlineWidthScale?: number;
     outlineBrightnessScale?: number;
@@ -897,8 +939,15 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
     const lms = opts.lineMapScale ?? [15, 1];
     const lmo = opts.lineMapOffset ?? [0.4, 0];
 
+    const hair = opts.role === 'hair' || opts.role === 'hairt';
+    const secondary = unityColor4ToLinear(opts.anisotropyColor2 ?? [0, 0, 0, 1]);
     const material = new THREE.ShaderMaterial({
-        defines: opts.role === 'cloth' && opts.silkStockings ? { SILK_STOCKINGS: 1 } : {},
+        defines: {
+            ...(opts.role === 'cloth' && opts.silkStockings ? { SILK_STOCKINGS: 1 } : {}),
+            ...(opts.normal ? { SURFACE_NORMAL: 1 } : {}),
+            ...(hair ? { HAIR_SHINE: 1 } : {}),
+            ...(hair && opts.splitNormal ? { SPLIT_HAIR_NORMAL: 1 } : {}),
+        },
         vertexShader,
         fragmentShader,
         side: opts.side ?? THREE.DoubleSide,
@@ -925,7 +974,7 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
             diffuseSrgb: { value: opts.diffuseSrgb === false ? 0 : 1 },
             useRamp: { value: opts.ramp ? 1 : 0 },
             useLightMap: { value: opts.light ? 1 : 0 },
-            useNormalMap: { value: opts.normal ? 1 : 0 },
+            useNormalMap: { value: opts.normal || (hair && opts.splitNormal) ? 1 : 0 },
             useFurMap: { value: opts.furMap ? 1 : 0 },
             furMix: { value: opts.furMix ?? 0 },
             useHairHighlight: { value: 1 },
@@ -952,16 +1001,26 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
             matShadowBrightness: { value: opts.shadowBrightness ?? 1.0 },
             matShadowSaturation: { value: opts.shadowSaturation ?? 1.0 },
             matSpecular: { value: opts.specular ?? 1.0 },
+            specRampIridescence: { value: opts.specRampIridescence ?? 0.0 },
             matMetallic: { value: opts.metallic ?? 0.0 },
             sdfRimColor: { value: new THREE.Vector3(sdfRim[0], sdfRim[1], sdfRim[2]) },
             eyeMatcapColor: { value: new THREE.Vector4(...(opts.eyeMatcapColor ?? [0, 0, 0, 1] as const)) },
             eyeMatcapScale: { value: opts.eyeMatcapScale ?? 1 },
             eyeHighlightColor: { value: new THREE.Vector3(eyeHi[0], eyeHi[1], eyeHi[2]) },
             eyeScatteringColor: { value: new THREE.Vector3(eyeSc[0], eyeSc[1], eyeSc[2]) },
-            anisoIntensity: { value: opts.anisotropyIntensity ?? 1.6 },
-            anisoShift: { value: opts.anisotropyValue ?? 0.45 },
-            anisoShift2: { value: opts.anisotropyValue2 ?? 0.48 },
-            anisoEdgeFade: { value: opts.anisotropyEdgeFade ?? 3.0 },
+            ...(hair ? {
+                splitNormalMap: { value: opts.splitNormal ?? null },
+                specBumpScale: { value: opts.specBumpScale ?? 1 },
+                hairHeadBasis: { value: new THREE.Matrix3() },
+                hairAnisotropy: { value: new THREE.Vector4(opts.anisotropyValue ?? 0.5, opts.anisotropyValue2 ?? 0.5,
+                    opts.anisotropyIntensity ?? 1, opts.anisotropyEdgeFade ?? 1) },
+                hairSecondary: { value: new THREE.Vector4(secondary[0], secondary[1], secondary[2],
+                    Math.trunc(200 * Math.max(1 - (opts.anisotropyRange2 ?? 0), 0))) },
+                hairDirectionX: { value: -(opts.anisotropyDirectionX ?? 0) },
+                hairLine: { value: new THREE.Vector4(opts.useLineTexture === false ? 0 : 1,
+                    opts.lineAmount ?? 0, opts.lineValue ?? 0.5, opts.lineIntensity ?? 1) },
+                hairLineShape: { value: new THREE.Vector2(Math.trunc(200 * Math.max(1 - (opts.lineRange ?? 1), 0)), opts.lineSaturation ?? 1) },
+            } : {}),
             useToneMapping: { value: DEFAULT_SHADING_CONFIG.toneMapping ? 1 : 0 },
             exposure: { value: DEFAULT_SHADING_CONFIG.exposure },
             useSaturationLift: { value: DEFAULT_SHADING_CONFIG.saturationLift ? 1 : 0 },
@@ -998,7 +1057,7 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
     }
     material.userData.hasRamp = Boolean(opts.ramp);
     material.userData.hasLightMap = Boolean(opts.light);
-    material.userData.hasNormalMap = Boolean(opts.normal);
+    material.userData.hasNormalMap = Boolean(opts.normal || (hair && opts.splitNormal));
     material.userData.hasSdf = Boolean(opts.sdf);
     material.userData.hasEmission = hasEmission;
     material.userData.diffuse = opts.diffuse;
