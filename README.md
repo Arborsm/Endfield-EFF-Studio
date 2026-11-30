@@ -130,10 +130,10 @@ python studio/cli/convert.py `
 
 ```powershell
 cmd /c plugins\eff-mod-switcher\build.bat                                   # in-game plugin
-powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip   # full release zip
+powershell -ExecutionPolicy Bypass -File packaging/build_tauri_release.ps1 -Zip   # full release zip
 ```
 
-- [`.github/workflows/check.yml`](.github/workflows/check.yml) — every push/PR: C++ offline tests, Python unit tests, i18n validation, headless Qt smoke.
+- [`.github/workflows/check.yml`](.github/workflows/check.yml) — every push/PR: C++ offline tests, Python unit tests, i18n validation, desktop typecheck/tests.
 - [`.github/workflows/release.yml`](.github/workflows/release.yml) — `v*` tags; release notes come from [`CHANGELOG.md`](CHANGELOG.md), so update it before every version bump.
 - [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) — daily rolling pre-release.
 

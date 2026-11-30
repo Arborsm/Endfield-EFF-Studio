@@ -130,10 +130,10 @@ python studio/cli/convert.py `
 
 ```powershell
 cmd /c plugins\eff-mod-switcher\build.bat                                   # 游戏内插件
-powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip   # 完整发行 zip
+powershell -ExecutionPolicy Bypass -File packaging/build_tauri_release.ps1 -Zip   # 完整发行 zip
 ```
 
-- [`.github/workflows/check.yml`](.github/workflows/check.yml)——每次 push/PR：C++ 离线测试、Python 单元测试、i18n 校验、无头 Qt 冒烟。
+- [`.github/workflows/check.yml`](.github/workflows/check.yml)——每次 push/PR：C++ 离线测试、Python 单元测试、i18n 校验、桌面端类型检查与测试。
 - [`.github/workflows/release.yml`](.github/workflows/release.yml)——`v*` tag 触发；发布说明取自 [`CHANGELOG.md`](CHANGELOG.md) 对应章节，升版本前务必更新。
 - [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml)——每日滚动预发布。
 
