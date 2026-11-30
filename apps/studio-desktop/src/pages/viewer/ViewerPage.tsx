@@ -98,6 +98,59 @@ function formatTime(sec: number): string {
     return `${mins}:${String(whole).padStart(2, '0')}.${tenths}`;
 }
 
+function PerformancePanel({ pillCls, firstRenderMs, report }: {
+    pillCls: string;
+    firstRenderMs: number | null;
+    report: { current: ((value: PerfStats) => void) | null };
+}) {
+    const [perfStats, setPerfStats] = useState<PerfStats | null>(null);
+    useEffect(() => {
+        report.current = setPerfStats;
+        return () => { report.current = null; };
+    }, [report]);
+    if (!perfStats) return null;
+    return (
+        <div
+            className={pillCls + ' wf-perf'}
+            style={{
+                borderRadius: 8,
+                padding: '9px 12px',
+                fontFamily: 'Consolas, "Cascadia Mono", monospace',
+                fontSize: 11,
+                lineHeight: 1.5,
+                minWidth: 208,
+            }}
+        >
+            <div style={{ display: 'grid', gridTemplateColumns: '64px 1fr', gap: '0 8px' }}>
+                <span style={{ opacity: 0.6 }}>frame</span>
+                <span>
+                    {perfStats.frameAvgMs.toFixed(1)} avg · {perfStats.frameP95Ms.toFixed(1)} p95 ms
+                </span>
+                <span style={{ opacity: 0.6 }}>fps</span>
+                <span>{perfStats.fps}</span>
+                <span style={{ opacity: 0.6 }}>cpu</span>
+                <span>{perfStats.cpuMs.toFixed(1)} ms</span>
+                <span style={{ opacity: 0.6 }}>gpu</span>
+                <span>{perfStats.gpuMs === null ? 'N/A' : perfStats.gpuMs.toFixed(1) + ' ms'}</span>
+                <span style={{ opacity: 0.6 }}>draws</span>
+                <span>
+                    {perfStats.drawCalls} · {(perfStats.triangles / 1000).toFixed(1)} k tris
+                </span>
+                <span style={{ opacity: 0.6 }}>memory</span>
+                <span>
+                    {perfStats.geometries} geo · {perfStats.textures} tex · {perfStats.programs} prog
+                </span>
+                <span style={{ opacity: 0.6 }}>canvas</span>
+                <span>
+                    {perfStats.width}×{perfStats.height} @{perfStats.dpr.toFixed(1)}x
+                </span>
+                <span style={{ opacity: 0.6 }}>load</span>
+                <span>{firstRenderMs != null ? `${(firstRenderMs / 1000).toFixed(2)} s` : '—'}</span>
+            </div>
+        </div>
+    );
+}
+
 export function ViewerPage() {
     const { t, i18n } = useTranslation();
     const navigate = useNavigate();
@@ -126,7 +179,7 @@ export function ViewerPage() {
     const [savingStateIni, setSavingStateIni] = useState(false);
     const [presets, setPresets] = useState<TogglePreset[]>([]);
     const [partVisibility, setPartVisibility] = useState<Record<string, boolean>>({});
-    const [loadProgress, setLoadProgress] = useState('');
+    const [loadProgress, setLoadProgress] = useState<{ phase: '' | 'describe' | 'meshes' | 'materials'; done: number; total: number }>({ phase: '', done: 0, total: 0 });
     const [firstRenderMs, setFirstRenderMs] = useState<number | null>(null);
 
     const [packages, setPackages] = useState<ViewerPackageItem[]>([]);
@@ -157,6 +210,14 @@ export function ViewerPage() {
         timeScale: 1,
         loop: true,
     });
+    const previousPlayback = useRef(playback);
+    const handlePlayback = useCallback((next: PlaybackState) => {
+        const prev = previousPlayback.current;
+        if (prev.active === next.active && prev.playing === next.playing && prev.paused === next.paused &&
+            prev.duration === next.duration && prev.timeScale === next.timeScale && prev.loop === next.loop) return;
+        previousPlayback.current = next;
+        setPlayback(next);
+    }, []);
     // Per-frame timeline DOM channel: the slider, time label and active clip
     // progress bar are written directly from the render loop so the timeline
     // feels continuous, while React state stays throttled for button states.
@@ -169,7 +230,8 @@ export function ViewerPage() {
             slider.value = String(Math.min(time, duration || time));
         }
         if (progressTimeRef.current) {
-            progressTimeRef.current.textContent = formatTime(time) + ' / ' + formatTime(duration);
+            const label = formatTime(time) + ' / ' + formatTime(duration);
+            if (progressTimeRef.current.textContent !== label) progressTimeRef.current.textContent = label;
         }
         let bar = progressBarRef.current;
         if (!bar || !bar.isConnected || bar.getAttribute('aria-pressed') !== 'true') {
@@ -218,7 +280,8 @@ export function ViewerPage() {
     };
     const [showHud, setShowHud] = useState(true);
     const [showPerf, setShowPerf] = useViewerPreference<boolean>('showPerf', true);
-    const [perfStats, setPerfStats] = useState<PerfStats | null>(null);
+    const statsReport = useRef<((value: PerfStats) => void) | null>(null);
+    const handleStats = useCallback((value: PerfStats) => statsReport.current?.(value), []);
 
     const [backdropId, setBackdropId] = useViewerPreference<string>('backdropId', 'studio-light');
     const [customBg, setCustomBg] = useViewerPreference<string>('customBg', '#242938');
@@ -429,7 +492,7 @@ export function ViewerPage() {
             sceneHandle.current?.setCompanionClip(null);
             setModel(null);
             setLoadingClipFile('');
-            setLoadProgress('');
+            setLoadProgress({ phase: 'describe', done: 0, total: 0 });
             setLoading(true);
             setError('');
             setParts([]);
@@ -477,8 +540,10 @@ export function ViewerPage() {
                 setShading(nextShading);
 
                 const packageModels = [result, ...(result.companions ?? [])];
-                const factories = packageModels.map(
-                    (pkg) =>
+                const sources = result.baseParts ? [...packageModels, result.baseParts] : packageModels;
+                const texCounts = new Map<number, { done: number; started: number }>();
+                const factories = sources.map(
+                    (pkg, packageIndex) =>
                         new MaterialFactory(
                             pkg.packageDir,
                             pkg.textures ?? {},
@@ -490,6 +555,18 @@ export function ViewerPage() {
                             pkg.texCacheRootId ?? '',
                             texLimit,
                             pkg.rootId ?? '',
+                            (done, started) => {
+                                if (request !== packageRequest.current) return;
+                                texCounts.set(packageIndex, { done, started });
+                                let d = 0;
+                                let s = 0;
+                                for (const c of texCounts.values()) {
+                                    d += c.done;
+                                    s += c.started;
+                                }
+                                setLoadProgress({ phase: 'materials', done: d, total: s });
+                            },
+                            sceneHandle.current?.renderer,
                         ),
                 );
                 type PartEntry = PackageModel['parts'][string];
@@ -502,11 +579,14 @@ export function ViewerPage() {
                 };
                 let done = 0;
                 const decoded = new Map<string, DecodedPart>();
-                const meshJobs = packageModels.flatMap((pkg, packageIndex) =>
-                    Object.entries(pkg.parts).map(([partName, part]) => ({ pkg, packageIndex, partName, part })),
+                const meshJobs = sources.flatMap((pkg, sourceIndex) =>
+                    Object.entries(pkg.parts).map(([name, part]) => ({
+                        pkg, sourceIndex, packageIndex: pkg === result.baseParts ? 0 : sourceIndex,
+                        partName: pkg === result.baseParts ? `base_${name}` : name, part,
+                    })),
                 );
                 await Promise.all(
-                    meshJobs.map(async ({ pkg, packageIndex, partName, part }) => {
+                    meshJobs.map(async ({ pkg, sourceIndex, packageIndex, partName, part }) => {
                         const meta = pkg.meshMeta[part.mesh];
                         if (!meta || meta.error || meta.authorOffset === undefined || !meta.authorLength) {
                             done++;
@@ -522,12 +602,18 @@ export function ViewerPage() {
                             };
                             const mesh = await loadEffMesh(ref);
                             const loadedName = packageIndex === 0 ? partName : `companion${packageIndex - 1}_${partName}`;
-                            decoded.set(loadedName, { mesh, part, pkg, packageIndex, factory: factories[packageIndex] });
+                            const inherited = pkg === result ? result.inheritedMaterials?.[partName] : undefined;
+                            if (inherited && result.baseParts) {
+                                decoded.set(loadedName, { mesh, part: {...part, material: inherited}, pkg: result.baseParts,
+                                    packageIndex, factory: factories[sources.indexOf(result.baseParts)] });
+                            } else {
+                                decoded.set(loadedName, { mesh, part, pkg, packageIndex, factory: factories[sourceIndex] });
+                            }
                         } catch (err) {
                             if (request === packageRequest.current) setError((prev) => prev || `mesh decode failed for ${partName}: ${String(err).slice(0, 100)}`);
                         }
                         done++;
-                        if (request === packageRequest.current) setLoadProgress(`${done}/${meshJobs.length}`);
+                        if (request === packageRequest.current) setLoadProgress({ phase: 'meshes', done, total: meshJobs.length });
                     }),
                 );
 
@@ -589,6 +675,7 @@ export function ViewerPage() {
                 });
 
                 const loaded: ScenePart[] = [];
+                if (request === packageRequest.current) setLoadProgress((prev) => (prev.phase === 'materials' ? prev : { phase: 'materials', done: 0, total: 0 }));
                 await Promise.all(
                     [...decoded.entries()].map(async ([partName, { mesh, part, pkg, packageIndex, factory }]) => {
                         const slots = Math.max(1, mesh.submeshes.length);
@@ -1030,6 +1117,13 @@ export function ViewerPage() {
 
     ];
 
+    const loadPct = loadProgress.total > 0 ? Math.min(100, Math.round((loadProgress.done / loadProgress.total) * 100)) : 0;
+    const loadPhaseLabel = loadProgress.phase === 'meshes'
+        ? t('viewer.phaseMeshes', '解码网格 {{done}}/{{total}}', { done: loadProgress.done, total: loadProgress.total })
+        : loadProgress.phase === 'materials'
+            ? t('viewer.phaseMaterials', '加载贴图与材质 {{done}}/{{total}}', { done: loadProgress.done, total: loadProgress.total })
+            : t('viewer.phaseDescribe', '读取模组包信息…');
+
     return (
         <div ref={viewport} className="wf-viewport" data-hud={showHud} data-axes={showAxes}
             style={{
@@ -1046,8 +1140,8 @@ export function ViewerPage() {
                 onReady={(handle) => {
                     sceneHandle.current = handle;
                 }}
-                onStats={showPerf ? setPerfStats : undefined}
-                onPlayback={setPlayback}
+                onStats={showPerf ? handleStats : undefined}
+                onPlayback={handlePlayback}
                 onProgressFrame={handleProgressFrame}
             />
 
@@ -1076,7 +1170,11 @@ export function ViewerPage() {
                             className={pillCls}
                             style={{
                                 pointerEvents: 'auto',
-                                width: 'min(740px, 100%)',
+                                width: 'min(1160px, 100%)',
+                                height: 720,
+                                maxHeight: '100%',
+                                boxSizing: 'border-box',
+                                overflowY: 'auto',
                                 borderRadius: 16,
                                 padding: '20px 22px',
                                 display: 'flex',
@@ -1094,7 +1192,9 @@ export function ViewerPage() {
                                 {t('viewer.welcomeHint', '从已安装或已导出的 EFF 模组包中选择，或点击「选择文件夹…」/直接拖入模组文件夹开始预览。')}
                             </Text>
 
-                            <PackageSelectorContent {...pickerProps} />
+                            <div className="wf-entry-catalog">
+                                <PackageSelectorContent {...pickerProps} />
+                            </div>
 
                             {error ? (
                                 <Text size={200} style={{ color: '#EF4444' }}>
@@ -1131,11 +1231,14 @@ export function ViewerPage() {
                             zIndex: 30,
                         }}
                     >
-                        <div className={pillCls} style={{ borderRadius: 12, padding: '12px 18px', display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <div className={pillCls} style={{ borderRadius: 12, padding: '12px 18px', display: 'flex', alignItems: 'center', gap: 12, minWidth: 280 }}>
                             <Spinner size="small" />
-                            <Text size={200}>
-                                {t('viewer.loadingPkg', '正在加载 EFF 资源…')} {loadProgress}
-                            </Text>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1 }}>
+                                <Text size={200}>{loadPhaseLabel}</Text>
+                                <div className="wf-loadbar" data-indeterminate={loadProgress.total === 0}>
+                                    <div style={{ width: `${loadPct}%` }} />
+                                </div>
+                            </div>
                         </div>
                     </div>
                 ) : null}
@@ -1147,55 +1250,16 @@ export function ViewerPage() {
                         </button>
                         {model && <>
                             <button type="button" className={pillCls+' wf-top-action'} onClick={() => void pickFolder()} title={t('viewer.pickFolder')}><FolderIcon size={16}/></button>
-                            <button type="button" className={pillCls+' wf-package-name'} title={t('viewer.switchPkg')+' · '+model.packageDir}
+                            <button type="button" className={pillCls+' wf-package-name'} title={(model.charDisplay ? model.charDisplay+' · ' : '')+t('viewer.switchPkg')+' · '+model.packageDir}
                                 aria-expanded={pickerOpen} onClick={() => {setPickerOpen(!pickerOpen);setVoiceOpen(false);setBackdropOpen(false);}}>
-                                <span>{t('viewer.packages')}</span><strong>{model.id}</strong>
+                                <span>{model.charDisplay || t('viewer.packages')}</span><strong>{model.id}</strong>
                             </button>
                             <nav className={pillCls+' wf-inspector-bar'} aria-label={extras('查看器工具','Viewer tools')}>
                                 {inspectors.map(([tab,label,Icon]) => <button type="button" key={tab} title={label} aria-label={label} aria-pressed={Boolean(rightVisible && rightTab === tab)}
                                     onClick={() => {setPickerOpen(false);togglePanel(tab);}}><Icon size={15}/><span>{label}</span></button>)}
                             </nav>
                         </>}
-                        {model && showPerf && perfStats ? (
-                            <div
-                                className={pillCls + ' wf-perf'}
-                                style={{
-                                    borderRadius: 8,
-                                    padding: '9px 12px',
-                                    fontFamily: 'Consolas, "Cascadia Mono", monospace',
-                                    fontSize: 11,
-                                    lineHeight: 1.5,
-                                    minWidth: 208,
-                                }}
-                            >
-                                <div style={{ display: 'grid', gridTemplateColumns: '64px 1fr', gap: '0 8px' }}>
-                                    <span style={{ opacity: 0.6 }}>frame</span>
-                                    <span>
-                                        {perfStats.frameAvgMs.toFixed(1)} avg · {perfStats.frameP95Ms.toFixed(1)} p95 ms
-                                    </span>
-                                    <span style={{ opacity: 0.6 }}>fps</span>
-                                    <span>{perfStats.fps}</span>
-                                    <span style={{ opacity: 0.6 }}>cpu</span>
-                                    <span>{perfStats.cpuMs.toFixed(1)} ms</span>
-                                    <span style={{ opacity: 0.6 }}>gpu</span>
-                                    <span>{perfStats.gpuMs === null ? 'N/A' : perfStats.gpuMs.toFixed(1) + ' ms'}</span>
-                                    <span style={{ opacity: 0.6 }}>draws</span>
-                                    <span>
-                                        {perfStats.drawCalls} · {(perfStats.triangles / 1000).toFixed(1)} k tris
-                                    </span>
-                                    <span style={{ opacity: 0.6 }}>memory</span>
-                                    <span>
-                                        {perfStats.geometries} geo · {perfStats.textures} tex · {perfStats.programs} prog
-                                    </span>
-                                    <span style={{ opacity: 0.6 }}>canvas</span>
-                                    <span>
-                                        {perfStats.width}×{perfStats.height} @{perfStats.dpr.toFixed(1)}x
-                                    </span>
-                                    <span style={{ opacity: 0.6 }}>load</span>
-                                    <span>{firstRenderMs != null ? `${(firstRenderMs / 1000).toFixed(2)} s` : '—'}</span>
-                                </div>
-                            </div>
-                        ) : null}
+                        {model && showPerf && <PerformancePanel pillCls={pillCls} firstRenderMs={firstRenderMs} report={statsReport} />}
                     </div>
                 ) : null}
 

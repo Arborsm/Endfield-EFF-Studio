@@ -460,9 +460,9 @@ export function ViewerPanels({
                         <SectionTitle>{t('viewer.shading.texResolution', '贴图清晰度')}</SectionTitle>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
                             {[
-                                { val: 2048, label: '2K 快速' },
-                                { val: 4096, label: '4K 高清' },
-                                { val: 0, label: '原图' },
+                                { val: 0, label: '原画质' },
+                                { val: 4096, label: '最高 4K' },
+                                { val: 2048, label: '省显存（2K）' },
                             ].map((opt) => (
                                 <Button
                                     key={opt.val}

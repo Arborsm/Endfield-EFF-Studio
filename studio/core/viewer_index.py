@@ -87,20 +87,27 @@ WEAPON_ORDER = {key: index for index, key in enumerate(
 
 @lru_cache(maxsize=3)
 def _paths(index: Path, mtime: int, size: int) -> dict[str, str]:
-    pattern = re.compile(re.escape(_PREFIX.encode()) + rb'([a-z0-9_/.-]{1,300}\.prefab)\x0aGameObject')
+    categories = {prefix.encode('ascii'): category for prefix, category in _GROUPS.items()}
+    prefixes = b'|'.join(re.escape(prefix) for prefix in categories)
+    # Check the catalog directory before matching the original bounded relative path.
+    pattern = re.compile(re.escape(_PREFIX.encode()) + rb'(?=(' + prefixes + rb'))'
+                         + rb'([a-z0-9_/.-]{1,300}\.prefab)\x0aGameObject')
     paths = {}
+    seen = set()
     with index.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         if not data[:25].startswith((b'\x13EFF_END_FIELD_INDEX\x03\x00\x00\x00',
                                      b'\x14EIEM_END_FIELD_INDEX\x03\x00\x00\x00')):
             raise ValueError('Unsupported AnimeStudio index')
         for match in pattern.finditer(data):
-            relative = match[1].decode('ascii')
-            for prefix, category in _GROUPS.items():
-                if relative.startswith(prefix):
-                    if category == 'weapon' and Path(relative).stem in PROP_ORDER:
-                        category = 'prop'
-                    paths[_PREFIX + relative] = category
-                    break
+            raw_path = match[2]
+            if raw_path in seen:
+                continue
+            seen.add(raw_path)
+            relative = raw_path.decode('ascii')
+            category = categories[match[1]]
+            if category == 'weapon' and Path(relative).stem in PROP_ORDER:
+                category = 'prop'
+            paths[_PREFIX + relative] = category
     from studio.core.viewer_facilities import building_configs
     for name, config in building_configs(index).items():
         if name in FACILITY_ORDER:

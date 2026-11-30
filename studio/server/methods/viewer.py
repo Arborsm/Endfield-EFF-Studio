@@ -43,6 +43,10 @@ def _friendly_component_label(target_asset: str, replace_key: str) -> str:
     return raw
 
 
+def _norm_pkg_name(name: str) -> str:
+    """Normalized dedupe key for package folder names (matches efmi_scan normalization)."""
+    return re.sub(r'[^a-z0-9一-鿿]+', '', name.lower().removesuffix('-eff'))
+
 def parse_package_ini(path: Path) -> dict[str, dict[str, str]]:
     """Parse a package ini with upstream-style conditional stripping.
 
@@ -492,10 +496,25 @@ def _build_part_groups(parts: dict, replaces: dict) -> list[dict]:
     return list(grouped.values())
 
 
+def resolve_package_ini(pkg_dir: Path) -> Path | None:
+    """Locate the package INI at the package root.
+
+    Library-archived packages keep their INI disabled as ``mod.ini.off`` until
+    activation renames it back, so both names are accepted.
+    """
+    live = pkg_dir / 'mod.ini'
+    if live.is_file():
+        return live
+    off = pkg_dir / 'mod.ini.off'
+    if off.is_file():
+        return off
+    return None
+
+
 def describe_package(pkg_dir: Path) -> dict:
     pkg_dir = Path(pkg_dir).resolve()
-    ini_path = pkg_dir / 'mod.ini'
-    if not ini_path.is_file():
+    ini_path = resolve_package_ini(pkg_dir)
+    if ini_path is None:
         raise invalid_params(f'mod.ini not found in {pkg_dir}')
     sections = parse_package_ini(ini_path)
 
@@ -673,6 +692,7 @@ def describe_package(pkg_dir: Path) -> dict:
             weapon = has_actor_meshes and lower_asset.startswith('s_wpn_')
             default_visible = not (effect or weapon)
             parts[pname] = {
+                'sourceAsset': asset,
                 'mesh': rinfo.get('mesh') or '',
                 'visible': '',
                 'materialSlot': '0',
@@ -747,6 +767,15 @@ def register(registry: dict) -> None:
         if not pkg_dir.is_dir():
             raise invalid_params(f'package directory not found: {pkg_dir}')
         model = describe_package(pkg_dir)
+        actor = str(model.get('actor') or '').strip()
+        if actor:
+            wf_key = resolve_character_key(actor)
+            if wf_key:
+                roster = {entry['internal'].casefold(): entry for entry in list_characters()}
+                char_entry = roster.get(wf_key.casefold())
+                if char_entry:
+                    model['charId'] = char_entry['id']
+                    model['charDisplay'] = char_entry['display_name']
         root_id = ctx.register_dynamic_root('viewer-pkg', pkg_dir)
         cache_dir = (ctx.data_root / 'work' / 'viewer-tex-v2').resolve()
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -765,6 +794,38 @@ def register(registry: dict) -> None:
         companions = []
         actor = str(model.get('actor') or '').strip().lower()
         source_root = (ctx.data_root / 'inputs' / 'eff-character-sources').resolve()
+        if model['replaces'] and actor and re.fullmatch(r'[a-z0-9_]+', actor):
+            base_key = resolve_character_key(actor)
+            base_dir = source_root / (base_key + '_postmodel.eff') if base_key else None
+            if base_dir and base_dir != pkg_dir and (base_dir / 'mod.ini').is_file():
+                base = describe_package(base_dir)
+                by_asset = {part['sourceAsset'].casefold(): part for part in base['parts'].values()
+                            if part.get('sourceAsset')}
+                inherited_materials = {}
+                for key, replacement in model['replaces'].items():
+                    original = by_asset.get((replacement['targetAsset'] or key).casefold(), {})
+                    slots = original.get('materials', [])
+                    for entry in replacement['parts']:
+                        name = entry.removeprefix('Part')
+                        part = model['parts'].get(name)
+                        if not part or part['material']:
+                            continue
+                        slot = str(part.get('materialSlot') or '0')
+                        if slot.isdecimal() and int(slot) < len(slots) and slots[int(slot)]:
+                            inherited_materials[name] = slots[int(slot)]
+                if inherited_materials:
+                    model['inheritedMaterials'] = inherited_materials
+                replaced = {str(item['targetAsset'] or key).casefold()
+                            for key, item in model['replaces'].items()}
+                base['parts'] = {name: part for name, part in base['parts'].items()
+                                 if part.get('sourceAsset') and part['sourceAsset'].casefold() not in replaced
+                                 and part.get('defaultVisible')}
+                if base['parts'] or inherited_materials:
+                    base.update(rootId=ctx.register_dynamic_root('viewer-base', base_dir),
+                                packageDir=str(base_dir), texCacheDir=str(cache_dir),
+                                texCacheRootId=tex_cache_root_id)
+                    base['toonTextures'] = _resolve_toon_textures(ctx, base)
+                    model['baseParts'] = base
         if actor and source_root.is_dir():
             patterns = [
                 f'abilityentity_chr_*_{actor}_*_postmodel.eff',
@@ -943,7 +1004,7 @@ def register(registry: dict) -> None:
         if not pkg_raw or not isinstance(variables, dict):
             raise invalid_params('viewer.saveState requires "packageDir" and "variables"')
         pkg_dir = Path(pkg_raw).resolve()
-        if not (pkg_dir / 'mod.ini').is_file():
+        if resolve_package_ini(pkg_dir) is None:
             raise invalid_params(f'mod.ini not found in {pkg_dir}')
         state_path = pkg_dir / 'state.ini'
         lines = []
@@ -957,6 +1018,7 @@ def register(registry: dict) -> None:
         """Enumerate EFF packages from the mod library and local exports."""
         packages: list[dict] = []
         seen_paths: set[str] = set()
+        seen_names: set[str] = set()
 
         try:
             from studio.server.methods.library import _scan
@@ -966,6 +1028,9 @@ def register(registry: dict) -> None:
                 resolved = str(Path(raw_path).resolve()) if raw_path else ''
                 if resolved:
                     seen_paths.add(resolved.lower())
+                folder_key = _norm_pkg_name(str(entry.get('folder_name') or ''))
+                if folder_key:
+                    seen_names.add(folder_key)
                 active = bool(entry.get('active'))
                 packages.append({
                     'name': entry.get('folder_name', ''),
@@ -999,7 +1064,14 @@ def register(registry: dict) -> None:
                 resolved = str(d.resolve())
                 if resolved.lower() in seen_paths:
                     continue
+                # A conversion export duplicates the library/mods entry once the
+                # same package has been imported; keep the managed copy only.
+                export_key = _norm_pkg_name(d.name)
+                if export_key and export_key in seen_names:
+                    continue
                 seen_paths.add(resolved.lower())
+                if export_key:
+                    seen_names.add(export_key)
                 preview = None
                 for pname in ('preview.jpg', 'preview.png', 'preview.webp'):
                     if (d / pname).is_file():

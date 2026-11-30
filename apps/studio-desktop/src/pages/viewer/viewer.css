@@ -270,6 +270,24 @@
     line-height: 14px;
 }
 .wf-portrait-detail {min-height:12px;line-height:12px;}
+.wf-entry-catalog { flex: 1; min-height: 0; }
+.wf-entry-catalog .wf-roster {
+    height: 100%;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+.wf-entry-catalog .wf-roster .wf-portraits {
+    grid-auto-flow: row;
+    grid-auto-columns: auto;
+    grid-template-columns: repeat(auto-fill, minmax(94px, 1fr));
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+    min-height: 0;
+    overflow: hidden auto;
+    align-content: start;
+}
+.wf-entry-catalog .wf-roster[data-section=official] .wf-portrait {
+    grid-template-rows: auto 28px;
+}
 .wf-filters small {opacity:.7; font-variant-numeric:tabular-nums;}
 @container (max-width: 1080px) {
     .wf-inspector-bar button span {display:none;}
@@ -300,3 +318,10 @@
 .wf-stage-shortcuts {position:absolute;right:calc(100% + 8px);bottom:0;display:grid;grid-template-columns:repeat(2,30px);gap:2px;padding:4px;border-radius:8px;}
 .wf-stage-shortcuts button[aria-pressed=true] {background:var(--wf-ink);color:var(--wf-paper);}
 @container (max-width:899px) {.wf-stage-shortcuts {display:none;}}
+.wf-loadbar { height:4px; border-radius:2px; background:var(--wf-edge); overflow:hidden; position:relative; }
+.wf-loadbar > div { height:100%; border-radius:2px; background:var(--wf-ink); transition:width .25s ease; }
+.wf-loadbar[data-indeterminate=true] > div { width:38% !important; position:absolute; animation:wf-loadbar-slide 1.1s ease-in-out infinite; }
+@keyframes wf-loadbar-slide {
+    0% { left:-38%; }
+    100% { left:100%; }
+}

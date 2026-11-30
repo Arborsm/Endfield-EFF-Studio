@@ -124,7 +124,7 @@ def _looks_like_efmi_character_mod(folder: Path) -> Path | None:
         if any(tok in low_name for tok in SKIP_INI_TOKENS):
             continue
         try:
-            txt = ini.read_text(encoding='utf-8', errors='ignore')[:16384]
+            txt = ini.read_text(encoding='utf-8', errors='ignore')
         except Exception:
             continue
         low = txt.lower()

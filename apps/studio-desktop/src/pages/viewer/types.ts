@@ -57,6 +57,8 @@ export interface PackageModel {
     id: string;
     format: string;
     actor?: string;
+    charId?: string;
+    charDisplay?: string;
     rootId: string;
     packageDir: string;
     texCacheDir?: string;
@@ -107,6 +109,8 @@ export interface PackageModel {
     stateIni?: Record<string, string> | null;
     toonTextures?: Record<string, Record<string, { rootId: string; relativePath: string }>>;
     companions?: PackageModel[];
+    baseParts?: PackageModel;
+    inheritedMaterials?: Record<string, string>;
 }
 
 export interface ViewerPackageItem {

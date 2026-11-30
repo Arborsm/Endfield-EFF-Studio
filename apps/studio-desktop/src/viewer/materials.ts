@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { invoke } from '@tauri-apps/api/core';
 import { call } from '../rpc/client';
 import { studioFileUrl } from '../files/studioFileUrl';
+import { loadDdsTexture } from './ddsTexture';
 import {
     createEffShadowOverlayMaterial,
     createEffToonMaterial,
@@ -164,6 +165,8 @@ export class MaterialFactory {
     private textureCache = new Map<string, Promise<THREE.Texture | null>>();
     private materialCache = new Map<string, THREE.Material>();
     private lighting: EffLighting;
+    private texStarted = 0;
+    private texDone = 0;
 
     constructor(
         private packageDir: string,
@@ -174,8 +177,10 @@ export class MaterialFactory {
         private materialProps: Record<string, MaterialProps> = {},
         private texCacheDir = '',
         private texCacheRootId = '',
-        private maxTextureSize = 2048,
+        private maxTextureSize = 0,
         private packageRootId = '',
+        private onTextureProgress?: (done: number, started: number) => void,
+        private renderer?: THREE.WebGLRenderer,
     ) {
         this.lighting = resolveCharacterLighting(actor);
     }
@@ -184,19 +189,32 @@ export class MaterialFactory {
         return this.lighting;
     }
 
+    private trackTextureLoad<T>(promise: Promise<T>): Promise<T> {
+        const progress = this.onTextureProgress;
+        if (!progress) return promise;
+        this.texStarted += 1;
+        progress(this.texDone, this.texStarted);
+        const settled = () => {
+            this.texDone += 1;
+            progress(this.texDone, this.texStarted);
+        };
+        promise.then(settled, settled);
+        return promise;
+    }
+
     private async resolvePackagePng(relPath: string, clamp = false, mipmaps = true): Promise<THREE.Texture | null> {
         if (!this.packageRootId || !relPath) return null;
         const key = `pkgpng|${this.packageRootId}|${relPath}|${clamp ? 1 : 0}|${mipmaps ? 1 : 0}`;
         if (!this.textureCache.has(key)) {
             this.textureCache.set(
                 key,
-                (async () => {
+                this.trackTextureLoad((async () => {
                     try {
                         return await loadThreeTexture(studioFileUrl(this.packageRootId, relPath), clamp, mipmaps);
                     } catch {
                         return null;
                     }
-                })(),
+                })()),
             );
         }
         return this.textureCache.get(key)!;
@@ -207,9 +225,15 @@ export class MaterialFactory {
         if (!this.textureCache.has(key)) {
             this.textureCache.set(
                 key,
-                (async () => {
+                this.trackTextureLoad((async () => {
                     try {
                         if (isTauri() && this.texCacheDir && this.texCacheRootId) {
+                            if (this.renderer && this.packageRootId) {
+                                try {
+                                    const texture = await loadDdsTexture(this.renderer, studioFileUrl(this.packageRootId, ddsPath), this.maxTextureSize);
+                                    if (texture) return texture;
+                                } catch { /* Fall back to the existing decoder for this texture. */ }
+                            }
                             try {
                                 const decoded = await invoke<{ relativePath: string }>('decode_eff_dds', {
                                     packageDir: this.packageDir,
@@ -233,7 +257,7 @@ export class MaterialFactory {
                     } catch {
                         return null;
                     }
-                })(),
+                })()),
             );
         }
         return this.textureCache.get(key)!;
@@ -246,13 +270,13 @@ export class MaterialFactory {
         if (!this.textureCache.has(key)) {
             this.textureCache.set(
                 key,
-                (async () => {
+                this.trackTextureLoad((async () => {
                     try {
                         return await loadThreeTexture(studioFileUrl(entry.rootId, entry.relativePath), clamp, mipmaps);
                     } catch {
                         return null;
                     }
-                })(),
+                })()),
             );
         }
         return this.textureCache.get(key)!;

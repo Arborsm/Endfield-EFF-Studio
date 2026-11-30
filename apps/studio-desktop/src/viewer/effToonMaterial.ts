@@ -114,7 +114,7 @@ export const DEFAULT_SHADING_CONFIG: EffShadingConfig = {
     lightYaw: -19,
     lightPitch: 32,
     wireframe: false,
-    maxTextureSize: 2048,
+    maxTextureSize: 0,
 };
 
 /** Default liino lighting fallback from nahida efmi_lighting.json (GPL-3.0). */

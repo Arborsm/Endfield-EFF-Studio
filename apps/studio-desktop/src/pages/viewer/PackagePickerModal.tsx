@@ -74,7 +74,12 @@ export function PackageSelectorContent({
     useEffect(() => {
         const grid = portraits.current;
         const selected = grid?.querySelector<HTMLButtonElement>('[aria-pressed=true]');
-        if (grid) grid.scrollLeft = selected ? grid.scrollLeft + selected.getBoundingClientRect().left - grid.getBoundingClientRect().left - grid.clientWidth / 2 + selected.offsetWidth / 2 : 0;
+        if (!grid) return;
+        if (grid.closest('.wf-entry-catalog')) {
+            grid.scrollTop = selected ? grid.scrollTop + selected.getBoundingClientRect().top - grid.getBoundingClientRect().top : 0;
+        } else {
+            grid.scrollLeft = selected ? grid.scrollLeft + selected.getBoundingClientRect().left - grid.getBoundingClientRect().left - grid.clientWidth / 2 + selected.offsetWidth / 2 : 0;
+        }
     }, [section, source, category, character, query, currentPath, packages]);
     return (
         <div className="wf-roster" data-section={section}>
@@ -103,7 +108,9 @@ export function PackageSelectorContent({
                     onClick={() => {
                         if (pageCount > 1) {
                             setPage((currentPage + direction + pageCount) % pageCount);
-                            if (portraits.current) portraits.current.scrollLeft = 0;
+                            portraits.current?.scrollTo(0, 0);
+                        } else if (portraits.current?.closest('.wf-entry-catalog')) {
+                            portraits.current.scrollBy({top: direction * portraits.current.clientHeight, behavior: 'smooth'});
                         } else {
                             portraits.current?.scrollBy({ left: direction * portraits.current.clientWidth, behavior: 'smooth' });
                         }

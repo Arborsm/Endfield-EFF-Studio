@@ -97,6 +97,7 @@ export interface StageOptions {
 }
 
 export interface EffSceneHandle {
+    renderer: THREE.WebGLRenderer;
     setPartVisible: (name: string, visible: boolean) => void;
     setMorphInfluence: (name: string, value: number) => void;
     resetMorphs: () => void;
@@ -639,6 +640,7 @@ export function EffScene({
         tick();
 
         onReady({
+            renderer,
             setPartVisible: (name, visible) => {
                 const st = stateRef.current;
                 if (!st) return;
