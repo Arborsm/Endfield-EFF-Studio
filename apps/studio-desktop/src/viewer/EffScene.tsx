@@ -216,6 +216,7 @@ export function EffScene({
         eyeOverlays: Map<string, THREE.Mesh>;
         partVisibility: Map<string, boolean>;
         skeletonRootRef?: THREE.Bone;
+        skeletonRoots?: Set<THREE.Bone>;
         companionSkeletonRootRef?: THREE.Bone;
         faceAxes: {
             bone: THREE.Bone;
@@ -907,8 +908,10 @@ export function EffScene({
         st.partVisibility.clear();
         st.faceRig?.dispose();
         st.faceRig = null;
+        if (st.skeletonRoots) for (const root of st.skeletonRoots) root.removeFromParent();
         st.skeletonRootRef?.removeFromParent();
         st.companionSkeletonRootRef?.removeFromParent();
+        st.skeletonRoots = new Set();
         st.skeletonRootRef = undefined;
         st.companionSkeletonRootRef = undefined;
         st.faceAxes = null;
@@ -944,6 +947,7 @@ export function EffScene({
                     if (root.parent) root.parent.remove(root);
                     st.scene.add(root);
                     addedSkeletonRoots.add(root);
+                    st.skeletonRoots?.add(root);
                     if ((part.packageIndex ?? 0) === 0) {
                         st.skeletonRootRef ??= root;
                     } else {

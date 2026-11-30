@@ -49,6 +49,12 @@ export function PackageSelectorContent({
     const characters = official ? [] : Array.from(new Set(candidates.map(p => p.charDisplay))).filter(Boolean).sort((a,b) => a.localeCompare(b, i18n.language));
     const filtered = candidates.filter(p => (official || !character || p.charDisplay === character)
         && [p.charDisplay, p.name].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+    const pageSize = 120;
+    const [page, setPage] = useState(0);
+    const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+    const currentPage = Math.min(page, pageCount - 1);
+    const visible = filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
+    useEffect(() => setPage(0), [section, source, category, character, query, packages]);
     const portraits = useRef<HTMLDivElement>(null);
     const hasPortraits = filtered.length > 0;
     useEffect(() => {
@@ -93,18 +99,25 @@ export function PackageSelectorContent({
                     <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={query} onChange={e => setQuery(e.target.value)} />
                 </label>
                 {([-1, 1] as const).map(direction => <button type="button" className="wf-icon-btn wf-scroll" key={direction}
-                    title={t(direction < 0 ? 'viewer.previousPackages' : 'viewer.nextPackages')}
-                    onClick={() => portraits.current?.scrollBy({ left: direction * portraits.current.clientWidth, behavior: 'smooth' })}>
+                    title={`${t(direction < 0 ? 'viewer.previousPackages' : 'viewer.nextPackages')}${pageCount > 1 ? ` ${currentPage + 1}/${pageCount}` : ''}`}
+                    onClick={() => {
+                        if (pageCount > 1) {
+                            setPage((currentPage + direction + pageCount) % pageCount);
+                            if (portraits.current) portraits.current.scrollLeft = 0;
+                        } else {
+                            portraits.current?.scrollBy({ left: direction * portraits.current.clientWidth, behavior: 'smooth' });
+                        }
+                    }}>
                     <span style={{ display: 'inline-flex', transform: direction < 0 ? 'rotate(180deg)' : undefined }}><ChevronRightIcon size={14} /></span>
                 </button>)}
             </div>
             </div>
             {filtered.length ? (
                 <div className="wf-portraits" ref={portraits}>
-                    {filtered.map(p => {
+                    {visible.map(p => {
                         const label = official ? p.charDisplay : p.name;
                         return (
-                            <button type="button" className="wf-portrait" key={p.path} title={p.name} aria-label={label}
+                            <button type="button" className="wf-portrait" key={`${p.source}:${p.category}:${p.name}:${p.path}`} title={p.name} aria-label={label}
                                 aria-pressed={p.path === currentPath} onClick={() => onLoadPackageItem(p)}>
                                 <span className="wf-portrait-image">
                                     {p.preview ? <img loading="lazy" alt="" src={studioFileUrl(p.preview.rootId, p.preview.relativePath)} /> : <FolderIcon size={24} />}

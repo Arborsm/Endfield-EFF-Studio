@@ -51,6 +51,12 @@ export interface MaterialProps {
     useGrayAsAlpha?: boolean;
     isShadowOverlay?: boolean;
     baseColor?: [number, number, number, number];
+    avatarCustomize?: boolean;
+    customizeBaseColor?: [number, number, number, number];
+    customizeBaseTintColor?: [number, number, number, number];
+    customizeAddTintColor?: [number, number, number, number];
+    hairBaseTintColor?: [number, number, number, number];
+    hairAddTintColor?: [number, number, number, number];
     useEmission?: boolean;
     emissionColor?: [number, number, number, number];
     emissionBrightness?: number;
@@ -418,6 +424,12 @@ export class MaterialFactory {
             role,
             lighting: this.lighting,
             baseColor: props.baseColor,
+            avatarCustomize: props.avatarCustomize,
+            customizeBaseColor: props.customizeBaseColor,
+            customizeBaseTintColor: props.customizeBaseTintColor,
+            customizeAddTintColor: props.customizeAddTintColor,
+            hairBaseTintColor: props.hairBaseTintColor,
+            hairAddTintColor: props.hairAddTintColor,
             useEmission: allowEmission,
             emissionColor: props.emissionColor,
             emissionBrightness: props.emissionBrightness,

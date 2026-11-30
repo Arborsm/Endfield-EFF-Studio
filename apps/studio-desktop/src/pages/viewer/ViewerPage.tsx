@@ -372,7 +372,7 @@ export function ViewerPage() {
     }, []);
 
     const loadPackage = useCallback(
-        async (describeParams: { path?: string; folder?: string; inMods?: boolean; prefab?: string }, texSizeOverride?: number) => {
+        async (describeParams: { path?: string; folder?: string; inMods?: boolean; prefab?: string; npcAssembly?: string }, texSizeOverride?: number) => {
             const request = ++packageRequest.current;
             ++clipRequest.current;
             decoration.current?.dispose();decoration.current=null;cache.current?.dispose();cache.current=null;catalog.current=null;lastPage.current='overview';
@@ -506,10 +506,34 @@ export function ViewerPage() {
                 // them in a merged hierarchy. Build one independent skeleton per
                 // package instead.
                 const packageSkeletons = new Map<number, NonNullable<ReturnType<typeof rebuildSkeleton>>>();
+                const perMeshSkeletons = new Map<string, NonNullable<ReturnType<typeof rebuildSkeleton>>>();
+                const conflictingPackages = new Set<number>();
                 packageModels.forEach((_pkg, packageIndex) => {
                     const palettes = [...decoded.values()]
                         .filter((d) => d.packageIndex === packageIndex && d.mesh.bonePaths.length && d.mesh.bindposes.length)
                         .map((d) => ({ bonePaths: d.mesh.bonePaths, bindposes: d.mesh.bindposes }));
+                    // NPC part meshes can use different authored mesh spaces even
+                    // when they reference the same bone path (notably Bip001_Head).
+                    // Sharing one rest bone across those incompatible inverse
+                    // bindings rotates facial/ear geometry into the face. Detect
+                    // the conflict and give such packages per-mesh skeletons.
+                    const firstBind = new Map<string, ArrayLike<number>>();
+                    for (const palette of palettes) {
+                        for (let i = 0; i < palette.bonePaths.length; i++) {
+                            const path = palette.bonePaths[i];
+                            const bind = palette.bindposes[i];
+                            const previous = firstBind.get(path);
+                            if (!previous) {
+                                if (bind?.length === 16) firstBind.set(path, bind);
+                                continue;
+                            }
+                            if (bind?.length === 16) {
+                                let delta = 0;
+                                for (let j = 0; j < 16; j++) delta = Math.max(delta, Math.abs(Number(bind[j]) - Number(previous[j])));
+                                if (delta > 0.0001) conflictingPackages.add(packageIndex);
+                            }
+                        }
+                    }
                     const rebuilt = palettes.length
                         ? rebuildSkeleton(palettes, skeletonRestGroups[packageIndex] ?? [], packageIndex > 0 ? 'mirror-x' : 'legacy-z-up')
                         : null;
@@ -543,7 +567,18 @@ export function ViewerPage() {
                             );
                         }
                         const geometry = buildGeometry(mesh, packageIndex > 0 ? 'mirror-x' : 'legacy-z-up');
-                        const shared = packageSkeletons.get(packageIndex) ?? null;
+                        let shared = packageSkeletons.get(packageIndex) ?? null;
+                        if (conflictingPackages.has(packageIndex) && mesh.bonePaths.length && mesh.bindposes.length) {
+                            const key = `${packageIndex}|${partName}`;
+                            if (!perMeshSkeletons.has(key)) {
+                                perMeshSkeletons.set(key, rebuildSkeleton(
+                                    [{ bonePaths: mesh.bonePaths, bindposes: mesh.bindposes }],
+                                    [],
+                                    packageIndex > 0 ? 'mirror-x' : 'legacy-z-up',
+                                )!);
+                            }
+                            shared = perMeshSkeletons.get(key) ?? null;
+                        }
                         let skeleton: THREE.Skeleton | undefined;
                         const skinningEnabled = window.localStorage.getItem('viewer.skin') !== '0';
                         const skinAttrs = skinningEnabled && shared ? buildSkinAttributes(mesh) : null;
@@ -869,7 +904,7 @@ export function ViewerPage() {
     const pickerProps = {
         packages, loadingPackages, pathInput, onPathInputChange: setPathInput,
         onLoadPath: (path: string) => void loadPackage({ path: path.trim() }),
-        onLoadPackageItem: (item: ViewerPackageItem) => void loadPackage(item.prefab ? {prefab:item.prefab} : item.folderName
+        onLoadPackageItem: (item: ViewerPackageItem) => void loadPackage(item.npcAssembly ? {npcAssembly:item.npcAssembly} : item.prefab ? {prefab:item.prefab} : item.folderName
             ? { folder: item.folderName, inMods: item.inMods ?? true } : { path: item.path }),
         onPickFolder: () => void pickFolder(),
         onRefreshPackages: refreshPackages,

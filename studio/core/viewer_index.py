@@ -5,7 +5,6 @@ import mmap
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -131,7 +130,16 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
             return target
         from studio.deps.resolver import DependencyResolver
         resolver = DependencyResolver(root, interactive=False, allow_download=False)
-        resolver.log = lambda message: print(message, file=sys.stderr, flush=True)
+
+        def log_dependency_resolution(message: str) -> None:
+            try:
+                print(message, file=sys.stderr, flush=True)
+            except OSError:
+                # Tauri desktop sidecars may run without a writable console/stderr
+                # handle. Dependency diagnostics must never abort a valid export.
+                pass
+
+        resolver.log = log_dependency_resolution
         exe = resolver.resolve_animestudio()
         game = resolver.resolve_game_dir(configured=configured_game)
         workspace = resolve_deps_dir(root) / 'animestudio-workspace'
@@ -145,9 +153,10 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
                 ready.rename(target)
             return target
         with TemporaryDirectory(prefix='eff-') as tmp, TemporaryDirectory(dir=target.parent) as publish:
-            subprocess.run([str(exe), '--export-eff-prefab', str(game), str(workspace), prefab, tmp],
-                           check=True, stdout=subprocess.DEVNULL, timeout=300)
+            from studio.core.endfield_exporter import endfield_exporter
+            exporter = endfield_exporter(Path(exe).parent, Path(game), workspace)
             result = Path(tmp) / Path(prefab).with_suffix('.eff')
+            exporter.export_prefab_package(prefab, result)
             if not (result / 'mod.ini').is_file():
                 raise ValueError(f'AnimeStudio produced no EFF package for {prefab}')
             ready = Path(publish) / 'package'

@@ -259,6 +259,12 @@ uniform float alphaTestCutoff;
 uniform float roleOpacity;
 uniform bool blendDiffuseAlpha;
 uniform vec4 baseColor;
+uniform float useAvatarCustomize;
+uniform vec4 customizeBaseColor;
+uniform vec4 customizeBaseTintColor;
+uniform vec4 customizeAddTintColor;
+uniform vec4 hairBaseTintColor;
+uniform vec4 hairAddTintColor;
 uniform float bumpScale;
 uniform float matShadowBrightness;
 uniform float matShadowSaturation;
@@ -554,6 +560,21 @@ void main() {
 
     float diffuseAlpha = c.a;
     vec3 albedo = useDiffuse > 0.5 ? (diffuseSrgb > 0.5 ? srgbToLinear3(c.rgb) : c.rgb) : vec3(0.75);
+    if (useAvatarCustomize > 0.5) {
+        // NPC customization textures are not albedo atlases. R carries the
+        // grayscale detail/ambient occlusion; G and B select the base-tint and
+        // add-tint regions. Hair uses the same detail texture with hair tint
+        // colours instead of region masks.
+        vec3 detail = srgbToLinear3(vec3(c.r));
+        if (roleHair > 0.5 || roleHairt > 0.5) {
+            vec3 hairTint = mix(hairAddTintColor.rgb, hairBaseTintColor.rgb, clamp(c.r * 1.35, 0.0, 1.0));
+            albedo = detail * hairTint;
+        } else {
+            vec3 tint = mix(customizeBaseColor.rgb, customizeBaseTintColor.rgb, clamp(c.g, 0.0, 1.0));
+            tint = mix(tint, customizeAddTintColor.rgb, clamp(c.b, 0.0, 1.0));
+            albedo = detail * tint;
+        }
+    }
     albedo *= baseColor.rgb;
     if (useFurMap > 0.5) {
         vec3 furTex = srgbToLinear3(texture2D(furMap, vUv).rgb);
@@ -871,6 +892,12 @@ export interface EffToonMaterialOptions {
     role: ToonRole;
     lighting: EffLighting;
     baseColor?: [number, number, number, number];
+    avatarCustomize?: boolean;
+    customizeBaseColor?: [number, number, number, number];
+    customizeBaseTintColor?: [number, number, number, number];
+    customizeAddTintColor?: [number, number, number, number];
+    hairBaseTintColor?: [number, number, number, number];
+    hairAddTintColor?: [number, number, number, number];
     useEmission?: boolean;
     emissionColor?: [number, number, number, number];
     emissionBrightness?: number;
@@ -932,6 +959,11 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
     const isTransparent = opts.transparent ?? (opts.role === 'hairt');
     const hasEmission = Boolean(opts.emissionMap) && opts.useEmission !== false;
     const bc = unityColor4ToLinear(opts.baseColor ?? [1, 1, 1, 1]);
+    const customBase = unityColor4ToLinear(opts.customizeBaseColor ?? [1, 1, 1, 1]);
+    const customBaseTint = unityColor4ToLinear(opts.customizeBaseTintColor ?? [1, 1, 1, 1]);
+    const customAddTint = unityColor4ToLinear(opts.customizeAddTintColor ?? [1, 1, 1, 1]);
+    const hairBaseTint = unityColor4ToLinear(opts.hairBaseTintColor ?? [1, 1, 1, 1]);
+    const hairAddTint = unityColor4ToLinear(opts.hairAddTintColor ?? [1, 1, 1, 1]);
     const ec = unityColor4ToLinear(opts.emissionColor ?? [1, 1, 1, 1]);
     const sdfRim = unityColor4ToLinear(opts.sdfRimColor ?? [0.637, 0.376, 0.296, 1]);
     const eyeHi = opts.eyeHighlightColor ?? [1, 1, 1, 1];
@@ -997,6 +1029,12 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
             stockingDryColor: { value: new THREE.Vector3().fromArray(unityColor4ToLinear(opts.stockingDryColor ?? [1, 1, 1, 1])) },
             stockingRange: { value: new THREE.Vector2(opts.stockingMin ?? 0, opts.stockingMax ?? 0.9) },
             baseColor: { value: new THREE.Vector4(bc[0], bc[1], bc[2], bc[3]) },
+            useAvatarCustomize: { value: opts.avatarCustomize ? 1 : 0 },
+            customizeBaseColor: { value: new THREE.Vector4(...customBase) },
+            customizeBaseTintColor: { value: new THREE.Vector4(...customBaseTint) },
+            customizeAddTintColor: { value: new THREE.Vector4(...customAddTint) },
+            hairBaseTintColor: { value: new THREE.Vector4(...hairBaseTint) },
+            hairAddTintColor: { value: new THREE.Vector4(...hairAddTint) },
             bumpScale: { value: opts.bumpScale ?? 1.0 },
             matShadowBrightness: { value: opts.shadowBrightness ?? 1.0 },
             matShadowSaturation: { value: opts.shadowSaturation ?? 1.0 },

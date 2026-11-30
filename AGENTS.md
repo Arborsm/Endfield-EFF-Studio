@@ -20,7 +20,7 @@
 
 - `inputs/`, `outputs/` and `work/` are local material/artifacts and must not be committed; when untracking, touch only the git index — never delete local files.
 - `reference/upstream/*` are submodules; treat them as read-only unless the task explicitly requires upstream changes.
-- `studio/` holds the product runtime code; `tools/` keeps only the three compatibility shims `convert_gui.py`, `convert_mod.py` and `dependency_manager.py` — do not write new features back into `tools/`.
+- `studio/` holds the product runtime code; `tools/` keeps only the compatibility shim `convert_mod.py` (the frozen `efmi2eff-cli` entry) — do not write new features back into `tools/`. The legacy PySide GUI (`studio/gui`, `tools/convert_gui.py`, `tools/dependency_manager.py`, `packaging/build_release.ps1`) was removed in v1.0.9-dev; the desktop shell is `apps/studio-desktop` (Tauri + `studio_backend.exe` sidecar).
 
 ## Currently trusted conclusions
 
@@ -40,7 +40,7 @@
 - Studio viewer (V2) verified facts: EFFMESH `bindposes` are inverse bind matrices in row-vector layout — reinterpret as column-major once, never transpose twice. Inverse binds are per-mesh private, never merge across meshes. three.js skeletons must be explicitly parented into the scene graph or `matrixWorld` stays identity. Official `.eff` and Warfarin GLB share the exact `+Y` up / `+Z` forward world frame (`err = 0.00000` across rest bones); world-space clip baking uses per-bone rest adapter `glbRestWorld^-1 * effRestWorld` (local TRS transplant remains mathematically invalid across these rigs).
 
 - Viewer companion/ability-entity evidence (Ardelia sheep, 2026-03): companion EFFMESH vertex arrays and inverse-bind matrices match the Warfarin prop GLB exactly after mirror-X conversion `(-x,y,z)`. Character and companion packages must use independent skeletons because detail bone names collide (`L_ear_01_jnt`). Current viewer keeps character meshes on the legacy z-up conversion used by world-space retargeting, while companion packages use mirror-X plus direct same-rig clip playback; this split is empirical and should be revisited before further global coordinate cleanup.
-- GameBanana apiv13 has no anonymous text search; `Mod/Index` requires `_aFilters[Generic_Category]`. Thumbnails live at `_aPreviewContent.screenshot` (`_sBaseUrl` + `_sFile530`).
+- GameBanana apiv13 has no anonymous text search; the Studio feed uses `Mod/Index` with `_aFilters[Generic_Game]` (server-side `_nPage`/`_sSort` work for all orders). Post replies live at `/Post/{postId}/Posts` (undocumented; `/{Model}/{id}/Posts` only gives top-level posts). Full-size gallery shots: `_aPreviewContent.screenshots[].sBaseUrl+_sFile` on ProfilePage. GB's default avatar `/static/img/defaults/avatar.gif` is a real (ugly) placeholder, not a broken link.
 
 - Viewer V3 facts:
   - `.mat`/EFFMAT effres are text (`format=EFFMAT` + key=value), often with an embedded `EFF_MATERIAL_IMPORT` Unity JSON dump containing `m_ValidKeywords`/`m_TexEnvs`/`m_Floats`. Ramp/SDF/LUT textures are NOT in mod export packages — they live in `inputs/eff-character-sources/<chr>/textures/*.png` (already PNG). Reference `TextureT_x_N` maps to file `T_x.png` (drop `Texture` prefix and trailing `_<digits>`, resolving case-insensitively).

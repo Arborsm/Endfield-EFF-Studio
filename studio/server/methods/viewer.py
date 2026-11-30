@@ -291,6 +291,17 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
 
         if '_BaseColor' in colors:
             props['baseColor'] = colors['_BaseColor']
+        if '_AvatarCustomizeEnable' in floats:
+            props['avatarCustomize'] = floats['_AvatarCustomizeEnable'] > 0.5
+        for src_k, dst_k in (
+            ('_CustomizeBaseColor', 'customizeBaseColor'),
+            ('_CustomizeBaseTintColor', 'customizeBaseTintColor'),
+            ('_CustomizeAddTintColor', 'customizeAddTintColor'),
+            ('_HairBaseTintColor', 'hairBaseTintColor'),
+            ('_HairAddTintColor', 'hairAddTintColor'),
+        ):
+            if src_k in colors:
+                props[dst_k] = colors[src_k]
 
         # Gate emission strictly on _UseEmission when present (avoids glowing face with common_deco_white)
         if '_UseEmission' in floats:
@@ -716,7 +727,10 @@ def register(registry: dict) -> None:
         if not isinstance(params, dict):
             raise invalid_params('viewer.describe expects an object')
         raw_path = str(params.get('path') or '').strip()
-        if params.get('prefab'):
+        if params.get('npcAssembly'):
+            from studio.core.viewer_npcs import export_package
+            pkg_dir = export_package(ctx.data_root, str(params['npcAssembly']), ctx.settings().get('game_dir'))
+        elif params.get('prefab'):
             from studio.core.viewer_index import export_package
             pkg_dir = export_package(ctx.data_root, str(params['prefab']), ctx.settings().get('game_dir'))
         elif raw_path:
@@ -1066,14 +1080,21 @@ def register(registry: dict) -> None:
         npc_file = preview_dir.parent / 'npc-characters.json'
         npc_characters = json.loads(npc_file.read_text(encoding='utf-8')) if npc_file.is_file() else {}
         names = {}
+        language = str((params or {}).get('language') or 'zh')
         if name_file.is_file():
             translations = json.loads(name_file.read_text(encoding='utf-8'))
-            language = str((params or {}).get('language') or 'zh')
             names = translations.get('en' if language.startswith('en') else 'zh', {})
         preview_root = ctx.register_dynamic_root('viewer-official-icons', preview_dir) if preview_dir.is_dir() else None
         local_names = {p['name'].casefold() for p in packages if p['source'] == 'official'}
+        # Generated pedestrian pieces are assembly inputs, not standalone
+        # characters.  Enumerate assembled NPC templates from the local VFS;
+        # generated part prefabs remain hidden from the card catalog.
+        from studio.core.viewer_npcs import generic_npc_entries
+        packages.extend(generic_npc_entries(ctx.data_root, ctx.settings().get('game_dir'), language))
         for prefab, category in prefab_catalog(ctx.data_root).items():
             stem = Path(prefab).stem
+            if category == 'generic':
+                continue
             if category == 'npc' and (stem not in MAJOR_POSTMODELS or stem in local_major):
                 continue
             if category == 'weapon' and stem not in WEAPON_ORDER:
