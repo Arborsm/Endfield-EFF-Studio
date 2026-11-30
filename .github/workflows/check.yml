@@ -34,7 +34,7 @@ jobs:
         shell: cmd
         run: plugins\eff-mod-switcher\build.bat
 
-      - name: Verify Python syntax, unit tests & headless Qt smoke test
+      - name: Verify Python syntax, unit tests & headless backend contract
         shell: pwsh
         run: |
           python -m compileall -q studio scripts tests tools

@@ -120,20 +120,19 @@ class SplitRootConsumerTests(unittest.TestCase):
 class AtomicWriteTests(unittest.TestCase):
     def test_save_settings_is_atomic_and_roundtrips(self):
         import json
-        import studio.gui.settings as gui_settings
+        import studio.core.settings as core_settings
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'work' / 'gui-settings.json'
-            with mock.patch.object(gui_settings, 'SETTINGS_PATH', target):
-                gui_settings.save_settings({'theme': 'dark', 'nested': {'a': [1, 2]}})
-                self.assertTrue(target.is_file())
-                self.assertFalse(target.with_name(target.name + '.tmp').exists())
-                loaded = gui_settings.load_settings()
-                self.assertEqual(loaded['theme'], 'dark')
-                self.assertEqual(loaded['nested']['a'], [1, 2])
-                # Encoding sanity: utf-8 without bom issues, non-ascii survives.
-                gui_settings.save_settings({'language': 'zh-CN', 'name': '梨诺'})
-                raw = json.loads(target.read_text(encoding='utf-8'))
-                self.assertEqual(raw['name'], '梨诺')
+            core_settings.save_settings({'theme': 'dark', 'nested': {'a': [1, 2]}}, target)
+            self.assertTrue(target.is_file())
+            self.assertFalse(target.with_name(target.name + '.tmp').exists())
+            loaded = core_settings.load_settings(target)
+            self.assertEqual(loaded['theme'], 'dark')
+            self.assertEqual(loaded['nested']['a'], [1, 2])
+            # Encoding sanity: utf-8 without bom issues, non-ascii survives.
+            core_settings.save_settings({'language': 'zh-CN', 'name': '梨诺'}, target)
+            raw = json.loads(target.read_text(encoding='utf-8'))
+            self.assertEqual(raw['name'], '梨诺')
 
 
 if __name__ == '__main__':

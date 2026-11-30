@@ -100,7 +100,7 @@ def _environment_snapshot(ctx: ServerContext) -> dict:
 
 
 def write_diagnostic_zip(ctx: ServerContext, dest: Path, console_text: str) -> dict:
-    """Write the Tauri equivalent of the legacy PySide diagnostic package.
+    """Write the portable diagnostic package.
 
     The console buffer comes from the frontend because that is the session log
     the user is looking at. Backend-side environment, recent stage logs,
