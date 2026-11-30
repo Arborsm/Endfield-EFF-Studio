@@ -42,26 +42,8 @@ impl RootRegistry {
         false
     }
 
-    pub fn unregister_all_missing(&self) {
-        if let Ok(mut guard) = self.roots.write() {
-            guard.retain(|_, p| p.is_dir());
-        }
-    }
-
     pub fn resolve(&self, id: &str) -> Option<PathBuf> {
         self.roots.read().ok()?.get(id).cloned()
-    }
-
-    pub fn snapshot(&self) -> Vec<(String, PathBuf)> {
-        self.roots
-            .read()
-            .map(|guard| {
-                guard
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 }
 
