@@ -2,6 +2,12 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
+## [1.0.8] - 2026-11-30
+
+### 修复
+- **发行版转换必崩**：修复冻结后端内所有转换 job 在 bone_slots 阶段报 `No module named 'studio.pipeline'`——PyInstaller 冻结的 `studio` 包 `__path__` 不含磁盘上的 `pipeline/` 子模块，进程内脚本无法解析；现自动把安装目录的 `studio/` 追加进包的搜索路径。
+- **导出日志带元信息**：`logs.export` 生成的会话日志文件头部现在包含版本号、导出时间戳、平台、Python 版本、后端形态与数据根目录，方便定位问题报告对应的环境。
+
 ## [1.0.7] - 2026-11-30
 
 ### 新增
