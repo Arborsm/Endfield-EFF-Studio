@@ -14,6 +14,7 @@ from studio.deps.resolver import DependencyResolver
 from studio.paths import DATA_ROOT_ENV
 from studio.server.context import ServerContext
 from studio.server.methods.logs import write_console_log, write_diagnostic_zip
+from studio.version import APP_NAME, APP_VERSION
 
 
 class LogExportTests(unittest.TestCase):
@@ -24,10 +25,15 @@ class LogExportTests(unittest.TestCase):
 
     def test_write_console_log_preserves_unfiltered_text(self):
         with tempfile.TemporaryDirectory() as tmp:
-            dest = Path(tmp) / 'console.log'
-            result = write_console_log(dest, '[job-1] first\n[job-2] WARNING second')
-            self.assertEqual(dest.read_text(encoding='utf-8'), '[job-1] first\n[job-2] WARNING second\n')
-            self.assertEqual(result['lines'], 2)
+            root = Path(tmp)
+            dest = root / 'console.log'
+            ctx = self._ctx(root)
+            result = write_console_log(ctx, dest, '[job-1] first\n[job-2] WARNING second')
+            data = dest.read_text(encoding='utf-8')
+            self.assertTrue(data.startswith(f'{APP_NAME} session log\nversion: {APP_VERSION}\n'))
+            self.assertIn('\nexported: ', data)
+            self.assertTrue(data.endswith('[job-1] first\n[job-2] WARNING second\n'))
+            self.assertEqual(result['lines'], len(data.splitlines()))
 
     def test_diagnostic_zip_contains_console_env_logs_reports_and_game_logs(self):
         with tempfile.TemporaryDirectory() as tmp_raw:

@@ -49,8 +49,25 @@ def _destination(params: dict, suffix: str) -> Path:
     return dest
 
 
-def write_console_log(dest: Path, console_text: str) -> dict:
-    data = _console_text({'consoleText': console_text})
+def _console_log_header(ctx: ServerContext) -> str:
+    lines = [
+        f'{APP_NAME} session log',
+        f'version: {APP_VERSION}',
+        f'switcher: {SWITCHER_VERSION}',
+        f'exported: {datetime.datetime.now().isoformat(timespec="seconds")}',
+        f'platform: {platform.platform()}',
+        f'python: {sys.version.split()[0]}',
+        f'backend: {"frozen" if getattr(sys, "frozen", False) else "source"}',
+        f'resource_root: {ctx.resource_root}',
+        f'data_root: {ctx.data_root}',
+        '-' * 72,
+        '',
+    ]
+    return '\n'.join(lines)
+
+
+def write_console_log(ctx: ServerContext, dest: Path, console_text: str) -> dict:
+    data = _console_log_header(ctx) + _console_text({'consoleText': console_text})
     dest.write_text(data, encoding='utf-8', newline='')
     return {'path': str(dest), 'bytes': dest.stat().st_size, 'lines': len(data.splitlines())}
 
@@ -238,7 +255,7 @@ def register(registry: dict) -> None:
         if not isinstance(params, dict):
             raise invalid_params('logs.export expects an object')
         dest = _destination(params, '.log')
-        return write_console_log(dest, str(params.get('consoleText') or ''))
+        return write_console_log(ctx, dest, str(params.get('consoleText') or ''))
 
     def logs_export_diagnostic(ctx: ServerContext, params):
         if not isinstance(params, dict):

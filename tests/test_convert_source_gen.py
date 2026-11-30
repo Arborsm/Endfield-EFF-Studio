@@ -32,5 +32,30 @@ class GenerateEffSourceTest(unittest.TestCase):
             self.assertEqual(target, Path(td) / 'target')
 
 
+class ExposeDiskStudioPackageTest(unittest.TestCase):
+    def test_frozen_studio_package_gains_disk_submodule_path(self):
+        """Regression: inside the PyInstaller-frozen backend, ``studio`` is
+        already in sys.modules with a bundle-internal __path__ that lacks
+        ``pipeline/``. run_python_script/run_blender_script must extend that
+        __path__ with the on-disk studio/ dir or `import studio.pipeline`
+        dies with 'No module named 'studio.pipeline''."""
+        import sys
+        import types
+        from studio.cli import convert
+
+        frozen_pkg = types.ModuleType('studio')
+        frozen_pkg.__path__ = ['/frozen/_internal/studio']
+        real_pkg = sys.modules.get('studio')
+        sys.modules['studio'] = frozen_pkg
+        try:
+            convert._expose_disk_studio_package()
+            self.assertIn(str(convert.ROOT / 'studio'), list(frozen_pkg.__path__))
+        finally:
+            if real_pkg is not None:
+                sys.modules['studio'] = real_pkg
+            else:
+                sys.modules.pop('studio', None)
+
+
 if __name__ == '__main__':
     unittest.main()

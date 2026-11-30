@@ -104,6 +104,22 @@ def run_with_index_progress(cmd, log, progress_file: Path, dry=False):
         t.join(timeout=1.0)
 
 
+def _expose_disk_studio_package():
+    root_value = str(ROOT)
+    if root_value not in sys.path:
+        sys.path.insert(0, root_value)
+    pkg = sys.modules.get('studio')
+    if pkg is None:
+        import studio as pkg  # noqa: F401
+    pkg_path = getattr(pkg, '__path__', None)
+    disk_dir = str(ROOT / 'studio')
+    if pkg_path is not None:
+        paths = list(pkg_path)
+        if disk_dir not in paths:
+            paths.append(disk_dir)
+            pkg.__path__ = paths
+
+
 def run_python_script(script, args, log, dry=False):
     print('+', script, *args, flush=True)
     if dry:
@@ -111,9 +127,7 @@ def run_python_script(script, args, log, dry=False):
     log.parent.mkdir(parents=True, exist_ok=True)
     if getattr(sys, 'frozen', False):
         old_argv = sys.argv[:]
-        root_value = str(ROOT)
-        if root_value not in sys.path:
-            sys.path.insert(0, root_value)
+        _expose_disk_studio_package()
         try:
             sys.argv = [str(script), *[str(x) for x in args]]
             with log.open('w', encoding='utf-8', errors='replace') as stream:
@@ -203,6 +217,7 @@ def run_blender_script(script, args, log, backend, blender, dry=False, blend=Non
 
     log.parent.mkdir(parents=True, exist_ok=True)
     old_argv = sys.argv[:]
+    _expose_disk_studio_package()
     try:
         with log.open('w', encoding='utf-8', errors='replace') as stream:
             with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
