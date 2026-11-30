@@ -1,4 +1,4 @@
-﻿# Endfield EFF Studio v1.0.2
+﻿# Endfield EFF Studio v1.0.7
 
 **中文** | [English](README.md)
 
@@ -6,14 +6,16 @@
 
 ---
 
+<img src="docs/screenshots/01-home.png" width="860" alt="Studio 主页">
+
 ## 游戏内换装面板
 
 游戏内按 **`END`** 呼出（可在 eff_mod_switcher.ini 改键）：按角色互斥点选皮肤、热重载即时生效，当前启用卡片上可直接开关部件热键。
 
 <table>
 <tr>
-<td><img src="docs/screenshots/09-switcher-overlay.png" width="590" alt="游戏内切换面板"></td>
-<td><img src="docs/screenshots/10-switcher-lightbox.png" width="370" alt="预览图放大"></td>
+<td><img src="docs/screenshots/12-switcher-overlay.png" width="590" alt="游戏内切换面板"></td>
+<td><img src="docs/screenshots/13-switcher-lightbox.png" width="370" alt="预览图放大"></td>
 </tr>
 <tr><td align="center"><sub>三栏卡片面板——同角色互斥切换</sub></td><td align="center"><sub>点击预览图放大查看</sub></td></tr>
 </table>
@@ -41,6 +43,30 @@
 - 自动探测 XXMI Launcher / EFMI `Mods` 目录，批量转换尚未入库的 Mod。
 - **原地热键编辑**：录制热键、重命名开关，直接写回 `mod.ini`，无需重新转换。
 - **可选显存纹理优化**：8K/4K 或未压缩 RGBA8 一键降 2K/1K BC7/BC5，支持单包/全库、备份与一键还原。
+
+
+## GameBanana 模组站与下载管理
+
+内置模组站微端：按分类或干员筛选浏览终末地目录，完整模组页含图集、文件附言、更新日志与楼中楼评论；下载直接进模组库，EFMI 压缩包自动进入转换暂存。
+
+<table>
+<tr>
+<td><img src="docs/screenshots/07-gamebanana.png" width="480" alt="模组站信息流"></td>
+<td><img src="docs/screenshots/08-gb-detail.png" width="480" alt="模组详情页"></td>
+</tr>
+<tr><td align="center"><sub>分类/干员筛选的模组目录</sub></td><td align="center"><sub>详情页：图集、文件与安全扫描</sub></td></tr>
+<tr>
+<td><img src="docs/screenshots/09-gb-comments.png" width="480" alt="楼中楼评论"></td>
+<td><img src="docs/screenshots/10-download-center.png" width="480" alt="下载管理器"></td>
+</tr>
+<tr><td align="center"><sub>评论与嵌套回复</sub></td><td align="center"><sub>异步下载，记录跨重启持久化</sub></td></tr>
+</table>
+
+## 3D 查看器
+
+预览 EFF 包（官方预制体或转换产物）：骨骼动画、材质、表情与舞台背景一应俱全，随从包使用独立骨骼播放。
+
+<img src="docs/screenshots/11-viewer.png" width="700" alt="3D 查看器">
 
 ## 转换核心（CLI：`efmi2eff-cli.exe` / `studio/cli/convert.py`）
 
@@ -115,7 +141,7 @@ powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip   # �
 
 - [艾尔黛拉查看器复刻记录](docs/ardelia-viewer.md)
 - [EFF Mod Switcher 插件文档](plugins/eff-mod-switcher/README.md) · [转换管线技术笔记](docs/conversion-pipeline.md) · [输入格式事实](docs/efmi-input-format.md) · [样例状态](docs/sample-status.md)
-- 截图可复现：`scripts/dev/capture_gui_screenshots.py`（Studio）与 `eff_mod_switcher_preview.exe --screenshot`（游戏内面板）。
+- 截图可复现：`apps/studio-desktop/e2e/capture-readme.mjs`（桌面端 UI，WebView2 CDP）、`scripts/dev/capture_gui_screenshots.py`（旧版 Qt 外壳）与 `eff_mod_switcher_preview.exe --screenshot`（游戏内面板）。
 
 ## 许可与致谢
 

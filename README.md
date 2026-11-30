@@ -1,8 +1,10 @@
-# Endfield EFF Studio v1.0.2
+# Endfield EFF Studio v1.0.7
 
 **English** | [中文文档](README.zh-CN.md)
 
 An all-in-one workbench for *Arknights: Endfield* mods: convert **EFMI/XXMI mods to EFF Format 3**, manage your EFF mod library, install runtime dependencies, and switch character skins in-game with the bundled END-key overlay plugin.
+
+<img src="docs/screenshots/01-home.png" width="860" alt="Studio home page">
 
 ---
 
@@ -12,8 +14,8 @@ Press **`END`** in-game (rebindable in eff_mod_switcher.ini): pick a skin per ch
 
 <table>
 <tr>
-<td><img src="docs/screenshots/09-switcher-overlay.png" width="590" alt="In-game switcher overlay"></td>
-<td><img src="docs/screenshots/10-switcher-lightbox.png" width="370" alt="Preview zoom lightbox"></td>
+<td><img src="docs/screenshots/12-switcher-overlay.png" width="590" alt="In-game switcher overlay"></td>
+<td><img src="docs/screenshots/13-switcher-lightbox.png" width="370" alt="Preview zoom lightbox"></td>
 </tr>
 <tr><td align="center"><sub>3-column card panel — mutually-exclusive per character</sub></td><td align="center"><sub>Click any preview to zoom</sub></td></tr>
 </table>
@@ -41,6 +43,30 @@ Drop in a mod — the character is auto-detected by mesh index fingerprint; LODs
 - Auto-detects the XXMI Launcher / EFMI `Mods` folder and batch-converts anything not yet imported.
 - **In-place hotkey editing** — record hotkeys or rename switches straight into `mod.ini` without reconversion.
 - **Optional texture VRAM optimization** — downscale 8K/4K or uncompressed RGBA8 to 2K/1K BC7/BC5, per mod or library-wide, with backup and one-click restore.
+
+
+## GameBanana mod browser & download manager
+
+The built-in mod-site micro client: browse the Endfield catalog by category or character, open full mod pages with galleries, file notes, update logs and nested comments, and download straight into the library — EFMI archives land in the conversion staging area automatically.
+
+<table>
+<tr>
+<td><img src="docs/screenshots/07-gamebanana.png" width="480" alt="GameBanana feed"></td>
+<td><img src="docs/screenshots/08-gb-detail.png" width="480" alt="Mod detail page"></td>
+</tr>
+<tr><td align="center"><sub>Catalog with category/character filters</sub></td><td align="center"><sub>Mod page: gallery, files, scan status</sub></td></tr>
+<tr>
+<td><img src="docs/screenshots/09-gb-comments.png" width="480" alt="Nested comments"></td>
+<td><img src="docs/screenshots/10-download-center.png" width="480" alt="Download manager"></td>
+</tr>
+<tr><td align="center"><sub>Comments with nested replies</sub></td><td align="center"><sub>Async downloads, persisted across restarts</sub></td></tr>
+</table>
+
+## 3D viewer
+
+Preview EFF packages (official prefabs or converted mods) with skeletal animation, materials, expressions and stage backdrops — including companion packages on their own rigs.
+
+<img src="docs/screenshots/11-viewer.png" width="700" alt="3D package viewer">
 
 ## Conversion core (CLI: `efmi2eff-cli.exe` / `studio/cli/convert.py`)
 
@@ -115,7 +141,7 @@ powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1 -Zip   # fu
 
 - [Ardelia viewer implementation and verification notes (Chinese)](docs/ardelia-viewer.md)
 - [EFF Mod Switcher plugin docs](plugins/eff-mod-switcher/README.md) · [Conversion pipeline notes](docs/conversion-pipeline.md) · [Input format facts](docs/efmi-input-format.md) · [Sample status](docs/sample-status.md)
-- Screenshots are reproducible: `scripts/dev/capture_gui_screenshots.py` (Studio) and `eff_mod_switcher_preview.exe --screenshot` (in-game overlay).
+- Screenshots are reproducible: `apps/studio-desktop/e2e/capture-readme.mjs` (desktop UI over WebView2 CDP), `scripts/dev/capture_gui_screenshots.py` (legacy Qt shell) and `eff_mod_switcher_preview.exe --screenshot` (in-game overlay).
 
 ## License and credits
 
