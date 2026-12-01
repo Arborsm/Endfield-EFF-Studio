@@ -122,7 +122,7 @@ def match_mesh(comp):
 
 result={'mod_root':str(MOD),'source_package':str(PKG),'has_merged_skeleton':bool(getattr(parsed,'has_merged_skeleton',bool(ranges))),'components':{},'total_slots':0,'warnings':[]}
 from studio.pipeline.efmi.texture_hash import resolve_texture_sections
-result['texture_sections'], texture_warnings = resolve_texture_sections(parsed, PKG)
+result['texture_sections'], result['texture_variants'], texture_warnings = resolve_texture_sections(parsed, PKG)
 result['warnings'].extend(texture_warnings)
 if ranges:
     range_items=[(cid,ranges[cid][0],ranges[cid][1]) for cid in sorted(ranges)]

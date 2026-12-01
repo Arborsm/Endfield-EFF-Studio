@@ -221,7 +221,7 @@ def find_auto_ttl_donor():
         low=obj.name.lower()
         if 'lod0' not in low or 'cloth' not in low: continue
         if any(bad in low for bad in excluded): continue
-        for slot in obj.material_slots:
+        for slot_index, slot in enumerate(obj.material_slots):
             mat=slot.material
             if mat is None: continue
             if str(mat.get('eiem_float._SurfaceType','0')).strip() in ('1','1.0'):
@@ -752,11 +752,21 @@ finally:
     if original_inherited_material_slot is not None:
         addon.native_export.inherited_source_material_slot=original_inherited_material_slot
 print('EXPORT_RESULT',{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')})
+texture_variant_reports=[]
+if use_efmi_switches and slot_map.get('texture_variants'):
+    try:
+        from studio.pipeline.efmi.texture_variants import apply_texture_variants
+        texture_variant_reports=apply_texture_variants(
+            Path(out), slot_map['texture_variants'], Path(slot_map.get('source_package') or ''), mod_root)
+        print('TEXTURE_VARIANTS',len(texture_variant_reports),
+              [(row.get('variable'),row.get('switch'),row.get('key'),row.get('parts')) for row in texture_variant_reports])
+    except Exception as exc:
+        print('TEXTURE_VARIANTS_FAILED',exc)
 from studio.pipeline.efmi.packed_shapes import bind_interpolated_channels
 from EFF_Blender import eiem_format
 interpolated = {name for obj in bound for name in json_prop(obj, 'efmi_interpolated_channels', [])}
 bind_interpolated_channels(out, interpolated, eiem_format.read_format3_mesh_resource)
-report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'transcoded_dds':_TRANSCODED_REPORT,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'skipped_unmapped_components':skipped_unmapped_components,'degenerate_triangles_repaired':degenerate_triangle_reports,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'switches_unmapped':switches_unmapped,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
+report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'transcoded_dds':_TRANSCODED_REPORT,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'skipped_unmapped_components':skipped_unmapped_components,'degenerate_triangles_repaired':degenerate_triangle_reports,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'switches_unmapped':switches_unmapped,'texture_variants':texture_variant_reports,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
 if report_path:
     report_path.parent.mkdir(parents=True,exist_ok=True)
     report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')

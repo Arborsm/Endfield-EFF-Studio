@@ -36,7 +36,7 @@ class TextureHashTests(unittest.TestCase):
                                        ([conflict, direct], False), ([direct, conditional], False)]:
                 with self.subTest(sections=sections):
                     parsed = SimpleNamespace(sections=sections, resources=resources)
-                    result, warnings = resolve_texture_sections(parsed, package)
+                    result, _variants, warnings = resolve_texture_sections(parsed, package)
                     self.assertEqual(result, {'TextureFace': 'a.dds'} if accepted else {})
                     self.assertEqual(warnings, [] if accepted else [
                         f'TextureOverride {digest}: conditional or conflicting replacements'])
