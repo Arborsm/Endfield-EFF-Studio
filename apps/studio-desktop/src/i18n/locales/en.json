@@ -11,7 +11,7 @@
     "ecoOverview": "Overview & Launch",
     "efmiLibrary": "EFMI Mods",
     "bemOverview": "Overview & Runtime",
-    "bemConvert": "BEM Quick Convert",
+    "bemConvert": "BEM Convert",
     "bemLibrary": "BEM Library"
   },
   "shell": {
@@ -26,6 +26,7 @@
     "modeSection": "{{mode}} Workspace",
     "primaryNav": "Primary navigation",
     "sharedSection": "Shared Tools",
+    "runningJobs": "{{count}} job(s) running",
     "dropOverlayTitle": "Drop to load mod(s)",
     "dropHintViewer": "Accepts EFF, BEM (.bem / BEM-ZIP), or EFMI mod folders",
     "dropHintQueue": "Accepts EFMI mod folders or .zip / .7z / .rar archives — auto-detects characters and enqueues",
@@ -785,7 +786,7 @@
     "emptyTitle": "No EFMI mods found",
     "emptyHint": "Configure your XXMI EFMI Mods folder in Dependencies, or drop a mod archive anywhere.",
     "convertToEff": "Send to EFF Converter",
-    "convertToBem": "Send to BEM Quick Converter",
+    "convertToBem": "Convert to BEM",
     "overviewModsTitle": "EFMI Mods Status",
     "overviewTipsTitle": "About EFMI Mode",
     "overviewTipsBody": "EFMI is the source ecosystem itself (no converter tab). Toggle mods via DISABLED prefixes, launch via XXMI, preview directly in 3D, or send mods to EFF / BEM."
@@ -794,7 +795,7 @@
     "pickFileTitle": "Select .bem or BEM archive",
     "pickEfmiMod": "Select source EFMI mod folder",
     "emptyTitle": "No BEM mods yet",
-    "emptyHint": "Use BEM Quick Convert to convert EFMI mods without Blender, or drop a .bem file.",
+    "emptyHint": "Use BEM Convert in the top-right to turn EFMI mods into .bem files, or drop a .bem file here.",
     "localLibraryHint": "Better Endfield not detected locally; using Studio local BEM library",
     "autoDisabledPeers": "Automatically disabled {{count}} conflicting BEM mod(s) for the same character",
     "selectionSaved": "Saved to runtime.ini",
@@ -807,17 +808,21 @@
     "overviewModsTitle": "BEM Mods Status",
     "overviewTipsTitle": "BEM Fast Pipeline",
     "overviewTipsBody": "BEM conversion runs in pure Python with zero Blender dependency — passthrough geometry + merged-skeleton vb2 remapping in seconds for Windows & Android.",
-    "noBlenderBadge": "Pure Python · No Blender",
     "sourceSelection": "1. Select Source EFMI Mod",
     "modPathPlaceholder": "Select or drop an EFMI mod folder…",
     "previewSource": "Preview Source",
-    "charOverridePlaceholder": "Character ID override (leave blank for auto hash match)",
-    "autoDeploy": "Auto-deploy to BEM library after convert",
-    "autoEnable": "And enable immediately in runtime.ini",
+    "charOverridePlaceholder": "Character ID (leave blank to auto-detect)",
+    "autoDeploy": "Add to BEM library after converting",
+    "autoEnable": "And enable it now",
     "converting": "Converting…",
-    "startConvert": "Fast Convert to .bem",
+    "startConvert": "Convert to .bem",
     "previewOutput": "Preview .bem in 3D",
-    "execDeck": "2. Pure-Python Stream Remapping & Pack Log",
-    "logIdle": "Ready: supports both standard ComponentN and merged-skeleton 16-bit vb2 remapping."
+    "execDeck": "2. Conversion log",
+    "logIdle": "Pick a mod and click Convert to .bem. The log shows up here.",
+    "stageParse": "Parse INI",
+    "stageMatch": "Match character",
+    "stageRemap": "Remap bones",
+    "stagePack": "Pack .bem",
+    "stageDeploy": "Output"
   }
 }

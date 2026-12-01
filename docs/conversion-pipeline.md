@@ -157,7 +157,7 @@ python studio/cli/convert.py `
 2. **管线通用自动层**：默认启用 `efmi_materials`、`switches`、`color_switches`、`lods=0,1,2,3` 和自动 TTL 透明导出；导出器在存在 `efmi_ttl_draw` 且未手动指定 `--ttl-material-token` 时，自动扫描该角色官方包里的透明布料材质（`_SurfaceType == 1` 且属于 `cloth`）作为 donor，找不到时回退通用近似；完全未修改的官方透传组件（如未改动的头发/脸部）自动跳过冗余替换，保留原生双材质 `hair_01 + hairt_01` 与表情 blendshapes。
 3. **Mod 专属覆写层 (`--profile` / `<mod>/efmi2eff.json` / `work/mod-profiles/<mod>.json` / `config/mod-profiles/<mod>.json`)**：仅对单个 Mod 生效，存放该 Mod 独立的 `switch_overrides`、手动 `ttl_material_token` 与实验性 `cloth_weight_transfer` 规则，绝不污染同角色的其他 Mod。
 
-orchestrator 按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出，并输出结构化 `[PROGRESS]` JSON 事件供前端（Tauri 桌面端，JSON-RPC sidecar 转发 `job.log`/`job.progress` 通知）实时展示下载速率/解压进度、索引构建进度与阶段进度。
+orchestrator 按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出，并输出结构化 `[PROGRESS]` JSON 事件供前端（Tauri 桌面端，JSON-RPC sidecar 转发 `job.log`/`job.progress` 通知）实时展示下载速率/解压进度、索引构建进度与阶段进度。后端 JobManager 会把这些机器格式进度行同步镜像为人类可读的 `[progress] ...` 日志行，避免长时间任务在日志页看似完全无输出。
 
 依赖目录（`dependencies/`，含 Blender portable、AnimeStudio、EFF_Blender 副本、资产索引 workspace，体积可达数 GB）默认在数据根目录下，可通过桌面端依赖页的「依赖目录」卡片、`dependencies_dir` 设置项或 `EFMI2EFF_DEPS_DIR` 环境变量改到任意位置；已有全套依赖的用户直接指向现有目录即可，探测/安装/转换全链路统一走 `studio.paths.resolve_deps_dir()`。
 
@@ -215,6 +215,12 @@ plugin\mods\zhuangfangyi-efmi-static-test
 ```
 
 旧包应移到 `plugin\disabled_mods\`；不要放 `plugin\mods\_disabled`，EFF 仍会扫描。
+
+### 纯 Python BEM 转换
+
+`studio/cli/convert_bem.py` 是不经过 Blender 的 EFMI → BEM 静态转换链路。它先用 BEM catalog 的 hash/index-count 直接匹配原生组件；对 hash 已改变、但由同一原生 index buffer 拆分出的额外套件组件，再用 `match_first_index + match_index_count` 是否恰好无缝覆盖原生 `original_index_count`、以及 merged palette 宽度是否等于原生 `bone_names` 数量来推断骨骼 donor。推断只用于解释 merged-skeleton 全局 slot（例如 Ardelia fur 的 component 12/13），不会把拆分组件错误地当成独立 replacement mesh 输出；若这些拆分组件只有 `count <= 3` 的退化 draw（以 `degenerate_draw_count` 为证据），BEM 目标组件按隐藏处理，而不是错误保留原生 mesh。
+
+材质 Clear/Set 或颜色分支会把同一条 indexed geometry 复制成大量仅贴图/内部材质条件不同的 draw。BEM manifest 不表达这些 shader 级运行时材质变体，因此转换器使用解析器保留的展开前几何条件，把相同 `(first, count, vb0, vb1, vb2, ib)` 的 draw 折叠回一个几何 chunk，并对用户开关 predicate 取精确析取；这既不是按默认状态随便挑一条，也不会改变几何可见性的并集。
 
 ## 10. 验证策略
 

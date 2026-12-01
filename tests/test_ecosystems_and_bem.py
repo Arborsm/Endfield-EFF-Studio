@@ -548,5 +548,122 @@ class BemContainerAndLibraryTests(unittest.TestCase):
             self.assertFalse(xxmi_dir.exists())
 
 
+class BemBoneDonorInferenceTests(unittest.TestCase):
+    def _parsed_split_fixture(self, include_prefix=True):
+        from studio.pipeline.efmi.model import ComponentDef, IniSection, ParsedMod
+
+        lines = []
+        for cid, offset, count in ((1, 0, 1), (2, 1, 2), (3, 3, 2)):
+            lines.extend([
+                f'$component_id = {cid}',
+                f'$Pool_MergedSkeleton_Component_VertexGroupOffsets[$component_id] = {offset}',
+                f'$Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = {count}',
+            ])
+        components = {
+            1: ComponentDef(1, hash='knownhash', match_first_index=0, match_index_count=10),
+            2: ComponentDef(2, hash='splitsuffix', match_first_index=30, match_index_count=70),
+        }
+        if include_prefix:
+            components[3] = ComponentDef(3, hash='splitprefix', match_first_index=0, match_index_count=30)
+        return ParsedMod(
+            root=Path('.'),
+            ini_path=Path('mod.ini'),
+            pre_kv={},
+            sections=[IniSection('CommandListInitializeMergedSkeleton', lines=lines)],
+            resources={},
+            components=components,
+            defaults={},
+            key_swaps={},
+            has_merged_skeleton=True,
+        )
+
+    def test_split_interval_cover_infers_bone_donor_without_geometry_match(self):
+        from studio.pipeline.shared.bone_slots import resolve_slot_map_from_catalog
+
+        catalog_components = {
+            '0': {
+                'mesh_name': 'S_actor_demo_fur',
+                'original_index_count': 100,
+                'bone_names': ['Bip001_LThighTwist', 'Bip001_RThighTwist'],
+            },
+            '5': {
+                'mesh_name': 'S_actor_demo_other',
+                'original_index_count': 10,
+                'bone_names': ['Bip001_Pelvis'],
+            },
+        }
+        matched = {
+            1: {'id': 5, 'mesh_name': 'S_actor_demo_other', 'bone_names': ['Bip001_Pelvis']},
+        }
+        slot_map = resolve_slot_map_from_catalog(self._parsed_split_fixture(), matched, catalog_components)
+
+        self.assertEqual(set(slot_map['inferred_bone_donors']), {2, 3})
+        self.assertEqual(slot_map['global_slots'][1]['component'], 0)
+        self.assertEqual(slot_map['global_slots'][1]['index'], 0)
+        self.assertEqual(slot_map['global_slots'][3]['component'], 0)
+        self.assertEqual(slot_map['global_slots'][4]['index'], 1)
+
+    def test_partial_split_interval_is_not_inferred(self):
+        from studio.pipeline.shared.bone_slots import resolve_slot_map_from_catalog
+
+        catalog_components = {
+            '0': {
+                'mesh_name': 'S_actor_demo_fur',
+                'original_index_count': 100,
+                'bone_names': ['Bip001_LThighTwist', 'Bip001_RThighTwist'],
+            },
+        }
+        slot_map = resolve_slot_map_from_catalog(
+            self._parsed_split_fixture(include_prefix=False), {}, catalog_components,
+        )
+        self.assertEqual(slot_map['inferred_bone_donors'], {})
+        self.assertNotIn(1, slot_map['global_slots'])
+
+    def test_split_donor_hide_requires_degenerate_draw_evidence(self):
+        from studio.ecosystems.bem.converter import _split_donor_hide_targets
+
+        parsed = self._parsed_split_fixture()
+        inferred = {
+            2: {'catalog_component': 0, 'mesh_name': 'fur'},
+            3: {'catalog_component': 0, 'mesh_name': 'fur'},
+        }
+        self.assertEqual(_split_donor_hide_targets(parsed, inferred, set()), {})
+        parsed.components[2].degenerate_draw_count = 1
+        parsed.components[3].degenerate_draw_count = 1
+        self.assertEqual(_split_donor_hide_targets(parsed, inferred, set()), {0: [2, 3]})
+        self.assertEqual(_split_donor_hide_targets(parsed, inferred, {0}), {})
+
+    def test_material_variants_retain_geometry_conditions_and_collapse(self):
+        from studio.ecosystems.bem.converter import _collapse_candidate_draws
+        from studio.pipeline.efmi.material_setters import MaterialSelection
+        from studio.pipeline.efmi.model import ComponentDef, DrawRange
+
+        base = DrawRange(
+            component_id=0,
+            count=6,
+            first=0,
+            conditions=['$swapkey1 == 0'],
+            mesh_name='demo',
+            commented_vertex_count=3,
+            resources={'vb0': 'VB0', 'vb1': 'VB1', 'vb2': 'VB2', 'ib': 'IB'},
+        )
+        selection = MaterialSelection('', {}, variants=[
+            ('$color == 0', {'Diffuse': 'ResourceA'}),
+            ('$color == 1', {'Diffuse': 'ResourceB'}),
+        ])
+        variants = selection.draws(base)
+        self.assertEqual(len(variants), 2)
+        self.assertTrue(all(draw.material_variant for draw in variants))
+        self.assertTrue(all(draw.geometry_conditions == ['$swapkey1 == 0'] for draw in variants))
+
+        comp = ComponentDef(0)
+        collapsed = _collapse_candidate_draws(
+            [(variants[0], {'eq': ['color', 'v0']}), (variants[1], {'eq': ['color', 'v1']})],
+            comp,
+        )
+        self.assertEqual(len(collapsed), 1)
+        self.assertEqual(collapsed[0][1], {'any': [{'eq': ['color', 'v0']}, {'eq': ['color', 'v1']}]})
+
+
 if __name__ == '__main__':
     unittest.main()

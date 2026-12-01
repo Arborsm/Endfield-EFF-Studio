@@ -15,15 +15,24 @@ class MaterialSelection:
 
     def draws(self, draw):
         selected = replace(draw, texture_refs={**draw.texture_refs, **self.textures})
+
+        def variant_copy(source, conditions, textures):
+            return replace(
+                source,
+                conditions=conditions,
+                texture_refs=textures,
+                material_variant=True,
+                geometry_conditions=list(draw.conditions),
+            )
+
         if self.variants:
-            return [replace(selected, conditions=[*draw.conditions, guard],
-                            texture_refs={**selected.texture_refs, **changes})
+            return [variant_copy(selected, [*draw.conditions, guard], {**selected.texture_refs, **changes})
                     for guard, changes in self.variants]
         if not self.condition:
             return [selected]
         return [
-            replace(selected, conditions=[*draw.conditions, self.condition]),
-            replace(draw, conditions=[*draw.conditions, f'!({self.condition})']),
+            variant_copy(selected, [*draw.conditions, self.condition], selected.texture_refs),
+            variant_copy(draw, [*draw.conditions, f'!({self.condition})'], draw.texture_refs),
         ]
 
 

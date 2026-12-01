@@ -22,12 +22,12 @@ interface EfmiScanItem {
     ini?: string;
 }
 
-const BEM_STAGES: Array<[string, string]> = [
-    ['parse', '解析 INI'],
-    ['match', '匹配角色资料'],
-    ['remap', '重映射 vb2 骨骼'],
-    ['pack', '校验打包 .bem'],
-    ['deploy', '输出/部署'],
+const BEM_STAGES: Array<[string, string, string]> = [
+    ['parse', 'bem.stageParse', '解析 INI'],
+    ['match', 'bem.stageMatch', '匹配角色'],
+    ['remap', 'bem.stageRemap', '重映射骨骼'],
+    ['pack', 'bem.stagePack', '打包 .bem'],
+    ['deploy', 'bem.stageDeploy', '输出'],
 ];
 
 export function BemConvertPage() {
@@ -144,9 +144,8 @@ export function BemConvertPage() {
     return (
         <PageContainer fullHeight>
             <PageHeader
-                title={t('nav.bemConvert', 'BEM 快速转换')}
+                title={t('nav.bemConvert', 'BEM 转换')}
                 icon={<ConvertIcon size={20} style={{ color: '#A78BFA' }} />}
-                badge={<StatusPill tone="accent">{t('bem.noBlenderBadge', '纯 Python · 免 Blender')}</StatusPill>}
             />
 
             <div
@@ -242,19 +241,19 @@ export function BemConvertPage() {
                                 size="small"
                                 value={character}
                                 onChange={(_, d) => setCharacter(d.value)}
-                                placeholder={t('bem.charOverridePlaceholder', '角色 ID 覆盖（留空自动 hash 匹配）')}
+                                placeholder={t('bem.charOverridePlaceholder', '角色 ID（留空自动识别）')}
                                 style={{ width: 280 }}
                             />
                             <Checkbox
                                 checked={deploy}
                                 onChange={(_, d) => setDeploy(Boolean(d.checked))}
-                                label={t('bem.autoDeploy', '转换后自动部署到 BEM 模组库')}
+                                label={t('bem.autoDeploy', '转换后放入 BEM 模组库')}
                             />
                             {deploy ? (
                                 <Checkbox
                                     checked={autoEnable}
                                     onChange={(_, d) => setAutoEnable(Boolean(d.checked))}
-                                    label={t('bem.autoEnable', '并在 runtime.ini 中立即启用')}
+                                    label={t('bem.autoEnable', '并立即启用')}
                                 />
                             ) : null}
                         </div>
@@ -266,7 +265,7 @@ export function BemConvertPage() {
                                 disabled={!modDir.trim() || isRunning}
                                 onClick={() => void startConvert()}
                             >
-                                {isRunning ? t('bem.converting', '转换中…') : t('bem.startConvert', '开始极速转换为 .bem')}
+                                {isRunning ? t('bem.converting', '转换中…') : t('bem.startConvert', '转换为 .bem')}
                             </Button>
                             <Button
                                 icon={<PlusIcon size={14} />}
@@ -299,7 +298,7 @@ export function BemConvertPage() {
                     <StudioCard padding="14px 16px" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                             <Text size={300} weight="semibold" style={{ flex: 1 }}>
-                                {t('bem.execDeck', '2. 纯 Python 缓冲重映射与打包日志')}
+                                {t('bem.execDeck', '2. 转换日志')}
                             </Text>
                             {currentJob ? (
                                 <StatusPill
@@ -317,11 +316,11 @@ export function BemConvertPage() {
                         </div>
 
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                            {BEM_STAGES.map(([key, label]) => {
+                            {BEM_STAGES.map(([key, labelKey, fallback]) => {
                                 const hit = currentJob?.progress?.stage === key;
                                 return (
                                     <StatusPill key={key} tone={hit ? 'accent' : 'neutral'}>
-                                        {label}
+                                        {t(labelKey, fallback)}
                                     </StatusPill>
                                 );
                             })}
@@ -354,7 +353,7 @@ export function BemConvertPage() {
                             }}
                         >
                             {currentLogs.join('\n') ||
-                                t('bem.logIdle', '准备就绪：支持标准 ComponentN 与合并骨架 16-bit vb2 模组自动重映射。')}
+                                t('bem.logIdle', '选择模组后点击「转换为 .bem」，日志会显示在这里。')}
                         </pre>
                     </StudioCard>
                 </div>

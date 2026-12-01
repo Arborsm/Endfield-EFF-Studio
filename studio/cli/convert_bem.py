@@ -7,6 +7,8 @@ import os
 import sys
 from pathlib import Path
 
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from studio.ecosystems.bem.converter import convert_efmi_to_bem, sanitize_package_id
 from studio.ecosystems.bem.library import import_bem_source
 from studio.paths import DATA_ROOT_ENV, data_root, export_data_root_env, resource_root

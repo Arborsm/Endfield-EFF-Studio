@@ -11,7 +11,7 @@
     "ecoOverview": "概览与启动",
     "efmiLibrary": "EFMI 模组管理",
     "bemOverview": "概览与运行时",
-    "bemConvert": "BEM 快速转换",
+    "bemConvert": "BEM 转换",
     "bemLibrary": "BEM 模组库"
   },
   "shell": {
@@ -26,6 +26,7 @@
     "modeSection": "{{mode}} 工作区",
     "primaryNav": "主导航",
     "sharedSection": "共享工具",
+    "runningJobs": "{{count}} 个任务正在运行",
     "dropOverlayTitle": "释放以载入模组",
     "dropHintViewer": "支持 EFF / BEM (.bem) / EFMI 模组预览",
     "dropHintQueue": "支持 EFMI 模组目录或 .zip / .7z / .rar 压缩包，将自动识别角色并加入队列",
@@ -785,7 +786,7 @@
     "emptyTitle": "未扫描到 EFMI 模组",
     "emptyHint": "可在依赖与设置页指定 XXMI EFMI Mods 目录，或直接将模组压缩包拖入窗口。",
     "convertToEff": "发送到 EFF 转换工作台",
-    "convertToBem": "发送到 BEM 快速转换",
+    "convertToBem": "转换为 BEM",
     "overviewModsTitle": "EFMI 模组状态",
     "overviewTipsTitle": "EFMI 模式说明",
     "overviewTipsBody": "EFMI 是源模组生态本身，不设转换页。你可以在这里统一启停（DISABLED 前缀）、通过 XXMI 启动、在 3D 查看器直接预览，或一键将任意 EFMI 模组转码到 EFF / BEM。"
@@ -794,7 +795,7 @@
     "pickFileTitle": "选择 .bem 或 BEM 压缩包",
     "pickEfmiMod": "选择源 EFMI 模组文件夹",
     "emptyTitle": "当前还没有 BEM 模组",
-    "emptyHint": "可点击右上角「BEM 快速转换」将 EFMI 模组免 Blender 转为 .bem，或直接拖入 .bem 文件。",
+    "emptyHint": "点击右上角「BEM 转换」把 EFMI 模组转成 .bem，或直接拖入 .bem 文件。",
     "localLibraryHint": "未检测到本机 Better Endfield，当前使用本地 BEM 库目录",
     "autoDisabledPeers": "已自动停用同角色的其他 {{count}} 个 BEM 包以避免冲突",
     "selectionSaved": "已保存到 runtime.ini",
@@ -807,17 +808,21 @@
     "overviewModsTitle": "BEM 模组状态",
     "overviewTipsTitle": "BEM 工具链与优势",
     "overviewTipsBody": "BEM 转换主路径无需 Blender，直接走纯 Python 缓冲直通与合并骨架 vb2 重映射，秒级生成跨 Windows / Android 的 .bem 替换包。",
-    "noBlenderBadge": "纯 Python · 免 Blender",
     "sourceSelection": "1. 选择源 EFMI 模组",
     "modPathPlaceholder": "选择或拖入 EFMI 模组目录…",
     "previewSource": "预览源模组",
-    "charOverridePlaceholder": "角色 ID 覆盖（留空自动 hash 匹配）",
-    "autoDeploy": "转换后自动部署到 BEM 模组库",
-    "autoEnable": "并在 runtime.ini 中立即启用",
+    "charOverridePlaceholder": "角色 ID（留空自动识别）",
+    "autoDeploy": "转换后放入 BEM 模组库",
+    "autoEnable": "并立即启用",
     "converting": "转换中…",
-    "startConvert": "开始极速转换为 .bem",
+    "startConvert": "转换为 .bem",
     "previewOutput": "3D 预览生成的 .bem",
-    "execDeck": "2. 纯 Python 缓冲重映射与打包日志",
-    "logIdle": "准备就绪：支持标准 ComponentN 与合并骨架 16-bit vb2 模组自动重映射。"
+    "execDeck": "2. 转换日志",
+    "logIdle": "选择模组后点击「转换为 .bem」，日志会显示在这里。",
+    "stageParse": "解析 INI",
+    "stageMatch": "匹配角色",
+    "stageRemap": "重映射骨骼",
+    "stagePack": "打包 .bem",
+    "stageDeploy": "输出"
   }
 }

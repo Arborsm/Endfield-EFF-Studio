@@ -75,7 +75,7 @@ Component 由 EFMI command list 定义，常见字段：
 
 EFMI 1.45/1.46 样例中已确认 command list 是状态式的：同一个 `CommandList_Draw_Component<N>` 内可以在两条 draw 之间重新绑定 `ib/vb0/vb1/vb2`，也可以重新绑定 RabbitFx/EFMITTL/ps-t* 贴图。解析器按 draw 保存 resource/texture snapshot，且只有非 LOD0 分支（如 `$lod_level == 1`）不覆盖 LOD0 buffer；`if $lod_level == 0` 内的跨组件 buffer 切换必须正常更新 `vb0/vb1/vb2`（否则会用错误组件的 VB 解码新 IB 导致几何炸模）。在 Raw XXMI 的 `if $var == N` 分支内，`ps-t*` 贴图绑定严格按分支作用域隔离，避免自定义发型贴图泄漏到原皮分支。
 
-`drawindexed = 0, 0, 0` 是空绘制；`count <= 3` 的三角形在角色样例中是隐藏原组件的退化占位，不作为可见几何重建。匹配了官方 mesh 但没有重建 draw 的 Component 仍会在导出时隐藏对应官方 mesh。
+`drawindexed = 0, 0, 0` 是空绘制；`count <= 3` 的三角形在角色样例中是隐藏原组件的退化占位，不作为可见几何重建，但解析器会在 Component 上累计 `degenerate_draw_count` 作为“确实出现过退化 draw”的证据。匹配了官方 mesh 但没有重建 draw 的 Component 仍会在导出时隐藏对应官方 mesh。
 
 已支持两种 TTL 半透明 draw 记述：旧的 `; EFMI TTL: drawindexed...` 注释形式，以及 EFMI 1.46 的：
 
@@ -88,6 +88,8 @@ run = CommandList\EFMITTL\Draw
 TTL alpha、mask channel、lit/unlit 分支和精确 render queue 仍不是完整复刻；当前导出是透明材质近似，并在报告中记录 warning。
 
 `run = CustomShader...` / `run = CommandList...Draw` 这类外部 command list 会继承调用点的 Component、buffer 和 texture 状态。转换器可以提取其中的几何和贴图绑定，但不会复刻自定义 HLSL、blend factor、compute shader 或 XXMI 菜单/UI。
+
+KatFXMatcap/材质采样器的 Clear/Set 分支在解析层仍按「每条材质状态一份 draw」展开，因此同一条 `(first, count)` 几何可能在复杂嵌套颜色分支中复制出大量实例。此类 draw 现在带有 `material_variant=True` 和展开前的 `geometry_conditions`；前者说明复制只用于表达条件贴图绑定，后者才是几何本身的外部可见性条件。需要几何语义的消费者（如 BEM 转换）应按这两个字段折叠变体，需要材质状态的消费者仍可读取完整 `conditions` 与 `texture_refs`。
 
 ## Index buffer
 
@@ -207,7 +209,8 @@ $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 - 每个 Component 在全局 merged-skeleton 数组中占 `[offset, offset+count)`；
 - draw 中 vertex group 的数字值是这个全局 slot；
 - 一个 Component 的顶点可能引用另一个 Component 范围内的骨骼 slot，例如衣服 mesh 借身体骨；
-- 因此不能只用“当前 Component 的 offset/count”解释所有 vertex group。
+- 因此不能只用“当前 Component 的 offset/count”解释所有 vertex group；
+- hash 未知的拆分替换组件仍可能占有一段完整 palette。若多个组件的 `match_first_index/match_index_count` 恰好无缝覆盖同一个原生组件的原始 index buffer，且 merged count 等于该原生组件的 palette 宽度，BEM slot resolver 可把这些区间推断为同一 donor palette 的副本；该推断只服务骨骼 slot 解译，不等于几何 hash 匹配成功。
 
 **非合并骨架（无 `[CommandListInitializeMergedSkeleton]` 的 EFMI / VELO CrossIB 包）**：
 

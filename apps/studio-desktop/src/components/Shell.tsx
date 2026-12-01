@@ -595,12 +595,15 @@ export function Shell({ children }: { children: ReactNode }) {
                 ? `${item.ecoLabel} · ${label}`
                 : label
             : undefined;
+        const badgeTitle = extraBadge && extraBadge > 0
+            ? t('shell.runningJobs', '{{count}} 个任务正在运行', { count: extraBadge })
+            : undefined;
         return (
             <button
                 key={item.path}
                 type="button"
                 aria-current={active ? 'page' : undefined}
-                title={tooltip}
+                title={badgeTitle ? (tooltip ? `${tooltip} · ${badgeTitle}` : badgeTitle) : tooltip}
                 className={styles.navBtn}
                 onClick={() => void navigate({ to: item.path as '/' })}
                 style={{
@@ -624,7 +627,7 @@ export function Shell({ children }: { children: ReactNode }) {
                             {label}
                         </span>
                         {extraBadge && extraBadge > 0 ? (
-                            <Badge appearance="filled" color="important" size="small">
+                            <Badge appearance="filled" color="informative" size="small">
                                 {extraBadge}
                             </Badge>
                         ) : null}

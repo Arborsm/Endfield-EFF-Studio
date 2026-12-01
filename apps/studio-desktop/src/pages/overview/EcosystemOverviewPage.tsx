@@ -56,7 +56,7 @@ export function EcosystemOverviewPage({ ecosystem }: { ecosystem: 'efmi' | 'bem'
                                 icon={<ConvertIcon size={15} />}
                                 onClick={() => void navigate({ to: '/eco/bem/convert' as '/' })}
                             >
-                                {t('nav.bemConvert', 'BEM 快速转换')}
+                                {t('nav.bemConvert', 'BEM 转换')}
                             </Button>
                         ) : null}
                         <Button

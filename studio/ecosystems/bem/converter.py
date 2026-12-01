@@ -376,8 +376,14 @@ def _evaluate_default_state(parsed: Any) -> dict[str, int]:
     return state
 
 
-def _draw_is_default_visible(draw: Any, state: dict[str, int]) -> bool:
-    for cond in getattr(draw, 'conditions', ()) or ():
+def _draw_geometry_conditions(draw: Any) -> list[str]:
+    if getattr(draw, 'material_variant', False) and getattr(draw, 'geometry_conditions', None) is not None:
+        return list(draw.geometry_conditions or ())
+    return list(getattr(draw, 'conditions', ()) or ())
+
+
+def _draw_is_default_visible(draw: Any, state: dict[str, int], conditions: list[str] | None = None) -> bool:
+    for cond in (_draw_geometry_conditions(draw) if conditions is None else conditions):
         val = eval_default_expression(cond, state)
         if val is not None and not bool(val):
             return False
@@ -485,13 +491,20 @@ def _analyze_switch_groups(parsed: Any, matched_by_efmi: dict[int, dict[str, Any
     var_values_seen: dict[str, set[int]] = {}
     candidates: list[tuple[str, Any]] = []
 
+    condition_cache: dict[tuple[int, str], list[Any]] = {}
     for efmi_cid in sorted(matched_by_efmi):
         comp = parsed.components.get(efmi_cid)
         if comp is None:
             continue
         for draw in comp.draws:
-            obj = {'efmi_component': efmi_cid, 'efmi_conditions': ' && '.join(draw.conditions or ())}
-            for var, states in draw_switch_conditions(obj, parsed.toggle_aliases, parsed.key_swaps):
+            cond_text = ' && '.join(_draw_geometry_conditions(draw))
+            cache_key = (efmi_cid, cond_text)
+            if cache_key not in condition_cache:
+                obj = {'efmi_component': efmi_cid, 'efmi_conditions': cond_text}
+                condition_cache[cache_key] = draw_switch_conditions(obj, parsed.toggle_aliases, parsed.key_swaps)
+            conds = condition_cache[cache_key]
+            obj = {'efmi_component': efmi_cid, 'efmi_conditions': cond_text}
+            for var, states in conds:
                 groups_by_var.setdefault(var, []).append(obj)
                 candidates.append((var, states))
 
@@ -536,7 +549,7 @@ def _draw_bem_predicate(
     var_meta: dict[str, dict[str, Any]],
 ) -> Any:
     """Compile an EFMI draw's switch conditions into a BEM 1.1 boolean predicate (or ``False`` if dead)."""
-    obj = {'efmi_component': efmi_cid, 'efmi_conditions': ' && '.join(draw.conditions or ())}
+    obj = {'efmi_component': efmi_cid, 'efmi_conditions': ' && '.join(_draw_geometry_conditions(draw))}
     conds = draw_switch_conditions(obj, parsed.toggle_aliases, parsed.key_swaps)
     clauses: list[Any] = []
     for var, states in conds:
@@ -580,6 +593,45 @@ def _disjoin_predicates(preds: list[Any]) -> Any:
     return {'any': unique}
 
 
+def _collapse_candidate_draws(raw_candidates: list[tuple[Any, Any]], efmi_comp: Any) -> list[tuple[Any, Any]]:
+    grouped_candidates: dict[tuple[int, int, str, str, str, str], list[Any]] = {}
+    for draw, pred in raw_candidates:
+        res = draw.resources or efmi_comp.resources
+        key = (
+            int(draw.first), int(draw.count),
+            res.get('vb0', ''), res.get('vb1', ''), res.get('vb2', ''), res.get('ib', ''),
+        )
+        if key not in grouped_candidates:
+            grouped_candidates[key] = [draw, []]
+        grouped_candidates[key][1].append(pred)
+    return [
+        (entry[0], _disjoin_predicates(entry[1]))
+        for entry in grouped_candidates.values()
+    ]
+
+
+def _split_donor_hide_targets(
+    parsed: Any,
+    inferred_bone_donors: dict[int, dict[str, Any]],
+    matched_native_ids: set[int],
+) -> dict[int, list[int]]:
+    inferred_by_native: dict[int, list[int]] = {}
+    for donor_cid, donor in (inferred_bone_donors or {}).items():
+        inferred_by_native.setdefault(int(donor['catalog_component']), []).append(int(donor_cid))
+    hidden: dict[int, list[int]] = {}
+    for donor_nid, donor_cids in sorted(inferred_by_native.items()):
+        if donor_nid in matched_native_ids:
+            continue
+        donor_comps = [parsed.components.get(cid) for cid in donor_cids]
+        if not donor_comps or any(
+            comp is None or comp.draws or not getattr(comp, 'degenerate_draw_count', 0)
+            for comp in donor_comps
+        ):
+            continue
+        hidden[donor_nid] = donor_cids
+    return hidden
+
+
 def convert_efmi_to_bem(
     mod_dir: Path,
     output_path: Path,
@@ -607,7 +659,18 @@ def convert_efmi_to_bem(
     catalog, matched_by_efmi, skipped_components = match_efmi_mod_to_catalog(
         parsed, catalogs, preferred_character=character,
     )
-    slot_map = resolve_slot_map_from_catalog(parsed, matched_by_efmi)
+    slot_map = resolve_slot_map_from_catalog(parsed, matched_by_efmi, catalog.get('components') or {})
+    print(
+        f'[bem] catalog {catalog["character_id"]}: matched {len(matched_by_efmi)} components, '
+        f'skipped {len(skipped_components)}, inferred bone donors {len(slot_map.get("inferred_bone_donors") or {})}',
+        flush=True,
+    )
+    for donor_cid, donor in sorted((slot_map.get('inferred_bone_donors') or {}).items()):
+        print(
+            f'[bem] inferred bone donor: efmi component {donor_cid} -> native component '
+            f'{donor.get("catalog_component")} ({donor.get("mesh_name")})',
+            flush=True,
+        )
 
     _emit_stage('remap', f'Remapping streams and bone palettes for {catalog["character_id"]}', 50)
     default_state = _evaluate_default_state(parsed)
@@ -628,8 +691,19 @@ def convert_efmi_to_bem(
     tex_by_name, textures_list, warnings = _collect_texture_payloads(parsed, catalog, pool)
     for w in slot_map.get('warnings') or []:
         warnings.append({'code': 'BONE_SLOT_WARNING', 'message': w})
+    for donor_cid, donor in (slot_map.get('inferred_bone_donors') or {}).items():
+        warnings.append({
+            'code': 'INFERRED_BONE_DONOR',
+            'efmi_cid': donor_cid,
+            'native_component': donor.get('catalog_component'),
+            'mesh': donor.get('mesh_name'),
+        })
+    inferred_donor_cids = {int(cid) for cid in (slot_map.get('inferred_bone_donors') or {})}
     for sk in skipped_components:
-        warnings.append({'code': sk.get('reason', 'SKIPPED_UNMAPPED_COMPONENTS'), **sk})
+        if int(sk.get('efmi_cid', -1)) in inferred_donor_cids:
+            warnings.append({'code': 'SPLIT_DONOR_GEOMETRY_SKIPPED', **sk})
+        else:
+            warnings.append({'code': sk.get('reason', 'SKIPPED_UNMAPPED_COMPONENTS'), **sk})
 
     # Build target contract covering ALL native components in order 0..N-1
     native_components_map = catalog.get('components') or {}
@@ -656,27 +730,63 @@ def convert_efmi_to_bem(
     replaced_count = 0
     hidden_count = 0
 
+    matched_native_ids = {int(comp['id']) for comp in matched_by_efmi.values()}
+    split_hide_targets = _split_donor_hide_targets(
+        parsed, slot_map.get('inferred_bone_donors') or {}, matched_native_ids,
+    )
+    for donor_nid, donor_cids in sorted(split_hide_targets.items()):
+        operations_v10[donor_nid] = {'target': donor_nid, 'operation': 'hide'}
+        component_rules_v11[donor_nid] = {'target': donor_nid, 'candidates': [{'when': True, 'operation': 'hide'}]}
+        hidden_count += 1
+        warnings.append({
+            'code': 'SPLIT_DONOR_HIDDEN',
+            'native_component': donor_nid,
+            'efmi_cids': donor_cids,
+        })
+        print(
+            f'[bem] hiding native component {donor_nid}: split donor components {donor_cids} contain only degenerate draws',
+            flush=True,
+        )
+
     for efmi_cid, native_comp in sorted(matched_by_efmi.items()):
         nid = int(native_comp['id'])
         efmi_comp = parsed.components.get(efmi_cid)
         if efmi_comp is None or efmi_comp.texture_only_passthrough:
             continue
 
-        if composable:
-            candidate_draws = [
-                (d, _draw_bem_predicate(efmi_cid, d, parsed, var_meta))
-                for d in efmi_comp.draws
-            ]
+        print(
+            f'[bem] remapping efmi component {efmi_cid} -> native component {nid} '
+            f'{native_comp.get("mesh_name")} ({len(efmi_comp.draws)} parsed draws)',
+            flush=True,
+        )
+        pred_cache: dict[str, Any] = {}
+        default_visibility_cache: dict[str, bool] = {}
+        raw_candidates: list[tuple[Any, Any]] = []
+        for d in efmi_comp.draws:
+            cond_text = ' && '.join(_draw_geometry_conditions(d))
+            if composable:
+                if cond_text not in pred_cache:
+                    pred_cache[cond_text] = _draw_bem_predicate(efmi_cid, d, parsed, var_meta)
+                pred = pred_cache[cond_text]
+            else:
+                pred = True
             # Filter out draws whose predicate is statically False or whose non-switch guard fails at default
-            candidate_draws = [
-                (d, pred)
-                for d, pred in candidate_draws
-                if pred is not False and (pred is not True or _draw_is_default_visible(d, default_state))
-            ]
-        else:
-            candidate_draws = [
-                (d, True) for d in efmi_comp.draws if _draw_is_default_visible(d, default_state)
-            ]
+            if pred is False:
+                continue
+            if pred is True:
+                if cond_text not in default_visibility_cache:
+                    default_visibility_cache[cond_text] = _draw_is_default_visible(d, default_state)
+                if not default_visibility_cache[cond_text]:
+                    continue
+            raw_candidates.append((d, pred))
+
+        candidate_draws = _collapse_candidate_draws(raw_candidates, efmi_comp)
+        if len(candidate_draws) != len(efmi_comp.draws):
+            print(
+                f'[bem] component {efmi_cid}: collapsed {len(efmi_comp.draws)} parsed draws '
+                f'to {len(candidate_draws)} geometry chunks',
+                flush=True,
+            )
 
         if not candidate_draws:
             if efmi_comp.draws:

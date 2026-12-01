@@ -515,7 +515,7 @@ export function UnifiedLibraryView({ ecosystem }: { ecosystem: 'efmi' | 'bem' })
                                 icon={<ConvertIcon size={14} />}
                                 onClick={() => void navigate({ to: '/eco/bem/convert' as '/' })}
                             >
-                                {t('nav.bemConvert', 'BEM 快速转换')}
+                                {t('nav.bemConvert', 'BEM 转换')}
                             </Button>
                         ) : null}
                         {scan?.dir ? (
@@ -746,7 +746,7 @@ export function UnifiedLibraryView({ ecosystem }: { ecosystem: 'efmi' | 'bem' })
                                 <Text size={200} style={{ color: 'var(--studio-text-muted)', maxWidth: 420, textAlign: 'center' }}>
                                     {ecosystem === 'efmi'
                                         ? t('efmi.emptyHint', '可在依赖与设置页指定 XXMI EFMI Mods 目录，或直接将模组压缩包拖入窗口。')
-                                        : t('bem.emptyHint', '可点击右上角「BEM 快速转换」将 EFMI 模组免 Blender 转为 .bem，或直接拖入 .bem 文件。')}
+                                        : t('bem.emptyHint', '点击右上角「BEM 转换」把 EFMI 模组转成 .bem，或直接拖入 .bem 文件。')}
                                 </Text>
                             ) : hasActiveFilters ? (
                                 <Button size="small" onClick={resetFilters}>
@@ -910,7 +910,7 @@ export function UnifiedLibraryView({ ecosystem }: { ecosystem: 'efmi' | 'bem' })
                                                                         {t('efmi.convertToEff', '发送到 EFF 转换工作台')}
                                                                     </MenuItem>
                                                                     <MenuItem onClick={() => onSendToConvert(entry, 'bem')}>
-                                                                        {t('efmi.convertToBem', '发送到 BEM 快速转换')}
+                                                                        {t('efmi.convertToBem', '转换为 BEM')}
                                                                     </MenuItem>
                                                                 </MenuList>
                                                             </MenuPopover>
@@ -1342,7 +1342,7 @@ function UnifiedModCard({
                                         {t('efmi.convertToEff', '发送到 EFF 转换工作台')}
                                     </MenuItem>
                                     <MenuItem onClick={() => onSendToConvert('bem')}>
-                                        {t('efmi.convertToBem', '发送到 BEM 快速转换')}
+                                        {t('efmi.convertToBem', '转换为 BEM')}
                                     </MenuItem>
                                 </MenuList>
                             </MenuPopover>
@@ -1368,7 +1368,7 @@ function UnifiedModCard({
                                             {t('efmi.convertToEff', '发送到 EFF 转换工作台')}
                                         </MenuItem>
                                         <MenuItem onClick={() => onSendToConvert('bem')}>
-                                            {t('efmi.convertToBem', '发送到 BEM 快速转换')}
+                                            {t('efmi.convertToBem', '转换为 BEM')}
                                         </MenuItem>
                                     </>
                                 ) : hasBemOpts ? (

@@ -46,9 +46,105 @@ def parse_merged_skeleton_ranges(parsed: Any) -> dict[int, tuple[int, int]]:
     }
 
 
+def infer_split_bone_donor_components(
+    parsed: Any,
+    catalog_components: Mapping[str, Mapping[str, Any]],
+    matched_catalog_components: Mapping[int, Mapping[str, Any]],
+) -> dict[int, dict[str, Any]]:
+    """Infer bone donors for hash-unknown EFMI components split from one native mesh.
+
+    EFMI/XXMI split replacements keep ``match_first_index``/``match_index_count``
+    for each custom entry point.  When those intervals exactly tile a native
+    component's original index buffer and every split part has the same merged
+    palette width as that native component, their merged bone ranges are copies
+    of the native palette even though the custom draw hashes cannot be matched.
+    """
+    ranges = parse_merged_skeleton_ranges(parsed)
+    if not ranges:
+        return {}
+    matched_ids = {int(cid) for cid in matched_catalog_components}
+    unmatched_ids = [cid for cid in sorted(ranges) if cid not in matched_ids]
+    if not unmatched_ids:
+        return {}
+
+    candidates_by_native: dict[int, dict[tuple[int, int], list[int]]] = {}
+    native_by_id: dict[int, Mapping[str, Any]] = {}
+    for raw_nid, native in catalog_components.items():
+        try:
+            nid = int(raw_nid)
+            total = int(native.get('original_index_count') or 0)
+        except (TypeError, ValueError):
+            continue
+        bone_count = len(native.get('bone_names') or [])
+        if total <= 0 or bone_count <= 0:
+            continue
+        native_by_id[nid] = native
+        for efmi_cid in unmatched_ids:
+            comp = parsed.components.get(efmi_cid)
+            if comp is None:
+                continue
+            first = getattr(comp, 'match_first_index', None)
+            count = getattr(comp, 'match_index_count', None)
+            if first is None or count is None:
+                continue
+            first = int(first)
+            count = int(count)
+            if first < 0 or count <= 0 or first + count > total:
+                continue
+            if int(ranges[efmi_cid][1]) != bone_count:
+                continue
+            candidates_by_native.setdefault(nid, {}).setdefault((first, count), []).append(efmi_cid)
+
+    def exact_cover(intervals: list[tuple[int, int]], total: int) -> tuple[tuple[int, int], ...] | None:
+        by_start: dict[int, list[tuple[int, int]]] = {}
+        for interval in intervals:
+            by_start.setdefault(interval[0], []).append(interval)
+        memo: dict[int, tuple[tuple[int, int], ...] | None] = {}
+
+        def search(pos: int) -> tuple[tuple[int, int], ...] | None:
+            if pos == total:
+                return ()
+            if pos > total or pos in memo:
+                return memo.get(pos)
+            result = None
+            for interval in sorted(by_start.get(pos, ()), key=lambda item: item[1], reverse=True):
+                rest = search(pos + interval[1])
+                if rest is not None:
+                    result = (interval, *rest)
+                    break
+            memo[pos] = result
+            return result
+
+        return search(0)
+
+    votes: dict[int, set[int]] = {}
+    for nid, by_interval in candidates_by_native.items():
+        native = native_by_id[nid]
+        total = int(native.get('original_index_count') or 0)
+        cover = exact_cover(sorted(by_interval), total)
+        if cover is None:
+            continue
+        for interval in cover:
+            for efmi_cid in by_interval[interval]:
+                votes.setdefault(efmi_cid, set()).add(nid)
+
+    inferred: dict[int, dict[str, Any]] = {}
+    for efmi_cid, native_ids in sorted(votes.items()):
+        if len(native_ids) != 1:
+            continue
+        nid = next(iter(native_ids))
+        entry = dict(native_by_id[nid])
+        entry['id'] = nid
+        entry['efmi_cid'] = efmi_cid
+        entry['inferred_bone_donor'] = True
+        inferred[efmi_cid] = entry
+    return inferred
+
+
 def resolve_slot_map_from_catalog(
     parsed: Any,
     matched_catalog_components: Mapping[int, Mapping[str, Any]],
+    catalog_components: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Map EFMI global bone slots to native BEM catalog ``{component, index, name}``.
 
@@ -75,12 +171,18 @@ def resolve_slot_map_from_catalog(
             for cid, comp in sorted(parsed.components.items())
         ]
 
+    donor_components = (
+        infer_split_bone_donor_components(parsed, catalog_components, matched_catalog_components)
+        if catalog_components else {}
+    )
+    slot_components: dict[int, Mapping[str, Any]] = {**donor_components, **matched_catalog_components}
+
     global_slots: dict[int, dict[str, Any]] = {}
     components_out: dict[int, dict[str, Any]] = {}
     warnings: list[str] = []
 
     for efmi_cid, offset, count in range_items:
-        cat_comp = matched_catalog_components.get(efmi_cid)
+        cat_comp = slot_components.get(efmi_cid)
         if cat_comp is None:
             warnings.append(f'efmi component {efmi_cid}: not matched to any catalog component')
             continue
@@ -135,4 +237,11 @@ def resolve_slot_map_from_catalog(
         'global_slots': global_slots,
         'components': components_out,
         'warnings': warnings,
+        'inferred_bone_donors': {
+            cid: {
+                'catalog_component': int(entry['id']),
+                'mesh_name': str(entry.get('mesh_name') or ''),
+            }
+            for cid, entry in sorted(donor_components.items())
+        },
     }

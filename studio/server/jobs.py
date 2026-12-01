@@ -158,6 +158,7 @@ class JobManager:
             )
             job.proc = proc
             assert proc.stdout is not None
+            last_progress_log_key = None
             for raw in proc.stdout:
                 line = raw.rstrip('\n')
                 progress = parse_progress_line(line)
@@ -167,6 +168,16 @@ class JobManager:
                     payload = {'jobId': job.id}
                     payload.update(progress)
                     self._notify('job.progress', payload)
+                    try:
+                        percent = int(progress.get('percent') or 0)
+                    except (TypeError, ValueError):
+                        percent = 0
+                    stage = str(progress.get('stage') or '')
+                    name = str(progress.get('name') or stage or 'progress')
+                    progress_log_key = (stage, name, percent // 10)
+                    if progress_log_key != last_progress_log_key:
+                        push_line(f'[progress] {percent}% {name}')
+                        last_progress_log_key = progress_log_key
                     continue
                 artifact = parse_artifact_line(line)
                 if artifact is not None:

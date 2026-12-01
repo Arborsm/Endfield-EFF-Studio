@@ -62,7 +62,7 @@ export const ECOSYSTEM_SPECS: Record<EcosystemId, EcosystemUiSpec> = {
         accentColor: '#A78BFA',
         nav: [
             { kind: 'overview', path: '/eco/bem/overview', labelKey: 'nav.bemOverview', fallback: '概览与运行时' },
-            { kind: 'convert', path: '/eco/bem/convert', labelKey: 'nav.bemConvert', fallback: 'BEM 快速转换' },
+            { kind: 'convert', path: '/eco/bem/convert', labelKey: 'nav.bemConvert', fallback: 'BEM 转换' },
             { kind: 'queue', path: '/eco/bem/queue', labelKey: 'nav.queue', fallback: '批量队列' },
             { kind: 'library', path: '/eco/bem/library', labelKey: 'nav.bemLibrary', fallback: 'BEM 模组库' },
         ],

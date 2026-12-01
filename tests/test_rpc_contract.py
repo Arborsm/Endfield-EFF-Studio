@@ -454,6 +454,31 @@ class JobManagerCancelTest(unittest.TestCase):
         mgr = JobManager(lambda m, p: None)
         self.assertFalse(mgr.cancel('job-404'))
 
+    def test_progress_lines_are_mirrored_into_job_log(self):
+        import time
+        from studio.server.jobs import JobManager
+        events = []
+        mgr = JobManager(lambda method, params: events.append((method, params)))
+        script = (
+            "import json; "
+            "print('[PROGRESS] '+json.dumps({'stage':'parse','name':'Parsing mod','percent':10}), flush=True); "
+            "print('ordinary output', flush=True)"
+        )
+        job = mgr.start('test', [sys.executable, '-c', script], cwd=str(REPO))
+        deadline = time.time() + 10
+        while time.time() < deadline and job.status == 'running':
+            time.sleep(0.05)
+        self.assertEqual(job.status, 'done')
+        log_lines = [
+            line
+            for method, params in events
+            if method == 'job.log'
+            for line in params.get('lines', [])
+        ]
+        self.assertIn('[progress] 10% Parsing mod', log_lines)
+        self.assertIn('ordinary output', log_lines)
+        self.assertFalse(any(line.startswith('[PROGRESS]') for line in log_lines))
+
 
 if __name__ == '__main__':
     unittest.main()
