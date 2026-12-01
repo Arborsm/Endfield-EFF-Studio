@@ -2,6 +2,6 @@
 
 APP_NAME = 'Endfield EFF Studio'
 PACKAGE_NAME = 'Endfield-EFF-Studio'
-APP_VERSION = '1.0.10'
-SWITCHER_VERSION = '1.0.10'
+APP_VERSION = '1.0.11'
+SWITCHER_VERSION = '1.0.11'
 GITHUB_REPO = 'Arborsm/Endfield-EFF-Studio'

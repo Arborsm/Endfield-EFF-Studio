@@ -2,7 +2,7 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
-## [Unreleased]
+## [1.0.11] - 2026-12-01
 
 ### 修复
 - **发行版转换再次在 bone_slots 阶段缺模块**：v1.0.10 新增的 `studio.pipeline.efmi.boss_palettes` 只被松散 pipeline 脚本引用，PyInstaller 未收进冻结包，而部分 `studio.pipeline*` 包又会优先由冻结包接管，导致发行版报 `No module named 'studio.pipeline.efmi.boss_palettes'`；冻结进程现在让磁盘上的完整 `studio/` 源码树在嵌套包解析中优先于冻结包中的部分模块。
