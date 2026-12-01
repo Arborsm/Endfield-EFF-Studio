@@ -93,7 +93,7 @@ jobs:
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Endfield-EFF-Studio-${{ env.RELEASE_TAG }}-win64
+          name: Endfield-Studio-${{ env.RELEASE_TAG }}-win64
           path: |
             ${{ env.STUDIO_ZIP }}
             ${{ env.SWITCHER_ZIP }}

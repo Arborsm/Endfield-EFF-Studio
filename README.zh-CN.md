@@ -1,8 +1,10 @@
-﻿# Endfield EFF Studio v1.0.7
+﻿# Endfield Studio
 
 **中文** | [English](README.md)
 
-《明日方舟：终末地》一站式 Mod 工作台：**EFMI/XXMI → EFF Format 3 转换**、EFF Mod 库管理、运行时依赖中心，以及游戏内 END 键换装面板插件。
+《明日方舟：终末地》三生态一站式 Mod 工作台，统一覆盖 **EFMI (XXMI)**、**EFF** 与 **BEM (Better Endfield Next)**：3-Tab 桌面界面、免 Blender 纯 Python EFMI → BEM 极速转换、完整 Blender EFMI → EFF 重建管线、三生态统一模组与加载器管理、三格式 3D 查看器、GameBanana 多模式部署分流，以及游戏内 END 键换装面板插件。
+
+架构与管线文档：[多生态架构说明](docs/ecosystem-architecture.md) · [BEM 纯 Python 转换管线](docs/bem-pipeline.md)。
 
 ---
 

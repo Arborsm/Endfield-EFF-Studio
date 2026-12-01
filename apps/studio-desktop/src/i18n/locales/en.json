@@ -1,13 +1,18 @@
 {
   "nav": {
-    "home": "Home",
+    "home": "Overview & Runtime",
     "workspace": "Convert",
     "queue": "Queue",
-    "library": "Library",
+    "library": "EFF Library",
     "deps": "Dependencies",
-    "logs": "Logs",
-    "viewer": "Viewer",
-    "gamebanana": "GameBanana"
+    "logs": "Jobs & Logs",
+    "viewer": "3D Viewer",
+    "gamebanana": "GameBanana",
+    "ecoOverview": "Overview & Launch",
+    "efmiLibrary": "EFMI Mods",
+    "bemOverview": "Overview & Runtime",
+    "bemConvert": "BEM Quick Convert",
+    "bemLibrary": "BEM Library"
   },
   "shell": {
     "toggleTheme": "Toggle light/dark theme",
@@ -17,20 +22,25 @@
     "minimize": "Minimize",
     "maximize": "Maximize",
     "restore": "Restore",
+    "ecosystemTabs": "Ecosystem mode tabs",
+    "modeSection": "{{mode}} Workspace",
+    "primaryNav": "Primary navigation",
+    "sharedSection": "Shared Tools",
     "dropOverlayTitle": "Drop to load mod(s)",
-    "dropHintViewer": "Accepts an exported EFF package folder",
+    "dropHintViewer": "Accepts EFF, BEM (.bem / BEM-ZIP), or EFMI mod folders",
     "dropHintQueue": "Accepts EFMI mod folders or .zip / .7z / .rar archives — auto-detects characters and enqueues",
-    "dropHintDefault": "Accepts EFMI folders/archives (1 -> Convert, 2+ -> Queue) and EFF packages",
+    "dropHintDefault": "Accepts EFMI, EFF, and .bem / BEM-ZIP packages — routed by active ecosystem tab",
     "dropViewer": "Loaded in Viewer: {{name}}",
     "dropPhaseStart": "Preparing dropped files…",
     "dropPhaseScan": "Scanning content…",
     "dropPhaseExtract": "Extracting",
     "dropPhaseStage": "Staging files",
     "dropPhaseDetect": "Detecting character",
-    "dropPhaseImport": "Importing EFF package",
+    "dropPhaseImport": "Importing mod package",
     "dropPhaseDone": "Done",
     "dropPhaseError": "Error",
-    "dropWorkspaceOne": "Loaded EFMI mod: {{name}}"
+    "dropWorkspaceOne": "Loaded EFMI mod: {{name}}",
+    "dropBemOne": "Loaded in BEM Converter: {{name}}"
   },
   "backend": {
     "connecting": "Connecting to backend…",
@@ -39,6 +49,14 @@
   },
   "home": {
     "title": "Environment",
+    "dashboardTitle": "Endfield Mod Control Center",
+    "gameReady": "Game Ready",
+    "installedModsLabel": "Active / Total Mods",
+    "installXxmi": "Install XXMI",
+    "installEff": "Install EFF Runtime",
+    "installBe": "Install Better Endfield",
+    "toolchainTitle": "Environment & Toolchains",
+    "manageDeps": "Manage Dependencies",
     "blender": "Blender",
     "addon": "EFF add-on",
     "sharedTools": "Shared tools",
@@ -97,7 +115,8 @@
     "status": {
       "updateAvailable": "Update available",
       "notInstalled": "Not installed",
-      "notReady": "Not ready"
+      "notReady": "Not ready",
+      "installedDisabled": "Installed (Disabled)"
     },
     "customPath": "Custom path",
     "blender": "Blender",
@@ -125,9 +144,19 @@
       "uninstall": "Uninstall",
       "updatePlugin": "Update plugin",
       "reinstall": "Reinstall",
-      "checkUpdate": "Check updates"
+      "checkUpdate": "Check updates",
+      "downloadLaunchSetup": "Download & Run Setup"
     },
-    "depsDir": "Dependencies directory"
+    "depsDir": "Dependencies directory",
+    "xxmiLauncherCard": "XXMI Launcher (EFMI)",
+    "beRuntimeCard": "Better Endfield Next (BEM Runtime)",
+    "allUpToDate": "All components up to date",
+    "openRelease": "Download",
+    "remoteLatest": "Latest {{version}}",
+    "ecoTabsLabel": "Dependencies by ecosystem",
+    "efmiRuntimeCard": "XXMI / EFMI Runtime & Paths",
+    "bemRuntimeCard": "Better Endfield (BEM) Runtime & Paths",
+    "efmiNoExtraTools": "EFMI is the native source-mod ecosystem. Only XXMI Launcher and your EFMI Mods folder are needed — no Blender or converter tools required."
   },
   "logs": {
     "title": "Logs",
@@ -462,7 +491,7 @@
     "presetNamePlaceholder": "Save switches as preset…",
     "shapeControls": "Shape Controls",
     "searchParts": "Filter parts…",
-    "pickerTitle": "Select EFF Mod Package",
+    "pickerTitle": "Select Mod Package",
     "pickFolder": "Browse folder…",
     "pickFolderShort": "Browse",
     "manualPath": "Enter path manually",
@@ -490,9 +519,9 @@
     "sourceLibrary": "Library",
     "sourceExports": "Exports",
     "sourceOfficial": "Official",
-    "noPackages": "No installed or exported EFF packages found yet. Click Browse folder… above or jump from Library.",
-    "pickerNoLibrary": "Enter an exported EFF package directory path, or configure the game directory in Dependencies.",
-    "welcomeHint": "Pick an installed or exported EFF package below, click Browse folder…, or drag a package folder here.",
+    "noPackages": "No mod packages found for this loader. Click Browse folder… above or jump from Library.",
+    "pickerNoLibrary": "Enter a mod package path, or configure directories in Dependencies.",
+    "welcomeHint": "Pick an EFMI, EFF, or BEM mod package below, click Browse folder…, or drag a mod here.",
     "quickLibrary": "Quick load from Library",
     "switchPkg": "Switch mod",
     "keySwitches": "Key switches",
@@ -710,6 +739,85 @@
       "attack4": "Basic attack 4",
       "formation5": "Formation pose 5",
       "attack5": "Basic attack 5"
+    },
+    "sourceEff": "EFF",
+    "sourceBem": "BEM",
+    "sourceEfmi": "EFMI"
+  },
+  "eco": {
+    "efmi": {
+      "name": "EFMI (XXMI)",
+      "tagline": "Source mod management, XXMI launcher, and one-click conversion"
+    },
+    "eff": {
+      "name": "EFF",
+      "tagline": "Full Blender reconstruction pipeline, key switches, and in-game switcher"
+    },
+    "bem": {
+      "name": "BEM (Better Endfield)",
+      "tagline": "Blender-free pure Python fast converter and Better Endfield mod library"
     }
+  },
+  "loader": {
+    "matrixTitle": "Three-Ecosystem Loader & Runtime Control",
+    "matrixSubtitle": "Each loader keeps its native toggle semantics without touching shared proxy DLLs",
+    "coexistenceWarn": "Notice: Both EFF and BEM runtimes are enabled. Replacing the same character in both loaders may conflict; keep only one active if needed.",
+    "coexistenceNote": "Both EFF and BEM are enabled — their proxies are independent and compatible side-by-side; just avoid enabling duplicate mods for the same character in both loaders.",
+    "efmiDesc": "XXMI injects at game launch with no persistent DLL toggle; choose Vanilla or EFMI launch.",
+    "effDesc": "Renames plugin/eff.dll only without touching shared proxy DLLs; restart game to apply.",
+    "bemDesc": "Updates runtime.ini [CustomModel] and verifies Better Endfield ownership on xinput1_4.dll.",
+    "launchMode": "Launch-time",
+    "notInstalled": "Not installed",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "ready": "Ready",
+    "launchEfmiBtn": "Launch EFMI",
+    "launchVanillaBtn": "Launch Vanilla",
+    "launchBemBtn": "Launch BE",
+    "effToggled": "Toggled eff.dll (shared proxy untouched; restart game to apply)",
+    "bemToggled": "Updated BEM runtime state (restart game to apply)",
+    "launchedEfmi": "Launched Endfield via XXMI Launcher (EFMI)",
+    "launchedBem": "Launched Better Endfield",
+    "launchedVanilla": "Launched vanilla Endfield"
+  },
+  "efmi": {
+    "pickFolderTitle": "Select EFMI mod folder",
+    "emptyTitle": "No EFMI mods found",
+    "emptyHint": "Configure your XXMI EFMI Mods folder in Dependencies, or drop a mod archive anywhere.",
+    "convertToEff": "Send to EFF Converter",
+    "convertToBem": "Send to BEM Quick Converter",
+    "overviewModsTitle": "EFMI Mods Status",
+    "overviewTipsTitle": "About EFMI Mode",
+    "overviewTipsBody": "EFMI is the source ecosystem itself (no converter tab). Toggle mods via DISABLED prefixes, launch via XXMI, preview directly in 3D, or send mods to EFF / BEM."
+  },
+  "bem": {
+    "pickFileTitle": "Select .bem or BEM archive",
+    "pickEfmiMod": "Select source EFMI mod folder",
+    "emptyTitle": "No BEM mods yet",
+    "emptyHint": "Use BEM Quick Convert to convert EFMI mods without Blender, or drop a .bem file.",
+    "localLibraryHint": "Better Endfield not detected locally; using Studio local BEM library",
+    "autoDisabledPeers": "Automatically disabled {{count}} conflicting BEM mod(s) for the same character",
+    "selectionSaved": "Saved to runtime.ini",
+    "optionsBtn": "Options",
+    "presetHint": "Choose the default appearance, option groups, or driver hotkeys saved to runtime.ini:",
+    "optionsSection": "BEM Option Groups",
+    "driverHotkeysSection": "BEM 1.5 Driver Hotkeys (driver_hotkeys)",
+    "hotkeyPlaceholder": "e.g. F7 / CTRL+1",
+    "resetDefaults": "Reset Defaults",
+    "overviewModsTitle": "BEM Mods Status",
+    "overviewTipsTitle": "BEM Fast Pipeline",
+    "overviewTipsBody": "BEM conversion runs in pure Python with zero Blender dependency — passthrough geometry + merged-skeleton vb2 remapping in seconds for Windows & Android.",
+    "noBlenderBadge": "Pure Python · No Blender",
+    "sourceSelection": "1. Select Source EFMI Mod",
+    "modPathPlaceholder": "Select or drop an EFMI mod folder…",
+    "previewSource": "Preview Source",
+    "charOverridePlaceholder": "Character ID override (leave blank for auto hash match)",
+    "autoDeploy": "Auto-deploy to BEM library after convert",
+    "autoEnable": "And enable immediately in runtime.ini",
+    "converting": "Converting…",
+    "startConvert": "Fast Convert to .bem",
+    "previewOutput": "Preview .bem in 3D",
+    "execDeck": "2. Pure-Python Stream Remapping & Pack Log",
+    "logIdle": "Ready: supports both standard ComponentN and merged-skeleton 16-bit vb2 remapping."
   }
 }

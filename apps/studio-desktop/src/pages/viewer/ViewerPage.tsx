@@ -489,7 +489,17 @@ export function ViewerPage() {
     }, []);
 
     const loadPackage = useCallback(
-        async (describeParams: { path?: string; folder?: string; inMods?: boolean; prefab?: string; npcAssembly?: string }, texSizeOverride?: number) => {
+        async (
+            describeParams: {
+                path?: string;
+                folder?: string;
+                inMods?: boolean;
+                prefab?: string;
+                npcAssembly?: string;
+                ecosystem?: string;
+            },
+            texSizeOverride?: number,
+        ) => {
             const request = ++packageRequest.current;
             ++clipRequest.current;
             decoration.current?.dispose();decoration.current=null;cache.current?.dispose();cache.current=null;catalog.current=null;lastPage.current='overview';
@@ -839,7 +849,7 @@ export function ViewerPage() {
     const pickFolder = useCallback(async () => {
         try {
             const res = await call<{ path: string }>('app.pickDirectory', {
-                title: t('viewer.pickerTitle', '选择 EFF 模组包'),
+                title: t('viewer.pickerTitle', '选择模组包'),
             });
             if (res.path) {
                 void loadPackage({ path: res.path });
@@ -880,7 +890,9 @@ export function ViewerPage() {
         const target = viewerTarget;
         setViewerTarget(null);
         void loadPackage(
-            target.path ? { path: target.path } : { folder: target.folder, inMods: target.inMods ?? true },
+            target.path
+                ? { path: target.path, ...(target.ecosystem ? { ecosystem: target.ecosystem } : {}) }
+                : { folder: target.folder, inMods: target.inMods ?? true },
         );
     }, [viewerTarget, setViewerTarget, loadPackage]);
 
@@ -1148,8 +1160,15 @@ export function ViewerPage() {
     const pickerProps = {
         packages, loadingPackages, pathInput, onPathInputChange: setPathInput,
         onLoadPath: (path: string) => void loadPackage({ path: path.trim() }),
-        onLoadPackageItem: (item: ViewerPackageItem) => void loadPackage(item.npcAssembly ? {npcAssembly:item.npcAssembly} : item.prefab ? {prefab:item.prefab} : item.folderName
-            ? { folder: item.folderName, inMods: item.inMods ?? true } : { path: item.path }),
+        onLoadPackageItem: (item: ViewerPackageItem) => void loadPackage(
+            item.npcAssembly
+                ? { npcAssembly: item.npcAssembly }
+                : item.prefab
+                  ? { prefab: item.prefab }
+                  : item.folderName
+                    ? { folder: item.folderName, inMods: item.inMods ?? true }
+                    : { path: item.path, ...(item.ecosystem ? { ecosystem: item.ecosystem } : {}) },
+        ),
     };
 
     const swatches=<BackdropChoices id={backdropId} color={customBg} select={selectBackdrop} custom={color=>{setCustomBg(color);selectBackdrop('custom');}}/>;

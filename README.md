@@ -1,8 +1,10 @@
-# Endfield EFF Studio v1.0.7
+# Endfield Studio
 
 **English** | [中文文档](README.zh-CN.md)
 
-An all-in-one workbench for *Arknights: Endfield* mods: convert **EFMI/XXMI mods to EFF Format 3**, manage your EFF mod library, install runtime dependencies, and switch character skins in-game with the bundled END-key overlay plugin.
+An all-in-one multi-ecosystem workbench for *Arknights: Endfield* mods across **EFMI (XXMI)**, **EFF**, and **BEM (Better Endfield Next)**: 3-Tab desktop UI, pure-Python EFMI → BEM fast converter, full Blender EFMI → EFF converter, unified mod & loader management, 3-format 3D previewer, GameBanana multi-mode deployment, and the bundled END-key in-game switcher plugin.
+
+See [Multi-Ecosystem Architecture](docs/ecosystem-architecture.md) and [BEM Pure-Python Pipeline](docs/bem-pipeline.md).
 
 <img src="docs/screenshots/01-home.png" width="860" alt="Studio home page">
 

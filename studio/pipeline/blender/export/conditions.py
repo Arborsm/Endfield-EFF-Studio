@@ -7,29 +7,56 @@ _RUNTIME_NON_TOGGLE_RE=re.compile(
     re.IGNORECASE,
 )
 
+# EFMI framework internal state guards (e.g. `$\EFMIv1\merged_skeleton_connected`,
+# `$\EFMIv1\merged_skeleton_initialized`, `$\EFMIv1\enable_mods`, etc.) that are never
+# user-facing toggles unless explicitly bound in [Key*].
+_EFMI_FRAMEWORK_GUARD_RE = re.compile(
+    r'^\$\\efmiv\d+\\(?:enable_mods|merged_skeleton_\w+|initialized|connected|active|mod_enabled)$',
+    re.IGNORECASE,
+)
+
+
+def _is_efmi_framework_guard_var(var_name: str, key_swaps=None) -> bool:
+    low = str(var_name or '').strip().lower()
+    if key_swaps and (var_name in key_swaps or any(str(k).lower() == low for k in key_swaps)):
+        return False
+    if _EFMI_FRAMEWORK_GUARD_RE.fullmatch(low):
+        return True
+    if low.endswith('\\merged_skeleton_connected') or low.endswith('\\merged_skeleton_initialized'):
+        return True
+    return False
+
+
+def _is_non_user_guard(expr: str, toggle_aliases, key_swaps=None) -> bool:
+    low = expr.strip().lower()
+    if not low:
+        return True
+    render_flag = re.fullmatch(r'!?\(?\s*(\$[\\\w]+)(?:\s*(?:==\s*[01]|!=\s*0))?\s*\)?', expr.strip())
+    if render_flag:
+        var = render_flag[1]
+        if toggle_aliases.get(var) == ['draw_type']:
+            return True
+        if _is_efmi_framework_guard_var(var, key_swaps):
+            return True
+    if re.fullmatch(r'\$\\efmiv\d+\\enable_mods|\$\\efmiv\d+\\version\s*>=\s*\d+(?:\.\d+)?', low):
+        return True
+    if re.fullmatch(r'\(\s*draw_type\s*==\s*\d+(?:\s*\|\|\s*draw_type\s*==\s*\d+)*\s*\)', low):
+        return True
+    guard = re.fullmatch(r'\(?\s*(\$[\\\w]+)\s*==\s*[01]\s*\)?', expr.strip())
+    if guard and toggle_aliases.get(guard[1]) == ['shader_pass']:
+        return True
+    if '\\efmittl\\' in low or '$ttl_' in low:
+        return True
+    if re.search(r'(?:\bvs\b|\bps\b|\$pass\b|\$slot_pass\b|\$efmi_guard_\w+_pass\b|\$velo_\w+_pass\b|\$lod_level\b)', low):
+        return True
+    return False
+
 
 def simple_swapkey_condition(obj, toggle_aliases, key_swaps=None):
     text=str(obj.get('efmi_conditions','')).strip()
     if not text: return None
     parts=[p.strip() for p in text.split('&&') if p.strip()]
-    def _is_non_user_guard(expr):
-        low=expr.lower()
-        render_flag = re.fullmatch(r'!?\(?(\$[\\\w]+)(?:\s*==\s*[01])?\)?', expr)
-        if render_flag and toggle_aliases.get(render_flag[1]) == ['draw_type']:
-            return True
-        if re.fullmatch(r'\$\\efmiv1\\enable_mods|\$\\efmiv1\\version\s*>=\s*\d+(?:\.\d+)?', low):
-            return True
-        if re.fullmatch(r'\(\s*draw_type\s*==\s*\d+(?:\s*\|\|\s*draw_type\s*==\s*\d+)*\s*\)', low):
-            return True
-        guard = re.fullmatch(r'\(?\s*(\$[\\\w]+)\s*==\s*[01]\s*\)?', expr)
-        if guard and toggle_aliases.get(guard[1]) == ['shader_pass']:
-            return True
-        if '\\efmittl\\' in low or '$ttl_' in low:
-            return True
-        if re.search(r'(?:\bvs\b|\bps\b|\$pass\b|\$slot_pass\b|\$efmi_guard_\w+_pass\b|\$velo_\w+_pass\b|\$lod_level\b)', low):
-            return True
-        return False
-    user_parts=[p for p in parts if not _is_non_user_guard(p)]
+    user_parts=[p for p in parts if not _is_non_user_guard(p, toggle_aliases, key_swaps)]
     if len(user_parts)!=1: return None
     expr=user_parts[0].strip()
     neg=False
@@ -95,14 +122,18 @@ def draw_switch_conditions(obj, toggle_aliases, key_swaps=None):
         else:
             remaining.append(term)
     if joined:
-        if not remaining:
+        user_remaining = [
+            t for t in remaining
+            if t.strip() and not _is_non_user_guard(t.strip(), toggle_aliases, key_swaps)
+        ]
+        if not user_remaining:
             return joined
-        other = draw_switch_conditions({'efmi_conditions': '&&'.join(remaining)}, toggle_aliases, key_swaps)
+        other = draw_switch_conditions({'efmi_conditions': '&&'.join(user_remaining)}, toggle_aliases, key_swaps)
         return joined + other if other else []
     single = simple_swapkey_condition(obj, toggle_aliases, key_swaps)
     if single:
         return [single]
-    terms = re.split(r'\s*&&\s*', text)
+    terms = [t.strip() for t in re.split(r'\s*&&\s*', text) if t.strip() and not _is_non_user_guard(t.strip(), toggle_aliases, key_swaps)]
     if len(terms) < 2:
         return []
     result = []
@@ -121,6 +152,8 @@ def draw_switch_conditions(obj, toggle_aliases, key_swaps=None):
 def _is_static_component_wrapper(var_name, objs_for_var, comp_obj_counts, key_swaps):
     if var_name in key_swaps:
         return False
+    if _is_efmi_framework_guard_var(var_name, key_swaps):
+        return True
     low=var_name.lower()
     # Auto-generated EFMIv1 static wrappers like `$draw_component_0_component_0_deffba8c_velo_sync`
     # or `$draw_component_1_db438d56` (no part suffix, single draw on component) are not outfit toggles.

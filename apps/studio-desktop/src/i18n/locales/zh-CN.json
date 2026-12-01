@@ -1,13 +1,18 @@
 {
   "nav": {
-    "home": "主页",
-    "workspace": "转换",
-    "queue": "队列",
-    "library": "模组库",
-    "deps": "依赖",
-    "logs": "日志",
-    "viewer": "查看器",
-    "gamebanana": "模组站"
+    "home": "概览与运行时",
+    "workspace": "转换工作台",
+    "queue": "批量队列",
+    "library": "EFF 模组库",
+    "deps": "依赖与设置",
+    "logs": "任务与日志",
+    "viewer": "3D 查看器",
+    "gamebanana": "GameBanana",
+    "ecoOverview": "概览与启动",
+    "efmiLibrary": "EFMI 模组管理",
+    "bemOverview": "概览与运行时",
+    "bemConvert": "BEM 快速转换",
+    "bemLibrary": "BEM 模组库"
   },
   "shell": {
     "toggleTheme": "切换明暗主题",
@@ -17,20 +22,25 @@
     "minimize": "最小化",
     "maximize": "最大化",
     "restore": "还原",
+    "ecosystemTabs": "生态模式切换",
+    "modeSection": "{{mode}} 工作区",
+    "primaryNav": "主导航",
+    "sharedSection": "共享工具",
     "dropOverlayTitle": "释放以载入模组",
-    "dropHintViewer": "支持 EFF 模组包目录",
+    "dropHintViewer": "支持 EFF / BEM (.bem) / EFMI 模组预览",
     "dropHintQueue": "支持 EFMI 模组目录或 .zip / .7z / .rar 压缩包，将自动识别角色并加入队列",
-    "dropHintDefault": "支持 EFMI 模组目录 / 压缩包（单个进入工作台，多个加入队列）及 EFF 安装包",
+    "dropHintDefault": "支持 EFMI 模组、EFF 安装包及 .bem / BEM-ZIP 包（按当前模式自动分流）",
     "dropViewer": "已载入预览包：{{name}}",
     "dropPhaseStart": "准备处理拖入的文件…",
     "dropPhaseScan": "正在识别内容…",
     "dropPhaseExtract": "解压中",
     "dropPhaseStage": "复制到暂存区",
     "dropPhaseDetect": "检测角色",
-    "dropPhaseImport": "导入 EFF 包",
+    "dropPhaseImport": "导入模组包",
     "dropPhaseDone": "处理完成",
     "dropPhaseError": "处理出错",
-    "dropWorkspaceOne": "已载入 EFMI 模组：{{name}}"
+    "dropWorkspaceOne": "已载入 EFMI 模组：{{name}}",
+    "dropBemOne": "已载入 BEM 转换工作台：{{name}}"
   },
   "backend": {
     "connecting": "后端连接中…",
@@ -39,6 +49,14 @@
   },
   "home": {
     "title": "环境摘要",
+    "dashboardTitle": "终末地模组控制中心",
+    "gameReady": "游戏目录就绪",
+    "installedModsLabel": "已启用 / 模组总数",
+    "installXxmi": "安装 XXMI",
+    "installEff": "安装 EFF 运行时",
+    "installBe": "安装 Better Endfield",
+    "toolchainTitle": "环境与工具链总览",
+    "manageDeps": "管理依赖",
     "blender": "Blender",
     "addon": "EFF 插件",
     "sharedTools": "共享工具",
@@ -97,7 +115,8 @@
     "status": {
       "updateAvailable": "可更新",
       "notInstalled": "未安装",
-      "notReady": "未就绪"
+      "notReady": "未就绪",
+      "installedDisabled": "已安装（已停用）"
     },
     "customPath": "自定义路径",
     "blender": "Blender",
@@ -125,9 +144,19 @@
       "uninstall": "卸载",
       "updatePlugin": "更新插件",
       "reinstall": "重装",
-      "checkUpdate": "检查更新"
+      "checkUpdate": "检查更新",
+      "downloadLaunchSetup": "下载并运行安装程序"
     },
-    "depsDir": "依赖目录 (dependencies)"
+    "depsDir": "依赖目录 (dependencies)",
+    "xxmiLauncherCard": "XXMI Launcher (EFMI 启动器)",
+    "beRuntimeCard": "Better Endfield Next (BEM 运行时 / 启动器)",
+    "allUpToDate": "组件均为最新",
+    "openRelease": "前往下载",
+    "remoteLatest": "最新 {{version}}",
+    "ecoTabsLabel": "按生态查看依赖",
+    "efmiRuntimeCard": "XXMI / EFMI 运行环境与路径",
+    "bemRuntimeCard": "Better Endfield (BEM) 运行环境与路径",
+    "efmiNoExtraTools": "EFMI 生态为原生源模组模式，仅需 XXMI Launcher 与 EFMI Mods 目录，无需安装 Blender 或转换工具。"
   },
   "logs": {
     "title": "日志",
@@ -462,7 +491,7 @@
     "presetNamePlaceholder": "保存当前搭配为预设…",
     "shapeControls": "形态控制",
     "searchParts": "过滤部件…",
-    "pickerTitle": "选择 EFF 模组包",
+    "pickerTitle": "选择模组包",
     "pickFolder": "选择文件夹…",
     "pickFolderShort": "浏览",
     "manualPath": "手动输入路径",
@@ -490,9 +519,9 @@
     "sourceLibrary": "模组库",
     "sourceExports": "本地导出",
     "sourceOfficial": "官方解包",
-    "noPackages": "暂未发现已安装或已导出的 EFF 模组，请点击上方「选择文件夹…」或从模组库跳转预览。",
-    "pickerNoLibrary": "输入已导出的 EFF 模组文件夹路径，或先在依赖页配置游戏目录。",
-    "welcomeHint": "从已安装或已导出的 EFF 模组包中选择，或点击「选择文件夹…」/直接拖入模组文件夹开始预览。",
+    "noPackages": "当前加载器下暂无模组包，请点击上方「选择文件夹…」或从模组库跳转预览。",
+    "pickerNoLibrary": "输入模组路径，或先在依赖页配置目录。",
+    "welcomeHint": "从 EFMI / EFF / BEM 模组包中选择，或点击「选择文件夹…」/直接拖入模组开始预览。",
     "quickLibrary": "模组库快捷载入",
     "switchPkg": "切换模组",
     "keySwitches": "按键开关",
@@ -710,6 +739,85 @@
       "attack4": "普通攻击 4",
       "formation5": "编队姿势 5",
       "attack5": "普通攻击 5"
+    },
+    "sourceEff": "EFF",
+    "sourceBem": "BEM",
+    "sourceEfmi": "EFMI"
+  },
+  "eco": {
+    "efmi": {
+      "name": "EFMI (XXMI)",
+      "tagline": "原生态源模组管理、XXMI 启动与一键转码入口"
+    },
+    "eff": {
+      "name": "EFF",
+      "tagline": "Blender 完整重建管线、键位开关与游戏内切换器"
+    },
+    "bem": {
+      "name": "BEM (Better Endfield)",
+      "tagline": "免 Blender 纯 Python 快速转换与 Better Endfield 模组库"
     }
+  },
+  "loader": {
+    "matrixTitle": "三生态加载器与运行时控制",
+    "matrixSubtitle": "三套加载器注入语义各自独立，互不覆盖共享代理 DLL",
+    "coexistenceWarn": "提示：EFF 与 BEM 运行时当前均处于启用状态。两者代理入口不同，但同时替换同一角色模型可能互相覆盖，建议按需只启用一套。",
+    "coexistenceNote": "当前 EFF 与 BEM 均处于启用状态——两者代理入口相互独立、可兼容共存，仅需避免同时启用同一角色的重复替换包。",
+    "efmiDesc": "XXMI 启动时注入，无常驻 DLL 开关；通过启动方式区分原版与 EFMI。",
+    "effDesc": "仅重命名 plugin/eff.dll，不触碰共享代理 DLL；需重启游戏生效。",
+    "bemDesc": "读写 runtime.ini [CustomModel] 并安全校验 BE 归属的 xinput1_4.dll。",
+    "launchMode": "启动时注入",
+    "notInstalled": "未安装",
+    "enabled": "已启用",
+    "disabled": "已停用",
+    "ready": "就绪",
+    "launchEfmiBtn": "EFMI 启动",
+    "launchVanillaBtn": "原版启动",
+    "launchBemBtn": "启动 BE",
+    "effToggled": "已切换 eff.dll 状态（不影响共享代理，重启游戏生效）",
+    "bemToggled": "已更新 BEM 运行时状态（重启游戏生效）",
+    "launchedEfmi": "已通过 XXMI Launcher (EFMI) 启动游戏",
+    "launchedBem": "已启动 Better Endfield",
+    "launchedVanilla": "已启动原版终末地"
+  },
+  "efmi": {
+    "pickFolderTitle": "选择 EFMI 模组文件夹",
+    "emptyTitle": "未扫描到 EFMI 模组",
+    "emptyHint": "可在依赖与设置页指定 XXMI EFMI Mods 目录，或直接将模组压缩包拖入窗口。",
+    "convertToEff": "发送到 EFF 转换工作台",
+    "convertToBem": "发送到 BEM 快速转换",
+    "overviewModsTitle": "EFMI 模组状态",
+    "overviewTipsTitle": "EFMI 模式说明",
+    "overviewTipsBody": "EFMI 是源模组生态本身，不设转换页。你可以在这里统一启停（DISABLED 前缀）、通过 XXMI 启动、在 3D 查看器直接预览，或一键将任意 EFMI 模组转码到 EFF / BEM。"
+  },
+  "bem": {
+    "pickFileTitle": "选择 .bem 或 BEM 压缩包",
+    "pickEfmiMod": "选择源 EFMI 模组文件夹",
+    "emptyTitle": "当前还没有 BEM 模组",
+    "emptyHint": "可点击右上角「BEM 快速转换」将 EFMI 模组免 Blender 转为 .bem，或直接拖入 .bem 文件。",
+    "localLibraryHint": "未检测到本机 Better Endfield，当前使用本地 BEM 库目录",
+    "autoDisabledPeers": "已自动停用同角色的其他 {{count}} 个 BEM 包以避免冲突",
+    "selectionSaved": "已保存到 runtime.ini",
+    "optionsBtn": "选项",
+    "presetHint": "选择保存在 runtime.ini 中的默认外观、选项或快捷键绑定：",
+    "optionsSection": "BEM 选项组",
+    "driverHotkeysSection": "BEM 1.5 驱动快捷键 (driver_hotkeys)",
+    "hotkeyPlaceholder": "例如 F7 / CTRL+1",
+    "resetDefaults": "恢复默认",
+    "overviewModsTitle": "BEM 模组状态",
+    "overviewTipsTitle": "BEM 工具链与优势",
+    "overviewTipsBody": "BEM 转换主路径无需 Blender，直接走纯 Python 缓冲直通与合并骨架 vb2 重映射，秒级生成跨 Windows / Android 的 .bem 替换包。",
+    "noBlenderBadge": "纯 Python · 免 Blender",
+    "sourceSelection": "1. 选择源 EFMI 模组",
+    "modPathPlaceholder": "选择或拖入 EFMI 模组目录…",
+    "previewSource": "预览源模组",
+    "charOverridePlaceholder": "角色 ID 覆盖（留空自动 hash 匹配）",
+    "autoDeploy": "转换后自动部署到 BEM 模组库",
+    "autoEnable": "并在 runtime.ini 中立即启用",
+    "converting": "转换中…",
+    "startConvert": "开始极速转换为 .bem",
+    "previewOutput": "3D 预览生成的 .bem",
+    "execDeck": "2. 纯 Python 缓冲重映射与打包日志",
+    "logIdle": "准备就绪：支持标准 ComponentN 与合并骨架 16-bit vb2 模组自动重映射。"
   }
 }

@@ -37,7 +37,10 @@ EXPECTED_METHODS = {
     'library.optimizeTextures', 'library.drop', 'library.efmiBatch',
     'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.potential', 'viewer.motionAsset', 'viewer.stage', 'viewer.decoClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig',
     'gb.categories', 'gb.feed', 'gb.detail', 'gb.posts', 'gb.postReplies', 'gb.updates',
-    'gb.download.start', 'gb.download.list', 'gb.download.cancel', 'gb.download.remove', 'gb.download.clear',
+    'gb.download.start', 'gb.download.redeploy', 'gb.download.list', 'gb.download.cancel', 'gb.download.remove', 'gb.download.clear',
+    'ecosystem.list', 'ecosystem.status', 'ecosystem.toggleRuntime', 'ecosystem.launchGame',
+    'ecosystem.mods.scan', 'ecosystem.mods.toggle', 'ecosystem.mods.delete', 'ecosystem.mods.import',
+    'ecosystem.bem.saveSelection', 'ecosystem.convert', 'ecosystem.drop',
 }
 
 

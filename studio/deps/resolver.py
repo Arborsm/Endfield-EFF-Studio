@@ -27,6 +27,8 @@ from studio.deps.animestudio import AnimeStudioMixin
 from studio.deps.index import IndexMixin
 from studio.deps.runtime import RuntimeMixin
 from studio.deps.switcher import SwitcherMixin
+from studio.deps.bem_tools import BemToolsMixin
+from studio.deps.eco_installers import EcoInstallersMixin
 
 
 class DependencyResolver(
@@ -38,6 +40,8 @@ class DependencyResolver(
     IndexMixin,
     RuntimeMixin,
     SwitcherMixin,
+    BemToolsMixin,
+    EcoInstallersMixin,
 ):
     def __init__(self, root, interactive=True, assume_yes=False, allow_download=True):
         self.root = Path(root).resolve()

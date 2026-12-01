@@ -81,12 +81,23 @@ def _run_texopt_worker(argv) -> int:
         _sys.argv = old_argv
 
 
+def _run_bem_convert_worker(argv) -> int:
+    """Frozen-build escape hatch for the pure-Python BEM conversion CLI worker."""
+    idx = argv.index('--bem-convert-worker')
+    forwarded = argv[idx + 1:]
+    _prewarm_native_imports()
+    from studio.cli.convert_bem import main as bem_main
+    return bem_main(forwarded)
+
+
 def main(argv=None) -> int:
     if argv is None:
         import sys as _sys
         argv = _sys.argv[1:]
     if '--texopt-worker' in argv:
         return _run_texopt_worker(list(argv))
+    if '--bem-convert-worker' in argv:
+        return _run_bem_convert_worker(list(argv))
     args = parse_args(argv)
     if args.resource_root:
         resource_root = Path(args.resource_root).resolve()

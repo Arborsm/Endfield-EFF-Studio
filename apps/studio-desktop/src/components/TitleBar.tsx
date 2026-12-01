@@ -1,4 +1,4 @@
-/** Custom frameless Windows title bar with sidebar collapse toggle, route indicator, theme switcher, and caption controls. */
+/** Custom frameless Windows title bar with sidebar collapse toggle, route pill, theme/language switchers, and caption controls. */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -111,8 +111,8 @@ export function TitleBar({
                     }}
                 >
                     <AppLogoMark size={18} />
-                    <span style={{ fontSize: 12.5, fontWeight: 600, letterSpacing: '0.01em' }}>
-                        Endfield EFF Studio
+                    <span style={{ fontSize: 12.5, fontWeight: 700, letterSpacing: '0.01em' }}>
+                        Endfield Studio
                     </span>
                     <span
                         style={{

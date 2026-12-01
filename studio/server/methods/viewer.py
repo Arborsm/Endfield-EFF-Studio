@@ -765,6 +765,23 @@ def register(registry: dict) -> None:
         if not isinstance(params, dict):
             raise invalid_params('viewer.describe expects an object')
         raw_path = str(params.get('path') or '').strip()
+        explicit_eco = str(params.get('ecosystem') or '').strip().lower()
+
+        # Auto-dispatch BEM (.bem / BEM-ZIP) and EFMI source directories before EFF path
+        if raw_path:
+            candidate = Path(raw_path).resolve()
+            from studio.ecosystems.bem.reader import classify_bem_file
+            if explicit_eco == 'bem' or (candidate.is_file() and classify_bem_file(candidate) in ('bem', 'bem_zip')):
+                from studio.ecosystems.bem.viewer import describe_bem_for_viewer
+                if not candidate.is_file():
+                    raise invalid_params(f'BEM package file not found: {candidate}')
+                return describe_bem_for_viewer(ctx, candidate)
+            if explicit_eco == 'efmi' or (candidate.is_dir() and resolve_package_ini(candidate) is None):
+                from studio.core.mod_library.efmi_scan import _looks_like_efmi_character_mod
+                if candidate.is_dir() and _looks_like_efmi_character_mod(candidate) is not None:
+                    from studio.ecosystems.efmi.viewer import describe_efmi_for_viewer
+                    return describe_efmi_for_viewer(ctx, candidate)
+
         if params.get('npcAssembly'):
             from studio.core.viewer_npcs import export_package
             pkg_dir = export_package(ctx.data_root, str(params['npcAssembly']), ctx.settings().get('game_dir'))
@@ -785,6 +802,8 @@ def register(registry: dict) -> None:
         if not pkg_dir.is_dir():
             raise invalid_params(f'package directory not found: {pkg_dir}')
         model = describe_package(pkg_dir)
+        model.setdefault('ecosystem', 'official' if (params.get('prefab') or params.get('npcAssembly') or pkg_dir.name.endswith('.eff')) else 'eff')
+        model.setdefault('capabilities', {'animation': True, 'expressions': True, 'saveState': model['ecosystem'] == 'eff'})
         actor = str(model.get('actor') or '').strip()
         if actor:
             wf_key = resolve_character_key(actor)
@@ -1054,6 +1073,7 @@ def register(registry: dict) -> None:
                     'name': entry.get('folder_name', ''),
                     'path': resolved or raw_path,
                     'source': 'mods' if active else 'library',
+                    'ecosystem': 'eff',
                     'charDisplay': entry.get('char_display', ''),
                     'active': active,
                     'folderName': entry.get('folder_name', ''),
@@ -1100,6 +1120,7 @@ def register(registry: dict) -> None:
                     'name': d.name,
                     'path': resolved,
                     'source': 'exports',
+                    'ecosystem': 'eff',
                     'charDisplay': _match_char_from_ini(d / 'mod.ini', tokens)[1],
                     'active': False,
                     'sizeMb': round(total_bytes / (1024 * 1024), 2),
@@ -1107,7 +1128,76 @@ def register(registry: dict) -> None:
                     'preview': preview,
                 })
 
-        order = {'mods': 0, 'exports': 1, 'library': 2, 'official': 3}
+        # Enumerate BEM packages from Better Endfield library and outputs/bem-exports
+        try:
+            from studio.ecosystems.bem.library import scan_bem_library
+            bem_scan = scan_bem_library(ctx, force=False)
+            for entry in bem_scan.get('entries') or []:
+                bpath = str(entry.get('path') or '')
+                if not bpath or bpath.lower() in seen_paths:
+                    continue
+                seen_paths.add(bpath.lower())
+                packages.append({
+                    'name': entry.get('name', ''),
+                    'path': bpath,
+                    'source': 'bem',
+                    'ecosystem': 'bem',
+                    'charDisplay': entry.get('char_display', ''),
+                    'active': bool(entry.get('enabled')),
+                    'sizeMb': float(entry.get('size_mb') or 0.0),
+                    'switchCount': int(entry.get('switch_count') or 0),
+                    'preview': entry.get('preview'),
+                })
+        except Exception:
+            pass
+        bem_export_dir = ctx.data_root / 'outputs' / 'bem-exports'
+        if bem_export_dir.is_dir():
+            from studio.ecosystems.bem.reader import BemFormatError, read_bem_summary
+            for bf in sorted(bem_export_dir.glob('*.bem'), key=lambda p: p.name.lower()):
+                resolved = str(bf.resolve())
+                if resolved.lower() in seen_paths:
+                    continue
+                seen_paths.add(resolved.lower())
+                try:
+                    summ = read_bem_summary(bf)
+                    packages.append({
+                        'name': summ['name'],
+                        'path': resolved,
+                        'source': 'bem',
+                        'ecosystem': 'bem',
+                        'charDisplay': summ.get('character_id', ''),
+                        'active': False,
+                        'sizeMb': float(summ.get('size_mb') or 0.0),
+                        'switchCount': len(summ.get('option_groups') or []),
+                        'preview': None,
+                    })
+                except BemFormatError:
+                    continue
+
+        # Enumerate EFMI mods from XXMI Mods and local inputs/efmi-mods
+        try:
+            from studio.ecosystems.efmi.library import scan_efmi_library
+            efmi_scan = scan_efmi_library(ctx, force=False)
+            for entry in efmi_scan.get('entries') or []:
+                epath = str(entry.get('path') or '')
+                if not epath or epath.lower() in seen_paths:
+                    continue
+                seen_paths.add(epath.lower())
+                packages.append({
+                    'name': entry.get('name', ''),
+                    'path': epath,
+                    'source': 'efmi',
+                    'ecosystem': 'efmi',
+                    'charDisplay': entry.get('char_display', ''),
+                    'active': bool(entry.get('enabled')),
+                    'sizeMb': float(entry.get('size_mb') or 0.0),
+                    'switchCount': int(entry.get('switch_count') or 0),
+                    'preview': entry.get('preview'),
+                })
+        except Exception:
+            pass
+
+        order = {'mods': 0, 'bem': 1, 'efmi': 2, 'exports': 3, 'library': 4, 'official': 5}
 
         from studio.core.viewer_index import FACILITY_ORDER, MAJOR_POSTMODELS, OPERATOR_ORDER, PROP_ORDER, WEAPON_ORDER, prefab_catalog, package_path
 

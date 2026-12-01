@@ -1,8 +1,7 @@
 /**
- * Dependencies & Preferences page: Full PySide6 DepsPage parity —
- * all 8 DependencyCards (blender, eff_addon, shared_tools, animestudio, eff_index,
- * game_dir, eff_runtime, eff_switcher), native Browse & Open-Directory buttons,
- * multi-action index/runtime/switcher operations, live progress bars, and Preferences card.
+ * Dependencies & Preferences page: organized into shared Game Dir +
+ * 3-ecosystem tabs (EFMI / EFF / BEM) with live component version & update status,
+ * native Browse & Open-Directory buttons, live progress bars, and Preferences card.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -19,8 +18,10 @@ import {
 import { call } from '../../rpc/client';
 import { useJobStore } from '../../stores/jobStore';
 import { useAppStore } from '../../stores/appStore';
+import { ECOSYSTEM_ORDER, ECOSYSTEM_SPECS } from '../../ecosystems/registry';
+import type { EcosystemId, EcosystemStatusSnapshot } from '../../ecosystems/types';
 import { applyLanguage, toBackendLanguage } from '../../i18n';
-import { StudioCard, StatusPill, PageHeader, StudioSelect } from '../../components/StudioPrimitives';
+import { StudioCard, StatusPill, PageHeader, StudioSelect, type PillTone } from '../../components/StudioPrimitives';
 import {
     DownloadIcon,
     ExternalLinkIcon,
@@ -36,6 +37,30 @@ const useStyles = makeStyles({
         display: 'flex',
         flexDirection: 'column',
         gap: '10px',
+    },
+    tabBar: {
+        display: 'grid',
+        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+        gap: '8px',
+        padding: '4px',
+        borderRadius: '10px',
+        backgroundColor: 'var(--studio-card-subtle)',
+        border: '1px solid var(--studio-border)',
+    },
+    tabBtn: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: '8px',
+        padding: '8px 12px',
+        borderRadius: '8px',
+        border: '1px solid transparent',
+        background: 'transparent',
+        color: 'var(--studio-text-muted)',
+        fontWeight: 600,
+        fontSize: '13px',
+        cursor: 'pointer',
+        transition: 'background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease',
     },
     cardTop: {
         display: 'flex',
@@ -62,11 +87,31 @@ interface DepEntry {
     name?: string;
     ok?: boolean;
     installed?: boolean;
+    disabled?: boolean;
+    managed?: boolean;
     needs_update?: boolean;
     installable?: boolean;
     path?: string;
     version?: string;
     hint?: string;
+}
+
+interface ModuleUpdateInfo {
+    key: string;
+    name: string;
+    local_version: string;
+    remote_version: string;
+    has_update: boolean;
+    status_text: string;
+    url?: string;
+    can_in_app_update?: boolean;
+    error?: string;
+}
+
+interface UpdateCheckReport {
+    modules?: ModuleUpdateInfo[];
+    checked_at?: string;
+    update_count?: number;
 }
 
 type DepsInfo = Record<string, DepEntry>;
@@ -81,6 +126,7 @@ interface DepActionSpec {
 
 interface DepCardSpec {
     key: string;
+    ecosystem: 'shared' | EcosystemId;
     labelKey: string;
     fallbackTitle: string;
     canBrowse?: 'file' | 'dir';
@@ -90,95 +136,165 @@ interface DepCardSpec {
     actions: DepActionSpec[];
 }
 
-const DEP_CARDS: DepCardSpec[] = [
-    {
-        key: 'game_dir',
-        labelKey: 'deps.gameDir',
-        fallbackTitle: '终末地游戏目录 (Endfield.exe)',
-        canBrowse: 'dir',
-        settingKey: 'game_dir',
-        actions: [],
-    },
-    {
-        key: 'eff_runtime',
-        labelKey: 'deps.effRuntime',
-        fallbackTitle: 'EFF 运行时框架 (eff.dll)',
-        actions: [
-            { action: 'uninstall-eff-runtime', labelKey: 'deps.action.uninstall', fallback: '卸载', destructive: true },
-            { action: 'install-eff-runtime', labelKey: 'deps.action.install', fallback: '安装 / 更新', primary: true },
-        ],
-    },
-    {
-        key: 'eff_switcher',
-        labelKey: 'deps.effSwitcher',
-        fallbackTitle: 'EFF Mod Switcher 游戏内切换器',
-        actions: [
-            { action: 'uninstall-switcher', labelKey: 'deps.action.uninstall', fallback: '卸载', destructive: true },
-            { action: 'install-switcher', labelKey: 'deps.action.install', fallback: '安装 / 更新', primary: true },
-        ],
-    },
-    {
-        key: 'blender',
-        labelKey: 'deps.blender',
-        fallbackTitle: 'Blender 5.2.5 Portable',
-        canBrowse: 'file',
-        browseFilter: 'Blender (blender.exe)|blender.exe|All files (*.*)|*.*',
-        settingKey: 'blender_path',
-        installAllAction: 'install-blender',
-        actions: [
-            { action: 'install-blender', labelKey: 'deps.action.downloadInstall', fallback: '下载安装', primary: true },
-        ],
-    },
-    {
-        key: 'eff_addon',
-        labelKey: 'deps.addon',
-        fallbackTitle: 'EFF Blender 插件',
-        canBrowse: 'dir',
-        settingKey: 'eff_addon_path',
-        installAllAction: 'update-addon',
-        actions: [
-            { action: 'update-addon', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
-        ],
-    },
-    {
-        key: 'shared_tools',
-        labelKey: 'deps.sharedTools',
-        fallbackTitle: 'EFF Shared Native Tools',
-        installAllAction: 'install-shared-tools',
-        actions: [
-            { action: 'install-shared-tools', labelKey: 'deps.action.autoPrepare', fallback: '自动准备', primary: true },
-        ],
-    },
-    {
-        key: 'animestudio',
-        labelKey: 'deps.animestudio',
-        fallbackTitle: 'AnimeStudio',
-        canBrowse: 'file',
-        browseFilter: 'AnimeStudio (AnimeStudio.GUI.exe)|AnimeStudio.GUI.exe|All files (*.*)|*.*',
-        settingKey: 'animestudio_path',
-        installAllAction: 'update-animestudio',
-        actions: [
-            { action: 'update-animestudio', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
-        ],
-    },
-    {
-        key: 'eff_index',
-        labelKey: 'deps.index',
-        fallbackTitle: 'Endfield 资产索引 (eidx)',
-        actions: [
-            { action: 'import-index', labelKey: 'deps.action.importLocal', fallback: '导入本地包' },
-            { action: 'download-index', labelKey: 'deps.action.downloadPrebuilt', fallback: '下载预构建索引' },
-            { action: 'update-index', labelKey: 'deps.action.updateIndex', fallback: '本地增量更新', primary: true },
-        ],
-    },
-];
+const GAME_DIR_CARD: DepCardSpec = {
+    key: 'game_dir',
+    ecosystem: 'shared',
+    labelKey: 'deps.gameDir',
+    fallbackTitle: '终末地游戏目录 (Endfield.exe)',
+    canBrowse: 'dir',
+    settingKey: 'game_dir',
+    actions: [],
+};
+
+const ECO_DEP_CARDS: Record<EcosystemId, DepCardSpec[]> = {
+    efmi: [
+        {
+            key: 'xxmi_launcher',
+            ecosystem: 'efmi',
+            labelKey: 'deps.xxmiLauncherCard',
+            fallbackTitle: 'XXMI Launcher (EFMI 启动器)',
+            canBrowse: 'file',
+            browseFilter: 'XXMI Launcher (XXMI Launcher.exe)|XXMI Launcher.exe|Executables (*.exe)|*.exe|All files (*.*)|*.*',
+            settingKey: 'xxmi_launcher_path',
+            installAllAction: 'install-xxmi',
+            actions: [
+                { action: 'uninstall-xxmi', labelKey: 'deps.action.uninstall', fallback: '卸载', destructive: true },
+                { action: 'install-xxmi', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
+            ],
+        },
+    ],
+    eff: [
+        {
+            key: 'eff_runtime',
+            ecosystem: 'eff',
+            labelKey: 'deps.effRuntime',
+            fallbackTitle: 'EFF 运行时框架 (eff.dll)',
+            actions: [
+                { action: 'uninstall-eff-runtime', labelKey: 'deps.action.uninstall', fallback: '卸载', destructive: true },
+                { action: 'install-eff-runtime', labelKey: 'deps.action.install', fallback: '安装 / 更新', primary: true },
+            ],
+        },
+        {
+            key: 'eff_switcher',
+            ecosystem: 'eff',
+            labelKey: 'deps.effSwitcher',
+            fallbackTitle: 'EFF Mod Switcher 游戏内切换器',
+            actions: [
+                { action: 'uninstall-switcher', labelKey: 'deps.action.uninstall', fallback: '卸载', destructive: true },
+                { action: 'install-switcher', labelKey: 'deps.action.install', fallback: '安装 / 更新', primary: true },
+            ],
+        },
+        {
+            key: 'blender',
+            ecosystem: 'eff',
+            labelKey: 'deps.blender',
+            fallbackTitle: 'Blender 5.2.5 Portable',
+            canBrowse: 'file',
+            browseFilter: 'Blender (blender.exe)|blender.exe|All files (*.*)|*.*',
+            settingKey: 'blender_path',
+            installAllAction: 'install-blender',
+            actions: [
+                { action: 'install-blender', labelKey: 'deps.action.downloadInstall', fallback: '下载安装', primary: true },
+            ],
+        },
+        {
+            key: 'eff_addon',
+            ecosystem: 'eff',
+            labelKey: 'deps.addon',
+            fallbackTitle: 'EFF Blender 插件',
+            canBrowse: 'dir',
+            settingKey: 'eff_addon_path',
+            installAllAction: 'update-addon',
+            actions: [
+                { action: 'update-addon', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
+            ],
+        },
+        {
+            key: 'shared_tools',
+            ecosystem: 'eff',
+            labelKey: 'deps.sharedTools',
+            fallbackTitle: 'EFF Shared Native Tools',
+            installAllAction: 'install-shared-tools',
+            actions: [
+                { action: 'install-shared-tools', labelKey: 'deps.action.autoPrepare', fallback: '自动准备', primary: true },
+            ],
+        },
+        {
+            key: 'animestudio',
+            ecosystem: 'eff',
+            labelKey: 'deps.animestudio',
+            fallbackTitle: 'AnimeStudio',
+            canBrowse: 'file',
+            browseFilter: 'AnimeStudio (AnimeStudio.GUI.exe)|AnimeStudio.GUI.exe|All files (*.*)|*.*',
+            settingKey: 'animestudio_path',
+            installAllAction: 'update-animestudio',
+            actions: [
+                { action: 'update-animestudio', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
+            ],
+        },
+        {
+            key: 'eff_index',
+            ecosystem: 'eff',
+            labelKey: 'deps.index',
+            fallbackTitle: 'Endfield 资产索引 (eidx)',
+            actions: [
+                { action: 'import-index', labelKey: 'deps.action.importLocal', fallback: '导入本地包' },
+                { action: 'download-index', labelKey: 'deps.action.downloadPrebuilt', fallback: '下载预构建索引' },
+                { action: 'update-index', labelKey: 'deps.action.updateIndex', fallback: '本地增量更新', primary: true },
+            ],
+        },
+    ],
+    bem: [
+        {
+            key: 'be_runtime',
+            ecosystem: 'bem',
+            labelKey: 'deps.beRuntimeCard',
+            fallbackTitle: 'Better Endfield Next (BEM 运行时 / 启动器)',
+            canBrowse: 'file',
+            browseFilter: 'Better Endfield (*.exe)|*.exe|All files (*.*)|*.*',
+            settingKey: 'be_launcher_path',
+            actions: [
+                { action: 'install-be-runtime', labelKey: 'deps.action.downloadLaunchSetup', fallback: '下载并运行安装程序', primary: true },
+            ],
+        },
+        {
+            key: 'bem_tools',
+            ecosystem: 'bem',
+            labelKey: 'deps.bemTools',
+            fallbackTitle: 'BEM-Tools (BemConverter & 角色资料库)',
+            installAllAction: 'install-bem-tools',
+            actions: [
+                { action: 'install-bem-tools', labelKey: 'deps.action.installUpdate', fallback: '安装 / 更新', primary: true },
+            ],
+        },
+    ],
+};
+
+const ECO_CUSTOM_PATHS: Record<
+    'efmi' | 'bem',
+    Array<{ key: string; labelKey: string; fallback: string; kind: 'dir' | 'file' }>
+> = {
+    efmi: [
+        { key: 'efmi_mods_dir', labelKey: 'deps.efmiModsDir', fallback: 'EFMI Mods 目录 (XXMI)', kind: 'dir' },
+        { key: 'xxmi_launcher_path', labelKey: 'deps.xxmiLauncher', fallback: 'XXMI Launcher.exe 路径', kind: 'file' },
+    ],
+    bem: [
+        { key: 'bem_dir', labelKey: 'deps.bemDir', fallback: 'Better Endfield custom-model 目录', kind: 'dir' },
+        { key: 'be_launcher_path', labelKey: 'deps.beLauncher', fallback: 'Better Endfield 启动器路径', kind: 'file' },
+    ],
+};
 
 export function DepsPage() {
     const styles = useStyles();
     const { t } = useTranslation();
     const settings = useAppStore((s) => s.settings);
     const updateSettings = useAppStore((s) => s.updateSettings);
+    const activeEcosystem = useAppStore((s) => s.activeEcosystem);
+    const [tab, setTab] = useState<EcosystemId>(activeEcosystem);
     const [deps, setDeps] = useState<DepsInfo | null>(null);
+    const [runtimes, setRuntimes] = useState<EcosystemStatusSnapshot | null>(null);
+    const [updateReport, setUpdateReport] = useState<UpdateCheckReport | null>(null);
+    const [checkingUpdates, setCheckingUpdates] = useState(false);
     const [installJobs, setInstallJobs] = useState<Record<string, string>>({});
     const [editingKey, setEditingKey] = useState<string | null>(null);
     const [pathDraft, setPathDraft] = useState('');
@@ -188,9 +304,30 @@ export function DepsPage() {
         call<{ deps: DepsInfo }>('deps.list')
             .then((result) => setDeps(result.deps))
             .catch(() => setDeps(null));
+        call<EcosystemStatusSnapshot>('ecosystem.runtime.probe')
+            .then((snap) => setRuntimes(snap))
+            .catch(() => setRuntimes(null));
     }, []);
 
-    useEffect(probe, [probe]);
+    const checkUpdates = useCallback((force: boolean) => {
+        setCheckingUpdates(true);
+        call<UpdateCheckReport>('app.checkUpdates', { force })
+            .then((result) => setUpdateReport(result))
+            .catch(() => undefined)
+            .finally(() => setCheckingUpdates(false));
+    }, []);
+
+    useEffect(() => {
+        probe();
+        checkUpdates(false);
+    }, [probe, checkUpdates]);
+
+    const updatesByKey: Record<string, ModuleUpdateInfo> = {};
+    for (const m of updateReport?.modules ?? []) {
+        updatesByKey[m.key] = m;
+    }
+    const studioUpdate = updatesByKey.studio;
+    const totalUpdateCount = (updateReport?.modules ?? []).filter((m) => m.has_update).length;
 
     const terminalSignature = Object.entries(installJobs)
         .map(([key, jobId]) => `${key}:${jobs[jobId]?.status ?? 'running'}`)
@@ -203,6 +340,7 @@ export function DepsPage() {
         if (anyTerminal) {
             const timer = setTimeout(() => {
                 probe();
+                checkUpdates(true);
                 setInstallJobs((current) => {
                     const next = { ...current };
                     for (const [key, jobId] of Object.entries(next)) {
@@ -216,7 +354,7 @@ export function DepsPage() {
             }, 600);
             return () => clearTimeout(timer);
         }
-    }, [terminalSignature, installJobs, jobs, probe]);
+    }, [terminalSignature, installJobs, jobs, probe, checkUpdates]);
 
     const runAction = async (cardKey: string, action: string) => {
         try {
@@ -241,14 +379,24 @@ export function DepsPage() {
         }
     };
 
+    const activeCards = ECO_DEP_CARDS[tab];
     const installAll = async () => {
         try {
-            const missingCards = DEP_CARDS.filter((c) => c.installAllAction && deps?.[c.key]?.ok !== true);
-            for (const c of missingCards) {
-                const res = await call<{ jobId?: string }>('deps.install', { component: c.installAllAction });
-                if (res.jobId) {
-                    setInstallJobs((current) => ({ ...current, [c.key]: res.jobId as string }));
-                }
+            const missingCards = activeCards.filter((c) => c.installAllAction && deps?.[c.key]?.ok !== true);
+            if (!missingCards.length) return;
+            const actions = missingCards.map((c) => c.installAllAction as string);
+            const res = await call<{ jobId?: string }>('deps.install', {
+                component: 'all',
+                components: actions,
+            });
+            if (res.jobId) {
+                setInstallJobs((current) => {
+                    const next = { ...current };
+                    for (const c of missingCards) {
+                        next[c.key] = res.jobId as string;
+                    }
+                    return next;
+                });
             }
         } catch (error) {
             console.error('install-all failed to start', error);
@@ -281,7 +429,6 @@ export function DepsPage() {
                 probe();
             }
         } catch {
-            // Fall back to inline text editing if native picker unavailable
             setEditingKey(card.key);
             setPathDraft(currentPath);
         }
@@ -317,184 +464,414 @@ export function DepsPage() {
         if (typeof patch.language === 'string') {
             await call('app.setLanguage', { language: toBackendLanguage(patch.language) }).catch(() => undefined);
         }
+        if (Object.keys(patch).some((k) => k.endsWith('_dir') || k.endsWith('_path'))) {
+            probe();
+        }
     };
 
-    const anyMissing = deps != null && DEP_CARDS.some((c) => c.installAllAction && deps[c.key]?.ok !== true);
+    const anyMissingInTab = deps != null && activeCards.some((c) => c.installAllAction && deps[c.key]?.ok !== true);
+
+    const ecoUpdateCount = (eco: EcosystemId): number =>
+        ECO_DEP_CARDS[eco].filter((c) => updatesByKey[c.key]?.has_update || deps?.[c.key]?.needs_update).length;
+
+    const renderDepCard = (card: DepCardSpec) => {
+        const entry = deps?.[card.key];
+        const modUpdate = updatesByKey[card.key];
+        const ok = entry?.ok === true;
+        const disabled = entry?.disabled === true;
+        const needsUpdate = entry?.needs_update === true || modUpdate?.has_update === true;
+        const installed = entry?.installed ?? ok;
+        const jobId = installJobs[card.key];
+        const job = jobId ? jobs[jobId] : undefined;
+        const running = job?.status === 'running';
+        const progress = job?.progress as { percent?: number; name?: string } | undefined;
+        const isEditing = editingKey === card.key;
+        const titleText = entry?.name || t(card.labelKey, card.fallbackTitle);
+
+        const badgeTone: PillTone = needsUpdate
+            ? 'info'
+            : disabled
+              ? 'neutral'
+              : ok
+                ? 'success'
+                : 'warning';
+        const badgeText = needsUpdate
+            ? t('deps.status.updateAvailable', '可更新')
+            : disabled
+              ? t('deps.status.installedDisabled', '已安装（已停用）')
+              : ok
+                ? t('home.ok', '就绪')
+                : card.key === 'eff_switcher' || card.key === 'eff_runtime' || card.key === 'bem_tools' || card.key === 'xxmi_launcher' || card.key === 'be_runtime'
+                  ? t('deps.status.notInstalled', '未安装')
+                  : t('deps.status.notReady', '未就绪');
+
+        // Clean, non-duplicated version & update pills
+        const versionText = installed
+            ? modUpdate?.has_update && modUpdate.remote_version && modUpdate.remote_version !== modUpdate.local_version
+                ? `${modUpdate.local_version || entry?.version || '-'} → ${modUpdate.remote_version}`
+                : modUpdate?.local_version || entry?.version || ''
+            : '';
+
+        const showRemoteLatest =
+            !installed && modUpdate?.remote_version && modUpdate.remote_version !== '-';
+        const showStatusPill =
+            Boolean(modUpdate) &&
+            (modUpdate!.has_update || Boolean(modUpdate!.error) || (installed && Boolean(modUpdate!.status_text)));
+
+        const summaryText =
+            entry?.path && entry?.hint && !entry.path.includes(entry.hint)
+                ? `${entry.path}  (${entry.hint})`
+                : entry?.path || entry?.hint || entry?.version || '—';
+
+        return (
+            <StudioCard key={card.key} padding="12px 16px">
+                <div className={styles.cardTop}>
+                    <Text weight="semibold" size={300}>
+                        {titleText}
+                    </Text>
+                    {deps == null ? <Spinner size="extra-small" /> : <StatusPill tone={badgeTone}>{badgeText}</StatusPill>}
+                    {versionText && versionText !== badgeText ? (
+                        <StatusPill tone={modUpdate?.has_update ? 'info' : 'neutral'}>{versionText}</StatusPill>
+                    ) : null}
+                    {showRemoteLatest ? (
+                        <StatusPill tone="neutral">
+                            {t('deps.remoteLatest', '最新 {{version}}', { version: modUpdate!.remote_version })}
+                        </StatusPill>
+                    ) : null}
+                    {showStatusPill && modUpdate!.status_text !== badgeText ? (
+                        <StatusPill tone={modUpdate!.has_update ? 'info' : modUpdate!.error ? 'warning' : 'success'}>
+                            {modUpdate!.status_text}
+                        </StatusPill>
+                    ) : checkingUpdates &&
+                      (card.key === 'eff_runtime' || card.key === 'eff_addon' || card.key === 'animestudio' || card.key === 'bem_tools' || card.key === 'xxmi_launcher' || card.key === 'be_runtime') ? (
+                        <Spinner size="extra-small" />
+                    ) : null}
+                    <div style={{ flex: 1 }} />
+
+                    <div className={styles.actionsRow}>
+                        <Button
+                            size="small"
+                            appearance="subtle"
+                            icon={<ExternalLinkIcon size={13} />}
+                            disabled={!entry?.path}
+                            title={t('deps.openDir', '打开所在目录')}
+                            onClick={() => void openDir(entry?.path || '')}
+                        />
+
+                        {card.canBrowse && card.settingKey ? (
+                            <>
+                                <Button
+                                    size="small"
+                                    appearance="subtle"
+                                    icon={<FolderIcon size={13} />}
+                                    onClick={() => void browseForCard(card, String(settings[card.settingKey!] || entry?.path || ''))}
+                                >
+                                    {t('deps.browse', '浏览…')}
+                                </Button>
+                                <Button
+                                    size="small"
+                                    appearance="subtle"
+                                    onClick={() => {
+                                        if (isEditing) setEditingKey(null);
+                                        else {
+                                            setEditingKey(card.key);
+                                            setPathDraft(String(settings[card.settingKey!] || entry?.path || ''));
+                                        }
+                                    }}
+                                >
+                                    {t('deps.customPath')}
+                                </Button>
+                            </>
+                        ) : null}
+
+                        {running ? (
+                            <Button size="small" onClick={() => void cancel(card.key)}>
+                                {t('deps.cancel')}
+                            </Button>
+                        ) : (
+                            card.actions.map((act) => {
+                                if (act.destructive && !installed) return null;
+                                if (act.action === 'uninstall-xxmi' && !entry?.managed) return null;
+                                let label = t(act.labelKey, act.fallback);
+                                if (act.action === 'install-switcher') {
+                                    label = needsUpdate
+                                        ? t('deps.action.updatePlugin', '更新插件')
+                                        : ok
+                                          ? t('deps.action.reinstall', '重装')
+                                          : t('deps.action.install', '安装');
+                                } else if (act.action === 'install-eff-runtime') {
+                                    label = needsUpdate
+                                        ? t('home.updateBtn', '更新')
+                                        : installed
+                                          ? t('deps.action.checkUpdate', '检查更新')
+                                          : t('deps.action.install', '安装');
+                                } else if (needsUpdate && act.primary) {
+                                    label = t('home.updateBtn', '更新');
+                                }
+                                const actionDisabled =
+                                    (act.action === 'install-switcher' || act.action === 'install-eff-runtime') &&
+                                    entry?.installable === false;
+                                return (
+                                    <Button
+                                        key={act.action}
+                                        size="small"
+                                        appearance={act.primary ? 'primary' : 'secondary'}
+                                        icon={act.destructive ? <TrashIcon size={13} /> : undefined}
+                                        disabled={actionDisabled}
+                                        onClick={() => void runAction(card.key, act.action)}
+                                    >
+                                        {label}
+                                    </Button>
+                                );
+                            })
+                        )}
+                    </div>
+                </div>
+
+                <Text
+                    size={200}
+                    style={{
+                        color: 'var(--studio-text-muted)',
+                        wordBreak: 'break-all',
+                        display: 'block',
+                        marginTop: 5,
+                    }}
+                >
+                    {summaryText}
+                </Text>
+
+                {running ? (
+                    <div style={{ marginTop: 8 }}>
+                        <ProgressBar value={typeof progress?.percent === 'number' ? progress.percent / 100 : undefined} />
+                        {progress?.name ? (
+                            <Text size={100} style={{ color: 'var(--studio-text-muted)', marginTop: 3, display: 'block' }}>
+                                {progress.name}
+                            </Text>
+                        ) : null}
+                    </div>
+                ) : null}
+
+                {isEditing && card.settingKey ? (
+                    <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
+                        <Input
+                            size="small"
+                            style={{ flex: 1 }}
+                            value={pathDraft}
+                            onChange={(e) => setPathDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter') void saveCustomPath(card.settingKey!);
+                            }}
+                        />
+                        <Button size="small" appearance="primary" onClick={() => void saveCustomPath(card.settingKey!)}>
+                            {t('common.confirm')}
+                        </Button>
+                        <Button size="small" onClick={() => setEditingKey(null)}>
+                            {t('common.cancel')}
+                        </Button>
+                    </div>
+                ) : null}
+            </StudioCard>
+        );
+    };
+
+    const renderEcoPathsCard = (eco: 'efmi' | 'bem') => {
+        const rt = runtimes?.ecosystems?.[eco];
+        const rows = ECO_CUSTOM_PATHS[eco];
+        return (
+            <StudioCard padding="14px 16px">
+                <div className={styles.cardTop} style={{ marginBottom: 8 }}>
+                    <Text weight="semibold" size={300}>
+                        {eco === 'efmi'
+                            ? t('deps.efmiRuntimeCard', 'XXMI / EFMI 运行环境与路径')
+                            : t('deps.bemRuntimeCard', 'Better Endfield (BEM) 运行环境与路径')}
+                    </Text>
+                    {rt ? (
+                        <StatusPill tone={rt.installed ? (rt.enabled ? 'success' : 'neutral') : 'warning'}>
+                            {rt.installed
+                                ? rt.enabled
+                                    ? t('loader.enabled', '已启用')
+                                    : t('loader.disabled', '已停用')
+                                : t('loader.notInstalled', '未安装')}
+                        </StatusPill>
+                    ) : null}
+                    {rt?.version ? <StatusPill tone="neutral">{rt.version}</StatusPill> : null}
+                </div>
+                {rt?.root_path ? (
+                    <Text size={100} style={{ color: 'var(--studio-text-muted)', display: 'block', marginBottom: 8, wordBreak: 'break-all' }}>
+                        {rt.root_path}
+                    </Text>
+                ) : null}
+                {rows.map(({ key, labelKey, fallback, kind }) => (
+                    <div key={key} className={styles.prefRow}>
+                        <Text size={200} style={{ width: 230, flexShrink: 0 }}>
+                            {t(labelKey, fallback)}
+                        </Text>
+                        <Input
+                            size="small"
+                            style={{ flex: 1 }}
+                            value={String(settings[key] ?? '')}
+                            placeholder={t('deps.autoDetectPlaceholder', '留空自动探测')}
+                            onChange={(_, d) => void patchSetting({ [key]: d.value })}
+                        />
+                        <Button
+                            size="small"
+                            icon={<FolderIcon size={13} />}
+                            onClick={() => {
+                                void (async () => {
+                                    const picked =
+                                        kind === 'dir'
+                                            ? await call<{ path: string }>('app.pickDirectory', { title: t(labelKey, fallback) })
+                                            : await call<{ path: string }>('app.pickFile', {
+                                                  title: t(labelKey, fallback),
+                                                  filter: 'Executables (*.exe)|*.exe|All files (*.*)|*.*',
+                                              });
+                                    if (picked?.path) void patchSetting({ [key]: picked.path });
+                                })();
+                            }}
+                        >
+                            {t('common.browse', '浏览')}
+                        </Button>
+                    </div>
+                ))}
+            </StudioCard>
+        );
+    };
 
     return (
         <div>
             <PageHeader
                 title={t('deps.title')}
+                badge={
+                    totalUpdateCount > 0 ? (
+                        <StatusPill tone="info">
+                            {t('home.updatesAvailable', '{{count}} 个可用更新', { count: totalUpdateCount })}
+                        </StatusPill>
+                    ) : updateReport?.checked_at ? (
+                        <StatusPill tone="success">
+                            {t('deps.allUpToDate', '组件均为最新')} · {updateReport.checked_at}
+                        </StatusPill>
+                    ) : undefined
+                }
                 actions={
                     <>
+                        <Button
+                            icon={checkingUpdates ? <Spinner size="extra-small" /> : <RefreshIcon size={14} />}
+                            disabled={checkingUpdates}
+                            onClick={() => checkUpdates(true)}
+                        >
+                            {t('home.checkUpdates', '检查更新')}
+                        </Button>
                         <Button icon={<RefreshIcon size={14} />} onClick={probe}>
                             {t('deps.probe')}
                         </Button>
-                        <Button appearance="primary" icon={<DownloadIcon size={14} />} disabled={!anyMissing} onClick={() => void installAll()}>
-                            {t('deps.installAll')}
-                        </Button>
+                        {activeCards.some((c) => c.installAllAction) ? (
+                            <Button
+                                appearance="primary"
+                                icon={<DownloadIcon size={14} />}
+                                disabled={!anyMissingInTab}
+                                onClick={() => void installAll()}
+                            >
+                                {t('deps.installAll')}
+                            </Button>
+                        ) : null}
                     </>
                 }
             />
 
-            <div className={styles.stack}>
-                {DEP_CARDS.map((card) => {
-                    const entry = deps?.[card.key];
-                    const ok = entry?.ok === true;
-                    const needsUpdate = entry?.needs_update === true;
-                    const installed = entry?.installed ?? ok;
-                    const jobId = installJobs[card.key];
-                    const job = jobId ? jobs[jobId] : undefined;
-                    const running = job?.status === 'running';
-                    const progress = job?.progress as { percent?: number; name?: string } | undefined;
-                    const isEditing = editingKey === card.key;
-                    const titleText = entry?.name || t(card.labelKey, card.fallbackTitle);
-
-                    const badgeTone = ok ? 'success' : needsUpdate ? 'info' : 'warning';
-                    const badgeText = ok
-                        ? t('home.ok', '就绪')
-                        : needsUpdate
-                          ? t('deps.status.updateAvailable', '可更新')
-                          : card.key === 'eff_switcher' || card.key === 'eff_runtime'
-                            ? t('deps.status.notInstalled', '未安装')
-                            : t('deps.status.notReady', '未就绪');
-
-                    const summaryText =
-                        entry?.path && entry?.hint && !entry.path.includes(entry.hint)
-                            ? `${entry.path}  (${entry.hint})`
-                            : entry?.path || entry?.hint || entry?.version || '—';
-
-                    return (
-                        <StudioCard key={card.key} padding="12px 16px">
-                            <div className={styles.cardTop}>
-                                <Text weight="semibold" size={300}>
-                                    {titleText}
-                                </Text>
-                                {deps == null ? <Spinner size="extra-small" /> : <StatusPill tone={badgeTone}>{badgeText}</StatusPill>}
-                                <div style={{ flex: 1 }} />
-
-                                <div className={styles.actionsRow}>
-                                    <Button
-                                        size="small"
-                                        appearance="subtle"
-                                        icon={<ExternalLinkIcon size={13} />}
-                                        disabled={!entry?.path}
-                                        title={t('deps.openDir', '打开所在目录')}
-                                        onClick={() => void openDir(entry?.path || '')}
-                                    />
-
-                                    {card.canBrowse && card.settingKey ? (
-                                        <>
-                                            <Button
-                                                size="small"
-                                                appearance="subtle"
-                                                icon={<FolderIcon size={13} />}
-                                                onClick={() => void browseForCard(card, String(settings[card.settingKey!] || entry?.path || ''))}
-                                            >
-                                                {t('deps.browse', '浏览…')}
-                                            </Button>
-                                            <Button
-                                                size="small"
-                                                appearance="subtle"
-                                                onClick={() => {
-                                                    if (isEditing) setEditingKey(null);
-                                                    else {
-                                                        setEditingKey(card.key);
-                                                        setPathDraft(String(settings[card.settingKey!] || entry?.path || ''));
-                                                    }
-                                                }}
-                                            >
-                                                {t('deps.customPath')}
-                                            </Button>
-                                        </>
-                                    ) : null}
-
-                                    {running ? (
-                                        <Button size="small" onClick={() => void cancel(card.key)}>
-                                            {t('deps.cancel')}
-                                        </Button>
-                                    ) : (
-                                        card.actions.map((act) => {
-                                            if (act.destructive && !installed) return null;
-                                            let label = t(act.labelKey, act.fallback);
-                                            if (act.action === 'install-switcher') {
-                                                label = needsUpdate
-                                                    ? t('deps.action.updatePlugin', '更新插件')
-                                                    : ok
-                                                      ? t('deps.action.reinstall', '重装')
-                                                      : t('deps.action.install', '安装');
-                                            } else if (act.action === 'install-eff-runtime') {
-                                                label = installed
-                                                    ? t('deps.action.checkUpdate', '检查更新')
-                                                    : t('deps.action.install', '安装');
-                                            }
-                                            const disabled =
-                                                (act.action === 'install-switcher' || act.action === 'install-eff-runtime') &&
-                                                entry?.installable === false;
-                                            return (
-                                                <Button
-                                                    key={act.action}
-                                                    size="small"
-                                                    appearance={act.primary ? 'primary' : 'secondary'}
-                                                    icon={act.destructive ? <TrashIcon size={13} /> : undefined}
-                                                    disabled={disabled}
-                                                    onClick={() => void runAction(card.key, act.action)}
-                                                >
-                                                    {label}
-                                                </Button>
-                                            );
-                                        })
-                                    )}
-                                </div>
-                            </div>
-
-                            <Text
-                                size={200}
-                                style={{
-                                    color: 'var(--studio-text-muted)',
-                                    wordBreak: 'break-all',
-                                    display: 'block',
-                                    marginTop: 5,
-                                }}
+            {studioUpdate?.has_update ? (
+                <StudioCard tone="info" padding="10px 14px" style={{ marginBottom: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <Text size={200} weight="semibold">
+                            {studioUpdate.name}: {studioUpdate.local_version} → {studioUpdate.remote_version}
+                        </Text>
+                        <StatusPill tone="info">{studioUpdate.status_text}</StatusPill>
+                        <div style={{ flex: 1 }} />
+                        {studioUpdate.url ? (
+                            <Button
+                                size="small"
+                                appearance="primary"
+                                icon={<ExternalLinkIcon size={13} />}
+                                onClick={() => window.open(studioUpdate.url, '_blank', 'noopener')}
                             >
-                                {summaryText}
+                                {t('deps.openRelease', '前往下载')}
+                            </Button>
+                        ) : null}
+                    </div>
+                </StudioCard>
+            ) : null}
+
+            <div className={styles.stack}>
+                {/* Shared Game Directory */}
+                {renderDepCard(GAME_DIR_CARD)}
+
+                {/* 3-Ecosystem Dependencies Tab Switcher */}
+                <div className={styles.tabBar} role="tablist" aria-label={t('deps.ecoTabsLabel', '按生态查看依赖')}>
+                    {ECOSYSTEM_ORDER.map((eco) => {
+                        const spec = ECOSYSTEM_SPECS[eco];
+                        const active = tab === eco;
+                        const upd = ecoUpdateCount(eco);
+                        const rt = runtimes?.ecosystems?.[eco];
+                        return (
+                            <button
+                                key={eco}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                className={styles.tabBtn}
+                                onClick={() => setTab(eco)}
+                                style={
+                                    active
+                                        ? {
+                                              backgroundColor: 'var(--studio-card-bg)',
+                                              color: 'var(--studio-text)',
+                                              borderColor: spec.accentColor + '88',
+                                              boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
+                                          }
+                                        : undefined
+                                }
+                            >
+                                <span
+                                    style={{
+                                        width: 8,
+                                        height: 8,
+                                        borderRadius: '50%',
+                                        background: rt?.installed ? spec.accentColor : 'var(--studio-text-muted)',
+                                        opacity: rt?.installed ? 1 : 0.45,
+                                    }}
+                                />
+                                <span>{spec.shortLabel}</span>
+                                {upd > 0 ? (
+                                    <StatusPill tone="info">{upd}</StatusPill>
+                                ) : null}
+                            </button>
+                        );
+                    })}
+                </div>
+
+                {/* Ecosystem-specific dependency cards & paths */}
+                {tab === 'efmi' ? (
+                    <>
+                        {ECO_DEP_CARDS.efmi.map(renderDepCard)}
+                        {renderEcoPathsCard('efmi')}
+                        <StudioCard padding="12px 16px">
+                            <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
+                                {t(
+                                    'deps.efmiNoExtraTools',
+                                    'EFMI 生态为原生源模组模式，仅需 XXMI Launcher 与 EFMI Mods 目录，无需安装 Blender 或转换工具。',
+                                )}
                             </Text>
-
-                            {running ? (
-                                <div style={{ marginTop: 8 }}>
-                                    <ProgressBar value={typeof progress?.percent === 'number' ? progress.percent / 100 : undefined} />
-                                    {progress?.name ? (
-                                        <Text size={100} style={{ color: 'var(--studio-text-muted)', marginTop: 3, display: 'block' }}>
-                                            {progress.name}
-                                        </Text>
-                                    ) : null}
-                                </div>
-                            ) : null}
-
-                            {isEditing && card.settingKey ? (
-                                <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
-                                    <Input
-                                        size="small"
-                                        style={{ flex: 1 }}
-                                        value={pathDraft}
-                                        onChange={(e) => setPathDraft(e.target.value)}
-                                        onKeyDown={(e) => {
-                                            if (e.key === 'Enter') void saveCustomPath(card.settingKey!);
-                                        }}
-                                    />
-                                    <Button size="small" appearance="primary" onClick={() => void saveCustomPath(card.settingKey!)}>
-                                        {t('common.confirm')}
-                                    </Button>
-                                    <Button size="small" onClick={() => setEditingKey(null)}>
-                                        {t('common.cancel')}
-                                    </Button>
-                                </div>
-                            ) : null}
                         </StudioCard>
-                    );
-                })}
+                    </>
+                ) : tab === 'eff' ? (
+                    <>{ECO_DEP_CARDS.eff.map(renderDepCard)}</>
+                ) : (
+                    <>
+                        {ECO_DEP_CARDS.bem.map(renderDepCard)}
+                        {renderEcoPathsCard('bem')}
+                    </>
+                )}
 
-                {/* Studio Preferences Card */}
+                {/* Shared Studio Preferences Card */}
                 <StudioCard padding="14px 16px" style={{ marginTop: 4 }}>
                     <Text weight="semibold" size={400} style={{ display: 'block', marginBottom: 6 }}>
                         {t('deps.prefsTitle', '界面与偏好设置')}

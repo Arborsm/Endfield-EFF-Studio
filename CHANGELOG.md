@@ -2,6 +2,28 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
+## [Unreleased]
+
+### 新增
+- **三加载器多生态统一管理（EFF / EFMI / BEM）**：品牌更名为 **Endfield Studio**（保留旧版 `%APPDATA%/Endfield-EFF-Studio` 数据目录自动兼容），新增 `studio/ecosystems/` 统一后端抽象与 `ecosystem.*` RPC，支持 EFF、EFMI（XXMI Launcher）、BEM（Better Endfield Next）三套 Mod 生态共存、独立启停与同界面管理。
+- **BEM 1.1 / 1.3 纯 Python 转换管线**：支持 `EFMI → BEM` 与 `EFF → BEM` 一键转换，按官方源与 BEM 打包规范输出骨骼权重、贴图与配置。
+- **3D 查看器多生态直览**：查看器支持直接加载 **EFMI** 与 **BEM** 模组包，补齐骨骼动画回放、开关/变体切换与形变滑条；模组包选择器新增 BEM / EFMI 生态分区与徽章。
+- **XXMI Launcher 与 Better Endfield Next 一键安装接入**：依赖页与后台任务新增 XXMI Launcher（EFMI）与 Better Endfield Next（BEM）自动探测、版本更新检测与一键安装/卸载流程。
+- **GameBanana 模组站多生态下载路由**：下载中心与详情页根据识别结果（EFF / EFMI / BEM）自动分流至对应生态库或转换队列。
+
+### 变更
+- **首页与侧栏导航重构**：首页改为面向三加载器的统一总览，状态矩阵一目了然；侧栏采用按三加载器分组（EFF / EFMI / BEM）+ 通用工具区（3D 查看器、模组站、依赖管理、日志、设置）的导航结构，取代顶部 Tab 切换。
+- **依赖页按三加载器分栏展示**：依赖页拆分为 EFF / EFMI / BEM 三个清晰分区，直接显示各组件当前版本与最新可更新状态。
+- **EFMI / BEM 模组库 UI 与 EFF 模组库对齐**：抽离 `UnifiedLibraryView`，让 EFMI 与 BEM 模组库拥有与 EFF 模组库一致的角色筛选侧栏、4:3 卡片网格/列表双视图、启停控制与工具栏体验。
+- **EFF Mod Switcher 默认热键统一为 `END`**：将 `eff_mod_switcher.ini` 配置模板及界面全部提示文案从 `F9` 统一更新为 `END`（与插件默认实现及文档一致），并支持自动读取已有 `eff_mod_switcher.ini` 中的实际 `toggle_key`。
+
+### 修复
+- **依赖安装并发竞态导致 Blender/压缩包损坏**：`deps.install` 新增按资源锁组的 single-flight 互斥去重（含 `shared-tools` 对 `blender`/`eff_addon`、`index` 对 `animestudio` 的跨依赖锁）；`component='all'` 与前端一键补全改为单进程顺序执行 `install-all`；下载改写唯一 `.part` 临时文件并在 SHA-256 校验通过后原子 `os.replace`，解压改用唯一 `.extracting` staging 目录。
+- **EFMI 3D 查看器缓存暴涨**：通过 `compact_indexed_mesh` 顶点紧缩、相同几何 `.mesh` 去重与 512 MB LRU 缓存清理，修复大型多绘制 EFMI Mod 查看器缓存膨胀问题（实测样本由 40.2 GB 降至 ~17.7 MB）。
+- **EFF 运行时禁用态误报为未安装**：当游戏目录下存在 `eff.dll.disabled` 时，探测结果正确识别为“已安装（已禁用）”而非“未安装”，并在安装/卸载时同步清理残留文件。
+- **诊断包未打包自动探测的游戏日志**：`write_diagnostic_zip` 在 `settings.game_dir` 未手填时回退使用 `env_info.game_dir.path` 的自动探测路径，确保正常收录 `plugin/eff_log.txt` 与 `plugin/eff_mod_switcher_log.txt`。
+- **EFMI 框架内部守卫变量泄漏为可切换开关**：导出条件过滤 `$\EFMIv1\merged_skeleton_connected`、`$\EFMIv1\merged_skeleton_initialized` 等未绑定 `[Key*]` 的框架守卫变量，不再生成误导用户的 `[KeySwitch*]`，同时完整保留与其相与的真实 `$swapkey*` 开关。
+
 ## [1.0.11] - 2026-12-01
 
 ### 修复

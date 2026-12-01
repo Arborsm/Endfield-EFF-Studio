@@ -56,34 +56,7 @@ else:
 
 parsed=emr.parse_mod(MOD)
 
-def parse_merged_skeleton_ranges(parsed):
-    sec=parsed.section('CommandListInitializeMergedSkeleton')
-    if not sec:
-        return {}
-    cid=None; out={}
-    assign_re=re.compile(r'^\$(\w+)\s*=\s*(\d+)$')
-    off_re=re.compile(r'^\$Pool_MergedSkeleton_Component_VertexGroupOffsets\[\$?(\w+)\]\s*=\s*(\d+)')
-    cnt_re=re.compile(r'^\$Pool_MergedSkeleton_Component_VertexGroupCounts\[\$?(\w+)\]\s*=\s*(\d+)')
-    for raw in sec.lines:
-        s=raw.strip()
-        m=assign_re.match(s)
-        if m and m.group(1) in ('component_id','cmp_id'):
-            cid=int(m.group(2)); continue
-        # Index may be a literal component id `[0]` (hand-authored inis) or a
-        # `$component_id` variable resolved via the tracked assignment.
-        m=off_re.match(s)
-        if m:
-            idx=int(m.group(1)) if m.group(1).isdigit() else cid
-            if idx is not None:
-                out.setdefault(idx,{})['offset']=int(m.group(2))
-            continue
-        m=cnt_re.match(s)
-        if m:
-            idx=int(m.group(1)) if m.group(1).isdigit() else cid
-            if idx is not None:
-                out.setdefault(idx,{})['count']=int(m.group(2))
-            continue
-    return {cid:(v['offset'],v['count']) for cid,v in out.items() if 'offset' in v and 'count' in v}
+from studio.pipeline.shared.bone_slots import parse_merged_skeleton_ranges
 
 ranges=parse_merged_skeleton_ranges(parsed)
 lod_token_re=re.compile(r'_lod(\d+)',re.IGNORECASE)

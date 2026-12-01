@@ -490,7 +490,16 @@ class DetectionMixin:
         if typed and self.valid_game_dir(typed):
             return typed.resolve()
         raise RuntimeError('game directory not found; pass --game or set EFMI_GAME')
-    def probe_all(self, explicit_game=None, explicit_blender=None, explicit_addon=None, explicit_animestudio=None):
+    def probe_all(
+        self,
+        explicit_game=None,
+        explicit_blender=None,
+        explicit_addon=None,
+        explicit_animestudio=None,
+        explicit_xxmi=None,
+        explicit_bem_dir=None,
+        explicit_be_launcher=None,
+    ):
         """Fast non-downloading probe of every external dependency & asset index."""
         out = {}
 
@@ -736,19 +745,23 @@ class DetectionMixin:
             'installable': False,
         }
 
-        # EFF Runtime framework (eff.dll + proxy loader inside game dir)
+        # EFF Runtime framework (eff.dll or eff.dll.disabled + proxy loader inside game dir)
         eff_installed = False
+        eff_disabled = False
         eff_ver = ''
         eff_path = ''
         eff_hint = ''
         if g_found:
             gpath = Path(g_found)
             eff_dll = gpath / 'plugin' / 'eff.dll'
+            eff_dll_disabled = gpath / 'plugin' / 'eff.dll.disabled'
             proxy_d3d = gpath / 'd3dcompiler_47.dll'
             ver_file = gpath / 'plugin' / '.eff-runtime-version.json'
-            if eff_dll.is_file():
+            active_dll = eff_dll if eff_dll.is_file() else (eff_dll_disabled if eff_dll_disabled.is_file() else None)
+            if active_dll is not None:
                 eff_installed = True
-                eff_path = str(eff_dll.resolve())
+                eff_disabled = (active_dll == eff_dll_disabled)
+                eff_path = str(active_dll.resolve())
                 if ver_file.is_file():
                     try:
                         eff_ver = str(json.loads(ver_file.read_text(encoding='utf-8-sig')).get('tag') or '')
@@ -777,6 +790,7 @@ class DetectionMixin:
             'name': tr('deps.name.eff_runtime'),
             'ok': eff_installed,
             'installed': eff_installed,
+            'disabled': eff_disabled,
             'version': eff_ver,
             'path': eff_path,
             'hint': eff_hint,
@@ -790,21 +804,36 @@ class DetectionMixin:
         sw_up_to_date = False
         sw_path = ''
         sw_hint = ''
+        sw_key = 'END'
         if g_found:
             plugin_dir = Path(g_found) / 'plugin'
             dst_dll = plugin_dir / 'eff_mod_switcher.dll'
             dst_icons = plugin_dir / 'eff_mod_switcher_icons'
+            ini_file = plugin_dir / 'eff_mod_switcher.ini'
+            if ini_file.is_file():
+                try:
+                    for raw_line in ini_file.read_text(encoding='utf-8', errors='ignore').splitlines():
+                        line = raw_line.strip()
+                        if not line or line.startswith((';', '#')):
+                            continue
+                        if '=' in line:
+                            k, v = line.split('=', 1)
+                            if k.strip().lower() == 'toggle_key' and v.strip():
+                                sw_key = v.strip().upper()
+                                break
+                except OSError:
+                    pass
             icon_cnt = len(list(dst_icons.glob('*.png'))) if dst_icons.is_dir() else 0
             if dst_dll.is_file():
                 sw_installed = True
                 sw_path = str(dst_dll.resolve())
                 if bundled_dll and self._file_sha256(dst_dll) == self._file_sha256(bundled_dll):
                     sw_up_to_date = True
-                    sw_hint = tr('deps.hint.switcher_latest', count=icon_cnt)
+                    sw_hint = tr('deps.hint.switcher_latest', count=icon_cnt, key=sw_key)
                 elif bundled_dll:
                     sw_hint = tr('deps.hint.switcher_old', count=icon_cnt)
                 else:
-                    sw_hint = tr('deps.hint.switcher_installed', count=icon_cnt)
+                    sw_hint = tr('deps.hint.switcher_installed', count=icon_cnt, key=sw_key)
             else:
                 sw_path = str(plugin_dir.resolve())
                 if bundled_dll:
@@ -819,10 +848,64 @@ class DetectionMixin:
             'ok': sw_installed and (sw_up_to_date or not bundled_dll),
             'installed': sw_installed,
             'needs_update': sw_installed and bool(bundled_dll) and not sw_up_to_date,
+            'toggle_key': sw_key,
             'version': '1.0.0' if sw_up_to_date else (tr('updates.status.old_version') if sw_installed else ''),
             'path': sw_path,
             'bundled_dll': str(bundled_dll) if bundled_dll else '',
             'hint': sw_hint,
             'installable': bool(bundled_dll and g_found),
+        }
+
+        # BEM-Tools (BemConverter.exe + character catalog JSONs for pure-Python BEM conversion)
+        bt_exe, bt_cat, bt_ver = self.find_bem_tools()
+        bt_ok = bt_cat is not None
+        bt_cat_count = len(list(bt_cat.glob('*.json'))) if bt_cat and bt_cat.is_dir() else 0
+        out['bem_tools'] = {
+            'name': 'BEM-Tools (BemConverter & Catalog)',
+            'ok': bt_ok,
+            'installed': bt_exe is not None or bt_cat is not None,
+            'has_converter_exe': bt_exe is not None,
+            'catalog_count': bt_cat_count,
+            'version': bt_ver,
+            'path': str(bt_exe or bt_cat or self.bem_tools_dir()),
+            'hint': (
+                f'BemConverter + {bt_cat_count} catalogs ready'
+                if bt_exe and bt_cat
+                else (f'{bt_cat_count} catalogs available (BemConverter.exe optional)' if bt_cat else 'Install BEM-Tools for BEM conversion')
+            ),
+            'installable': True,
+        }
+
+        # XXMI Launcher (EFMI)
+        xxmi_exe, xxmi_ver, xxmi_managed = self.find_xxmi_launcher(explicit_xxmi)
+        out['xxmi_launcher'] = {
+            'name': 'XXMI Launcher (EFMI)',
+            'ok': xxmi_exe is not None,
+            'installed': xxmi_exe is not None,
+            'managed': xxmi_managed,
+            'version': xxmi_ver,
+            'path': str(xxmi_exe or self.xxmi_launcher_dir()),
+            'hint': (
+                f'XXMI Launcher {xxmi_ver} ready'.strip()
+                if xxmi_exe
+                else 'Install portable XXMI Launcher from GitHub (SpectrumQT/XXMI-Launcher)'
+            ),
+            'installable': True,
+        }
+
+        # Better Endfield Next (BEM runtime app)
+        be_path, be_ver, be_installed = self.find_be_runtime(explicit_bem_dir, explicit_be_launcher)
+        out['be_runtime'] = {
+            'name': 'Better Endfield Next (BEM)',
+            'ok': be_installed,
+            'installed': be_installed,
+            'version': be_ver,
+            'path': str(be_path or self.be_meta_dir()),
+            'hint': (
+                f'Better Endfield Next {be_ver} installed'.strip()
+                if be_installed
+                else 'Download and launch Better Endfield Next installer (Dr-hydra/Better-Endfield)'
+            ),
+            'installable': True,
         }
         return out

@@ -10,7 +10,7 @@ param(
 # Tauri-era portable release assembly.
 #
 # Produces a portable directory with three executables at the root:
-#   Endfield-EFF-Studio.exe                        Tauri host (the shell)
+#   Endfield-Studio.exe                            Tauri host (the shell)
 #   studio_backend-x86_64-pc-windows-msvc.exe      frozen JSON-RPC sidecar
 #   efmi2eff-cli.exe                               conversion CLI
 # plus the resource tree (studio/, tools/, locales/, config/, assets/,
