@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
-from studio.pipeline.efmi.expressions import eval_default_expression
+from studio.pipeline.efmi.expressions import eval_condition_default
 
 _VARIABLE_RE = re.compile(r'\$(\w+)')
 
@@ -43,7 +43,7 @@ def visible_at_defaults(conditions: Iterable[str] | None, defaults: dict[str, in
         # cannot be judged from INI defaults; stay conservative and keep the draw.
         if not variables or not variables <= known:
             continue
-        if eval_default_expression(str(condition), defaults) is False:
+        if eval_condition_default(str(condition), defaults) is False:
             return False
     return True
 

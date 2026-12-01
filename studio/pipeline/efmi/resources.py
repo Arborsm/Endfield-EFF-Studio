@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from studio.pipeline.efmi.component_scan import build_section_map, resolve_section_name
-from studio.pipeline.efmi.expressions import eval_default_expression
+from studio.pipeline.efmi.expressions import eval_condition_default
 
 import numpy as np
 
@@ -62,7 +62,7 @@ def resolve_present_resource_aliases(sections, resources, defaults):
                 known = re.fullmatch(r'[\w$\s!=<>&|().+*/%-]+', expr) and all(
                     var in defaults for var in re.findall(r'\$\w+', expr)) and not re.search(
                         r'(?<![$\w])[A-Za-z_]\w*', expr)
-                result = eval_default_expression(expr, defaults) if known else None
+                result = eval_condition_default(expr, defaults) if known else None
                 if branch[1].lower() == 'if':
                     stack.append((active, result))
                     active = bool(active and result)

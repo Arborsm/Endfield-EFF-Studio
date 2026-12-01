@@ -13,7 +13,9 @@ def eval_default_expression(expr: str, values: dict[str, int]) -> int | bool | N
     source = source.replace('&&', ' and ').replace('||', ' or ')
     source = re.sub(r'(?<![=!<>])!(?!=)', ' not ', source)
     try:
-        tree = ast.parse(source, mode='eval')
+        # `!` at the start expands to a leading space, which is an
+        # IndentationError in eval mode — strip before parsing.
+        tree = ast.parse(source.strip(), mode='eval')
     except SyntaxError:
         return None
 
@@ -81,6 +83,18 @@ def eval_default_expression(expr: str, values: dict[str, int]) -> int | bool | N
         return None
 
     return walk(tree)
+
+
+def eval_condition_default(expr: str, values: dict[str, int]) -> bool | None:
+    """Boolean-context variant of :func:`eval_default_expression`.
+
+    Bare variables evaluate to their numeric default (``0``/``1``/…), so a
+    plain ``if $mask`` returns an ``int`` rather than a ``bool``.  In a boolean
+    context any non-zero value means the condition holds; ``None`` stays
+    ``None`` (the expression could not be evaluated statically).
+    """
+    value = eval_default_expression(expr, values)
+    return None if value is None else bool(value)
 
 
 def apply_command_defaults(sections: list[IniSection], section_name: str, defaults: dict[str, int]) -> None:

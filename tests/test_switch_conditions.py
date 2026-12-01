@@ -8,6 +8,7 @@ from studio.pipeline.blender.export.conditions import (
     split_top_level,
     strip_outer_parens,
 )
+from studio.pipeline.efmi.switch_state import pass_through_visible, visible_at_defaults
 from studio.pipeline.efmi.visibility import (
     collect_dynamic_variables,
     default_condition_visible,
@@ -165,6 +166,20 @@ class DefaultVisibilityTests(unittest.TestCase):
         self.assertFalse(default_condition_visible(['(($shoe == 2))'], JK_DEFAULTS, JK_DYNAMIC))
         self.assertTrue(default_condition_visible(['($shoe == 0 || $shoe == 2)'], JK_DEFAULTS, JK_DYNAMIC))
 
+    def test_bare_variables_use_numeric_truthiness(self):
+        # A bare `if $flag` evaluates to the numeric default (int 0/1), not a
+        # bool; zero must still hide the draw and non-zero must keep it.
+        self.assertFalse(default_condition_visible(['$hb'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['$color'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['!$hb'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertFalse(default_condition_visible(['!$color'], JK_DEFAULTS, JK_DYNAMIC))
+
+    def test_bare_variables_inside_boolean_operators(self):
+        self.assertFalse(default_condition_visible(['($hb && $shoe == 0)'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertFalse(default_condition_visible(['($hb || $skirt)'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['($hb || $color)'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['($color && $shoe == 0)'], JK_DEFAULTS, JK_DYNAMIC))
+
     def test_unknown_runtime_values_do_not_hide_parts(self):
         self.assertTrue(default_condition_visible(['($mod_enabled && $object_detected)'], JK_DEFAULTS, JK_DYNAMIC))
         self.assertTrue(default_condition_visible(['!(ps == 1718.1)'], JK_DEFAULTS, JK_DYNAMIC))
@@ -178,6 +193,28 @@ class DefaultVisibilityTests(unittest.TestCase):
         ]
         dynamic = collect_dynamic_variables(sections)
         self.assertEqual(dynamic, {'$hb'})
+
+
+class SwitchStateVisibilityTests(unittest.TestCase):
+    SWITCHES = {'$hb', '$shoe', '$skirt', '$color'}
+
+    def test_bare_switch_default_zero_hides_pass_through(self):
+        # Regression: bare `if $mask` returns int 0 at default, which is not
+        # the `False` singleton — the pass-through must still count as hidden.
+        self.assertFalse(visible_at_defaults(['$hb'], JK_DEFAULTS, self.SWITCHES))
+        self.assertFalse(pass_through_visible([['$hb']], JK_DEFAULTS, self.SWITCHES))
+
+    def test_bare_switch_default_nonzero_stays_visible(self):
+        self.assertTrue(visible_at_defaults(['$color'], JK_DEFAULTS, self.SWITCHES))
+        self.assertTrue(pass_through_visible([['$color']], JK_DEFAULTS, self.SWITCHES))
+
+    def test_compound_switch_conditions(self):
+        self.assertFalse(visible_at_defaults(['$hb && $shoe == 0'], JK_DEFAULTS, self.SWITCHES))
+        self.assertTrue(visible_at_defaults(['$color && $shoe == 0'], JK_DEFAULTS, self.SWITCHES))
+        self.assertFalse(pass_through_visible([['$hb || $skirt']], JK_DEFAULTS, self.SWITCHES))
+
+    def test_unconditional_pass_through_stays_visible(self):
+        self.assertTrue(pass_through_visible([['$hb'], []], JK_DEFAULTS, self.SWITCHES))
 
 
 if __name__ == '__main__':

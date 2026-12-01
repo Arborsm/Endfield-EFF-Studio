@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re  # noqa: F401  (used by moved parser blocks)
 
-from studio.pipeline.efmi.expressions import eval_default_expression  # noqa: F401  (used by moved parser blocks)
+from studio.pipeline.efmi.expressions import eval_condition_default, eval_default_expression  # noqa: F401  (used by moved parser blocks)
 from studio.pipeline.efmi.model import ComponentDef, DrawRange, IniSection
 from studio.pipeline.efmi.component_scan import resolve_section_name
 
@@ -827,12 +827,12 @@ def harvest_variable_dispatch_textures(sections: list[IniSection], resources: di
             for oc in other_conds:
                 if oc.startswith('!(') and oc.endswith(')'):
                     inner = oc[2:-1].strip()
-                    val = eval_default_expression(inner, defaults)
+                    val = eval_condition_default(inner, defaults)
                     if val is True:
                         nested_ok = False
                         break
                 else:
-                    val = eval_default_expression(oc, defaults)
+                    val = eval_condition_default(oc, defaults)
                     if val is False:
                         nested_ok = False
                         break

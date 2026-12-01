@@ -18,7 +18,9 @@ def _three_valued(expr: str, defaults: dict[str, int], dynamic: set[str]) -> boo
     source = source.replace('&&', ' and ').replace('||', ' or ')
     source = re.sub(r'(?<![=!<>])!(?!=)', ' not ', source)
     try:
-        tree = ast.parse(source, mode='eval')
+        # `!` at the start expands to a leading space, which is an
+        # IndentationError in eval mode — strip before parsing.
+        tree = ast.parse(source.strip(), mode='eval')
     except SyntaxError:
         return None
 
@@ -48,7 +50,12 @@ def _three_valued(expr: str, defaults: dict[str, int], dynamic: set[str]) -> boo
                 return +value
             return None
         if isinstance(node, ast.BoolOp):
-            values = [walk(value) for value in node.values]
+            # Bare variables/arithmetic evaluate to numbers; coerce them in
+            # boolean positions so int 0/1 is not mistaken for "unknown".
+            values = []
+            for operand in node.values:
+                operand_value = walk(operand)
+                values.append(None if operand_value is None else bool(operand_value))
             if isinstance(node.op, ast.And):
                 if any(value is False for value in values):
                     return False
@@ -93,7 +100,10 @@ def _three_valued(expr: str, defaults: dict[str, int], dynamic: set[str]) -> boo
             return True
         return None
 
-    return walk(tree)
+    result = walk(tree)
+    # A bare `$variable` or arithmetic expression evaluates to a number; in
+    # this tri-state context any non-zero value means the condition holds.
+    return None if result is None else bool(result)
 
 
 def default_condition_visible(conditions: Iterable[str], defaults: dict[str, int],
@@ -109,49 +119,6 @@ def default_condition_visible(conditions: Iterable[str], defaults: dict[str, int
         state = _three_valued(str(condition), defaults, dynamic)
         if state is False:
             return False
-    return True
-
-    def atom_visible(atom: str) -> bool | None:
-        atom = atom.strip()
-        neg = False
-        if atom.startswith('!(') and atom.endswith(')'):
-            neg = True
-            atom = atom[2:-1].strip()
-        m = re.fullmatch(r'(!)?(\$[\\\w]+)', atom)
-        if m:
-            var_name = m.group(2)
-            if runtime_pass_var_re.fullmatch(var_name):
-                return None
-            value = defaults.get(var_name)
-            if value is None:
-                return None
-            is_neg = bool(m.group(1)) ^ neg
-            return (value == 0) if is_neg else (value != 0)
-        m = re.fullmatch(r'(\$[\\\w]+)\s*(==|!=|>=|<=|>|<)\s*(-?\d+)', atom)
-        if not m:
-            return None
-        var_name = m.group(1)
-        if runtime_pass_var_re.fullmatch(var_name):
-            return None
-        value = defaults.get(var_name)
-        if value is None:
-            return None
-        expected = int(m.group(3))
-        res = {
-            '==': value == expected,
-            '!=': value != expected,
-            '>=': value >= expected,
-            '<=': value <= expected,
-            '>': value > expected,
-            '<': value < expected,
-        }[m.group(2)]
-        return (not res) if neg else res
-
-    for condition in conditions:
-        for atom in re.split(r'\s*&&\s*', condition):
-            visible = atom_visible(atom)
-            if visible is False:
-                return False
     return True
 
 
