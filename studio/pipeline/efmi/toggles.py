@@ -7,6 +7,70 @@ from studio.pipeline.efmi.expressions import apply_command_defaults  # noqa: F40
 from studio.pipeline.efmi.model import IniSection
 
 
+
+def _strip_outer_parens(text: str) -> str:
+    text = str(text or '').strip()
+    while len(text) >= 2 and text[0] == '(' and text[-1] == ')':
+        depth = 0
+        balanced = True
+        for index, char in enumerate(text):
+            if char == '(':
+                depth += 1
+            elif char == ')':
+                depth -= 1
+                if depth == 0 and index != len(text) - 1:
+                    balanced = False
+                    break
+        if not balanced or depth != 0:
+            break
+        text = text[1:-1].strip()
+    return text
+
+
+def _single_variable_or_values(rhs: str):
+    """Return ``(variable, [values])`` for ``($v == a) || ($v == b)`` chains.
+
+    These aliases only mean "the source switch currently selects one of these
+    values", so they must stay driven by the original key-swap variable.
+    Turning them into a synthetic ``*_alt`` switch loses the value mapping and
+    leaves the real key cycling only the sub-variants (Bunny's chest groups).
+    """
+    text = _strip_outer_parens(str(rhs or ''))
+    parts = []
+    depth = 0
+    start = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == '(':
+            depth += 1
+        elif char == ')':
+            depth = max(0, depth - 1)
+        elif depth == 0 and text.startswith('||', index):
+            parts.append(text[start:index])
+            index += 2
+            start = index
+            continue
+        index += 1
+    parts.append(text[start:])
+    if len(parts) < 2:
+        return None
+    variable = None
+    values = set()
+    for part in parts:
+        atom = _strip_outer_parens(part)
+        match = re.fullmatch(r'(\$[\\\w]+)==(-?\d+)', atom)
+        if not match:
+            return None
+        name, value = match.group(1), int(match.group(2))
+        if variable is not None and name != variable:
+            return None
+        variable = name
+        values.add(value)
+    if variable is None or not values:
+        return None
+    return variable, sorted(values)
+
 def collect_defaults_and_toggle_aliases(pre_kv: dict[str, str], sections: list[IniSection]) -> tuple[dict[str, int], dict[str, list]]:
     defaults: dict[str, int] = {}
     global_re = re.compile(r'global\s+(?:persist\s+)?(\$[\\\w]+)\s*=\s*(-?\d+)')
@@ -86,7 +150,12 @@ def collect_defaults_and_toggle_aliases(pre_kv: dict[str, str], sections: list[I
                         defaults[alias_var] = 1 if ev else 0
                         vars_used = tuple(sorted(set(re.findall(r'\$[\\\w]+', rhs))))
                         rhs_norm = re.sub(r'\s+', '', rhs)
-                        compound_entries.append((alias_var, vars_used, rhs_norm, ev))
+                        single = _single_variable_or_values(rhs_norm)
+                        if single is not None and len(vars_used) == 1 and single[0] == vars_used[0]:
+                            # ($x == a) || ($x == b): keep $x with the allowed values.
+                            toggle_aliases[alias_var] = [single[0], single[1]]
+                        else:
+                            compound_entries.append((alias_var, vars_used, rhs_norm, ev))
 
         # Group compound aliases by their involved source variables
         by_var_group: dict[tuple[str, ...], dict[str, tuple[list[str], bool]]] = {}

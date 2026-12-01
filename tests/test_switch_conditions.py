@@ -13,6 +13,7 @@ from studio.pipeline.efmi.visibility import (
 )
 from studio.pipeline.efmi.model import ComponentDef, DrawRange, IniSection
 from studio.pipeline.efmi.command_parser import drop_shader_variant_draws
+from studio.pipeline.efmi.toggles import collect_defaults_and_toggle_aliases
 
 
 JK_DOMAINS = {'$shoe': [1, 0, 2], '$UP': [0, 1], '$skirt': [0, 1], '$color': [1, 0]}
@@ -79,6 +80,12 @@ class ConditionTranslationTests(unittest.TestCase):
         self.assertEqual(translate('!$alias', aliases=aliases),
                          [[('$shoe', 0)], [('$shoe', 1)]])
 
+    def test_multi_value_alias_stays_on_the_source_switch(self):
+        aliases = {'$alias': ['$shoe', [0, 2]]}
+        self.assertEqual(translate('$alias', aliases=aliases),
+                         [[('$shoe', 0)], [('$shoe', 2)]])
+        self.assertEqual(translate('!$alias', aliases=aliases), [[('$shoe', 1)]])
+
 
 class ShaderVariantDedupeTests(unittest.TestCase):
     def _component(self, draws):
@@ -106,6 +113,40 @@ class ShaderVariantDedupeTests(unittest.TestCase):
                            mesh_name='CustomShaderC5Part6Depth', commented_vertex_count=None)
         components = {5: self._component([plain, custom])}
         self.assertEqual(drop_shader_variant_draws(components), 0)
+
+
+class ToggleAliasTests(unittest.TestCase):
+    def _aliases(self, lines):
+        defaults, aliases = collect_defaults_and_toggle_aliases(
+            {}, [IniSection('CommandListProcessToggles', lines=lines)])
+        return defaults, aliases
+
+    def test_single_variable_or_keeps_source_switch(self):
+        # Bunny's chest groups: `$draw = ($chest == -1) || ($chest == 15) ...`
+        _defaults, aliases = self._aliases([
+            '$chest = 15',
+            '$a = ($chest == 0) || ($chest == 1) || ($chest == 2)',
+            '$e = (($chest == -1) || ($chest == 15) || ($chest == 16))',
+        ])
+        self.assertEqual(aliases['$a'], ['$chest', [0, 1, 2]])
+        self.assertEqual(aliases['$e'], ['$chest', [-1, 15, 16]])
+        self.assertFalse(any(str(value[0]).endswith('_alt') for value in aliases.values()))
+
+    def test_multi_variable_compound_still_gets_synthetic_switch(self):
+        _defaults, aliases = self._aliases([
+            '$a = ($one == 1) && ($two == 0)',
+            '$b = ($one == 0) && ($two == 1)',
+        ])
+        variables = {value[0] for value in aliases.values()}
+        self.assertEqual(len(variables), 1)
+        self.assertNotIn('$one', variables)
+
+    def test_not_equal_condition_is_left_to_synthetic_path(self):
+        _defaults, aliases = self._aliases([
+            '$a = ($chest != 0) || ($chest != 1)',
+            '$b = ($chest != 0) && ($chest != 1)',
+        ])
+        self.assertTrue(any(str(value[0]).endswith('_alt') for value in aliases.values()))
 
 
 class DefaultVisibilityTests(unittest.TestCase):

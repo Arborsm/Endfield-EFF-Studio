@@ -136,13 +136,35 @@ def _not_equal_alternatives(variable, value, switch_domains):
 
 
 def _alias_requirement(alias, truth, switch_domains):
-    """Translate a boolean alias ``$alias = ($source == value)``."""
+    """Translate a boolean alias ``$alias = ($source == a) || ($source == b)``.
+
+    ``alias[1]`` is one value or a list of allowed values; multi-value aliases
+    stay on the original source switch so the real key still drives them.
+    """
     if not isinstance(alias, (list, tuple)) or len(alias) != 2:
         return None
-    source, value = str(alias[0]), int(alias[1])
+    source = str(alias[0])
+    raw = alias[1]
+    values = [int(value) for value in raw] if isinstance(raw, (list, tuple, set)) else [int(raw)]
     if truth:
-        return _requirement(source, value, switch_domains)
-    return _not_equal_alternatives(source, value, switch_domains)
+        alternatives = []
+        for value in values:
+            result = _requirement(source, value, switch_domains)
+            if result is FALSE:
+                continue
+            if result is None:
+                return None
+            for alternative in result:
+                if alternative not in alternatives:
+                    alternatives.append(alternative)
+        return alternatives or FALSE
+    domain = switch_domains.get(source)
+    if not domain:
+        return None
+    allowed = [value for value in domain if int(value) not in values]
+    if not allowed:
+        return FALSE
+    return [[(source, int(value))] for value in sorted(allowed)]
 
 
 def _atom_alternatives(atom, switch_domains, defaults, dynamic, toggle_aliases):
