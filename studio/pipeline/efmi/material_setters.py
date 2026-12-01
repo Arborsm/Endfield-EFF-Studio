@@ -232,7 +232,8 @@ def _delegated_material(section, section_map, resources):
 
 
 def _staged_alias_role(raw_name: str) -> str | None:
-    low = raw_name.casefold()
+    leaf = raw_name.rsplit('\\', 1)[-1] if '\\' in raw_name else raw_name
+    low = leaf.casefold()
     for suffix, role in (
         ('diffuse', 'Diffuse'),
         ('albedo', 'Diffuse'),
@@ -244,7 +245,7 @@ def _staged_alias_role(raw_name: str) -> str | None:
     ):
         if low.endswith(suffix):
             return role
-    short = re.fullmatch(r'Resource(?:Current|Active|Pending|Slot|Selected|Mat|Tex)?([DNLM])', raw_name)
+    short = re.fullmatch(r'(?:Resource)?(?:Current|Active|Pending|Slot|Selected|Mat|Tex)?([DNLM])', leaf)
     if short:
         return {'D': 'Diffuse', 'N': 'NormalMap', 'L': 'LightMap', 'M': 'LightMap'}[short.group(1)]
     return None
@@ -414,12 +415,33 @@ def _sample_material_choices(mapping, pending, variables, switches, extra_domain
     return MaterialSelection('', {}, variants)
 
 
-def _self_contained_sampler_setter(section, resources, defaults, key_swaps, extra_domains):
-    """Parse a CommandList that both stages ResourceCurrentD/L/N and binds ps-t* = ref ResourceCurrent*."""
+def _resolve_resource_name(raw_name: str, resources: dict, section_ns: str = '') -> str | None:
+    if raw_name in resources and resources[raw_name].normalized_filename:
+        return raw_name
+    if section_ns and '\\' not in raw_name and raw_name.lower().startswith('resource'):
+        qualified = f'Resource\\{section_ns}\\{raw_name[8:]}'
+        if qualified in resources and resources[qualified].normalized_filename:
+            return qualified
+    return None
+
+
+def _match_mapping_alias(raw_name: str, mapping: dict[str, str], section_ns: str = '') -> str | None:
+    low = raw_name.casefold()
+    if low in mapping:
+        return low
+    if section_ns and '\\' not in low and low.startswith('resource'):
+        qualified = f'resource\\{section_ns.casefold()}\\{low[8:]}'
+        if qualified in mapping:
+            return qualified
+    return None
+
+
+def _self_contained_sampler_setter(section, section_map, resources, defaults, key_swaps, extra_domains):
+    """Parse a CommandList that stages Resource[*Current]D/L/N (inline or via helper) and binds ps-t*."""
     mapping = {}
     for raw in section.lines:
         statement = raw.partition(';')[0].strip()
-        bind = re.fullmatch(r'ps-t\d+\s*=\s*(?:ref(?:erence)?\s+)?(Resource\w+)', statement, re.I)
+        bind = re.fullmatch(r'ps-t\d+\s*=\s*(?:ref(?:erence)?\s+)?(Resource[\\\w]+)', statement, re.I)
         if bind:
             role = _staged_alias_role(bind[1])
             if role:
@@ -429,36 +451,53 @@ def _self_contained_sampler_setter(section, resources, defaults, key_swaps, extr
     variables = {v.casefold(): v for v in defaults}
     for v in key_swaps:
         variables[v.casefold()] = v
-    pending, stack = {}, []
-    for raw in section.lines:
-        line = raw.partition(';')[0].strip()
-        if not line:
-            continue
-        branch = re.fullmatch(r'(if|elif|else if)\s+(.+)', line, re.I)
-        if branch:
-            if branch[1].lower() == 'if':
-                stack.append([])
-            if stack:
-                stack[-1].append(branch[2])
-            continue
-        if line.lower() == 'else' and stack:
-            stack[-1].append(None)
-            continue
-        if line.lower() == 'endif' and stack:
-            stack.pop()
-            continue
-        assign = re.fullmatch(r'(Resource\w+)\s*=\s*ref(?:erence)?\s+(Resource\w+)', line, re.I)
-        if assign and assign[1].casefold() in mapping:
-            alias = assign[1].casefold()
-            resource = resources.get(assign[2])
-            val = assign[2] if (resource and resource.normalized_filename) else None
-            if not stack:
-                if val is None:
-                    pending.pop(alias, None)
-                else:
-                    pending[alias] = [((), val)]
-            else:
-                pending.setdefault(alias, []).append((tuple(tuple(frame) for frame in stack), val))
+    pending = {}
+
+    def _walk(lines, base_stack, section_ns: str, depth: int):
+        stack = list(base_stack)
+        for raw in lines:
+            line = raw.partition(';')[0].strip()
+            if not line:
+                continue
+            branch = re.fullmatch(r'(if|elif|else if)\s+(.+)', line, re.I)
+            if branch:
+                if branch[1].lower() == 'if':
+                    stack.append([])
+                if stack:
+                    stack[-1].append(branch[2])
+                continue
+            if line.lower() == 'else' and stack:
+                stack[-1].append(None)
+                continue
+            if line.lower() == 'endif' and stack:
+                stack.pop()
+                continue
+            assign = re.fullmatch(r'(Resource[\\\w]+)\s*=\s*ref(?:erence)?\s+(Resource[\\\w]+)', line, re.I)
+            if assign:
+                alias = _match_mapping_alias(assign[1], mapping, section_ns)
+                if alias is not None:
+                    val = _resolve_resource_name(assign[2], resources, section_ns)
+                    if not stack:
+                        if val is None:
+                            pending.pop(alias, None)
+                        else:
+                            pending[alias] = [((), val)]
+                    else:
+                        pending.setdefault(alias, []).append((tuple(tuple(frame) for frame in stack), val))
+                continue
+            if depth < 1:
+                call = re.fullmatch(r'run\s*=\s*(CommandList\S+)', line, re.I)
+                if call and not re.fullmatch(r'CommandList\\EFMIv1\\OverrideTextures', call[1], re.I):
+                    helper = resolve_section_name(section_map, call[1])
+                    if helper is not None and helper is not section:
+                        helper_ns = ''
+                        if '\\' in call[1]:
+                            parts = call[1].split('\\')
+                            if len(parts) >= 3:
+                                helper_ns = '\\'.join(parts[1:-1])
+                        _walk(helper.lines, stack, helper_ns, depth + 1)
+
+    _walk(section.lines, [], '', 0)
     if not pending:
         return None
     return _sample_material_choices(mapping, pending, variables, key_swaps, extra_domains)
@@ -473,7 +512,7 @@ def _is_texture_reset_section(section) -> bool:
             return True
         if re.fullmatch(r'ps-t\d+\s*=\s*(?:ref(?:erence)?\s+)?Resource(?:Saved|Backup)\w*', line, re.I):
             return True
-        reset = re.fullmatch(r'(Resource\w+)\s*=\s*null', line, re.I)
+        reset = re.fullmatch(r'(Resource[\\\w]+)\s*=\s*null', line, re.I)
         if reset and _staged_alias_role(reset[1]):
             return True
     return False
@@ -493,7 +532,7 @@ def material_draw_sites(sections, section_map, resources, defaults, key_swaps):
         selection = (
             _read_setter(s, resources)
             or _delegated_material(s, section_map, resources)
-            or _self_contained_sampler_setter(s, resources, defaults, key_swaps, extra_domains)
+            or _self_contained_sampler_setter(s, section_map, resources, defaults, key_swaps, extra_domains)
         )
         if selection:
             setters[id(s)] = selection

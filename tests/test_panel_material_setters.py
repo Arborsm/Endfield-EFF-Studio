@@ -468,3 +468,44 @@ filename = nb.dds
             simple_swapkey_condition({'efmi_conditions': '$pass == 1 && $outfit == 2'}, {}),
             ('$outfit', 2),
         )
+
+    def test_namespaced_self_contained_setter_inlines_chooser_helper(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'materials.ini').write_text(r"""
+namespace = MatNS
+[ResourceCurrentD]
+[ResourceBaseD]
+filename = base.dds
+[ResourceAltD]
+filename = alt.dds
+[CommandListChoose]
+if $color == 0
+ResourceCurrentD = ref ResourceBaseD
+else if $color == 1
+ResourceCurrentD = ref ResourceAltD
+endif
+""")
+            (root / 'mod.ini').write_text(r"""
+[Constants]
+global persist $color = 0
+[KeyColor]
+key = C
+type = cycle
+$color = 0,1
+[TextureOverride_Component0]
+hash = abcdef12
+match_index_count = 12
+[CommandList_Draw_Component0]
+run = CommandListBind_Cloth
+drawindexed = 12, 0, 0
+[CommandListBind_Cloth]
+Resource\MatNS\CurrentD = ref Resource\MatNS\BaseD
+run = CommandList\MatNS\Choose
+ps-t70 = ref Resource\MatNS\CurrentD
+""")
+            draws = parse_mod(root).components[0].draws
+        self.assertEqual([(d.conditions, d.texture_refs) for d in draws], [
+            (['$color == 0'], {'Diffuse': 'ResourceBaseD'}),
+            (['$color == 1'], {'Diffuse': 'ResourceAltD'}),
+        ])
