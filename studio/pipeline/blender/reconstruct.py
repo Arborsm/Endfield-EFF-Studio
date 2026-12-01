@@ -365,7 +365,8 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
             obj['efmi_shape_keys'] = ','.join(added)
     set_custom_props(obj, draw, comp, str(buffers['blend_mode']), len(src_ids))
     collection.objects.link(obj)
-    if not default_condition_visible(draw.conditions, defaults):
+    dynamic_variables = set(getattr(parsed, 'dynamic_variables', set()) or ()) if parsed is not None else set()
+    if not default_condition_visible(draw.conditions, defaults, dynamic_variables):
         obj.hide_set(True)
         obj['hidden_by_default_key_state'] = True
 
@@ -482,6 +483,7 @@ def main():
     scene['efmi_reconstruction_source'] = str(mod_root)
     scene['efmi_key_swaps_json'] = json.dumps(parsed.key_swaps, ensure_ascii=False, separators=(',', ':'))
     scene['efmi_defaults_json'] = json.dumps(parsed.defaults, ensure_ascii=False, separators=(',', ':'))
+    scene['efmi_dynamic_variables_json'] = json.dumps(sorted(getattr(parsed, 'dynamic_variables', set()) or ()), ensure_ascii=False, separators=(',', ':'))
     scene['efmi_resources_json'] = json.dumps(manifest['resources'], ensure_ascii=False, separators=(',', ':'))
     scene['efmi_failed_components_json'] = json.dumps(sorted(failed_cids), separators=(',', ':'))
     scene['efmi_toggle_aliases_json'] = json.dumps(getattr(parsed, 'toggle_aliases', {}) or {}, ensure_ascii=False, separators=(',', ':'))

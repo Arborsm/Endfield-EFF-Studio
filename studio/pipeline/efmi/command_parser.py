@@ -800,3 +800,67 @@ def harvest_variable_dispatch_textures(sections: list[IniSection], resources: di
                 for vname in dispatch_bare_vars:
                     var_dispatch_all.setdefault(vname, {}).setdefault(kind, res_name)
     return var_dispatch_textures, var_dispatch_all
+
+
+_SHADER_PREDICATE_RE = re.compile(r'^\s*(?:ps|vs)\s*==\s*\S+\s*$', re.IGNORECASE)
+_SHADER_PREDICATE_NEGATED_RE = re.compile(
+    r'^\s*!\s*\(\s*(?:ps|vs)\s*==\s*\S+\s*\)\s*$', re.IGNORECASE)
+
+
+def _shader_terms(conditions: list[str]) -> tuple[list[str], tuple[str, ...]]:
+    """Split draw conditions into shader-predicate terms and the rest."""
+    shader: list[str] = []
+    rest: list[str] = []
+    for condition in conditions or ():
+        text = str(condition).strip()
+        if _SHADER_PREDICATE_RE.match(text) or _SHADER_PREDICATE_NEGATED_RE.match(text):
+            shader.append(text)
+        else:
+            rest.append(text)
+    return shader, tuple(sorted(rest))
+
+
+def drop_shader_variant_draws(components: dict) -> int:
+    """Drop custom-shader draws when their plain fallback draws the same range.
+
+    EFMI mods commonly write::
+
+        if ps == 1718.1
+            run = CustomShaderC5Part6      ; depth prepass + blended overlay
+        else
+            drawindexed = 7764, 17559, 0
+        endif
+
+    Only one branch runs in 3dmigoto, but the converter exports both geometry
+    copies; in EFF they overlap and z-fight.  EFF has no shader-hash predicate,
+    so keep the plain fallback draw and drop the custom-shader copy.  The
+    remaining conditions must match exactly (apart from the shader term).
+    """
+    dropped = 0
+    for component in components.values():
+        groups: dict[tuple[int, int], list] = {}
+        for draw in component.draws:
+            groups.setdefault((int(draw.first), int(draw.count)), []).append(draw)
+        drop_ids: set[int] = set()
+        for draws in groups.values():
+            if len(draws) < 2:
+                continue
+            variants = []
+            for draw in draws:
+                shader, rest = _shader_terms(draw.conditions)
+                variants.append((draw, shader, rest))
+            for draw, shader, rest in variants:
+                positive = [term for term in shader
+                            if not _SHADER_PREDICATE_NEGATED_RE.match(term)]
+                if not positive:
+                    continue
+                if any(_SHADER_PREDICATE_NEGATED_RE.match(term)
+                       and other_rest == rest
+                       for other, other_shader, other_rest in variants
+                       if other is not draw
+                       for term in other_shader):
+                    drop_ids.add(id(draw))
+        if drop_ids:
+            component.draws = [draw for draw in component.draws if id(draw) not in drop_ids]
+            dropped += len(drop_ids)
+    return dropped

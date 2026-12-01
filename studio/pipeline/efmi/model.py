@@ -81,6 +81,10 @@ class ParsedMod:
     # Primary + secondary INI sections (shape key shaders/pools live in sibling
     # files like KatModular/ShapekeyCtrl.ini); `sections` keeps primary-only.
     all_sections: list[IniSection] = field(default_factory=list)
+    # Variables written by command lists at runtime (mod_enabled, lod_level,
+    # per-draw dispatch flags...). Their declared default is not a constant, so
+    # visibility translation must not fold them.
+    dynamic_variables: set[str] = field(default_factory=set)
 
     def section(self, name: str) -> IniSection | None:
         for section in self.sections:

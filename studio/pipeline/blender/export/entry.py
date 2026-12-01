@@ -80,28 +80,86 @@ if use_efmi_color_switches:
 # Determine which UI-driven toggle variables (variables without a [Key*] section in INI)
 # represent genuine user-toggleable outfit components vs static per-component wrappers.
 
+try:
+    dynamic_variables=set(json.loads(bpy.context.scene.get('efmi_dynamic_variables_json','[]') or '[]'))
+except Exception:
+    dynamic_variables=set()
+
+switch_domains={}
+for switch_variable,switch_info in (key_swaps or {}).items():
+    try:
+        values=[int(v) for v in (switch_info.get('values') or []) if isinstance(v,(int,float))]
+    except Exception:
+        values=[]
+    if values:
+        switch_domains[str(switch_variable)]=values
+
 switchable={}
+always_hidden=set()
+alternatives_by_object={}
 if use_efmi_switches:
     comp_obj_counts={}
     for obj in all_reconstructed:
         cid_o=int(obj['efmi_component'])
         comp_obj_counts[cid_o]=comp_obj_counts.get(cid_o,0)+1
+
+    for obj in list(all_reconstructed):
+        alternatives=simple_swapkey_condition(
+            obj,toggle_aliases,switch_domains,efmi_defaults,dynamic_variables)
+        if alternatives is None:
+            continue
+        if alternatives==[]:
+            # Every branch is blocked by a constant that the author never writes
+            # (e.g. `$shoe == 1 && $hb == 1` with `$hb = 0`): the draw can never
+            # run in EFMI either.
+            always_hidden.add(obj.name)
+            print('CONDITION_ALWAYS_HIDDEN',obj.name,obj.get('efmi_conditions',''))
+            continue
+        alternatives_by_object[obj.name]=alternatives
+
+    # A disjunction over switch values (`$shoe == 0 || $shoe == 2`) cannot be
+    # expressed by one EFF switch state; clone the object once per alternative.
+    additions=[]
+    for obj in list(all_reconstructed):
+        alternatives=alternatives_by_object.get(obj.name) or []
+        if len(alternatives)<=1:
+            continue
+        for index,alternative in enumerate(alternatives[1:],1):
+            dup=obj.copy()
+            dup.data=obj.data.copy()
+            dup.name=(obj.name+'__alt'+str(index))[:60]
+            collection=obj.users_collection[0] if obj.users_collection else bpy.context.scene.collection
+            collection.objects.link(dup)
+            dup.hide_render=False
+            try: dup.hide_set(False)
+            except Exception: pass
+            alternatives_by_object[dup.name]=[alternative]
+            additions.append(dup)
+    all_reconstructed.extend(additions)
+    print('CONDITION_OR_SPLITS',len(additions))
+
     cand_by_var={}
-    cand_cond={}
     for obj in all_reconstructed:
-        condition=simple_swapkey_condition(obj,toggle_aliases)
-        if condition:
-            cand_cond[obj.name]=condition
-            cand_by_var.setdefault(condition[0],[]).append(obj)
+        for alternative in (alternatives_by_object.get(obj.name) or []):
+            for variable,_value in alternative:
+                cand_by_var.setdefault(variable,[]).append(obj)
     for obj in all_reconstructed:
-        cond=cand_cond.get(obj.name)
-        if not cond: continue
-        var=cond[0]
-        if var in key_swaps or not _is_static_component_wrapper(var, cand_by_var.get(var,[]), comp_obj_counts, key_swaps):
-            switchable[obj.name]=cond
+        alternatives=alternatives_by_object.get(obj.name)
+        if not alternatives: continue
+        assignment=alternatives[0]
+        usable=False
+        for variable,_value in assignment:
+            if variable in key_swaps or not _is_static_component_wrapper(
+                    variable, cand_by_var.get(variable,[]), comp_obj_counts, key_swaps):
+                usable=True
+                break
+        if usable and assignment:
+            switchable[obj.name]=assignment
 
 reconstructed=[]
 for obj in all_reconstructed:
+    if obj.name in always_hidden:
+        continue
     if not obj.get('hidden_by_default_key_state',False):
         reconstructed.append(obj)
     elif use_efmi_switches and obj.name in switchable:

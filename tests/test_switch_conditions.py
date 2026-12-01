@@ -1,0 +1,133 @@
+import unittest
+
+import _bootstrap  # noqa: F401
+from studio.pipeline.blender.export.conditions import (
+    FALSE,
+    condition_alternatives,
+    split_top_level,
+    strip_outer_parens,
+)
+from studio.pipeline.efmi.visibility import (
+    collect_dynamic_variables,
+    default_condition_visible,
+)
+from studio.pipeline.efmi.model import ComponentDef, DrawRange, IniSection
+from studio.pipeline.efmi.command_parser import drop_shader_variant_draws
+
+
+JK_DOMAINS = {'$shoe': [1, 0, 2], '$UP': [0, 1], '$skirt': [0, 1], '$color': [1, 0]}
+JK_DEFAULTS = {'$shoe': 0, '$hb': 0, '$UP': 0, '$skirt': 0, '$color': 1}
+JK_DYNAMIC = {'$mod_enabled', '$object_detected', '$lod_level'}
+
+
+def translate(text, domains=None, defaults=None, dynamic=None, aliases=None):
+    return condition_alternatives(
+        text,
+        domains if domains is not None else JK_DOMAINS,
+        defaults if defaults is not None else JK_DEFAULTS,
+        dynamic if dynamic is not None else JK_DYNAMIC,
+        aliases or {},
+    )
+
+
+class ConditionTranslationTests(unittest.TestCase):
+    def test_strip_and_split_respect_parentheses(self):
+        self.assertEqual(strip_outer_parens('((($shoe == 1)))'), '$shoe == 1')
+        self.assertEqual(split_top_level('($a == 1 || $a == 2) && $b', '&&'),
+                         ['($a == 1 || $a == 2)', '$b'])
+
+    def test_redundant_parentheses_do_not_drop_switch_condition(self):
+        # JK's `if (($shoe == 2))` used to fail the single-comparison regex.
+        self.assertEqual(translate('(($shoe == 2))'), [[('$shoe', 2)]])
+        self.assertEqual(translate('(($UP == 0)) && !(ps == 1718.1)'), [[('$UP', 0)]])
+
+    def test_never_written_variable_is_folded_to_its_default(self):
+        # `; global persist $UP = 1` style declarations stay defaults; `$hb` is
+        # declared as 0 and never written, so `$hb == 1` is dead code.
+        self.assertEqual(translate('($shoe == 1 && $hb == 0)'), [[('$shoe', 1)]])
+        self.assertEqual(translate('($shoe == 1 && $hb == 1)'), FALSE)
+
+    def test_disjunction_over_one_variable_becomes_alternatives(self):
+        self.assertEqual(translate('($shoe == 0 || $shoe == 2)'),
+                         [[('$shoe', 0)], [('$shoe', 2)]])
+        self.assertEqual(translate('$shoe != 1'), [[('$shoe', 0)], [('$shoe', 2)]])
+
+    def test_overlapping_disjunction_is_left_visible_rather_than_duplicated(self):
+        # `($a == 1) || ($b == 1)` cannot be split into mutually exclusive parts.
+        result = translate('($shoe == 1) || ($skirt == 1)')
+        self.assertIsNone(result)
+
+    def test_runtime_and_shader_guards_are_ignored(self):
+        self.assertIsNone(translate('!(ps == 1718.1)'))
+        self.assertIsNone(translate('($mod_enabled && $object_detected)'))
+        self.assertEqual(translate('($lod_level == 0) && ($shoe == 1)'), [[('$shoe', 1)]])
+
+    def test_conjunction_of_two_switch_variables(self):
+        self.assertEqual(translate('$shoe == 1 && $skirt == 0'),
+                         [[('$shoe', 1), ('$skirt', 0)]])
+
+    def test_static_false_condition(self):
+        self.assertEqual(translate('$hb == 1'), FALSE)
+        self.assertIsNone(translate('$hb == 0'))
+
+    def test_unconditional_condition_has_no_requirement(self):
+        self.assertIsNone(translate(''))
+
+    def test_alias_resolution(self):
+        aliases = {'$alias': ['$shoe', 2]}
+        self.assertEqual(translate('$alias', aliases=aliases), [[('$shoe', 2)]])
+        self.assertEqual(translate('!$alias', aliases=aliases),
+                         [[('$shoe', 0)], [('$shoe', 1)]])
+
+
+class ShaderVariantDedupeTests(unittest.TestCase):
+    def _component(self, draws):
+        return ComponentDef(component_id=5, draws=draws)
+
+    def test_custom_shader_branch_is_dropped_when_plain_draw_exists(self):
+        plain = DrawRange(component_id=5, count=7764, first=17559,
+                          conditions=['(($shoe == 2))', '!(ps == 1718.1)'],
+                          mesh_name='Component5', commented_vertex_count=None)
+        custom = DrawRange(component_id=5, count=7764, first=17559,
+                           conditions=['(($shoe == 2))', 'ps == 1718.1'],
+                           mesh_name='CustomShaderC5Part6Depth', commented_vertex_count=None)
+        other = DrawRange(component_id=5, count=738, first=0, conditions=[],
+                          mesh_name='Component5', commented_vertex_count=None)
+        components = {5: self._component([other, plain, custom])}
+        self.assertEqual(drop_shader_variant_draws(components), 1)
+        self.assertEqual([draw.first for draw in components[5].draws], [0, 17559])
+
+    def test_shader_variants_with_different_conditions_are_kept(self):
+        plain = DrawRange(component_id=5, count=100, first=0,
+                          conditions=['$UP == 0', '!(ps == 1718.1)'],
+                          mesh_name='Component5', commented_vertex_count=None)
+        custom = DrawRange(component_id=5, count=100, first=0,
+                           conditions=['$UP == 1', 'ps == 1718.1'],
+                           mesh_name='CustomShaderC5Part6Depth', commented_vertex_count=None)
+        components = {5: self._component([plain, custom])}
+        self.assertEqual(drop_shader_variant_draws(components), 0)
+
+
+class DefaultVisibilityTests(unittest.TestCase):
+    def test_compound_conditions_are_evaluated(self):
+        self.assertFalse(default_condition_visible(['($shoe == 1 && $hb == 1)'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertFalse(default_condition_visible(['(($shoe == 2))'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['($shoe == 0 || $shoe == 2)'], JK_DEFAULTS, JK_DYNAMIC))
+
+    def test_unknown_runtime_values_do_not_hide_parts(self):
+        self.assertTrue(default_condition_visible(['($mod_enabled && $object_detected)'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['!(ps == 1718.1)'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['$some_undeclared_flag'], JK_DEFAULTS, JK_DYNAMIC))
+
+    def test_dynamic_variables_are_not_folded_to_defaults(self):
+        sections = [
+            IniSection('Constants', lines=['global persist $hb = 0', 'global $lod_level = 0']),
+            IniSection('KeyDOWN', lines=['$shoe = 1,0,2']),
+            IniSection('CommandListInit', lines=['$hb = 0', '; $other = 1', 'if $x == 1']),
+        ]
+        dynamic = collect_dynamic_variables(sections)
+        self.assertEqual(dynamic, {'$hb'})
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -62,10 +62,18 @@ def create_efmi_switch_collections(objects, switchable, use_efmi_color_switches,
     fallback_key_offset=int(hashlib.sha1(output_name.encode('utf-8')).hexdigest()[:8],16)%len(EFF_SAFE_FALLBACK_KEYS)
     by_variable={}
     for obj in objects:
-        condition=switchable.get(obj.name)
-        if condition:
-            variable,value=condition
-            by_variable.setdefault(variable,{}).setdefault(value,[]).append(obj)
+        requirements=switchable.get(obj.name) or []
+        # An object may be gated by more than one switch (e.g. `$shoe == 1 &&
+        # $skirt == 0`); membership in several groups becomes several EFF
+        # visibility bindings, which the addon ANDs together.
+        if isinstance(requirements,tuple):
+            requirements=[requirements]
+        for requirement in requirements:
+            try:
+                variable,value=requirement
+                by_variable.setdefault(variable,{}).setdefault(int(value),[]).append(obj)
+            except Exception:
+                continue
         if use_efmi_color_switches and obj.get('efmi_colour_variable'):
             try:
                 variable=str(obj['efmi_colour_variable']); value=int(obj.get('efmi_colour_option',0))
