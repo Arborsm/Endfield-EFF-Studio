@@ -2,10 +2,93 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
+from itertools import product
 
 from studio.pipeline.efmi.component_scan import resolve_section_name
 from studio.pipeline.efmi.model import ComponentDef, DrawRange, IniSection
 from studio.pipeline.efmi.visibility import default_condition_visible
+
+
+def buffer_choice_blocks(lines, resources, switches, defaults):
+    """Collect flat if/else selectors that only bind vertex or index streams."""
+    blocks = {}
+    names = {name.casefold(): name for name in (*defaults, *switches)}
+    for start, raw in enumerate(lines):
+        guard = re.fullmatch(r'if\s+(\$\w+)(?:\s*==\s*(-?\d+))?', raw.partition(';')[0].strip(), re.I)
+        if not guard or guard[1].casefold() not in names:
+            continue
+        variable = names[guard[1].casefold()]
+        arms = [{}]
+        for end in range(start + 1, len(lines)):
+            statement = lines[end].partition(';')[0].strip()
+            if not statement:
+                continue
+            if statement.casefold() == 'else' and len(arms) == 1:
+                arms.append({})
+                continue
+            if statement.casefold() == 'endif' and len(arms) == 2:
+                values = switches.get(variable, {}).get('values') or [defaults.get(variable, 0)]
+                cases = {}
+                for value in values:
+                    active = value == int(guard[2]) if guard[2] is not None else bool(value)
+                    cases[value] = arms[0 if active else 1]
+                # A computed buffer cannot supply static geometry. Only apply
+                # this selector when each exported state has a file-backed arm.
+                if all(cases.values()) and len({tuple(sorted(v)) for v in cases.values()}) == 1:
+                    blocks[end] = variable, cases
+                break
+            bind = re.fullmatch(r'(vb[0-3]|ib)\s*=\s*(?:ref\s+)?(Resource[\w.-]+|vb0)', statement, re.I)
+            if not bind:
+                break
+            if bind[1].lower() == 'vb3':
+                continue
+            res = resources.get(bind[2])
+            if res and res.normalized_filename:
+                arms[-1][bind[1].lower()] = bind[2]
+    return blocks
+
+
+def static_instance_lines(lines):
+    """Fold simple branches differing only in instance count and first instance."""
+    commands = [(i, s) for i, raw in enumerate(lines) if (s := raw.partition(';')[0].strip())]
+    result = list(lines)
+    indexed = re.compile(r'drawindexedinstanced\s*=\s*(\d+)\s*,[^,]+,\s*(\d+)\s*,\s*(-?\d+)\s*,[^,]+', re.I)
+    for pos, (start, statement) in enumerate(commands[:-4]):
+        if not re.fullmatch(r'if\s+.+', statement, re.I):
+            continue
+        (left, first), (middle, otherwise), (right, second), (end, close) = commands[pos+1:pos+5]
+        if otherwise.casefold() != 'else' or close.casefold() != 'endif':
+            continue
+        a, b = indexed.fullmatch(first), indexed.fullmatch(second)
+        if a and b and a.groups() == b.groups():
+            for index in (start, middle, right, end):
+                result[index] = ''
+    return result
+
+
+def collapse_instancing_pairs(draws):
+    """Remove the instance-mode predicate only when both draws otherwise agree."""
+    pending = {}
+    result = []
+    for draw in draws:
+        modes = [c for c in draw.conditions if c in ('$instanced', '!($instanced)')]
+        if len(modes) != 1:
+            result.append(draw)
+            continue
+        mode = modes[0]
+        plain = replace(draw, conditions=[c for c in draw.conditions if c != mode])
+        key = (plain.first, plain.count, tuple(plain.conditions), plain.mesh_name)
+        candidates = pending.setdefault(key, [])
+        for j, (other_mode, index, other) in enumerate(candidates):
+            if mode != other_mode and plain == other:
+                result[index] = plain
+                candidates.pop(j)
+                break
+        else:
+            candidates.append((mode, len(result), plain))
+            result.append(draw)
+    return result
 
 
 def parse_raw_crossib_components(
@@ -120,13 +203,15 @@ def parse_raw_crossib_components(
                 pending_mesh_name = sec.name
                 pending_vertex_count: int | None = None
                 try:
-                    for raw in sec.lines:
+                    choices = {}
+                    block_ends = buffer_choice_blocks(sec.lines, resources, key_swaps, defaults)
+                    for line_no, raw in enumerate(static_instance_lines(sec.lines)):
                         stripped = raw.strip()
                         if not stripped:
                             continue
                         if stripped.startswith('if '):
                             condition_stack.append(stripped[3:].strip())
-                            frame_stack.append([dict(current_raw_tex), dict(current_resources), {}, False, {}, False])
+                            frame_stack.append([dict(current_raw_tex), dict(current_resources), {}, False, {}, False, dict(choices)])
                             continue
                         if stripped.startswith('elif '):
                             if condition_stack:
@@ -136,6 +221,7 @@ def parse_raw_crossib_components(
                                 current_raw_tex.update(frame_stack[-1][0])
                                 current_resources.clear()
                                 current_resources.update(frame_stack[-1][1])
+                                choices = dict(frame_stack[-1][6])
                                 frame_stack[-1][5] = False
                             continue
                         if stripped.startswith('else if '):
@@ -146,6 +232,7 @@ def parse_raw_crossib_components(
                                 current_raw_tex.update(frame_stack[-1][0])
                                 current_resources.clear()
                                 current_resources.update(frame_stack[-1][1])
+                                choices = dict(frame_stack[-1][6])
                                 frame_stack[-1][5] = False
                             continue
                         if stripped == 'else':
@@ -156,13 +243,14 @@ def parse_raw_crossib_components(
                                 current_raw_tex.update(frame_stack[-1][0])
                                 current_resources.clear()
                                 current_resources.update(frame_stack[-1][1])
+                                choices = dict(frame_stack[-1][6])
                                 frame_stack[-1][5] = False
                             continue
                         if stripped.startswith('endif'):
                             closing = condition_stack.pop() if condition_stack else ''
                             frame = frame_stack.pop() if frame_stack else None
                             if frame is not None:
-                                saved_tex, saved_res, default_tex, had_draw, lod0_res, _is_lod1 = frame
+                                saved_tex, saved_res, default_tex, had_draw, lod0_res, _is_lod1, choices = frame
                                 # Texture-only conditional block (e.g. `if $swapkey10 == 1 ... else ... endif`
                                 # before a draw): preserve the default branch's texture binding!
                                 if default_tex and not had_draw:
@@ -183,11 +271,18 @@ def parse_raw_crossib_components(
                                 else:
                                     current_resources.clear()
                                     current_resources.update(saved_res)
+                            if line_no in block_ends:
+                                variable, cases = block_ends[line_no]
+                                first = next(iter(cases.values()))
+                                for slot in first:
+                                    current_resources[slot] = first[slot]
+                                    choices[slot] = (variable, {value: arm[slot] for value, arm in cases.items()})
                             continue
 
                         bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource[^\s,]+)', stripped)
                         if bind:
                             bkey, bres = bind.group(1), bind.group(2)
+                            choices.pop(bkey, None)
                             comp.resources.setdefault(bkey, bres)
                             if 'LOD1.' in bres:
                                 if frame_stack:
@@ -240,6 +335,17 @@ def parse_raw_crossib_components(
                                         color_bindings.append(hb)
                             continue
 
+                        material = re.fullmatch(
+                            r'Resource\\(?:RabbitFx|EFMITTL)\\(Diffuse|LightMap|NormalMap|Mask|FXMap)\s*=\s*(?:ref(?:erence)?\s+)?(Resource[^\s;]+)',
+                            stripped, re.I,
+                        )
+                        if material:
+                            kind = {'diffuse': 'Diffuse', 'lightmap': 'LightMap', 'normalmap': 'NormalMap',
+                                    'mask': 'Mask', 'fxmap': 'FXMap'}[material[1].lower()]
+                            resource = resources.get(material[2])
+                            if resource and resource.normalized_filename:
+                                current_raw_tex[kind] = material[2]
+                            continue
                         tex = raw_tex_re.match(stripped)
                         if tex:
                             slot_tok = tex.group(1)
@@ -314,21 +420,27 @@ def parse_raw_crossib_components(
                         for b in color_bindings:
                             cb_vars.setdefault(b['variable'], set()).add(b['resource'])
                         valid_cbs = [b for b in color_bindings if len(cb_vars.get(b['variable'], ())) >= 2]
-                        comp.draws.append(DrawRange(
-                            component_id=cid,
-                            count=count,
-                            first=first,
-                            conditions=conditions,
-                            mesh_name=pending_mesh_name,
-                            commented_vertex_count=pending_vertex_count,
-                            color_bindings=valid_cbs,
-                            resources=draw_res,
-                            texture_refs=draw_tex,
-                        ))
+                        domains = {variable: tuple(cases) for variable, cases in choices.values()}
+                        for state in product(*domains.values()):
+                            values = dict(zip(domains, state))
+                            variant = {key: cases[values[variable]] for key, (variable, cases) in choices.items()}
+                            guards = [f'{var} == {value}' for var, value in values.items() if len(domains[var]) > 1]
+                            comp.draws.append(DrawRange(
+                                component_id=cid,
+                                count=count,
+                                first=first,
+                                conditions=conditions + guards,
+                                mesh_name=pending_mesh_name,
+                                commented_vertex_count=pending_vertex_count,
+                                color_bindings=valid_cbs,
+                                resources={**draw_res, **variant},
+                                texture_refs=draw_tex,
+                            ))
                 finally:
                     call_stack.discard(sec.name)
 
             _walk_raw_section(section, [], {}, {}, [], set())
+            comp.draws = collapse_instancing_pairs(comp.draws)
             # A matched native draw can call only state/texture helpers. Such
             # calls do not own replacement geometry or consume a skeleton slot.
             if not comp.draws and not any(raw_draw_probe_re.search(raw) for raw in section.lines) and not (

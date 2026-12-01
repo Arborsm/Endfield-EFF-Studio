@@ -14,6 +14,13 @@ _WRAP = re.compile(
 _VAR = r'\$[\\\w]+'
 
 
+_POST_INCREMENT = re.compile(
+    rf'^(?P<var>{_VAR})\s*=\s*(?P=var)\s*\+\s*1\n'
+    r'if\s+(?P=var)\s*>\s*(?P<last>-?\d+)\n'
+    r'(?P=var)\s*=\s*(?P<first>-?\d+)\nendif$', re.M | re.I,
+)
+
+
 def _explicit_cycles(body):
     branch = rf'(?:if|elif|else\s+if)\s+({_VAR})\s*==\s*(-?\d+)\n({_VAR})\s*=\s*(-?\d+)'
     pattern = rf'^if\s+{_VAR}\s*==\s*-?\d+\n{_VAR}\s*=\s*-?\d+\n(?:{branch}\n)*else\n({_VAR})\s*=\s*(-?\d+)\nendif$'
@@ -115,10 +122,29 @@ def panel_cycle_domains(sections):
             continue
         lines = (line.partition(';')[0].strip() for line in section.lines)
         body = '\n'.join(line for line in lines if line)
+        for match in re.finditer(r'^(\$[\\\w]+)\s*=\s*1\s*-\s*\1$', body, re.M | re.I):
+            bounds.setdefault(match[1], set()).add((0, 1))
         for variable, domain in _explicit_cycles(body):
             bounds.setdefault(variable, set()).add(domain)
-        for match in _WRAP.finditer(body):
+        for match in re.finditer(r'^(\$[\\\w]+)\s*=\s*\1\s*\+\s*1\s*\n\1\s*=\s*\1\s*%\s*(\d+)$', body, re.M | re.I):
+            if int(match[2]) > 1:
+                bounds.setdefault(match[1], set()).add((0, int(match[2]) - 1))
+        for match in (*_WRAP.finditer(body), *_POST_INCREMENT.finditer(body)):
             first, last = int(match['first']), int(match['last'])
             if first < last:
                 bounds.setdefault(match['var'], set()).add((first, last))
+    # A local draw and a button in a sibling namespace can refer to the same
+    # declared global. Only expose a short alias with a unique declaring owner.
+    owners = {}
+    for section in sections:
+        if section.name.casefold() != 'constants':
+            continue
+        for raw in section.lines:
+            decl = re.match(r'\s*global\s+(?:persist\s+)?\$(\w+)\b', raw, re.I)
+            if decl:
+                owners.setdefault(decl[1].casefold(), set()).add(section.namespace.casefold())
+    for name, domains in list(bounds.items()):
+        parts = name.casefold().split('\\')
+        if len(parts) == 3 and parts[0] == '$' and owners.get(parts[2]) == {parts[1]}:
+            bounds.setdefault('$' + parts[2], set()).update(domains)
     return {var: next(iter(options)) for var, options in sorted(bounds.items()) if len(options) == 1}

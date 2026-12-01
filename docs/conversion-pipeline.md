@@ -253,3 +253,10 @@ studio/pipeline/blender/audits/import_geometry.py     # 要求坏顶点/坏权�
 
 伊冯样本的 10 个普通纹理目标中，9 个命中官方纹理。产物包含 9 张 DDS，脸部漫反射和高光分别绑定到脸部的 `_BaseMap` 和 `_HighlightMap`，虹膜漫反射绑定到虹膜的 `_BaseMap`。剩余一个哈希未匹配。Blender 重导入 23 个对象，离线审计通过；查看器已验证静态面部，动态表情尚待验证。
 原生匹配段经多级命令调用的索引绘制归属于调用段。解析得到绘制范围只验证网格入口。自定义计算着色器写回 vs-t0 的私有骨骼调色板，需要另行验证与官方骨架的对应关系。
+KatFXMatcap 的 Clear/Set 材质命令可在独立命令列表定义，调用后的连续索引绘制使用其文件贴图。布尔条件控制材质时，导出分别保留启用贴图和回到原材质的状态。
+
+原始 CrossIB 命令中，若简单 if/else 的两侧各有一条实例化绘制，且索引数量、起始索引和基础顶点一致，静态导出只保留一份网格。仅改变实例数量和首实例的判断不生成用户开关。任一几何范围不同则保留分支。
+
+### Alternate character forms
+
+Select `zhuangfangyi_ult` for the Zhuang Fangyi combat prefab. Its LOD0 component 0 and 1 index counts are 8532 and 5088. The normal form uses separate meshes. Select `si_boss` for an authored SiBoss mod with the mapped-bone compute pass. The current converter matches the enemy LOD0 index streams, applies the full mapping tables and authored scale, and bakes four normalized native influences per vertex. Enemy effect renderers sharing a clothing index stream and the other LODs keep their native geometry. Mid and far require their own weight bakes.

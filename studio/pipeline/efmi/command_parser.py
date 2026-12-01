@@ -170,6 +170,7 @@ def collect_component_draws(
     trace_texture_helper,
     var_dispatch_textures,
     var_dispatch_all,
+    material_sites=None,
 ):
     external_invocations: list[tuple[str, int, list[str], dict[str, str], dict[str, str]]] = []
 
@@ -208,7 +209,7 @@ def collect_component_draws(
         variables: dict[str, int] = {}
         seen_draws: set[tuple] = set()
 
-        for raw in section.lines:
+        for line_index, raw in enumerate(section.lines):
             stripped = raw.strip()
             if not stripped:
                 continue
@@ -434,7 +435,7 @@ def collect_component_draws(
             if key in seen_draws:
                 continue
             seen_draws.add(key)
-            comp.draws.append(DrawRange(
+            draw = DrawRange(
                 component_id=cid,
                 count=count,
                 first=first,
@@ -447,7 +448,9 @@ def collect_component_draws(
                 color_bindings=list(pending_color_bindings),
                 resources=draw_resources,
                 texture_refs=draw_textures,
-            ))
+            )
+            selection = material_sites.get((id(section), line_index)) if material_sites else None
+            comp.draws.extend(selection.draws(draw) if selection else [draw])
 
     return external_invocations
 
@@ -491,6 +494,7 @@ def replay_external_draws(
     components,
     infer_texture_kind,
     resolve_ttl_alpha,
+    material_sites=None,
 ) -> None:
     external_draw_seen: set[tuple] = set()
 
@@ -537,7 +541,7 @@ def replay_external_draws(
         pending_ttl_mask_channel: int | None = None
         local_variables: dict[str, int] = dict(inherited_variables or {})
 
-        for raw in target.lines:
+        for line_index, raw in enumerate(target.lines):
             stripped = raw.strip()
             if not stripped:
                 continue
@@ -678,6 +682,9 @@ def replay_external_draws(
                 continue
 
             conditions = prefix_conditions + local_conditions
+            if not is_ttl_draw or not ttl_run_re.match(stripped):
+                ttl_alpha = None
+                ttl_mask_channel = None
             draw_resources = dict(target_resources)
             draw_textures = dict(target_texture_refs)
             key = (
@@ -686,6 +693,8 @@ def replay_external_draws(
                 first,
                 tuple(conditions),
                 is_ttl_draw,
+                ttl_alpha,
+                ttl_mask_channel,
                 tuple(sorted(draw_resources.items())),
                 tuple(sorted(draw_textures.items())),
                 tuple(sorted(runtime_slots.items())),
@@ -693,7 +702,7 @@ def replay_external_draws(
             if key in external_draw_seen:
                 continue
             external_draw_seen.add(key)
-            target_comp.draws.append(DrawRange(
+            draw = DrawRange(
                 component_id=target_component,
                 count=count,
                 first=first,
@@ -701,10 +710,14 @@ def replay_external_draws(
                 mesh_name=pending_name,
                 commented_vertex_count=pending_vertex_count,
                 ttl=is_ttl_draw,
+                ttl_alpha=ttl_alpha,
+                ttl_mask_channel=ttl_mask_channel,
                 resources=draw_resources,
                 texture_refs=draw_textures,
                 runtime_texture_slots=dict(runtime_slots),
-            ))
+            )
+            selection = material_sites.get((id(target), line_index)) if material_sites else None
+            target_comp.draws.extend(selection.draws(draw) if selection else [draw])
 
     for section_name, cid, conditions, inherited_resources, inherited_textures in external_invocations:
         append_external_draws(section_name, conditions, cid, inherited_resources, inherited_textures)

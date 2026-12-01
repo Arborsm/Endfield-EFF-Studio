@@ -12,7 +12,7 @@ from studio.pipeline.blender.runtime import ensure_eff_addon
 from studio.i18n import tr
 from studio.deps.resolver import DependencyResolver
 from studio.pipeline.blender.export.conditions import _is_static_component_wrapper, draw_switch_conditions
-from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT, ensure_eff_supported_texture, material_texture_overrides
+from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT, bake_ttl_diffuse, ensure_eff_supported_texture, material_texture_overrides
 from studio.pipeline.blender.export.materials import material_slot_for_object, transfer_author_channels
 from studio.pipeline.blender.export.bones import json_prop, object_bone_source_catalog, official_slot_donor
 from studio.pipeline.blender.export.switches import create_efmi_switch_collections, object_switch_membership
@@ -47,6 +47,12 @@ for i,a in enumerate(argv):
             print('WARNING failed to read switch overrides:',exc)
 slot_map=json.loads(map_path.read_text(encoding='utf-8-sig'))
 components={int(k):v for k,v in slot_map['components'].items()}
+if 'boss_shared_rows' in slot_map:
+    # Full/mid/far tables use different palette collapse rules. Only emit
+    # tiers for which this conversion actually baked the vertex weights.
+    lod_levels = [lod for lod in lod_levels if lod == 0]
+    if not lod_levels:
+        raise ValueError('This SiBoss palette was baked for LOD0')
 
 import EFF_Blender.eiem_blender_addon as addon
 
@@ -217,15 +223,15 @@ for ef in reconstructed:
         channel_transfer_reports.append(transfer_result)
     cid=int(ef['efmi_component'])
     entry=components[cid]
-    uv_metadata={
+    authored_metadata={
         key: ef.data[key]
-        for key in ('author_uv_dimensions_json', 'eiem_uv_dimensions_json', 'author_uv_slots_json')
+        for key in ('author_uv_dimensions_json', 'eiem_uv_dimensions_json', 'author_uv_slots_json', 'eiem_blend_shapes_json')
         if key in ef.data
     }
     for key in list(ef.data.keys()):
         if key.startswith('eiem_') or key.startswith('author_'):
             del ef.data[key]
-    for key, value in uv_metadata.items():
+    for key, value in authored_metadata.items():
         ef.data[key]=value
     for key in copy_data_keys:
         if key in off.data: ef.data[key]=off.data[key]
@@ -262,6 +268,15 @@ for ef in reconstructed:
                 material_entry=dict(entry)
                 material_entry['textures']=draw_textures
         material_spec,material_warnings=material_texture_overrides(material_entry,base_mat,mod_root,out)
+        ttl_baked = False
+        if ttl_transparent and material_spec.get('_BaseMap'):
+            mask = ((material_entry.get('textures') or {}).get('Mask') or {}).get('path')
+            material_spec['_BaseMap'] = str(bake_ttl_diffuse(
+                material_spec['_BaseMap'], mod_root / mask if mask else None,
+                int(ef.get('efmi_ttl_mask_channel', 0)), float(ef.get('efmi_ttl_alpha', 1.0)),
+                map_path.parent / 'ttl-textures', invert=bool(ef.get('efmi_ttl_mask_invert', False)),
+            ))
+            ttl_baked = True
         apply_section_textures(base_mat, material_spec, material_warnings)
         # On custom hair meshes replacing a dual-pass hair_01 + hairt_01 official renderer,
         # official M_actor_*_hair_01 has _DrawUnderBrow=1 + official _HairBrowMask (wrong UVs for
@@ -297,14 +312,16 @@ for ef in reconstructed:
                         '_UseEmission':'0',
                     }.items():
                         clone['eiem_float.'+key]=value
-                    ttl_alpha=ef.get('efmi_ttl_alpha')
-                    if ttl_alpha is not None:
-                        clone['eiem_float._VFXColorAlpha']=str(float(ttl_alpha))
                     material_warnings.append('TTL transparent material approximation applied')
                 else:
                     clone['eiem_float._EnableAlphaTest']='0'
                     clone['eiem_float._EnableOutline']='0'
                     material_warnings.append('TTL transparent donor material used: '+ttl_source_mat.name)
+                ttl_alpha=ef.get('efmi_ttl_alpha')
+                if ttl_baked:
+                    clone['eiem_float._VFXColorAlpha']='1'
+                elif ttl_alpha is not None:
+                    clone['eiem_float._VFXColorAlpha']=str(float(ttl_alpha))
             ef.data.materials[material_slot]=clone
     for poly in ef.data.polygons: poly.material_index=material_slot
     used_mat=ef.data.materials[material_slot]
@@ -528,6 +545,10 @@ for obj in bound:
         if variable and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', variable):
             control.variable = '$efmi_shape_' + variable.lower()
             control.label = variable
+            value = efmi_defaults.get('$' + variable)
+            if value is not None and control.minimum <= value <= control.maximum:
+                control.default = value
+                control.automatic = False
 if not export_objects:
     raise RuntimeError('no exportable EFMI objects: every reconstructed component was unmapped (%s) or filtered as unmodified (%s)'%(skipped_unmapped_components,[x['target_token'] for x in skipped_unmodified_targets]))
 print('EXPORT_START objects=%d visible=%d hidden=%d hidden_targets=%d lods=%s'%(len(export_objects),sum(not o.hide_render for o in export_objects),sum(o.hide_render for o in export_objects),len(hidden_targets),lod_levels))
@@ -582,6 +603,10 @@ finally:
     if original_inherited_material_slot is not None:
         addon.native_export.inherited_source_material_slot=original_inherited_material_slot
 print('EXPORT_RESULT',{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')})
+from studio.pipeline.efmi.packed_shapes import bind_interpolated_channels
+from EFF_Blender import eiem_format
+interpolated = {name for obj in bound for name in json_prop(obj, 'efmi_interpolated_channels', [])}
+bind_interpolated_channels(out, interpolated, eiem_format.read_format3_mesh_resource)
 report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'transcoded_dds':_TRANSCODED_REPORT,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'skipped_unmapped_components':skipped_unmapped_components,'degenerate_triangles_repaired':degenerate_triangle_reports,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
 if report_path:
     report_path.parent.mkdir(parents=True,exist_ok=True)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from itertools import product
+from math import prod
 
 from studio.pipeline.efmi.expressions import apply_command_defaults  # noqa: F401  (used by moved block)
 from studio.pipeline.efmi.model import IniSection
@@ -10,11 +11,11 @@ from studio.pipeline.efmi.panel_cycles import panel_cycle_domains
 from studio.pipeline.efmi.expressions import eval_default_expression
 
 
-def _derived_flags(sections, domains):
+def _derived_flags(sections, domains, defaults):
     """Infer a reset flag's truth table when all writes depend on one finite selector."""
     records = {}
     for section in sections:
-        if not section.name.casefold().startswith('commandlist'):
+        if section.name.casefold() != 'present' and not section.name.casefold().startswith('commandlist'):
             continue
         stack = []
         for raw in section.lines:
@@ -35,7 +36,8 @@ def _derived_flags(sections, domains):
                     records.setdefault(write[1], []).append((section, tuple(tuple(group) for group in stack), write[2]))
     for flag, writes in records.items():
         owner, context, initial = writes[0]
-        if context or initial not in ('0', '1') or len(writes) < 2 or flag in domains:
+        present = owner.name.casefold() == 'present'
+        if (context and not present) or initial not in ('0', '1') or len(writes) < 2 or flag in domains:
             continue
         if any(sec is not owner or rhs not in ('0', '1') for sec, _, rhs in writes):
             continue
@@ -44,25 +46,31 @@ def _derived_flags(sections, domains):
         if not predicates or not all(re.fullmatch(rf'{atom}(?:\s*(?:&&|\|\|)\s*{atom})*', p) for p in predicates):
             continue
         sources = {name for p in predicates for name in re.findall(r'\$[\\\w]+', p)}
-        if not sources or len(sources) > 2 or not sources.issubset(domains):
+        if not sources or len(sources) > 3 or not sources.issubset(domains):
             continue
         axes = sorted(sources)
         states = [list(range(domains[name][0], domains[name][1] + 1)) for name in axes]
-        if len(axes) == 2 and len(states[0]) * len(states[1]) > 1024:
+        if prod(map(len, states)) > 1024:
             continue
         names = {name: f'$state{i}' for i, name in enumerate(axes)}
         expressions = {p: re.sub(r'\$[\\\w]+', lambda m: names[m[0]], p) for p in predicates}
         visible = []
+        default_state = tuple(defaults.get(name) for name in axes)
+        complete = True
         for state in product(*states):
             values = dict(zip(names.values(), state))
             truth = {p: eval_default_expression(expr, values) for p, expr in expressions.items()}
-            value = int(initial)
-            for _, groups, rhs in writes[1:]:
+            value = None if context else int(initial)
+            for _, groups, rhs in (writes if context else writes[1:]):
                 if all(not any(truth[p] for p in group[:-1]) and truth.get(group[-1], True) for group in groups):
                     value = int(rhs)
+            if value is None:
+                complete = False
+            elif present and state == default_state:
+                defaults[flag] = value
             if value:
                 visible.append(state)
-        if not visible:
+        if not complete or not visible:
             continue
         projections = [sorted({row[i] for row in visible}) for i in range(len(axes))]
         if set(product(*projections)) != set(visible):
@@ -76,22 +84,28 @@ def _derived_flags(sections, domains):
 
 
 def collect_defaults_and_toggle_aliases(pre_kv: dict[str, str], sections: list[IniSection]) -> tuple[dict[str, int], dict[str, list]]:
-    defaults: dict[str, int] = {}
-    global_re = re.compile(r'global\s+(?:persist\s+)?(\$[\\\w]+)\s*=\s*(-?\d+)')
-    for key, value in pre_kv.items():
-        if key.startswith('global persist $') or key.startswith('global $'):
-            name = key.rsplit(' ', 1)[-1]
-            try:
-                defaults[name] = int(float(value))
-            except ValueError:
-                pass
+    defaults = {}
+    number = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?'
+    global_re = re.compile(rf'global\s+(?:persist\s+)?(\$[\\\w]+)\s*=\s*({number})', re.I)
+    initializers = []
+    declarations = [f'{key}={value}' for key, value in pre_kv.items()]
     for section in sections:
-        if section.name != 'Constants':
-            continue
-        for raw in section.lines:
-            pm = global_re.search(raw.strip())
-            if pm:
-                defaults[pm.group(1)] = int(pm.group(2))
+        if section.name.casefold() == 'constants':
+            for raw in section.lines:
+                line = raw.partition(';')[0].strip()
+                declarations.append(line)
+                run = re.fullmatch(r'(?:post\s+)?run\s*=\s*(CommandList\w+)', line, re.I)
+                if run:
+                    initializers.append(run[1])
+    for raw in declarations:
+        match = global_re.fullmatch(raw)
+        if match:
+            value = float(match[2])
+            defaults[match[1]] = int(value) if value.is_integer() else value
+    by_name = {s.name.casefold(): s for s in sections}
+    for name in initializers:
+        if source := by_name.get(name.casefold()):
+            apply_command_defaults(sections, source.name, defaults)
     apply_command_defaults(sections, 'CommandListProcessToggles', defaults)
 
     # Extract boolean toggle aliases (single-var AND compound &&/||/!=) from [CommandListProcessToggles]
@@ -179,7 +193,7 @@ def collect_defaults_and_toggle_aliases(pre_kv: dict[str, str], sections: list[I
                     toggle_aliases[a] = [synth_var, 1]
                 defaults[synth_var] = 1 if ev else 0
     domains = panel_cycle_domains(sections)
-    for flag, alias in _derived_flags(sections, domains):
+    for flag, alias in _derived_flags(sections, domains, defaults):
         toggle_aliases.setdefault(flag, alias)
     for section in sections:
         if section.name.casefold() != 'commandlistprocesstoggles':
@@ -207,11 +221,21 @@ def collect_defaults_and_toggle_aliases(pre_kv: dict[str, str], sections: list[I
     # Generated draw flags declared but never written are static visibility guards.
     draw_flags = {name for name in defaults if name.casefold().startswith('$draw_component_')}
     writes = set()
+    draw_type_flags = set()
+    other_writes = set()
     for section in sections:
         for line in section.lines:
             match = re.match(r'^\s*(?:post\s+|pre\s+)?(\$[\\\w]+)\s*=(?!=)', line, re.I)
             if match:
                 writes.add(match[1].casefold())
+                rhs = line[match.end():].partition(';')[0].strip()
+                if re.fullmatch(r'DRAW_TYPE\s*==\s*\d+', rhs, re.I):
+                    draw_type_flags.add(match[1])
+                elif rhs != '0' or section.name.casefold().startswith('key'):
+                    other_writes.add(match[1].casefold())
+    for name in sorted(draw_type_flags):
+        if name.casefold() not in other_writes:
+            toggle_aliases[name] = ['draw_type']
     for name in sorted(draw_flags):
         if name.casefold() not in writes:
             toggle_aliases[name] = []

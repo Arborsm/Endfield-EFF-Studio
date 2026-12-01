@@ -250,6 +250,14 @@
       "display_names": {"zh-CN": "庄方宜", "en-US": "Zhuang Fangyi"}
     },
     {
+      "id": "zhuangfangyi_ult",
+      "display_name": "庄方宜（大招）",
+      "internal": "chr_0030_zhuangfy_ult",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0030_zhuangfy_ult_postmodel.prefab",
+      "aliases": ["zhuangfy_ult", "庄方宜大招"],
+      "display_names": {"zh-CN": "庄方宜（大招）", "en-US": "Zhuang Fangyi (Ultimate)"}
+    },
+    {
       "id": "mifu",
       "display_name": "弭弗",
       "internal": "chr_0031_mifu",
@@ -296,6 +304,14 @@
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0036_jsspsi_postmodel.prefab",
       "aliases": ["jsspsi", "si", "祀", "思"],
       "display_names": {"zh-CN": "祀", "en-US": "jsspsi"}
+    },
+    {
+      "id": "si_boss",
+      "display_name": "祀（首领）",
+      "internal": "eny_0134_jsspsi",
+      "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/enemies/eny_0134_jsspsi_postmodel.prefab",
+      "aliases": ["jsspsi_boss", "祀Boss", "祀首领"],
+      "display_names": {"zh-CN": "祀（首领）", "en-US": "Si (Boss)"}
     },
     {
       "id": "chenpast",

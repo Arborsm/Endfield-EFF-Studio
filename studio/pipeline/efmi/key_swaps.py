@@ -73,6 +73,15 @@ def collect_key_swaps(sections: list[IniSection]) -> dict[str, dict]:
                     values.append(int(float(item)))
                 except ValueError:
                     pass
+            existing = key_swaps.get(variable)
+            if existing and existing['type'].casefold() == section.kv.get('type', '').casefold() == 'cycle':
+                # A menu button may select a single state of a keyboard cycle.
+                # Preserve the cycle's order and hotkey regardless of INI order.
+                previous = existing['values']
+                if len(values) <= 1 or (len(previous) > 1 and set(values) <= set(previous)):
+                    existing['values'] = list(dict.fromkeys([*previous, *values]))
+                    continue
+                values = list(dict.fromkeys([*values, *previous]))
             key_swaps[variable] = {
                 'section': section.name,
                 'key': section.kv.get('key', ''),

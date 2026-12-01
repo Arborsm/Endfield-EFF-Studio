@@ -14,6 +14,13 @@ def simple_swapkey_condition(obj, toggle_aliases, key_swaps=None):
     parts=[p.strip() for p in text.split('&&') if p.strip()]
     def _is_non_user_guard(expr):
         low=expr.lower()
+        render_flag = re.fullmatch(r'!?\(?(\$[\\\w]+)(?:\s*==\s*[01])?\)?', expr)
+        if render_flag and toggle_aliases.get(render_flag[1]) == ['draw_type']:
+            return True
+        if re.fullmatch(r'\$\\efmiv1\\enable_mods|\$\\efmiv1\\version\s*>=\s*\d+(?:\.\d+)?', low):
+            return True
+        if re.fullmatch(r'\(\s*draw_type\s*==\s*\d+(?:\s*\|\|\s*draw_type\s*==\s*\d+)*\s*\)', low):
+            return True
         guard = re.fullmatch(r'\(?\s*(\$[\\\w]+)\s*==\s*[01]\s*\)?', expr)
         if guard and toggle_aliases.get(guard[1]) == ['shader_pass']:
             return True

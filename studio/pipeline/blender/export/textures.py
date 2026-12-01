@@ -99,6 +99,134 @@ def bake_untinted_diffuse(base: Path, layers, cache_dir: Path, *, preserve_base_
     return target
 
 
+_SRGB_DXGI_FORMATS = frozenset({29, 72, 75, 78, 91, 99})
+
+
+def _read_uncompressed_rgba8_dds(path: Path):
+    """Read an uncompressed RGBA8/DXGI_28/DXGI_29 DDS directly without PIL."""
+    import numpy as np
+
+    if path.suffix.lower() != '.dds':
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if len(raw) < 128 or raw[:4] != b'DDS ':
+        return None
+    height, width = struct.unpack_from('<II', raw, 12)
+    pf_flags, fourcc, rgb_bits, r_mask, g_mask, b_mask, a_mask = struct.unpack_from('<I4sIIIII', raw, 80)
+    offset = None
+    if fourcc == b'DX10' and len(raw) >= 148:
+        dxgi_fmt = struct.unpack_from('<I', raw, 128)[0]
+        if dxgi_fmt in (28, 29):
+            offset = 148
+    elif (pf_flags & 0x40) and (pf_flags & 0x1) and rgb_bits == 32 and r_mask == 0x000000FF and g_mask == 0x0000FF00 and b_mask == 0x00FF0000 and a_mask == 0xFF000000:
+        offset = 128
+    if offset is None or width <= 0 or height <= 0:
+        return None
+    needed = width * height * 4
+    if len(raw) < offset + needed:
+        return None
+    return np.frombuffer(raw, dtype=np.uint8, offset=offset, count=needed).reshape(height, width, 4).copy()
+
+
+def _dds_is_srgb(path: Path) -> bool:
+    if path.suffix.lower() != '.dds':
+        return False
+    try:
+        with path.open('rb') as stream:
+            hdr = stream.read(148)
+    except OSError:
+        return False
+    if len(hdr) < 148 or hdr[:4] != b'DDS ':
+        return False
+    fourcc = struct.unpack_from('<4s', hdr, 84)[0]
+    if fourcc != b'DX10':
+        return False
+    return struct.unpack_from('<I', hdr, 128)[0] in _SRGB_DXGI_FORMATS
+
+
+def _decode_rgba(path: Path):
+    """Decode DDS/PNG/TGA to HxWx4 uint8 RGBA, working inside Blender without PIL."""
+    import tempfile
+
+    path = Path(path)
+    direct = _read_uncompressed_rgba8_dds(path)
+    if direct is not None:
+        return direct
+    pixels = load_rgba(path)
+    if pixels is not None:
+        return pixels
+    texconv = _find_texconv()
+    if texconv is None:
+        return None
+    target_fmt = 'R8G8B8A8_UNORM_SRGB' if _dds_is_srgb(path) else 'R8G8B8A8_UNORM'
+    with tempfile.TemporaryDirectory(prefix='eff_ttl_dec_') as tmp:
+        tmp_dir = Path(tmp)
+        cmd = [str(texconv), '-f', target_fmt, '-dx10', '-m', '1', '-y', '-nologo', '-o', str(tmp_dir), str(path)]
+        cp = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        produced = tmp_dir / (path.stem + '.dds')
+        if cp.returncode != 0 or not produced.is_file():
+            return None
+        return _read_uncompressed_rgba8_dds(produced)
+
+
+def _resize_plane_bilinear(plane, target_h: int, target_w: int):
+    """Pure-numpy bilinear resize of a 2D float32 plane."""
+    import numpy as np
+
+    src_h, src_w = plane.shape
+    if src_h == target_h and src_w == target_w:
+        return plane
+    ys = np.clip((np.arange(target_h, dtype=np.float32) + 0.5) * (src_h / target_h) - 0.5, 0.0, src_h - 1.0)
+    xs = np.clip((np.arange(target_w, dtype=np.float32) + 0.5) * (src_w / target_w) - 0.5, 0.0, src_w - 1.0)
+    y0 = np.floor(ys).astype(np.int32)
+    x0 = np.floor(xs).astype(np.int32)
+    y1 = np.minimum(y0 + 1, src_h - 1)
+    x1 = np.minimum(x0 + 1, src_w - 1)
+    wy = (ys - y0)[:, None]
+    wx = (xs - x0)[None, :]
+    top = plane[y0[:, None], x0[None, :]] * (1.0 - wx) + plane[y0[:, None], x1[None, :]] * wx
+    bot = plane[y1[:, None], x0[None, :]] * (1.0 - wx) + plane[y1[:, None], x1[None, :]] * wx
+    return top * (1.0 - wy) + bot * wy
+
+
+def bake_ttl_diffuse(base, mask, channel, opacity, cache_dir, *, invert=False):
+    """Preserve diffuse RGB and store saturate(alpha * mask) in straight alpha."""
+    import tempfile
+    import numpy as np
+
+    base_path = Path(base)
+    pixels = _decode_rgba(base_path)
+    if pixels is None or not 0 <= channel <= 3 or not np.isfinite(opacity):
+        raise ValueError('invalid TTL diffuse, mask channel or opacity')
+    if mask is None:
+        pixels[..., 3] = round(255 * max(0, min(1, opacity)))
+    else:
+        mask_rgba = _decode_rgba(Path(mask))
+        if mask_rgba is None:
+            raise ValueError(f'could not decode TTL mask {mask}')
+        values = mask_rgba[..., channel].astype(np.float32)
+        if values.shape != pixels.shape[:2]:
+            values = _resize_plane_bilinear(values, pixels.shape[0], pixels.shape[1])
+        if invert:
+            values = 255 - values
+        pixels[..., 3] = np.rint(np.clip(values * opacity, 0, 255)).astype(np.uint8)
+    payload = rgba8_unorm_dds(pixels, srgb=_dds_is_srgb(base_path) or base_path.suffix.lower() != '.dds')
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    target = cache_dir / ('TTL_' + hashlib.sha256(payload).hexdigest() + '.dds')
+    if not target.is_file():
+        with tempfile.NamedTemporaryFile(dir=cache_dir, delete=False) as stream:
+            tmp = Path(stream.name)
+        try:
+            tmp.write_bytes(payload)
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return target
+
+
 def ensure_eff_supported_texture(path: Path, prop: str, out_dir: Path) -> tuple[str, str | None]:
     supported,fmt_tag=_dds_is_eff_supported(path)
     if supported:

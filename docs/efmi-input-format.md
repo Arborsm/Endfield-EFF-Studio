@@ -317,3 +317,8 @@ mod 贴图常沿用官方命名，该表是分类器的第一优先级依据；`
 对于带 bit 30 打包标志的 16 字节 VB0，末尾 32 位字的低两个 10 位字段表示八面体法线，第三个 10 位字段表示切线方向，bit 31 表示手性。方宜 Component 4 的 39,795 个源顶点均有该标志。
 手写的 TextureOverride 可以仅声明原生 hash 和 match_index_count，将 drawindexedinstanced 委托给多级 CommandList。应跟踪最终绘制时的 IB/VB 绑定。只有纹理替换与 EFMI 框架调用的 DDS 包可以作为纯贴图跳过。
 语料预扫的 pose_t112 结构标记要求同一命令段绑定 cs-t110、cs-t111、cs-t112 和 cs-u5，对应基础顶点、蒙皮、姿态和输出。gs-t112 面板文字、ps-t112 遮罩与深度各自属于独立着色阶段。
+面板按钮可以先对命名空间变量加一，再在大于上限时回到起点。若仅一个命名空间声明该全局变量，局部绘制中的短变量名沿用同一值域。
+
+The SiBoss compute pass reads each mapping row as one global author joint followed by native-palette coefficients. Pool entries declare the row and column counts per component and source tier. Components may use joints outside their own mapping table. The full, mid, far and player-far streams address different native palettes.
+
+材质命令可以先把 DDS 资源绑定到 ResourceD、ResourceN、ResourceL，再由另一条命令写入像素着色器槽位。解析时按绘制顺序跟踪这些绑定。遇到条件分支时，各分支从入口处的材质开始，分支结束后的绘制继续使用实际选中分支的材质。

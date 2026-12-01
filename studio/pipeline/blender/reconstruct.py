@@ -162,6 +162,31 @@ def add_vertex_groups(obj, weights, blend_indices):
     obj['efmi_vertex_group_count'] = len(groups)
 
 
+def apply_boss_palette(obj, slot_map, component):
+    from mathutils import Matrix
+    from studio.pipeline.efmi.boss_palettes import bake_weights
+
+    rows = {**slot_map['boss_shared_rows'], **component['boss_rows']}
+    # Prefer this component's donor when the same native path occurs in
+    # multiple palettes. Combine identical paths before the four-weight limit.
+    paths = {int(slot): info['path'] for entry in slot_map['components'].values()
+             for slot, info in entry['slots'].items()}
+    canonical = {path: slot for slot, path in paths.items()}
+    canonical.update({info['path']: int(slot) for slot, info in component['slots'].items()})
+    rows = {key: [(canonical[paths[slot]], w) for slot, w in row] for key, row in rows.items()}
+    groups = {group.index: int(group.name[3:]) for group in obj.vertex_groups}
+    weights = np.zeros((len(obj.data.vertices), 4), dtype=np.float32)
+    indices = np.zeros(weights.shape, dtype=np.int32)
+    for vertex in obj.data.vertices:
+        for j, item in enumerate(vertex.groups):
+            weights[vertex.index, j] = item.weight
+            indices[vertex.index, j] = groups[item.group]
+    weights, indices = bake_weights(weights, indices, rows)
+    obj.vertex_groups.clear()
+    add_vertex_groups(obj, weights, indices)
+    obj.data.transform(Matrix.Scale(slot_map['boss_mesh_scale'], 4), shape_keys=True)
+
+
 def add_linear_shape_keys(obj, positions, src_ids, shape_keys):
     """Attach GIMI-style linear morph targets as relative Blender shape keys.
 
@@ -176,7 +201,8 @@ def add_linear_shape_keys(obj, positions, src_ids, shape_keys):
         return added
     if obj.data.shape_keys is None:
         obj.shape_key_add(name='Basis', from_mix=False)
-    for part, variable, dense_delta in shape_keys:
+    frames = {}
+    for part, variable, dense_delta, *weights in shape_keys:
         if len(dense_delta) <= int(src_ids.max()):
             continue
         local = dense_delta[src_ids].astype(np.float32).copy()
@@ -194,7 +220,13 @@ def add_linear_shape_keys(obj, positions, src_ids, shape_keys):
         key.slider_max = 1.0
         key.value = 0.0
         obj[f'efmi_shapekey_{part}_variable'] = variable
+        if weights:
+            frames.setdefault(variable, []).append({'key': key.name, 'weight': weights[0]})
         added.append(str(part))
+    if frames:
+        obj.data['eiem_blend_shapes_json'] = json.dumps([
+            {'name': name, 'frames': entries} for name, entries in frames.items()])
+        obj['efmi_interpolated_channels'] = json.dumps(sorted(frames))
     return added
 
 
@@ -411,6 +443,11 @@ def load_draw_shape_keys(mod_root, parsed):
         base = (mod_root / lk.base_filename).resolve()
         by_buffer.setdefault(base, []).append((lk.part, lk.variable, delta))
 
+    from studio.pipeline.efmi.packed_shapes import interpolated_draw_shapes, packed_draw_shapes
+    for base, shape in packed_draw_shapes(mod_root, parsed.all_sections, parsed.resources):
+        by_buffer.setdefault(base, []).append(shape)
+    for base, shape in interpolated_draw_shapes(mod_root, parsed.all_sections, parsed.resources):
+        by_buffer.setdefault(base, []).append(shape)
     return by_buffer
 
 

@@ -212,6 +212,8 @@ def _apply_bone_names_in_memory(slot_map_path: Path) -> None:
         comp = components.get(cid)
         if not comp:
             continue
+        if 'boss_rows' in comp:
+            br.apply_boss_palette(obj, slot_map, comp)
         off = int(comp['offset'])
         count = int(comp['count'])
         slots = comp['slots']

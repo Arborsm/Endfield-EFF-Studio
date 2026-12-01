@@ -193,7 +193,10 @@ def load_mesh_buffers(root: Path, parsed: ParsedMod, resource_names: dict[str, s
     ib = decode_indices(resource_path(root, res('ib')), res('ib'))
     vb0 = res('vb0')
     position_path = resource_path(root, vb0)
-    if vb0.stride == 24 and (vb0.format or '').upper().removeprefix('DXGI_FORMAT_') == 'R32G32B32_FLOAT':
+    if vb0.stride == 40:
+        rows = read_structured(position_path, 40).copy().view('<f4').reshape(-1, 10)
+        pos, normals, tangents = rows[:, :3].copy(), rows[:, 3:6].copy(), rows[:, 6:].copy()
+    elif vb0.stride == 24 and (vb0.format or '').upper().removeprefix('DXGI_FORMAT_') == 'R32G32B32_FLOAT':
         rows = read_structured(position_path, 24).copy().view('<f4').reshape(-1, 6)
         pos, normals = rows[:, :3].copy(), rows[:, 3:].copy()
         tangents = None

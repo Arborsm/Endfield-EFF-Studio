@@ -3,7 +3,7 @@
 Run inside the fully attached conversion scene:
 blender -b scene.blend -noaudio --python studio/pipeline/blender/audits/exported_bone_sources.py -- <slot_map> <package_dir> <out_json>
 """
-import bpy, sys, json, configparser, os
+import bpy, sys, json, configparser, os, re
 from pathlib import Path
 
 
@@ -99,7 +99,7 @@ for cid,entry in sorted(components.items()):
 cp=configparser.ConfigParser(interpolation=None); cp.optionxform=str; cp.read(package/'mod.ini',encoding='utf-8')
 rows=[]; mismatches=[]
 for obj in sorted([o for o in bpy.data.objects if o.type=='MESH' and 'efmi_component' in o],key=lambda o:o.name):
-    section='Mesh_Part'+obj.name.replace('=','_')
+    section='Mesh_Part'+re.sub(r'[^A-Za-z0-9_.-]', '_', obj.name)
     if not cp.has_section(section) or not cp[section].get('path'):
         continue
     payload=eiem_format.read_format3_mesh_resource(package/cp[section]['path'])
