@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- **Blend 步长 32 的蒙皮解码**：较新的 EFMI 导出（如 ChenQianyu/NeonQos）把 `vb2` 写成「4 个 float32 权重 + 4 个 u32 局部骨骼索引」，`decode_blend` 抛 `unsupported Blend stride 32` 后整个 component 被跳过——NeonQos 的裙子（`Replace S_actor_chen_cloth_03`）因此完全没有导出，游戏里残留的官方裙子看起来位置偏下。现已支持该布局（`float32x4+u32index4`）并补回归测试。
+
 ## [1.0.11-LinuxV1] - 2026-12-01
 
 合并上游 **v1.0.10 / v1.0.11** 的 Linux 移植版：桌面端（Tauri + WebKitGTK）与转换 CLI 仍可在 Linux 运行，Blender / AnimeStudio / `texconv.exe` 通过 Wine 调用。
