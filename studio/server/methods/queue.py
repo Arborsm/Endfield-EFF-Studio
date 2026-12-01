@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import itertools
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
 
 from studio.core.characters import auto_detect_character
-from studio.core.mod_library.drop import classify_and_prepare_drop
+from studio.core.mod_library.drop import STAGED_MARKER, classify_and_prepare_drop
 from studio.server.context import ServerContext
 from studio.server.methods.efmi import build_convert_command
 from studio.server.rpc import invalid_params
@@ -85,11 +86,59 @@ class SessionQueue:
             self._changed()
         return added
 
+    def _staged_root_for(self, mod_dir_raw: str) -> Path | None:
+        """Return the top-level ``work/dropped-efmi/<stem>`` staged dir if *mod_dir_raw* lives inside it."""
+        if not mod_dir_raw:
+            return None
+        staging_base = (self.ctx.data_root / 'work' / 'dropped-efmi').resolve()
+        try:
+            mod_path = Path(str(mod_dir_raw)).resolve()
+            rel = mod_path.relative_to(staging_base)
+        except (OSError, ValueError):
+            return None
+        if not rel.parts:
+            return None
+        candidate = staging_base / rel.parts[0]
+        if candidate.is_dir() and (candidate / STAGED_MARKER).is_file():
+            return candidate
+        return None
+
+    def _cleanup_unreferenced_staging(self, candidate_roots: list[Path]) -> None:
+        """Delete staged dropped-efmi folders that no active/failed/pending item still needs."""
+        if not candidate_roots:
+            return
+        with self._lock:
+            still_needed: set[str] = set()
+            for item in self._items:
+                if item.get('status') in ('pending', 'running', 'error', 'cancelled'):
+                    root = self._staged_root_for(str(item.get('modDir') or ''))
+                    if root is not None:
+                        still_needed.add(os.path.normcase(str(root)))
+        seen: set[str] = set()
+        for root in candidate_roots:
+            key = os.path.normcase(str(root))
+            if key in seen or key in still_needed:
+                continue
+            seen.add(key)
+            if root.is_dir() and (root / STAGED_MARKER).is_file():
+                shutil.rmtree(root, ignore_errors=True)
+
     def remove(self, queue_id: str) -> bool:
+        removed_roots: list[Path] = []
         with self._lock:
             before = len(self._items)
-            self._items = [i for i in self._items if i['queueId'] != queue_id or i['status'] == 'running']
+            kept = []
+            for i in self._items:
+                if i['queueId'] == queue_id and i['status'] != 'running':
+                    sr = self._staged_root_for(str(i.get('modDir') or ''))
+                    if sr is not None:
+                        removed_roots.append(sr)
+                else:
+                    kept.append(i)
+            self._items = kept
         changed = len(self._items) != before
+        if removed_roots:
+            self._cleanup_unreferenced_staging(removed_roots)
         if changed:
             self._changed()
         return changed
@@ -111,16 +160,26 @@ class SessionQueue:
         return changed
 
     def clear(self, only_finished: bool = False) -> int:
+        removed_roots: list[Path] = []
         with self._lock:
             before = len(self._items)
-            if only_finished:
-                self._items = [
-                    i for i in self._items
-                    if i.get('status') not in ('done', 'error', 'cancelled')
-                ]
-            else:
-                self._items = [i for i in self._items if i.get('status') == 'running']
+            kept = []
+            for i in self._items:
+                drop_it = (
+                    i.get('status') in ('done', 'error', 'cancelled')
+                    if only_finished
+                    else i.get('status') != 'running'
+                )
+                if drop_it:
+                    sr = self._staged_root_for(str(i.get('modDir') or ''))
+                    if sr is not None:
+                        removed_roots.append(sr)
+                else:
+                    kept.append(i)
+            self._items = kept
             cleared = before - len(self._items)
+        if removed_roots:
+            self._cleanup_unreferenced_staging(removed_roots)
         if cleared:
             self._changed()
         return cleared
@@ -207,6 +266,10 @@ class SessionQueue:
                 status = 'done' if job.status == 'done' else ('cancelled' if job.status == 'cancelled' else 'error')
                 artifacts = dict(getattr(job, 'artifacts', {}) or {})
                 self._set_item(item['queueId'], status=status, error=job.error or '', artifacts=artifacts)
+                if status == 'done':
+                    sr = self._staged_root_for(str(item.get('modDir') or ''))
+                    if sr is not None:
+                        self._cleanup_unreferenced_staging([sr])
             except Exception as exc:  # noqa: BLE001 - item isolation
                 self._set_item(item['queueId'], status='error', error=str(exc))
             self._current_job = None

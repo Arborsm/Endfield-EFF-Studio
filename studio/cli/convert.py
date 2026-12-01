@@ -287,12 +287,69 @@ def run_windows_tool(exe, args, log, dry=False, needs_display=True):
     run(cmd, log, dry, env=env)
 
 
+_INDEX_VERIFY_TTL_SECONDS = 1800.0  # Skip redundant index checks within 30 minutes
+
+
+def _index_recently_verified(workspace: Path, game: Path) -> bool:
+    current_index = workspace / 'index' / 'endfield_assets.eidx'
+    stamp_file = workspace / 'index' / '.last-verified.json'
+    if not current_index.is_file() or not stamp_file.is_file():
+        return False
+    try:
+        doc = json.loads(stamp_file.read_text(encoding='utf-8'))
+        st = current_index.stat()
+        return (
+            isinstance(doc, dict)
+            and doc.get('game') == str(Path(game).resolve())
+            and doc.get('mtime_ns') == st.st_mtime_ns
+            and doc.get('size') == st.st_size
+            and (time.time() - float(doc.get('verified_at') or 0)) < _INDEX_VERIFY_TTL_SECONDS
+        )
+    except Exception:
+        return False
+
+
+def _record_index_verified(workspace: Path, game: Path) -> None:
+    current_index = workspace / 'index' / 'endfield_assets.eidx'
+    stamp_file = workspace / 'index' / '.last-verified.json'
+    if not current_index.is_file():
+        return
+    try:
+        st = current_index.stat()
+        stamp_file.parent.mkdir(parents=True, exist_ok=True)
+        stamp_file.write_text(
+            json.dumps({
+                'game': str(Path(game).resolve()),
+                'mtime_ns': st.st_mtime_ns,
+                'size': st.st_size,
+                'verified_at': time.time(),
+            }),
+            encoding='utf-8',
+        )
+    except Exception:
+        pass
+
+
 def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False, regenerate=False, workspace=None, resolver=None):
     """Generate one unpacked official .eff source package with AnimeStudio."""
     target = Path(target).resolve()
     if (target / 'mod.ini').is_file() and not regenerate:
         print('[source] existing', target, flush=True)
         return target
+    if not regenerate and not dry:
+        from studio.core.official_sources import is_valid_official_package, legacy_hashed_package_path
+        legacy = legacy_hashed_package_path(data_root(), prefab)
+        if legacy != target and is_valid_official_package(legacy):
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(legacy), str(target))
+                if legacy.parent.is_dir() and not any(legacy.parent.iterdir()):
+                    legacy.parent.rmdir()
+                write_source_info(target, prefab)
+                print('[source] reused legacy viewer package:', target, flush=True)
+                return target
+            except OSError:
+                pass
     if target.exists() and not regenerate:
         raise RuntimeError(f'source target exists but is not a valid unpacked .eff directory: {target}')
     stem = Path(prefab).stem
@@ -336,33 +393,53 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
                 except Exception:
                     pass
 
-    print('[source] updating AnimeStudio index in', workspace, flush=True)
-    index_log = Path(log).with_name('source-index-update.log')
     if dry:
-        run([animestudio, '--update-eff-index', game, workspace], index_log, dry=True)
-    else:
+        run([animestudio, '--update-eff-index', game, workspace], Path(log).with_name('source-index-update.log'), dry=True)
+    elif regenerate or not _index_recently_verified(workspace, Path(game)):
+        print('[source] updating AnimeStudio index in', workspace, flush=True)
+        index_log = Path(log).with_name('source-index-update.log')
         rc = run_index_update_streamed(animestudio, game, workspace, ROOT, log_file=index_log)
         if rc:
             raise RuntimeError(f'AnimeStudio index update failed ({rc}): {index_log}')
+        _record_index_verified(workspace, Path(game))
+    else:
+        print('[source] AnimeStudio index recently verified; skipping redundant index scan', flush=True)
 
-    export_args = ['--export-eff-prefab', game, workspace, prefab, staging]
     print('[source] generating', target, 'from', prefab, flush=True)
     emit_progress(stage='source', name=tr('cli.progress.export_official_source', stem=stem), percent=85)
-    run_windows_tool(animestudio, export_args, log, dry)
+
+    exported_in_process = False
+    if not dry and pc.NATIVE_WINDOWS:
+        try:
+            from studio.core.endfield_exporter import endfield_exporter
+            exporter = endfield_exporter(Path(animestudio).parent, Path(game), workspace)
+            expected.parent.mkdir(parents=True, exist_ok=True)
+            exporter.export_prefab_package(prefab, expected)
+            exported_in_process = (expected / 'mod.ini').is_file()
+        except Exception as exc:
+            print('[source] in-process exporter unavailable, falling back to AnimeStudio CLI:', exc, flush=True)
+
+    if not exported_in_process:
+        export_args = ['--export-eff-prefab', game, workspace, prefab, staging]
+        run_windows_tool(animestudio, export_args, log, dry)
     if dry:
         return target
-    if not (expected / 'mod.ini').is_file():
-        raise RuntimeError(f'AnimeStudio did not produce expected source package: {expected}')
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target.exists():
-        backup = target.with_name(target.name + '.backup-' + time.strftime('%Y%m%d-%H%M%S'))
-        shutil.move(str(target), str(backup))
-        print('[source] previous source moved to', backup, flush=True)
-    shutil.move(str(expected), str(target))
     try:
-        write_source_info(target, prefab)
-    except Exception as exc:
-        print('[source] WARNING failed to write source version marker:', exc, flush=True)
+        if not (expected / 'mod.ini').is_file():
+            raise RuntimeError(f'AnimeStudio did not produce expected source package: {expected}')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            backup = target.with_name(target.name + '.backup-' + time.strftime('%Y%m%d-%H%M%S'))
+            shutil.move(str(target), str(backup))
+            print('[source] previous source moved to', backup, flush=True)
+        shutil.move(str(expected), str(target))
+        try:
+            write_source_info(target, prefab)
+        except Exception as exc:
+            print('[source] WARNING failed to write source version marker:', exc, flush=True)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
     emit_progress(stage='source', name=tr('cli.progress.official_source_ready', stem=stem), percent=100)
     print('[source] generated', target, flush=True)
     return target
@@ -807,6 +884,7 @@ def main():
         except Exception as exc:
             print('[export] WARNING failed to write export manifest:', exc, flush=True)
 
+    final_out = out
     if args.install:
         target_root = rel_or_abs(args.install).resolve()
         is_library = target_root.name.lower() == 'mod_library'
@@ -818,14 +896,24 @@ def main():
             target_root.mkdir(parents=True, exist_ok=True)
             if target.exists():
                 shutil.rmtree(target)
-            shutil.copytree(out, target)
+            # Avoid leaving a permanent duplicate in outputs/exports when --out
+            # was not explicitly requested by the user.
+            if not args.out:
+                try:
+                    shutil.move(str(out), str(target))
+                except OSError:
+                    shutil.copytree(out, target)
+                    shutil.rmtree(out, ignore_errors=True)
+                final_out = target
+            else:
+                shutil.copytree(out, target)
             if is_library:
                 for ini_file in target.rglob('mod.ini'):
                     if ini_file.is_file():
                         ini_file.rename(ini_file.with_name('mod.ini.off'))
         print('INSTALLED', target, flush=True)
     emit_progress(stage='pipeline', step='done', name=tr('cli.progress.conversion_complete'), percent=100)
-    print('DONE', out)
+    print('DONE', final_out)
     print('WORK', work)
     print('LOGS', logs)
     print('REPORTS', reports)

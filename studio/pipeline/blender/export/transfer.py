@@ -182,31 +182,28 @@ def repair_degenerate_triangles(objects):
         pos_area=np.einsum('ij,ij->i',cross,cross)
         uv_bad=np.zeros(ntris,dtype=bool) if uv_det is None else ((~np.isfinite(uv_det))|(np.abs(uv_det)<1e-8))
         pos_bad=(~np.isfinite(pos_area))|(pos_area<1e-14)
-        bad=np.flatnonzero(uv_bad|pos_bad)
-        uv_fixed=0; pos_fixed=0; normal_fixed=0
-        if len(bad):
-            for t in bad:
-                if uv is not None and uv_bad[t]:
-                    # Non-finite corner UVs stay broken when only neighbours are nudged;
-                    # sanitise them first, then spread the triangle open.
-                    for li in tri_loops[t]:
-                        if not np.isfinite(uv[li]).all():
-                            uv[li]=(0.0,0.0)
-                    uv[tri_loops[t,1]]+=np.array([1e-4,0.0],dtype=np.float32)
-                    uv[tri_loops[t,2]]+=np.array([0.0,1e-4],dtype=np.float32)
-                    uv_fixed+=1
-                if pos_bad[t]:
-                    for vi in tri_verts[t]:
-                        if not np.isfinite(pos[vi]).all():
-                            pos[vi]=(0.0,0.0,0.0)
-                    pos[tri_verts[t,1]]+=np.array([1e-5,0.0,0.0],dtype=np.float32)
-                    pos[tri_verts[t,2]]+=np.array([0.0,1e-5,0.0],dtype=np.float32)
-                    pos_fixed+=1
-            if uv is not None and uv_fixed:
-                uv_layer.data.foreach_set('uv',uv.reshape(-1))
-            if pos_fixed:
-                mesh.vertices.foreach_set('co',pos.reshape(-1))
-                mesh.update()
+        uv_fixed=int(uv_bad.sum()) if uv is not None else 0
+        pos_fixed=int(pos_bad.sum())
+        normal_fixed=0
+        if uv is not None and uv_fixed:
+            bad_uv_loops=tri_loops[uv_bad]
+            bad_uv_flat=bad_uv_loops.reshape(-1)
+            nonfinite_uv=~np.isfinite(uv[bad_uv_flat]).all(axis=1)
+            if nonfinite_uv.any():
+                uv[bad_uv_flat[nonfinite_uv]]=0.0
+            np.add.at(uv,(bad_uv_loops[:,1],0),np.float32(1e-4))
+            np.add.at(uv,(bad_uv_loops[:,2],1),np.float32(1e-4))
+            uv_layer.data.foreach_set('uv',uv.reshape(-1))
+        if pos_fixed:
+            bad_pos_verts=tri_verts[pos_bad]
+            bad_pos_flat=bad_pos_verts.reshape(-1)
+            nonfinite_pos=~np.isfinite(pos[bad_pos_flat]).all(axis=1)
+            if nonfinite_pos.any():
+                pos[bad_pos_flat[nonfinite_pos]]=0.0
+            np.add.at(pos,(bad_pos_verts[:,1],0),np.float32(1e-5))
+            np.add.at(pos,(bad_pos_verts[:,2],1),np.float32(1e-5))
+            mesh.vertices.foreach_set('co',pos.reshape(-1))
+            mesh.update()
         # Zero / non-finite custom normals leave the corner unrecoverable in
         # upstream tangent generation (`normal_length == 0`). Replace them with
         # the face normal, preserving every other authored split normal.
@@ -221,13 +218,9 @@ def repair_degenerate_triangles(objects):
                 pn=np.empty(npolys*3,dtype=np.float32)
                 mesh.polygons.foreach_get('normal',pn)
                 pn=pn.reshape(-1,3)
-                lstart=np.empty(npolys,dtype=np.int32)
                 ltot=np.empty(npolys,dtype=np.int32)
-                mesh.polygons.foreach_get('loop_start',lstart)
                 mesh.polygons.foreach_get('loop_total',ltot)
-                loop_poly=np.empty(nloops,dtype=np.int32)
-                for pi in range(npolys):
-                    loop_poly[lstart[pi]:lstart[pi]+ltot[pi]]=pi
+                loop_poly=np.repeat(np.arange(npolys,dtype=np.int32),ltot)
                 cn[bad_n]=pn[loop_poly[bad_n]]
                 mesh.normals_split_custom_set([tuple(v) for v in cn])
                 mesh.update()

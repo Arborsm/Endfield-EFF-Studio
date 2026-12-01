@@ -10,14 +10,21 @@
 - **3D 查看器多生态直览**：查看器支持直接加载 **EFMI** 与 **BEM** 模组包，补齐骨骼动画回放、开关/变体切换与形变滑条；模组包选择器新增 BEM / EFMI 生态分区与徽章。
 - **XXMI Launcher 与 Better Endfield Next 一键安装接入**：依赖页与后台任务新增 XXMI Launcher（EFMI）与 Better Endfield Next（BEM）自动探测、版本更新检测与一键安装/卸载流程。
 - **GameBanana 模组站多生态下载路由**：下载中心与详情页根据识别结果（EFF / EFMI / BEM）自动分流至对应生态库或转换队列。
+- **缓存与存储管理面板**：新增 `studio/core/cache_manager.py` 与 `app.cacheSummary` / `app.clearCache` RPC，依赖页新增「缓存与存储管理」卡片，按类别展示暂存解压、导出副本、AnimeStudio 原始 `.ab` 缓存、贴图缓存等磁盘占用，支持一键安全清理或单项清理。
 
 ### 变更
+- **官方角色解包资产统一收口**：新增 `studio/core/official_sources.py` 作为唯一权威路径解析器——官方模型查看器与转换器现在共用 `inputs/eff-character-sources/<stem>.eff`（不再把角色解包到互不相通的 `work/viewer-official/<hash>/`），并自动兼容迁移旧版散落解包，彻底消除双份解包与 Mod 预览缺失原版头/发/贴图的问题。
+- **转换与暂存去重**：`convert.py` 使用 `--install` 且未显式指定 `--out` 时直接移入目标模组库，不再在 `outputs/exports/` 留下永久双份副本；拖入压缩包直接解压进暂存区后原子重命名（免二次全盘拷贝），批量队列转换完成或移除/清空时自动回收对应 `work/dropped-efmi/` 暂存目录；`work/viewer-tex-v2` 增加 512 MiB LRU 上限并清理废弃的 v1 `viewer-tex` 目录。
 - **首页与侧栏导航重构**：首页改为面向三加载器的统一总览，状态矩阵一目了然；侧栏采用按三加载器分组（EFF / EFMI / BEM）+ 通用工具区（3D 查看器、模组站、依赖管理、日志、设置）的导航结构，取代顶部 Tab 切换。
 - **依赖页按三加载器分栏展示**：依赖页拆分为 EFF / EFMI / BEM 三个清晰分区，直接显示各组件当前版本与最新可更新状态。
 - **EFMI / BEM 模组库 UI 与 EFF 模组库对齐**：抽离 `UnifiedLibraryView`，让 EFMI 与 BEM 模组库拥有与 EFF 模组库一致的角色筛选侧栏、4:3 卡片网格/列表双视图、启停控制与工具栏体验。
 - **EFF Mod Switcher 默认热键统一为 `END`**：将 `eff_mod_switcher.ini` 配置模板及界面全部提示文案从 `F9` 统一更新为 `END`（与插件默认实现及文档一致），并支持自动读取已有 `eff_mod_switcher.ini` 中的实际 `toggle_key`。
 
 ### 修复
+- **后端连接变慢与启动探测风暴**：`find_eff_native_tools()` 本地命中后立即返回，不再无条件扫描 `~/Games` 与 `%LOCALAPPDATA%`；`_blender_unicodedata_file()` 在 Windows 下短路返回，跳过 Linux `.so` glob；服务端为轻量握手/元数据 RPC 分配独立快车道，并通过 4 秒短 TTL 单飞缓存合并并发 `probe_all()`；首页 `HomePage` / `UpdatesCard` / `MigrationBanner` 等待 `backendState === 'ready'` 后再发起探测，消除握手排队卡顿。
+- **角色自动识别漏判与 CrossIB 误判为洛茜**：内置 37 个角色（含 `zhuangfangyi_ult`）的静态 EFMI IB 哈希与 LOD0 网格索引指纹表（`config/character_fingerprints.json`），无需预先解包即可精准识别无名/外文 Mod（如 `Velvet Reverie`、`管理员 基石`、`NEUROLINKFANGYI`、`티폰_스쿨미즈`、`Zhuang Fangyi Ultimate`）；别名匹配改为词边界 + 去空格规范化并跳过 `CrossIBClassifier.ini` 等辅助脚本，彻底修复 `CrossIBClassifier` 误匹配 `rossi` 导致莱万汀 Mod 被错当洛茜转换的问题。
+- **3D 查看器官方干员目录缺失头像与中文名**：修复 `viewer.listPackages` 遍历 `prefab_catalog` 时漏掉 `category == 'operator'` 的 `roster` 查表分支，全部 36 位官方干员均正常显示头像与本地化名称；`prefab_catalog` 扫描结果持久化缓存到 `work/cache/prefab-catalog.json`（按 `eidx` mtime+size 失效），冷启动列表耗时由 ~3.3s 降至 ~0.47s。
+- **转换解包与导出前耗时优化**：`generate_eff_source()` 复用 30 分钟内的索引校验时间戳跳过重复 `--update-eff-index`、Windows 下优先使用进程内 `endfield_exporter` 并在完成后清理 staging；`repair_degenerate_triangles()` 全面 NumPy 向量化，消除数万退化三角的纯 Python 循环开销。
 - **依赖安装并发竞态导致 Blender/压缩包损坏**：`deps.install` 新增按资源锁组的 single-flight 互斥去重（含 `shared-tools` 对 `blender`/`eff_addon`、`index` 对 `animestudio` 的跨依赖锁）；`component='all'` 与前端一键补全改为单进程顺序执行 `install-all`；下载改写唯一 `.part` 临时文件并在 SHA-256 校验通过后原子 `os.replace`，解压改用唯一 `.extracting` staging 目录。
 - **EFMI 3D 查看器缓存暴涨**：通过 `compact_indexed_mesh` 顶点紧缩、相同几何 `.mesh` 去重与 512 MB LRU 缓存清理，修复大型多绘制 EFMI Mod 查看器缓存膨胀问题（实测样本由 40.2 GB 降至 ~17.7 MB）。
 - **EFF 运行时禁用态误报为未安装**：当游戏目录下存在 `eff.dll.disabled` 时，探测结果正确识别为“已安装（已禁用）”而非“未安装”，并在安装/卸载时同步清理残留文件。

@@ -1,6 +1,7 @@
 """Local AnimeStudio prefab catalog and on-demand EFF packages."""
 from functools import lru_cache
 import hashlib
+import json
 import mmap
 from pathlib import Path
 import re
@@ -10,6 +11,12 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Lock
 
+from studio.core.official_sources import (
+    canonical_package_path,
+    is_character_source_prefab,
+    is_valid_official_package,
+    legacy_hashed_package_path,
+)
 from studio.paths import resolve_deps_dir
 
 _PREFIX = 'assets/beyond/dynamicassets/gameplay/'
@@ -116,17 +123,99 @@ def _paths(index: Path, mtime: int, size: int) -> dict[str, str]:
     return paths
 
 
+_CATALOG_CACHE_VERSION = 1
+
+
+def _catalog_cache_path(root: Path) -> Path:
+    return Path(root) / 'work' / 'cache' / 'prefab-catalog.json'
+
+
+def _read_catalog_cache(root: Path, index: Path, mtime: int, size: int) -> dict[str, str] | None:
+    cache_file = _catalog_cache_path(root)
+    if not cache_file.is_file():
+        return None
+    try:
+        doc = json.loads(cache_file.read_text(encoding='utf-8'))
+        if (
+            isinstance(doc, dict)
+            and doc.get('version') == _CATALOG_CACHE_VERSION
+            and doc.get('index') == str(index.resolve())
+            and doc.get('mtime') == mtime
+            and doc.get('size') == size
+            and isinstance(doc.get('paths'), dict)
+        ):
+            return {str(k): str(v) for k, v in doc['paths'].items()}
+    except Exception:
+        return None
+    return None
+
+
+def _write_catalog_cache(root: Path, index: Path, mtime: int, size: int, paths: dict[str, str]) -> None:
+    cache_file = _catalog_cache_path(root)
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_file.with_suffix('.tmp')
+        tmp.write_text(
+            json.dumps(
+                {
+                    'version': _CATALOG_CACHE_VERSION,
+                    'index': str(index.resolve()),
+                    'mtime': mtime,
+                    'size': size,
+                    'paths': paths,
+                },
+                ensure_ascii=False,
+            ),
+            encoding='utf-8',
+        )
+        tmp.replace(cache_file)
+    except Exception:
+        pass
+
+
+@lru_cache(maxsize=3)
+def _paths_cached(root: str, index: Path, mtime: int, size: int) -> dict[str, str]:
+    cached = _read_catalog_cache(Path(root), index, mtime, size)
+    if cached is not None:
+        return cached
+    paths = _paths(index, mtime, size)
+    _write_catalog_cache(Path(root), index, mtime, size, paths)
+    return paths
+
+
 def prefab_catalog(root: Path) -> dict[str, str]:
     index = resolve_deps_dir(root) / 'animestudio-workspace/index/endfield_assets.eidx'
     if not index.is_file():
         return {}
     stat = index.stat()
-    return _paths(index, stat.st_mtime_ns, stat.st_size)
+    return _paths_cached(str(Path(root).resolve()), index, stat.st_mtime_ns, stat.st_size)
 
 
 def package_path(root: Path, prefab: str) -> Path:
-    digest = hashlib.sha256(prefab.encode()).hexdigest()[:20]
-    return root / 'work' / 'viewer-official' / digest / (Path(prefab).stem + '.eff')
+    return canonical_package_path(root, prefab)
+
+
+def _adopt_legacy_package(root: Path, prefab: str, target: Path) -> bool:
+    """Reuse or migrate a character package previously unpacked under work/viewer-official/<hash>."""
+    if is_valid_official_package(target):
+        return True
+    legacy = legacy_hashed_package_path(root, prefab)
+    if legacy == target or not is_valid_official_package(legacy):
+        return False
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            shutil.move(str(legacy), str(target))
+            # Clean empty hash bucket directory if nothing else lives there
+            try:
+                if legacy.parent.is_dir() and not any(legacy.parent.iterdir()):
+                    legacy.parent.rmdir()
+            except OSError:
+                pass
+            return is_valid_official_package(target)
+    except OSError:
+        return False
+    return False
 
 
 def export_package(root: Path, prefab: str, configured_game: str | None) -> Path:
@@ -134,8 +223,11 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
         raise ValueError('Prefab is absent from the local AnimeStudio index')
     target = package_path(root, prefab)
     with _export_lock:
-        if (target / 'mod.ini').is_file():
+        if _adopt_legacy_package(root, prefab, target):
             return target
+        legacy = legacy_hashed_package_path(root, prefab)
+        if legacy != target and is_valid_official_package(legacy):
+            return legacy
         from studio.deps.resolver import DependencyResolver
         resolver = DependencyResolver(root, interactive=False, allow_download=False)
 
@@ -182,4 +274,10 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
             ready = Path(publish) / 'package'
             shutil.copytree(result, ready)
             ready.rename(target)
+            if is_character_source_prefab(prefab):
+                try:
+                    from studio.core.source_versions import write_source_info
+                    write_source_info(target, prefab)
+                except Exception:
+                    pass
     return target

@@ -185,7 +185,25 @@
     "ecoTabsLabel": "Dependencies by ecosystem",
     "efmiRuntimeCard": "XXMI / EFMI Runtime & Paths",
     "bemRuntimeCard": "Better Endfield (BEM) Runtime & Paths",
-    "efmiNoExtraTools": "EFMI is the native source-mod ecosystem. Only XXMI Launcher and your EFMI Mods folder are needed — no Blender or converter tools required."
+    "efmiNoExtraTools": "EFMI is the native source-mod ecosystem. Only XXMI Launcher and your EFMI Mods folder are needed — no Blender or converter tools required.",
+    "cacheTitle": "Cache & Storage",
+    "cacheSummaryLine": "Total {{total}} · Safely reclaimable {{reclaimable}}",
+    "cacheHint": "Inspect and clean temporary extracts, texture caches, and AnimeStudio bundle caches.",
+    "cacheCleanSafe": "Clean Safe Caches",
+    "cacheClearOne": "Clear",
+    "cacheFiles": "files",
+    "cache": {
+      "droppedEfmi": "Dropped Archive Staging (work/dropped-efmi)",
+      "exports": "Conversion Export Copies (outputs/exports)",
+      "convertWork": "Conversion Work & Logs (work/convert)",
+      "officialBlend": "Official Character .blend Cache",
+      "viewerTex": "3D Viewer Texture Cache (viewer-tex)",
+      "viewerCache": "EFMI/BEM Viewer Mesh Cache",
+      "viewerOfficial": "Non-Character Official Viewer Cache",
+      "animestudioBundles": "AnimeStudio Raw .ab Bundle Cache",
+      "downloads": "Installer & Download Cache",
+      "officialSources": "Official Character Base Packages (eff-character-sources)"
+    }
   },
   "logs": {
     "title": "Logs",

@@ -185,7 +185,25 @@
     "ecoTabsLabel": "按生态查看依赖",
     "efmiRuntimeCard": "XXMI / EFMI 运行环境与路径",
     "bemRuntimeCard": "Better Endfield (BEM) 运行环境与路径",
-    "efmiNoExtraTools": "EFMI 生态为原生源模组模式，仅需 XXMI Launcher 与 EFMI Mods 目录，无需安装 Blender 或转换工具。"
+    "efmiNoExtraTools": "EFMI 生态为原生源模组模式，仅需 XXMI Launcher 与 EFMI Mods 目录，无需安装 Blender 或转换工具。",
+    "cacheTitle": "缓存与存储管理",
+    "cacheSummaryLine": "总计 {{total}} · 可安全清理 {{reclaimable}}",
+    "cacheHint": "查看并清理临时解压、贴图缓存、AnimeStudio 包缓存等磁盘占用。",
+    "cacheCleanSafe": "一键清理安全缓存",
+    "cacheClearOne": "清理",
+    "cacheFiles": "个文件",
+    "cache": {
+      "droppedEfmi": "拖入暂存目录 (work/dropped-efmi)",
+      "exports": "转换导出副本 (outputs/exports)",
+      "convertWork": "转换中间文件与日志 (work/convert)",
+      "officialBlend": "官方角色 .blend 缓存",
+      "viewerTex": "3D 预览贴图缓存 (viewer-tex)",
+      "viewerCache": "EFMI/BEM 预览网格缓存",
+      "viewerOfficial": "非角色官方预览解包缓存",
+      "animestudioBundles": "AnimeStudio 原始 .ab 包缓存",
+      "downloads": "安装包与下载缓存",
+      "officialSources": "官方角色解包底座 (eff-character-sources)"
+    }
   },
   "logs": {
     "title": "日志",

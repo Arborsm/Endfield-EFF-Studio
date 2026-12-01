@@ -246,7 +246,7 @@
       "display_name": "庄方宜",
       "internal": "chr_0030_zhuangfy",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0030_zhuangfy_postmodel.prefab",
-      "aliases": ["zhuangfangyi", "zhuangfy", "庄方宜"],
+      "aliases": ["zhuangfangyi", "zhuang fangyi", "zhuangfy", "fangyi", "庄方宜"],
       "display_names": {"zh-CN": "庄方宜", "en-US": "Zhuang Fangyi"}
     },
     {
@@ -254,7 +254,7 @@
       "display_name": "庄方宜（大招）",
       "internal": "chr_0030_zhuangfy_ult",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0030_zhuangfy_ult_postmodel.prefab",
-      "aliases": ["zhuangfy_ult", "庄方宜大招"],
+      "aliases": ["zhuangfy_ult", "zhuangfangyi_ult", "zhuang fangyi ultimate", "庄方宜大招"],
       "display_names": {"zh-CN": "庄方宜（大招）", "en-US": "Zhuang Fangyi (Ultimate)"}
     },
     {
@@ -286,7 +286,7 @@
       "display_name": "提弗洛斯",
       "internal": "chr_0034_typhoea",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0034_typhoea_postmodel.prefab",
-      "aliases": ["typhoea", "typhoeus", "typhon", "提弗洛斯", "提丰"],
+      "aliases": ["typhoea", "typhoeus", "typhon", "提弗洛斯", "提丰", "티폰"],
       "display_names": {"zh-CN": "提弗洛斯", "en-US": "Typhoea"}
     },
     {

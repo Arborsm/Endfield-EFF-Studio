@@ -831,10 +831,16 @@ def register(registry: dict) -> None:
         # viewer can reconstruct them through the same EFFMESH/EFFMAT path.
         companions = []
         actor = str(model.get('actor') or '').strip().lower()
-        source_root = (ctx.data_root / 'inputs' / 'eff-character-sources').resolve()
+        from studio.core.official_sources import find_official_character_source, find_official_companions
+        resource_root = getattr(ctx, 'resource_root', None)
         if model['replaces'] and actor and re.fullmatch(r'[a-z0-9_]+', actor):
             base_key = resolve_character_key(actor)
-            base_dir = source_root / (base_key + '_postmodel.eff') if base_key else None
+            base_dir = find_official_character_source(
+                ctx.data_root,
+                internal=base_key or '',
+                actor=actor,
+                resource_root=resource_root,
+            )
             if base_dir and base_dir != pkg_dir and (base_dir / 'mod.ini').is_file():
                 base = describe_package(base_dir)
                 by_asset = {part['sourceAsset'].casefold(): part for part in base['parts'].values()
@@ -864,26 +870,20 @@ def register(registry: dict) -> None:
                                 texCacheRootId=tex_cache_root_id)
                     base['toonTextures'] = _resolve_toon_textures(ctx, base)
                     model['baseParts'] = base
-        if actor and source_root.is_dir():
-            patterns = [
-                f'abilityentity_chr_*_{actor}_*_postmodel.eff',
-                f'abilityentity_*_{actor}_*_postmodel.eff',
-            ]
+        if actor:
             seen = set()
-            for pattern in patterns:
-                for comp_dir in sorted(source_root.glob(pattern)):
-                    comp_dir = comp_dir.resolve()
-                    if comp_dir in seen or comp_dir == pkg_dir or not (comp_dir / 'mod.ini').is_file():
-                        continue
-                    seen.add(comp_dir)
-                    comp_model = describe_package(comp_dir)
-                    comp_root_id = ctx.register_dynamic_root('viewer-companion', comp_dir)
-                    comp_model['rootId'] = comp_root_id
-                    comp_model['packageDir'] = str(comp_dir)
-                    comp_model['texCacheDir'] = str(cache_dir)
-                    comp_model['texCacheRootId'] = tex_cache_root_id
-                    comp_model['toonTextures'] = _resolve_toon_textures(ctx, comp_model)
-                    companions.append(comp_model)
+            for comp_dir in find_official_companions(ctx.data_root, actor, resource_root=resource_root):
+                if comp_dir in seen or comp_dir == pkg_dir:
+                    continue
+                seen.add(comp_dir)
+                comp_model = describe_package(comp_dir)
+                comp_root_id = ctx.register_dynamic_root('viewer-companion', comp_dir)
+                comp_model['rootId'] = comp_root_id
+                comp_model['packageDir'] = str(comp_dir)
+                comp_model['texCacheDir'] = str(cache_dir)
+                comp_model['texCacheRootId'] = tex_cache_root_id
+                comp_model['toonTextures'] = _resolve_toon_textures(ctx, comp_model)
+                companions.append(comp_model)
         if companions:
             model['companions'] = companions
         return model
@@ -950,6 +950,11 @@ def register(registry: dict) -> None:
                     import shutil
                     shutil.copyfile(produced, tmp_out)
                 tmp_out.replace(out)
+                try:
+                    from studio.core.cache_manager import trim_viewer_tex_cache
+                    trim_viewer_tex_cache(cache_dir)
+                except Exception:
+                    pass
         root_id = ctx.register_dynamic_root('viewer-texcache-v2', cache_dir)
         return {'rootId': root_id, 'relativePath': out.name, 'cached': True}
 
@@ -1197,44 +1202,40 @@ def register(registry: dict) -> None:
 
         order = {'mods': 0, 'bem': 1, 'efmi': 2, 'exports': 3, 'library': 4, 'official': 5}
 
+        from studio.core.official_sources import iter_official_source_dirs
         from studio.core.viewer_index import FACILITY_ORDER, MAJOR_POSTMODELS, OPERATOR_ORDER, PROP_ORDER, WEAPON_ORDER, prefab_catalog, package_path
 
-        official_roots: list[Path] = [ctx.data_root / 'inputs' / 'eff-character-sources']
-        if resource_root and Path(resource_root) != ctx.data_root:
-            official_roots.append(Path(resource_root) / 'inputs' / 'eff-character-sources')
         roster = {entry['internal'].casefold(): entry for entry in list_characters()}
-        for base in official_roots:
-            if not base.is_dir():
+        seen_official_stems: set[str] = set()
+        for d in iter_official_source_dirs(ctx.data_root, resource_root=resource_root):
+            if not d.name.startswith('chr_') and d.stem not in PROP_ORDER:
                 continue
-            for d in sorted(base.iterdir(), key=lambda p: p.name.lower()):
-                if not d.is_dir() or not d.name.endswith('.eff') or not (d / 'mod.ini').is_file():
-                    continue
-                if not d.name.startswith('chr_') and d.stem not in PROP_ORDER:
-                    continue
-                resolved = str(d.resolve())
-                if resolved.lower() in seen_paths:
-                    continue
-                seen_paths.add(resolved.lower())
-                m_actor = re.match(r'^chr_\d+_([a-z0-9]+?)_', d.name, re.I)
-                char_disp = m_actor.group(1) if m_actor else d.name
-                character = roster.get(d.stem.removesuffix('_postmodel').casefold())
-                portrait = None
-                if character:
-                    char_disp = character['display_name']
-                    icon_name = f"{character['id']}.png"
-                    if resource_root and (Path(resource_root) / 'assets' / 'character_icons' / icon_name).is_file():
-                        portrait = ctx.roots.ref('resource', 'assets', 'character_icons', icon_name)
-                packages.append({
-                    'name': d.name,
-                    'path': resolved,
-                    'source': 'official',
-                    'charDisplay': char_disp,
-                    'category': 'operator' if d.name.startswith('chr_') else 'prop',
-                    'active': False,
-                    'sizeMb': 0,
-                    'switchCount': 0,
-                    'preview': portrait,
-                })
+            resolved = str(d.resolve())
+            stem_key = d.stem.casefold()
+            if resolved.lower() in seen_paths or stem_key in seen_official_stems:
+                continue
+            seen_paths.add(resolved.lower())
+            seen_official_stems.add(stem_key)
+            m_actor = re.match(r'^chr_\d+_([a-z0-9]+?)_', d.name, re.I)
+            char_disp = m_actor.group(1) if m_actor else d.name
+            character = roster.get(d.stem.removesuffix('_postmodel').casefold())
+            portrait = None
+            if character:
+                char_disp = character['display_name']
+                icon_name = f"{character['id']}.png"
+                if resource_root and (Path(resource_root) / 'assets' / 'character_icons' / icon_name).is_file():
+                    portrait = ctx.roots.ref('resource', 'assets', 'character_icons', icon_name)
+            packages.append({
+                'name': d.name,
+                'path': resolved,
+                'source': 'official',
+                'charDisplay': char_disp,
+                'category': 'operator' if d.name.startswith('chr_') else 'prop',
+                'active': False,
+                'sizeMb': 0,
+                'switchCount': 0,
+                'preview': portrait,
+            })
 
         locale_index = 2 if str((params or {}).get('language', '')).startswith('en') else 1
         local_major = set()
@@ -1287,6 +1288,13 @@ def register(registry: dict) -> None:
                 continue
             preview = None
             display = names.get(stem, stem.removesuffix('_postmodel'))
+            if category == 'operator':
+                character = roster.get(stem.removesuffix('_postmodel').casefold())
+                if character:
+                    display = character['display_name']
+                    icon_name = f"{character['id']}.png"
+                    if resource_root and (Path(resource_root) / 'assets' / 'character_icons' / icon_name).is_file():
+                        preview = ctx.roots.ref('resource', 'assets', 'character_icons', icon_name)
             if category == 'enemy':
                 enemy_id = stem.removesuffix('_postmodel')
                 display = enemy_labels.get(enemy_id) or enemy_id
@@ -1345,7 +1353,7 @@ def register(registry: dict) -> None:
 
 
 def _resolve_toon_textures(ctx: ServerContext, model: dict) -> dict:
-    """Map each material's toon/character-source texture slots to PNGs under inputs/eff-character-sources."""
+    """Map each material's toon/character-source texture slots to PNGs under official character sources."""
     payloads = model.get('materialPayloads') or {}
     actor = str(model.get('actor') or '')
     if not actor:
@@ -1356,16 +1364,16 @@ def _resolve_toon_textures(ctx: ServerContext, model: dict) -> dict:
                 break
     if not actor:
         return {}
-    candidates = []
-    roots = [ctx.data_root / 'inputs' / 'eff-character-sources']
+    from studio.core.official_sources import find_official_character_source
     resource_root = getattr(ctx, 'resource_root', None)
-    if resource_root:
-        roots.append(Path(resource_root) / 'inputs' / 'eff-character-sources')
-    for base in roots:
-        if base.is_dir():
-            candidates.extend(sorted(base.glob(f'chr_*_{actor}*_postmodel.eff')))
-            candidates.extend(sorted(base.glob(f'chr_*_{actor}*.eff')))
-    src_dir = next((c for c in candidates if (c / 'textures').is_dir()), None)
+    base_key = resolve_character_key(actor) or ''
+    src_dir = find_official_character_source(
+        ctx.data_root,
+        internal=base_key,
+        actor=actor,
+        resource_root=resource_root,
+        require_textures=True,
+    )
     if src_dir is None:
         return {}
     root_id = ctx.register_dynamic_root('viewer-charsrc', src_dir)

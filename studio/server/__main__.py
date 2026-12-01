@@ -147,7 +147,19 @@ def main(argv=None) -> int:
     # The root announcement must be the first frame on stdout.
     ctx.emit_roots()
 
-    executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix='rpc')
+    # Keep lightweight handshake/metadata RPCs on a dedicated fast lane so
+    # startup scans or network checks never delay backend readiness.
+    fast_methods = frozenset({
+        'app.info',
+        'app.launcherState',
+        'app.setLanguage',
+        'fs.roots',
+        'settings.get',
+        'queue.list',
+        'job.status',
+    })
+    fast_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='rpc-fast')
+    executor = ThreadPoolExecutor(max_workers=10, thread_name_prefix='rpc')
     in_flight: list[threading.Event] = []
     in_flight_lock = threading.Lock()
 
@@ -164,7 +176,9 @@ def main(argv=None) -> int:
             finally:
                 done.set()
 
-        executor.submit(work)
+        method_name = message.get('method') if isinstance(message, dict) else None
+        pool = fast_executor if method_name in fast_methods else executor
+        pool.submit(work)
 
     try:
         for message in rpc.read_messages(sys.stdin.buffer):
@@ -182,6 +196,7 @@ def main(argv=None) -> int:
     finally:
         ctx.shutdown_event.set()
         ctx.jobs.cancel_all()
+        fast_executor.shutdown(wait=False, cancel_futures=True)
         executor.shutdown(wait=False, cancel_futures=True)
     return 0
 

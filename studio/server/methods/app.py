@@ -57,9 +57,9 @@ def register(registry: dict) -> None:
         force = bool((params or {}).get('force')) if isinstance(params, dict) else False
         settings = ctx.settings()
         try:
-            from studio.deps.resolver import DependencyResolver
-            resolver = DependencyResolver(ctx.data_root, interactive=False, assume_yes=False, allow_download=False)
-            env_info = resolver.probe_all(
+            from studio.server.methods.env import probe_env_cached
+            env_info = probe_env_cached(
+                ctx,
                 explicit_game=settings.get('game_dir') or None,
                 explicit_blender=settings.get('blender_path') or None,
                 explicit_animestudio=settings.get('animestudio_path') or None,
@@ -67,6 +67,7 @@ def register(registry: dict) -> None:
                 explicit_xxmi=settings.get('xxmi_launcher_path') or None,
                 explicit_bem_dir=settings.get('bem_dir') or None,
                 explicit_be_launcher=settings.get('be_launcher_path') or None,
+                force=force,
             )
         except Exception:
             env_info = {}
@@ -288,6 +289,18 @@ def register(registry: dict) -> None:
             native_shell.open_target(resolved)
         return {'ok': True, 'path': str(resolved)}
 
+    def app_cache_summary(ctx: ServerContext, params):
+        from studio.core.cache_manager import cache_summary
+        return cache_summary(ctx.data_root)
+
+    def app_clear_cache(ctx: ServerContext, params):
+        from studio.core.cache_manager import clear_cache_buckets
+        buckets = params.get('buckets') if isinstance(params, dict) else None
+        if buckets is not None and not isinstance(buckets, list):
+            from studio.server.rpc import invalid_params
+            raise invalid_params('app.clearCache "buckets" must be a list of bucket IDs')
+        return clear_cache_buckets(ctx.data_root, [str(b) for b in buckets] if buckets else None)
+
     registry['app.info'] = app_info
     registry['app.shutdown'] = app_shutdown
     registry['app.setLanguage'] = app_set_language
@@ -298,4 +311,6 @@ def register(registry: dict) -> None:
     registry['app.pickFile'] = app_pick_file
     registry['app.pickSaveFile'] = app_pick_save_file
     registry['app.openPath'] = app_open_path
+    registry['app.cacheSummary'] = app_cache_summary
+    registry['app.clearCache'] = app_clear_cache
     registry['fs.roots'] = fs_roots

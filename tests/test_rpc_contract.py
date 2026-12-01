@@ -22,7 +22,8 @@ sys.path.insert(0, str(REPO))
 
 EXPECTED_METHODS = {
     'app.info', 'app.shutdown', 'app.setLanguage', 'app.checkUpdates',
-    'app.launcherState', 'app.setLauncherDataRoot', 'app.pickDirectory', 'app.pickFile', 'app.pickSaveFile', 'app.openPath', 'fs.roots',
+    'app.launcherState', 'app.setLauncherDataRoot', 'app.pickDirectory', 'app.pickFile', 'app.pickSaveFile', 'app.openPath',
+    'app.cacheSummary', 'app.clearCache', 'fs.roots',
     'settings.get', 'settings.set',
     'env.probe',
     'deps.list', 'deps.install', 'deps.cancel', 'deps.wineStatus',

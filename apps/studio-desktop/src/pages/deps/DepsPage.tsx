@@ -312,6 +312,43 @@ const ECO_CUSTOM_PATHS: Record<
     ],
 };
 
+interface CacheBucketInfo {
+    id: string;
+    bytes: number;
+    sizeMb: number;
+    files: number;
+    safeDefault: boolean;
+    paths: string[];
+}
+
+interface CacheSummary {
+    buckets: CacheBucketInfo[];
+    totalBytes: number;
+    totalMb: number;
+    reclaimableBytes: number;
+    reclaimableMb: number;
+}
+
+const CACHE_BUCKET_LABELS: Record<string, { key: string; fallback: string }> = {
+    dropped_efmi: { key: 'deps.cache.droppedEfmi', fallback: '拖入暂存目录 (work/dropped-efmi)' },
+    exports: { key: 'deps.cache.exports', fallback: '转换导出副本 (outputs/exports)' },
+    convert_work: { key: 'deps.cache.convertWork', fallback: '转换中间文件与日志 (work/convert)' },
+    official_blend: { key: 'deps.cache.officialBlend', fallback: '官方角色 .blend 缓存' },
+    viewer_tex: { key: 'deps.cache.viewerTex', fallback: '3D 预览贴图缓存 (viewer-tex)' },
+    viewer_cache: { key: 'deps.cache.viewerCache', fallback: 'EFMI/BEM 预览网格缓存' },
+    viewer_official: { key: 'deps.cache.viewerOfficial', fallback: '非角色官方预览解包缓存' },
+    animestudio_bundles: { key: 'deps.cache.animestudioBundles', fallback: 'AnimeStudio 原始 .ab 包缓存' },
+    downloads: { key: 'deps.cache.downloads', fallback: '安装包与下载缓存' },
+    official_sources: { key: 'deps.cache.officialSources', fallback: '官方角色解包底座 (eff-character-sources)' },
+};
+
+function formatCacheSize(bytes: number): string {
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${bytes} B`;
+}
+
 export function DepsPage() {
     const styles = useStyles();
     const { t } = useTranslation();
@@ -327,7 +364,34 @@ export function DepsPage() {
     const [installJobs, setInstallJobs] = useState<Record<string, string>>({});
     const [editingKey, setEditingKey] = useState<string | null>(null);
     const [pathDraft, setPathDraft] = useState('');
+    const [cacheSummary, setCacheSummary] = useState<CacheSummary | null>(null);
+    const [cacheLoading, setCacheLoading] = useState(false);
+    const [clearingBucket, setClearingBucket] = useState<string | null>(null);
     const jobs = useJobStore((s) => s.jobs);
+
+    const refreshCache = useCallback(() => {
+        setCacheLoading(true);
+        call<CacheSummary>('app.cacheSummary')
+            .then((result) => setCacheSummary(result))
+            .catch(() => setCacheSummary(null))
+            .finally(() => setCacheLoading(false));
+    }, []);
+
+    const clearCache = useCallback(async (buckets?: string[], key = 'safe') => {
+        setClearingBucket(key);
+        try {
+            const res = await call<{ summary: CacheSummary }>('app.clearCache', buckets ? { buckets } : {});
+            if (res?.summary) {
+                setCacheSummary(res.summary);
+            } else {
+                refreshCache();
+            }
+        } catch {
+            // ignore
+        } finally {
+            setClearingBucket(null);
+        }
+    }, [refreshCache]);
 
     const probe = useCallback(() => {
         call<{ deps: DepsInfo }>('deps.list')
@@ -356,7 +420,8 @@ export function DepsPage() {
         probe();
         checkUpdates(false);
         refreshWine();
-    }, [probe, checkUpdates, refreshWine]);
+        refreshCache();
+    }, [probe, checkUpdates, refreshWine, refreshCache]);
 
     const updatesByKey: Record<string, ModuleUpdateInfo> = {};
     for (const m of updateReport?.modules ?? []) {
@@ -1036,6 +1101,80 @@ export function DepsPage() {
                     ) : null}
                 </StudioCard>
                 ) : null}
+
+                {/* Cache & Storage Management Card */}
+                <StudioCard padding="14px 16px" style={{ marginTop: 4 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
+                        <div>
+                            <Text weight="semibold" size={400} style={{ display: 'block' }}>
+                                {t('deps.cacheTitle', '缓存与存储管理')}
+                            </Text>
+                            <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
+                                {cacheSummary
+                                    ? t('deps.cacheSummaryLine', '总计 {{total}} · 可安全清理 {{reclaimable}}', {
+                                          total: formatCacheSize(cacheSummary.totalBytes),
+                                          reclaimable: formatCacheSize(cacheSummary.reclaimableBytes),
+                                      })
+                                    : t('deps.cacheHint', '查看并清理临时解压、贴图缓存、AnimeStudio 包缓存等磁盘占用。')}
+                            </Text>
+                        </div>
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                            <Button
+                                size="small"
+                                icon={cacheLoading ? <Spinner size="extra-small" /> : <RefreshIcon size={14} />}
+                                disabled={cacheLoading || clearingBucket !== null}
+                                onClick={refreshCache}
+                            >
+                                {t('common.refresh', '刷新')}
+                            </Button>
+                            <Button
+                                size="small"
+                                appearance="primary"
+                                icon={clearingBucket === 'safe' ? <Spinner size="extra-small" /> : <TrashIcon size={14} />}
+                                disabled={
+                                    clearingBucket !== null ||
+                                    !cacheSummary ||
+                                    cacheSummary.reclaimableBytes <= 0
+                                }
+                                onClick={() => void clearCache(undefined, 'safe')}
+                            >
+                                {t('deps.cacheCleanSafe', '一键清理安全缓存')}
+                            </Button>
+                        </div>
+                    </div>
+                    {cacheSummary ? (
+                        <div style={{ display: 'flex', flexDirection: 'column' }}>
+                            {cacheSummary.buckets
+                                .filter((b) => b.bytes > 0 || b.safeDefault)
+                                .map((bucket, idx) => {
+                                    const meta = CACHE_BUCKET_LABELS[bucket.id];
+                                    const label = meta ? t(meta.key, meta.fallback) : bucket.id;
+                                    return (
+                                        <div key={bucket.id}>
+                                            {idx > 0 ? <div style={{ height: 1, backgroundColor: 'var(--studio-border)' }} /> : null}
+                                            <div className={styles.prefRow} style={{ padding: '7px 0', gap: 10 }}>
+                                                <div style={{ minWidth: 0, flex: 1 }}>
+                                                    <Text size={300} style={{ display: 'block' }}>{label}</Text>
+                                                    <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
+                                                        {formatCacheSize(bucket.bytes)} · {bucket.files} {t('deps.cacheFiles', '个文件')}
+                                                    </Text>
+                                                </div>
+                                                <Button
+                                                    size="small"
+                                                    appearance="subtle"
+                                                    icon={clearingBucket === bucket.id ? <Spinner size="extra-small" /> : <TrashIcon size={13} />}
+                                                    disabled={bucket.bytes <= 0 || clearingBucket !== null}
+                                                    onClick={() => void clearCache([bucket.id], bucket.id)}
+                                                >
+                                                    {t('deps.cacheClearOne', '清理')}
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                        </div>
+                    ) : null}
+                </StudioCard>
 
                 {/* Shared Studio Preferences Card */}
                 <StudioCard padding="14px 16px" style={{ marginTop: 4 }}>

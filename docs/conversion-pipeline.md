@@ -7,7 +7,9 @@
 每个角色需要：
 
 - EFMI/XXMI mod 目录：INI、`Buffers/`、`Textures/`；
-- 官方 EFF 角色包：`inputs/eff-character-sources/chr_*.eff`；
+- 官方 EFF 角色包：`inputs/eff-character-sources/chr_*.eff`（通过 `studio/core/official_sources.py` 与 3D 查看器共用同一份解包底座，自动兼容并复用旧版 `work/viewer-official/<hash>/` 中的角色包；`generate_eff_source` 通过 `index/.last-verified.json` 30 分钟 TTL 跳过重复索引扫描，Windows 下优先走进程内 `endfield_exporter`）；
+- 角色自动识别优先查内置静态指纹表 `config/character_fingerprints.json`（IB 哈希 + LOD0 `match_index_count`）与本地已解包官方源，兜底采用词边界 + 去空格规范化别名匹配；
+- 转换带 `--install` 且未显式指定 `--out` 时，导出结果直接移入目标模组库而不在 `outputs/exports/` 保留双份副本；
 - 已安装 EFF Blender addon。
 
 当前样例：

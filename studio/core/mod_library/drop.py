@@ -60,10 +60,15 @@ def _copy_tree_progress(src: Path, dst: Path, progress: DropProgress | None) -> 
             (dst / d.relative_to(src)).mkdir(parents=True, exist_ok=True)
 
 
+STAGED_MARKER = '.studio-staged'
+
+
 def classify_and_prepare_drop(src_path: Path, staging_root: Path, progress: DropProgress | None = None) -> tuple[str, list[Path], str]:
     """Classify a dropped file, folder, or archive as ('eff'|'efmi'|'bem'|'bem_bundle'|'unknown', targets, reason_key).
 
-    For EFMI archives, extracts into ``<staging_root>/<stem>`` so converters can run directly on the folder.
+    For EFMI archives, extracts directly inside ``staging_root`` and renames into
+    ``<staging_root>/<stem>`` (avoiding a second full-tree copy) with a
+    ``.studio-staged`` marker so completed conversions can reclaim the disk space.
     """
     from studio.ecosystems.bem.reader import classify_bem_file
 
@@ -90,9 +95,11 @@ def classify_and_prepare_drop(src_path: Path, staging_root: Path, progress: Drop
         return 'unknown', [], 'not_mod_dir'
 
     if src.is_file() and src.suffix.lower() in ('.zip', '.7z', '.rar'):
-        with tempfile.TemporaryDirectory(prefix='drop_probe_') as td:
-            probe_dir = Path(td)
-
+        staging_base = Path(staging_root).resolve()
+        staging_base.mkdir(parents=True, exist_ok=True)
+        probe_dir = Path(tempfile.mkdtemp(prefix='.drop_probe_', dir=staging_base))
+        moved = False
+        try:
             def extract_progress(done: int, total: int) -> None:
                 if progress:
                     progress('extract', done, total)
@@ -105,14 +112,25 @@ def classify_and_prepare_drop(src_path: Path, staging_root: Path, progress: Drop
             if not efmi_mods and _looks_like_efmi_character_mod(probe_dir) is not None:
                 efmi_mods = [{'path': str(probe_dir)}]
             if efmi_mods:
-                dest_root = (Path(staging_root).resolve() / src.stem)
+                dest_root = staging_base / src.stem
                 if dest_root.exists():
                     shutil.rmtree(dest_root, ignore_errors=True)
-                dest_root.mkdir(parents=True, exist_ok=True)
-                _copy_tree_progress(probe_dir, dest_root, progress)
+                try:
+                    probe_dir.rename(dest_root)
+                    moved = True
+                except OSError:
+                    dest_root.mkdir(parents=True, exist_ok=True)
+                    _copy_tree_progress(probe_dir, dest_root, progress)
+                try:
+                    (dest_root / STAGED_MARKER).write_text(str(src), encoding='utf-8')
+                except OSError:
+                    pass
                 if _looks_like_efmi_character_mod(dest_root) is not None:
                     return 'efmi', [dest_root], ''
                 found = scan_efmi_mods_dir(dest_root, include_disabled=True)
                 return ('efmi', [Path(x['path']) for x in found], '') if found else ('unknown', [], 'no_mod_in_archive')
             return 'unknown', [], 'no_mod_in_archive'
+        finally:
+            if not moved and probe_dir.exists():
+                shutil.rmtree(probe_dir, ignore_errors=True)
     return 'unknown', [], 'not_mod_dir' if src.is_dir() else 'unsupported_filetype'

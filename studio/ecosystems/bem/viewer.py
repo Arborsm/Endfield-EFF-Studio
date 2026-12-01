@@ -363,21 +363,13 @@ def _or_expr(exprs: list[str]) -> str:
 
 
 def _find_official_source_dir(ctx: Any, actor: str, char_id: str) -> Path | None:
-    roots = [ctx.data_root / 'inputs' / 'eff-character-sources']
-    if getattr(ctx, 'resource_root', None) and Path(ctx.resource_root) != ctx.data_root:
-        roots.append(Path(ctx.resource_root) / 'inputs' / 'eff-character-sources')
-    for base in roots:
-        if not base.is_dir():
-            continue
-        if char_id:
-            direct = base / f'{char_id}_postmodel.eff'
-            if (direct / 'mod.ini').is_file():
-                return direct.resolve()
-        if actor:
-            for cand in sorted(base.glob(f'chr_*_{actor}*_postmodel.eff')):
-                if (cand / 'mod.ini').is_file():
-                    return cand.resolve()
-    return None
+    from studio.core.official_sources import find_official_character_source
+    return find_official_character_source(
+        ctx.data_root,
+        internal=char_id,
+        actor=actor,
+        resource_root=getattr(ctx, 'resource_root', None),
+    )
 
 
 def describe_bem_for_viewer(ctx: Any, bem_path: Path) -> dict[str, Any]:

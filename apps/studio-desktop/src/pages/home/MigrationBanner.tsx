@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Input, Button, Text } from '@fluentui/react-components';
 import { call } from '../../rpc/client';
+import { useAppStore } from '../../stores/appStore';
 import { StudioCard } from '../../components/StudioPrimitives';
 
 interface LauncherState {
@@ -15,6 +16,7 @@ interface LauncherState {
 
 export function MigrationBanner() {
     const { t } = useTranslation();
+    const backendState = useAppStore((s) => s.backendState);
     const [state, setState] = useState<LauncherState | null>(null);
     const [path, setPath] = useState('');
     const [done, setDone] = useState('');
@@ -22,10 +24,11 @@ export function MigrationBanner() {
     const [dismissed, setDismissed] = useState(false);
 
     useEffect(() => {
+        if (backendState !== 'ready') return;
         call<LauncherState>('app.launcherState')
             .then(setState)
             .catch(() => setState(null));
-    }, []);
+    }, [backendState]);
 
     if (!state || dismissed) return null;
     const hasInheritedData = Object.values(state.inherited ?? {}).some(Boolean);

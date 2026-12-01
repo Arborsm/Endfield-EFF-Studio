@@ -50,14 +50,18 @@ def _blender_embedded_python(root: Path) -> Path | None:
 
 def _blender_unicodedata_file(root: Path) -> Path | None:
     """Locate the ``unicodedata`` extension of the embedded Python."""
-    candidates = [
+    direct = (
         root / '5.2' / 'python' / 'DLLs' / 'unicodedata.pyd',
         root / '5.2' / 'python' / 'lib' / 'python3.11' / 'lib-dynload' / 'unicodedata.cpython-311-x86_64-linux-gnu.so',
-    ]
-    candidates.extend(sorted((root / '5.2' / 'python' / 'lib').glob('python3.*/lib-dynload/unicodedata*.so')))
-    for candidate in candidates:
+    )
+    for candidate in direct:
         if candidate.is_file():
             return candidate
+    lib_dir = root / '5.2' / 'python' / 'lib'
+    if lib_dir.is_dir():
+        for candidate in sorted(lib_dir.glob('python3.*/lib-dynload/unicodedata*.so')):
+            if candidate.is_file():
+                return candidate
     return None
 
 
@@ -332,25 +336,19 @@ class DetectionMixin:
         Windows installs otherwise fetch the same ~93 MB package again).
         """
         override = os.environ.get('EFF_NATIVE_TOOLS_DIR')
-        candidates = []
         if override:
-            candidates.append(Path(override).expanduser())
+            cand = Path(override).expanduser()
+            if native_tools.is_nativepack_dir(cand):
+                return cand.resolve()
         root = self.eff_resource_root()
         installed = native_tools.installed_tools(root)
-        if installed is not None:
-            candidates.append(installed)
+        if installed is not None and native_tools.is_nativepack_dir(installed):
+            return Path(installed).resolve()
+        # Only scan legacy Studio data roots (~Games / %LOCALAPPDATA%) when the
+        # active root has no usable nativepack yet.
         for _label, tools_dir in native_tools.legacy_toolchains():
-            candidates.append(tools_dir)
-        seen: set[str] = set()
-        for candidate in candidates:
-            if not candidate:
-                continue
-            key = str(candidate)
-            if key in seen:
-                continue
-            seen.add(key)
-            if native_tools.is_nativepack_dir(candidate):
-                return Path(candidate).resolve()
+            if tools_dir and native_tools.is_nativepack_dir(tools_dir):
+                return Path(tools_dir).resolve()
         return None
     def native_tools_are_reused(self, tools_dir) -> bool:
         """True when *tools_dir* lives outside the active ``eff-resources``."""

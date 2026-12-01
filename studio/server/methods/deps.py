@@ -114,9 +114,11 @@ def _find_or_reserve_inflight(
 def register(registry: dict) -> None:
 
     def deps_list(ctx: ServerContext, params):
+        from studio.server.methods.env import probe_env_cached
         settings = ctx.settings()
-        resolver = DependencyResolver(ctx.data_root, interactive=False, assume_yes=False, allow_download=False)
-        info = resolver.probe_all(
+        force = bool((params or {}).get('force')) if isinstance(params, dict) else False
+        info = probe_env_cached(
+            ctx,
             explicit_game=settings.get('game_dir') or None,
             explicit_blender=settings.get('blender_path') or None,
             explicit_animestudio=settings.get('animestudio_path') or None,
@@ -124,6 +126,7 @@ def register(registry: dict) -> None:
             explicit_xxmi=settings.get('xxmi_launcher_path') or None,
             explicit_bem_dir=settings.get('bem_dir') or None,
             explicit_be_launcher=settings.get('be_launcher_path') or None,
+            force=force,
         )
         missing = [key for key, value in info.items() if isinstance(value, dict) and not value.get('ok', True)]
         return {'deps': info, 'missing': missing}

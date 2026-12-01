@@ -39,25 +39,17 @@ from studio.pipeline.shared.bone_slots import parse_merged_skeleton_ranges
 
 
 def _find_official_source_dir(ctx: Any, char_id: str, actor: str) -> Path | None:
-    roots = [ctx.data_root / 'inputs' / 'eff-character-sources']
-    if getattr(ctx, 'resource_root', None) and Path(ctx.resource_root) != ctx.data_root:
-        roots.append(Path(ctx.resource_root) / 'inputs' / 'eff-character-sources')
+    from studio.core.official_sources import find_official_character_source
     roster = {entry['id'].casefold(): entry for entry in list_characters()}
     internal = ''
     if char_id and char_id.casefold() in roster:
         internal = str(roster[char_id.casefold()].get('internal') or '')
-    for base in roots:
-        if not base.is_dir():
-            continue
-        if internal:
-            direct = base / f'{internal}_postmodel.eff'
-            if (direct / 'mod.ini').is_file():
-                return direct.resolve()
-        if actor:
-            for cand in sorted(base.glob(f'chr_*_{actor}*_postmodel.eff')):
-                if (cand / 'mod.ini').is_file():
-                    return cand.resolve()
-    return None
+    return find_official_character_source(
+        ctx.data_root,
+        internal=internal,
+        actor=actor,
+        resource_root=getattr(ctx, 'resource_root', None),
+    )
 
 
 def _build_efmi_skin_tables(

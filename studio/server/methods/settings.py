@@ -29,6 +29,8 @@ def register(registry: dict) -> None:
             raise invalid_params('settings.set requires a "patch" object')
         unknown = sorted(k for k in patch if not str(k).startswith('frontend_') and k not in _KNOWN_KEYS)
         merged = ctx.merge_settings({str(k): v for k, v in patch.items()})
+        from studio.server.methods.env import invalidate_probe_cache
+        invalidate_probe_cache()
         if any(str(k) in (core_settings.WINE_PREFIX_KEY, core_settings.WINE_BINARY_KEY) for k in patch):
             # The backend itself also calls Wine (deps probes, texconv previews);
             # refresh the process environment so in-process calls and the jobs it

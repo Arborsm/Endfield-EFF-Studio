@@ -51,6 +51,7 @@
     { "avywen", "avywenna", L"\u827E\u7EF4\u6587\u5A1C", L"Avywenna" },
     { "azrila", "ember", L"\u4F59\u70EC", L"Ember" },
     { "bounda", "fluorite", L"\u8424\u77F3", L"Fluorite" },
+    { "fangyi", "zhuangfangyi", L"\u5E84\u65B9\u5B9C", L"Zhuang Fangyi" },
     { "jsspsi", "jsspsi", L"\u7940", L"jsspsi" },
     { "laevat", "laevatain", L"\u83B1\u4E07\u6C40", L"Laevatain" },
     { "lifeng", "lifeng", L"\u9ECE\u98CE", L"Lifeng" },

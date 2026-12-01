@@ -141,29 +141,35 @@ def list_characters(root: Path | None = None) -> list[dict[str, Any]]:
             by_internal[internal.lower()] = entry
             ordered.append(entry)
 
-    # Auto-discover any extra local chr_*_postmodel.eff packages
-    src_dir = data_root / 'inputs' / 'eff-character-sources'
-    if src_dir.is_dir():
-        for eff_dir in sorted(src_dir.glob('chr_*_postmodel.eff')):
-            if not eff_dir.is_dir():
-                continue
-            internal = eff_dir.name[:-len('_postmodel.eff')]
-            if internal.lower() in by_internal:
-                by_internal[internal.lower()]['has_source'] = (eff_dir / 'mod.ini').is_file()
-                continue
-            parts = internal.split('_', 2)
-            short = parts[2] if len(parts) >= 3 else internal
-            entry = {
-                'id': short,
-                'display_name': short,
-                'internal': internal,
-                'prefab': _prefab_for(internal),
-                'official_package': str(eff_dir.resolve()),
-                'has_source': (eff_dir / 'mod.ini').is_file(),
-                'aliases': [short.lower(), internal.lower()],
-            }
-            by_internal[internal.lower()] = entry
-            ordered.append(entry)
+    # Auto-discover any extra local chr_*_postmodel.eff packages (canonical + legacy viewer cache)
+    from studio.core.official_sources import find_official_character_source, iter_official_source_dirs
+    for entry in ordered:
+        if not entry.get('has_source'):
+            found = find_official_character_source(data_root, internal=entry['internal'], resource_root=res_root)
+            if found is not None:
+                entry['official_package'] = str(found)
+                entry['has_source'] = True
+
+    for eff_dir in iter_official_source_dirs(data_root, resource_root=res_root):
+        if not eff_dir.name.startswith('chr_') or not eff_dir.name.endswith('_postmodel.eff'):
+            continue
+        internal = eff_dir.name[:-len('_postmodel.eff')]
+        if internal.lower() in by_internal:
+            by_internal[internal.lower()]['has_source'] = True
+            continue
+        parts = internal.split('_', 2)
+        short = parts[2] if len(parts) >= 3 else internal
+        entry = {
+            'id': short,
+            'display_name': short,
+            'internal': internal,
+            'prefab': _prefab_for(internal),
+            'official_package': str(eff_dir.resolve()),
+            'has_source': True,
+            'aliases': [short.lower(), internal.lower()],
+        }
+        by_internal[internal.lower()] = entry
+        ordered.append(entry)
 
     return ordered
 
@@ -323,63 +329,191 @@ def _official_lod0_index_counts(eff_dir: Path) -> set[int]:
 
 
 _FINGERPRINT_CACHE: dict[str, set[int]] = {}
+_STATIC_FP_CACHE: dict[str, dict[str, tuple[frozenset[str], frozenset[int]]]] = {}
+
+_AUX_INI_STEMS = frozenset({
+    'crossibclassifier',
+    'cutoutmask',
+    'draw_image',
+    'orfix',
+    'rabbitfx',
+    'mod_rabbitfx',
+    'disabled',
+    'config',
+    'settings',
+    'shaderfixes',
+})
+_GENERIC_PARENT_NAMES = frozenset({
+    'dropped-efmi',
+    'efmi-mods',
+    'mods',
+    'mod_library',
+    'downloads',
+    'work',
+    'inputs',
+    'outputs',
+    'exports',
+})
+_ASCII_ALIAS_RE = re.compile(r'^[a-z0-9_ \-]+$')
+_IB_HASH_RE = re.compile(r'^\s*hash\s*=\s*([0-9a-fA-F]{8})\b', re.MULTILINE | re.IGNORECASE)
+
+
+def _load_static_fingerprints(res_root: Path) -> dict[str, tuple[frozenset[str], frozenset[int]]]:
+    """Load precomputed IB-hash and LOD0 index-count fingerprints from config/character_fingerprints.json."""
+    key = str(res_root.resolve())
+    cached = _STATIC_FP_CACHE.get(key)
+    if cached is not None:
+        return cached
+    out: dict[str, tuple[frozenset[str], frozenset[int]]] = {}
+    fp_path = res_root / 'config' / 'character_fingerprints.json'
+    if fp_path.is_file():
+        try:
+            doc = json.loads(fp_path.read_text(encoding='utf-8-sig'))
+            chars = doc.get('characters') if isinstance(doc, dict) else None
+            if isinstance(chars, dict):
+                for internal, payload in chars.items():
+                    if not isinstance(payload, dict):
+                        continue
+                    hashes = frozenset(str(h).lower() for h in (payload.get('ib_hashes') or ()) if len(str(h)) == 8)
+                    counts = frozenset(int(c) for c in (payload.get('index_counts') or ()) if int(c) >= 100)
+                    out[str(internal).lower()] = (hashes, counts)
+        except Exception:
+            pass
+    _STATIC_FP_CACHE[key] = out
+    return out
+
+
+def _alias_matches(alias: str, raw_texts: list[str], compact_texts: list[str]) -> bool:
+    """Match an alias safely without false substring hits (e.g. 'rossi' inside 'CrossIBClassifier')."""
+    alias_low = alias.strip().lower()
+    if len(alias_low) < 2:
+        return False
+    is_ascii = bool(_ASCII_ALIAS_RE.fullmatch(alias_low))
+    if is_ascii:
+        # Word/token boundary match prevents 'rossi' matching 'CrossIBClassifier',
+        # 'si' matching 'version'/'classic', and 'lx' matching 'llx4'.
+        pattern = re.compile(r'(?<![a-z0-9])' + re.escape(alias_low) + r'(?![a-z0-9])')
+        if any(pattern.search(text) for text in raw_texts):
+            return True
+        compact_alias = re.sub(r'[\s_\-]+', '', alias_low)
+        # Allow separator-collapsed matching only for unambiguous >= 5-char ASCII aliases
+        # (so 'Zhuang Fangyi' matches 'zhuangfangyi' and 'NEUROLINKFANGYI' matches 'fangyi').
+        if len(compact_alias) >= 5:
+            if any(compact_alias in text for text in compact_texts):
+                return True
+        return False
+    # CJK / Hangul / non-ASCII aliases
+    return any(alias_low in text for text in raw_texts)
 
 
 def auto_detect_character(root: Path | None, mod_dir: Path, parsed: Any = None) -> tuple[str | None, str]:
-    """Detect the target character for a mod by index-count fingerprint or folder/INI keywords.
+    """Detect the target character for a mod by IB-hash / index-count fingerprints or safe alias match.
 
     Returns ``(character_id, reason)``.
     """
+    res_root, _data_root = _split_roots(root)
     mod_dir = Path(mod_dir).resolve()
     roster = list_characters(root)
+    static_fps = _load_static_fingerprints(res_root)
 
-    # 1. Exact index-count fingerprint match against local official .eff sources
+    # Collect IB hashes and match_index_count values from parsed mod or top-level INIs
+    mod_hashes: set[str] = set()
     mod_counts: set[int] = set()
+    inis = sorted(mod_dir.glob('*.ini'), key=lambda p: p.name.lower())
     if parsed is not None:
         for comp in getattr(parsed, 'components', {}).values():
             mc = getattr(comp, 'match_index_count', 0) or 0
             if mc >= 100:
                 mod_counts.add(int(mc))
+            ch = str(getattr(comp, 'hash', '') or '').strip().lower()
+            if len(ch) == 8:
+                mod_hashes.add(ch)
+        ini_path = getattr(parsed, 'ini_path', None)
+        if ini_path and Path(ini_path).is_file():
+            try:
+                txt = Path(ini_path).read_text(encoding='utf-8', errors='replace')
+                mod_hashes.update(m.lower() for m in _IB_HASH_RE.findall(txt))
+            except Exception:
+                pass
     else:
-        for ini in list(mod_dir.glob('*.ini'))[:4]:
+        for ini in inis[:8]:
+            if ini.stem.lower() in ('cutoutmask', 'crossibclassifier', 'draw_image'):
+                continue
             try:
                 txt = ini.read_text(encoding='utf-8', errors='replace')
             except Exception:
                 continue
+            mod_hashes.update(m.lower() for m in _IB_HASH_RE.findall(txt))
             for m in re.finditer(r'match_index_count\s*=\s*(\d+)', txt, re.IGNORECASE):
                 val = int(m.group(1))
                 if val >= 100:
                     mod_counts.add(val)
 
-    if mod_counts:
-        best_id: str | None = None
-        best_hits = 0
+    # 1 & 2. Exact EFMI IB-hash and LOD0 index-count fingerprint matching
+    #        (works even before any official .eff is unpacked).
+    hash_scores: list[tuple[int, str]] = []
+    if mod_hashes and static_fps:
         for entry in roster:
-            if not entry.get('has_source'):
+            fp_hashes, _ = static_fps.get(entry['internal'].lower(), (frozenset(), frozenset()))
+            if not fp_hashes:
                 continue
-            eff_str = entry['official_package']
-            fp = _FINGERPRINT_CACHE.get(eff_str)
-            if fp is None:
-                fp = _official_lod0_index_counts(Path(eff_str))
-                _FINGERPRINT_CACHE[eff_str] = fp
-            hits = len(mod_counts & fp)
-            if hits > best_hits:
-                best_hits = hits
-                best_id = entry['id']
-        if best_id and best_hits >= 2:
-            return best_id, tr('characters.detect.mesh_fingerprint', count=best_hits)
+            hits = len(mod_hashes & fp_hashes)
+            if hits > 0:
+                hash_scores.append((hits, entry['id']))
+        hash_scores.sort(key=lambda item: item[0], reverse=True)
 
-    # 2. Keyword match against folder name + INI filenames
-    haystack = mod_dir.name.lower()
-    for ini in list(mod_dir.glob('*.ini'))[:5]:
-        haystack += ' ' + ini.stem.lower()
-    # Prefer longest matching alias to avoid short collisions
+    count_scores: list[tuple[int, str]] = []
+    if mod_counts:
+        for entry in roster:
+            fp_counts: set[int] = set()
+            _, static_counts = static_fps.get(entry['internal'].lower(), (frozenset(), frozenset()))
+            if static_counts:
+                fp_counts.update(static_counts)
+            if entry.get('has_source'):
+                eff_str = entry['official_package']
+                local_fp = _FINGERPRINT_CACHE.get(eff_str)
+                if local_fp is None:
+                    local_fp = _official_lod0_index_counts(Path(eff_str))
+                    _FINGERPRINT_CACHE[eff_str] = local_fp
+                fp_counts.update(local_fp)
+            if not fp_counts:
+                continue
+            hits = len(mod_counts & fp_counts)
+            if hits > 0:
+                count_scores.append((hits, entry['id']))
+        count_scores.sort(key=lambda item: item[0], reverse=True)
+
+    best_hash = hash_scores[0] if (hash_scores and hash_scores[0][0] >= 2 and (len(hash_scores) == 1 or hash_scores[0][0] > hash_scores[1][0] or hash_scores[0][0] >= 3)) else None
+    best_count = count_scores[0] if (count_scores and count_scores[0][0] >= 2 and (len(count_scores) == 1 or count_scores[0][0] > count_scores[1][0] or count_scores[0][0] >= 3)) else None
+
+    # Prefer IB-hash fingerprint when decisive, unless a variant without static
+    # IB hashes (e.g. zhuangfangyi_ult) achieves a clearly stronger index-count match.
+    if best_hash and best_count:
+        if best_count[1] != best_hash[1] and best_count[0] >= best_hash[0] + 2 and best_count[0] >= 5:
+            return best_count[1], tr('characters.detect.mesh_fingerprint', count=best_count[0])
+        return best_hash[1], tr('characters.detect.mesh_fingerprint', count=best_hash[0])
+    if best_hash:
+        return best_hash[1], tr('characters.detect.mesh_fingerprint', count=best_hash[0])
+    if best_count:
+        return best_count[1], tr('characters.detect.mesh_fingerprint', count=best_count[0])
+
+    # 3. Safe normalized + word-boundary keyword match against folder name, parent wrapper, and main INI stems
+    raw_texts = [mod_dir.name.lower()]
+    parent = mod_dir.parent
+    if parent != mod_dir and parent.name.lower() not in _GENERIC_PARENT_NAMES:
+        raw_texts.append(parent.name.lower())
+    for ini in inis[:6]:
+        stem = ini.stem.lower()
+        if stem not in _AUX_INI_STEMS:
+            raw_texts.append(stem)
+    compact_texts = [re.sub(r'[\s_\-]+', '', t) for t in raw_texts]
+
     best_alias: tuple[int, str, str] | None = None
     for entry in roster:
         for alias in entry.get('aliases', []):
             if len(alias) < 2:
                 continue
-            if alias in haystack:
+            if _alias_matches(alias, raw_texts, compact_texts):
                 score = len(alias)
                 if best_alias is None or score > best_alias[0]:
                     best_alias = (score, entry['id'], alias)

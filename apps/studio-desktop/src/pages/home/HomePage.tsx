@@ -121,6 +121,7 @@ export function HomePage() {
     const { t } = useTranslation();
     const navigate = useNavigate();
     const info = useAppStore((s) => s.info);
+    const backendState = useAppStore((s) => s.backendState);
     const ecosystemStatus = useAppStore((s) => s.ecosystemStatus);
     const setEcosystemStatus = useAppStore((s) => s.setEcosystemStatus);
 
@@ -186,8 +187,9 @@ export function HomePage() {
     }, [setEcosystemStatus]);
 
     useEffect(() => {
+        if (backendState !== 'ready') return;
         refreshAll();
-    }, [refreshAll]);
+    }, [backendState, refreshAll]);
 
     const onToggleRuntime = async (eco: 'eff' | 'bem', nextEnabled: boolean) => {
         setBusyAction(`toggle:${eco}`);

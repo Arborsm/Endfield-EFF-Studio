@@ -15,6 +15,7 @@ import {
     TableCell,
 } from '@fluentui/react-components';
 import { call } from '../../rpc/client';
+import { useAppStore } from '../../stores/appStore';
 import { StudioCard, StatusPill } from '../../components/StudioPrimitives';
 import { ExternalLinkIcon, RefreshIcon } from '../../components/Icons';
 
@@ -58,6 +59,7 @@ export function UpdatesCard() {
     const styles = useStyles();
     const { t } = useTranslation();
     const navigate = useNavigate();
+    const backendState = useAppStore((s) => s.backendState);
     const [report, setReport] = useState<UpdateReport | null>(null);
     const [checking, setChecking] = useState(false);
     const [failed, setFailed] = useState('');
@@ -72,8 +74,9 @@ export function UpdatesCard() {
     }, []);
 
     useEffect(() => {
+        if (backendState !== 'ready') return;
         check(false);
-    }, [check]);
+    }, [backendState, check]);
 
     const modules = report?.modules ?? [];
     const updates = modules.filter((m) => m.has_update);
