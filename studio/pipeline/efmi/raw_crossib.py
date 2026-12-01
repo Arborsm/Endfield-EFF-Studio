@@ -1,8 +1,9 @@
 """Raw XXMI/CrossIB texture-override component parsing."""
 from __future__ import annotations
 
-import re  # noqa: F401  (used by moved parser block)
+import re
 
+from studio.pipeline.efmi.component_scan import resolve_section_name
 from studio.pipeline.efmi.model import ComponentDef, DrawRange, IniSection
 from studio.pipeline.efmi.visibility import default_condition_visible
 
@@ -30,6 +31,8 @@ def parse_raw_crossib_components(
         raw_draw_re = re.compile(r'(?:drawindexedinstanced\s*=\s*(\d+)\s*,\s*[^,\s]+\s*,\s*(\d+)\s*,|drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0)', re.IGNORECASE)
         raw_tex_re = re.compile(r'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*(?:ref\s+)?(Resource\S+)', re.IGNORECASE)
 
+        run_command = re.compile(r'^run\s*=\s*(CommandList[^\s;]+)', re.I)
+
         def _raw_section_match(section: IniSection) -> tuple[str | None, int | None] | None:
             """Identify a raw texture-override section that directly owns draws."""
             m = raw_section_re.fullmatch(section.name)
@@ -45,7 +48,9 @@ def parse_raw_crossib_components(
             # hash / match_index_count as keys instead of encoding them in the name.
             if (section.name.startswith('TextureOverride')
                     and 'VertexLimitRaise' not in section.name
-                    and any(raw_draw_probe_re.search(raw) for raw in section.lines)):
+                    and (any(raw_draw_probe_re.search(raw) for raw in section.lines)
+                         or ('hash' in section.kv and 'match_index_count' in section.kv
+                             and any(run_command.match(line.strip()) for line in section.lines)))):
                 try:
                     count = int(section.kv.get('match_index_count', ''))
                 except ValueError:
@@ -202,7 +207,7 @@ def parse_raw_crossib_components(
                                 continue
                             if _is_raw_skip_helper(target_name):
                                 continue
-                            target_sec = section_map.get(target_name)
+                            target_sec = resolve_section_name(section_map, target_name)
                             if target_sec is not None:
                                 has_sub_draws = any(
                                     raw_draw_re.search(l.strip()) or re.fullmatch(r'run\s*=\s*CommandList\S+', l.strip(), re.IGNORECASE)
@@ -324,3 +329,9 @@ def parse_raw_crossib_components(
                     call_stack.discard(sec.name)
 
             _walk_raw_section(section, [], {}, {}, [], set())
+            # A matched native draw can call only state/texture helpers. Such
+            # calls do not own replacement geometry or consume a skeleton slot.
+            if not comp.draws and not any(raw_draw_probe_re.search(raw) for raw in section.lines) and not (
+                raw_section_re.fullmatch(section.name) or raw_ib_re.fullmatch(section.name)
+            ):
+                del components[cid]

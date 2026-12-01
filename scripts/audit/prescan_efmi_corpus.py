@@ -42,7 +42,6 @@ _GUI_PANEL_RE = re.compile(
     re.I,
 )
 _SHAPEKEY_RE = re.compile(r'advshapekey|position_shape_linear|shapekey|cs-t\d+\s*=.*delta', re.I)
-_POSE_T112_RE = re.compile(r'\bt112\b|dualquat|pose_buffer|cs-t112', re.I)
 _TTL_RE = re.compile(r'efmittl|\$ttl_alpha_', re.I)
 _COLOR_RE = re.compile(r'ps-cb\d+|\$color|\$tint|\$hue|\$skin_?color', re.I)
 _CROSSIB_RE = re.compile(r'checktextureoverride|crossib', re.I)
@@ -138,6 +137,22 @@ def _extract_inis(seven_z: str, archive_path: Path, target_dir: Path) -> str | N
     return None
 
 
+def _has_pose_pass(text: str) -> bool:
+    """Match the base, blend, pose and output slots of one armature pass."""
+    required = {'cs-t110', 'cs-t111', 'cs-t112', 'cs-u5'}
+    bound: set[str] = set()
+    for raw in text.splitlines():
+        line = raw.partition(';')[0].strip().casefold()
+        if line.startswith('['):
+            bound.clear()
+        key, sep, value = line.partition('=')
+        if sep and key.strip() in required and value.strip() not in ('', 'null'):
+            bound.add(key.strip())
+            if bound == required:
+                return True
+    return False
+
+
 def _infer_flags(ini_texts: list[str], parsed: Any | None, ini_count: int) -> list[str]:
     joined = '\n'.join(ini_texts)
     flags: list[str] = []
@@ -147,7 +162,7 @@ def _infer_flags(ini_texts: list[str], parsed: Any | None, ini_count: int) -> li
         flags.append('gui_panel')
     if _SHAPEKEY_RE.search(joined):
         flags.append('shapekey')
-    if _POSE_T112_RE.search(joined):
+    if any(_has_pose_pass(text) for text in ini_texts):
         flags.append('pose_t112')
     if _TTL_RE.search(joined):
         flags.append('ttl')
@@ -448,7 +463,17 @@ def _scan_one_archive(
             base_record['elapsed_s'] = round(time.perf_counter() - t0, 2)
             return base_record
 
-        mod_roots = _discover_mod_roots(tmp_dir)
+        # Texture-only packages often call EFMI helpers in texture overrides,
+        # enough to score as a candidate root. Require executable geometry
+        # evidence before treating an archive of textures as a character mesh.
+        texture_assets_only = (
+            ext_counts['.dds'] and not base_record['file_counts']['buf']
+            and not any(re.search(
+                r'^\s*(?:(?:pre|post)\s+)?(?:draw\w*|ib|vb\d+)\s*=',
+                text, re.I | re.M,
+            ) for text in all_ini_texts)
+        )
+        mod_roots = [] if texture_assets_only else _discover_mod_roots(tmp_dir)
         if mod_roots:
             base_record['category'] = 'efmi_character'
             mods_info = [
@@ -461,9 +486,9 @@ def _scan_one_archive(
             low = joined.lower()
             has_draw = 'drawindexed' in low
             has_buf = base_record['file_counts']['buf'] > 0
-            if not has_draw and not has_buf and (
+            if texture_assets_only or (not has_draw and not has_buf and (
                 ext_counts['.dds'] > 0 or 'ps-t' in low or _SHADER_ONLY_RE.search(joined)
-            ):
+            )):
                 base_record['category'] = 'texture_or_shader_only'
             else:
                 base_record['category'] = 'other_ini'

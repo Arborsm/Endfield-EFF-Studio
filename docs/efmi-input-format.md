@@ -315,3 +315,5 @@ mod 贴图常沿用官方命名，该表是分类器的第一优先级依据；`
 主 INI 的 `TextureOverride` 可通过 `this = Resource*` 或 `this = ref Resource*` 替换纹理。当前支持无条件赋值和单层 `if $object_detected` 守卫。对已验证的 BC7 sRGB、BC7 线性和 BC5 线性官方纹理，从 manifest 指向的压缩流读取 mip 0，与 D3D11 纹理描述符依次计算 CRC32C，据此匹配官方材质引用。遇到同一哈希的冲突绑定、其他条件分支或未命中的哈希时，保留诊断信息。
 
 对于带 bit 30 打包标志的 16 字节 VB0，末尾 32 位字的低两个 10 位字段表示八面体法线，第三个 10 位字段表示切线方向，bit 31 表示手性。方宜 Component 4 的 39,795 个源顶点均有该标志。
+手写的 TextureOverride 可以仅声明原生 hash 和 match_index_count，将 drawindexedinstanced 委托给多级 CommandList。应跟踪最终绘制时的 IB/VB 绑定。只有纹理替换与 EFMI 框架调用的 DDS 包可以作为纯贴图跳过。
+语料预扫的 pose_t112 结构标记要求同一命令段绑定 cs-t110、cs-t111、cs-t112 和 cs-u5，对应基础顶点、蒙皮、姿态和输出。gs-t112 面板文字、ps-t112 遮罩与深度各自属于独立着色阶段。
