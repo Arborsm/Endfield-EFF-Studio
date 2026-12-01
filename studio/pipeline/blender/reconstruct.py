@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from studio.pipeline.efmi.bone_offsets import resolve_draw_bone_offset  # noqa: E402
 from studio.pipeline.efmi.deformers import extract_linear_delta, scan_linear_shape_keys  # noqa: E402
 from studio.pipeline.efmi.parser import (  # noqa: E402
     parse_mod,
@@ -341,21 +342,9 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
     blend_indices = compact['blend_indices']
     effective_bone_offset = int(comp.bone_index_offset or 0)
     if parsed is not None and not getattr(parsed, 'has_merged_skeleton', True):
-        vb2_name = str((draw.resources or {}).get('vb2') or comp.resources.get('vb2') or '')
-        m_vb2 = re.search(r'Component(\d+)_VB2', vb2_name, re.IGNORECASE)
-        if m_vb2:
-            src_cid = int(m_vb2.group(1))
-            src_comp = parsed.components.get(src_cid)
-            if src_comp is not None:
-                effective_bone_offset = int(src_comp.bone_index_offset or 0)
-        else:
-            m_hash = re.search(r'LOD0\.([0-9a-f]{8})_', vb2_name, re.IGNORECASE)
-            if m_hash:
-                src_hash = m_hash.group(1).lower()
-                for src_comp in parsed.components.values():
-                    if (src_comp.hash or '').lower() == src_hash:
-                        effective_bone_offset = int(src_comp.bone_index_offset or 0)
-                        break
+        # Cross-IB draws borrow another component's blend buffer; their weights
+        # index that provider's palette, not the consumer's palette.
+        effective_bone_offset = resolve_draw_bone_offset(comp, draw, parsed.components)
     if effective_bone_offset:
         blend_indices = blend_indices.astype(np.uint32) + effective_bone_offset
     add_vertex_groups(obj, compact['weights'], blend_indices)
