@@ -21,7 +21,13 @@ def collect_defaults_and_toggle_aliases(pre_kv: dict[str, str], sections: list[I
         if section.name != 'Constants':
             continue
         for raw in section.lines:
-            pm = global_re.search(raw.strip())
+            stripped = raw.strip()
+            # A commented-out declaration (`; global persist $UP = 1`) must not
+            # become a default: the author disabled it on purpose, and the
+            # variable's real initial value is 0 (d3dx semantics).
+            if not stripped or stripped.startswith(';'):
+                continue
+            pm = global_re.match(stripped)
             if pm:
                 defaults[pm.group(1)] = int(pm.group(2))
     apply_command_defaults(sections, 'CommandListProcessToggles', defaults)
