@@ -1,11 +1,12 @@
 """Wine runtime status for the prefix the conversion tools run in.
 
 The Windows tools (Blender, AnimeStudio, texconv) execute under Wine. Which
-prefix they use matters: AnimeStudio's installer/launcher path and .NET-based
-helpers need a prefix with a .NET runtime, and the game runs in its own prefix.
-The GUI therefore exposes a ``wine_prefix`` setting; this module reports what
-the current selection resolves to so the dependencies page can show whether a
-prefix is usable and whether .NET is present.
+prefix they use matters: AnimeStudio is a ``net10.0-windows`` build and its
+``AnimeStudio.CLI.runtimeconfig.json`` asks for the **.NET 10 desktop runtime**,
+so a prefix with only .NET Framework 4.x or an older .NET cannot run it. The GUI
+therefore exposes a ``wine_prefix`` setting; this module reports what the current
+selection resolves to so the dependencies page can show whether a prefix is
+usable and whether .NET 10 is present.
 """
 from __future__ import annotations
 
@@ -18,16 +19,20 @@ from studio import platform_compat as pc
 PREFIX_ENV_KEYS = ('EFMI_WINE_PREFIX', 'WINEPREFIX')
 BINARY_ENV_KEYS = ('EFMI_WINE',)
 
+#: AnimeStudio targets net10.0-windows; only a 10.x runtime satisfies it.
+REQUIRED_DOTNET_MAJOR = 10
 #: Prefix-relative locations that indicate a real .NET Framework installation.
 FRAMEWORK_ROOTS = (
     'drive_c/windows/Microsoft.NET/Framework64',
     'drive_c/windows/Microsoft.NET/Framework',
 )
 MONO_ROOT = 'drive_c/windows/mono'
-DOTNET_CORE_ROOTS = (
-    'drive_c/Program Files/dotnet/shared/Microsoft.NETCore.App',
-    'drive_c/Program Files (x86)/dotnet/shared/Microsoft.NETCore.App',
+#: .NET (Core) host installs and the runtime families a desktop app may need.
+DOTNET_HOST_ROOTS = (
+    'drive_c/Program Files/dotnet',
+    'drive_c/Program Files (x86)/dotnet',
 )
+DOTNET_RUNTIME_FAMILIES = ('Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App')
 
 
 def _env_value(keys: tuple[str, ...]) -> str:
@@ -67,8 +72,42 @@ def _framework_versions(prefix: Path) -> list[str]:
     return sorted(versions, key=_version_key, reverse=True)
 
 
-def _has_dotnet_core(prefix: Path) -> bool:
-    return any(prefix.joinpath(*relative.split('/')).is_dir() for relative in DOTNET_CORE_ROOTS)
+def _dotnet_versions(prefix: Path) -> dict[str, list[str]]:
+    """Enumerate installed .NET (Core) runtimes in the prefix.
+
+    Returns ``{'core': [...], 'desktop': [...], 'all': [...]}`` sorted newest
+    first. ``Microsoft.WindowsDesktop.App`` is what a ``net10.0-windows`` desktop
+    app resolves against; ``Microsoft.NETCore.App`` is enough for console tools.
+    """
+    families: dict[str, set[str]] = {'core': set(), 'desktop': set()}
+    for relative in DOTNET_HOST_ROOTS:
+        host = prefix.joinpath(*relative.split('/'))
+        for family, key in (
+            ('Microsoft.NETCore.App', 'core'),
+            ('Microsoft.WindowsDesktop.App', 'desktop'),
+        ):
+            root = host / 'shared' / family
+            try:
+                children = list(root.iterdir())
+            except OSError:
+                continue
+            for child in children:
+                try:
+                    if child.is_dir() and (child / f'{family}.deps.json').is_file():
+                        families[key].add(child.name)
+                except OSError:
+                    continue
+    core = sorted(families['core'], key=_version_key, reverse=True)
+    desktop = sorted(families['desktop'], key=_version_key, reverse=True)
+    return {'core': core, 'desktop': desktop, 'all': sorted(set(core) | set(desktop), key=_version_key, reverse=True)}
+
+
+def _dotnet_exe(prefix: Path) -> str:
+    for relative in DOTNET_HOST_ROOTS:
+        candidate = prefix.joinpath(*relative.split('/')) / 'dotnet.exe'
+        if candidate.is_file():
+            return str(candidate)
+    return ''
 
 
 def wine_status(prefix: Path | str | None = None) -> dict:
@@ -82,7 +121,11 @@ def wine_status(prefix: Path | str | None = None) -> dict:
     valid = (resolved / 'drive_c').is_dir()
     framework_versions = _framework_versions(resolved) if valid else []
     mono = valid and (resolved.joinpath(*MONO_ROOT.split('/'))).is_dir()
-    dotnet_core = valid and _has_dotnet_core(resolved)
+    dotnet = _dotnet_versions(resolved) if valid else {'core': [], 'desktop': [], 'all': []}
+    dotnet10 = [version for version in dotnet['all']
+                if _version_key(version) and _version_key(version)[0] == REQUIRED_DOTNET_MAJOR]
+    dotnet10_desktop = [version for version in dotnet['desktop']
+                        if _version_key(version) and _version_key(version)[0] == REQUIRED_DOTNET_MAJOR]
     newest_framework = framework_versions[0] if framework_versions else ''
     return {
         'prefix': str(resolved),
@@ -93,9 +136,17 @@ def wine_status(prefix: Path | str | None = None) -> dict:
         'dotnetFramework': newest_framework,
         'dotnetFrameworkVersions': framework_versions,
         'dotnetMono': bool(mono),
-        'dotnetCore': bool(dotnet_core),
-        'hasDotnet': bool(newest_framework or mono or dotnet_core),
-        'dotnetRecommended': bool(newest_framework or dotnet_core),
+        'dotnetCore': bool(dotnet['core']),
+        'dotnetCoreVersions': dotnet['core'],
+        'dotnetDesktopVersions': dotnet['desktop'],
+        'dotnetVersions': dotnet['all'],
+        'requiredDotnetMajor': REQUIRED_DOTNET_MAJOR,
+        'dotnet10': bool(dotnet10),
+        'dotnet10Version': dotnet10[0] if dotnet10 else '',
+        'dotnet10DesktopVersion': dotnet10_desktop[0] if dotnet10_desktop else '',
+        'dotnetExe': _dotnet_exe(resolved) if valid else '',
+        'hasDotnet': bool(newest_framework or mono or dotnet['all']),
+        'dotnetRecommended': bool(dotnet10),
         'driveC': str(resolved / 'drive_c') if valid else '',
         'configurable': True,
         'defaultPrefix': str(pc.wine_prefix()),
@@ -108,12 +159,14 @@ def describe(status: dict) -> str:
     if not status.get('valid'):
         return f'invalid Wine prefix (drive_c missing): {prefix}'
     parts = [f'Wine prefix {prefix}']
-    if status.get('dotnetFramework'):
-        parts.append(f'.NET Framework {status["dotnetFramework"]}')
-    elif status.get('dotnetCore'):
-        parts.append('.NET Runtime')
+    if status.get('dotnet10'):
+        parts.append(f'.NET {status["dotnet10Version"]}')
+    elif status.get('dotnetVersions'):
+        parts.append(f'no .NET {REQUIRED_DOTNET_MAJOR} (found .NET {status["dotnetVersions"][0]})')
+    elif status.get('dotnetFramework'):
+        parts.append(f'no .NET {REQUIRED_DOTNET_MAJOR} (only .NET Framework {status["dotnetFramework"]})')
     elif status.get('dotnetMono'):
-        parts.append('Wine Mono only (may be insufficient for .NET apps)')
+        parts.append(f'no .NET {REQUIRED_DOTNET_MAJOR} (Wine Mono only)')
     else:
-        parts.append('no .NET detected')
+        parts.append(f'no .NET {REQUIRED_DOTNET_MAJOR} detected')
     return ' · '.join(parts)

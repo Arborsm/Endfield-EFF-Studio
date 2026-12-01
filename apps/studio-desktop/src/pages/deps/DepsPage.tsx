@@ -84,6 +84,14 @@ interface WineStatus {
     dotnetFrameworkVersions?: string[];
     dotnetMono?: boolean;
     dotnetCore?: boolean;
+    dotnetCoreVersions?: string[];
+    dotnetDesktopVersions?: string[];
+    dotnetVersions?: string[];
+    requiredDotnetMajor?: number;
+    dotnet10?: boolean;
+    dotnet10Version?: string;
+    dotnet10DesktopVersion?: string;
+    dotnetExe?: string;
     hasDotnet?: boolean;
     dotnetRecommended?: boolean;
     configured?: string;
@@ -561,10 +569,10 @@ export function DepsPage() {
                             <Spinner size="extra-small" />
                         ) : !wine.valid ? (
                             <StatusPill tone="warning">{t('deps.wine.badge.invalid', '前缀无效')}</StatusPill>
-                        ) : wine.dotnetFramework || wine.dotnetCore ? (
+                        ) : wine.dotnet10 ? (
                             <StatusPill tone="success">{t('deps.wine.badge.ready', '前缀就绪')}</StatusPill>
                         ) : (
-                            <StatusPill tone="warning">{t('deps.wine.badge.noDotnet', '缺少 .NET')}</StatusPill>
+                            <StatusPill tone="warning">{t('deps.wine.badge.noDotnet10', '缺少 .NET 10')}</StatusPill>
                         )}
                         <div style={{ flex: 1 }} />
                         <Button size="small" appearance="subtle" icon={<FolderIcon size={13} />} onClick={() => void browseWinePrefix()}>
@@ -602,19 +610,27 @@ export function DepsPage() {
                             : '—'}
                     </Text>
                     <Text size={200} style={{ color: 'var(--studio-text-muted)', display: 'block', marginTop: 3 }}>
-                        {wine?.dotnetFramework
-                            ? t('deps.wine.dotnetReady', '已检测到 .NET Framework {{version}}', { version: wine.dotnetFramework })
-                            : wine?.dotnetCore
-                              ? t('deps.wine.dotnetCore', '已检测到 .NET Runtime')
-                              : wine?.dotnetMono
-                                ? t('deps.wine.dotnetMono', '仅检测到 Wine Mono（可能不足以运行 .NET 程序）')
-                                : t('deps.wine.dotnetMissing', '未检测到 .NET — AnimeStudio / 转换工具需要装有 .NET 的前缀')}
+                        {wine?.dotnet10
+                            ? t('deps.wine.dotnet10Ready', '已检测到 .NET {{version}}（Windows Desktop 运行时）', {
+                                  version: wine.dotnet10Version,
+                              })
+                            : wine?.dotnetVersions?.length
+                              ? t('deps.wine.dotnet10Other', '未检测到 .NET 10（当前运行时：{{versions}}）', {
+                                    versions: wine.dotnetVersions.join(', '),
+                                })
+                              : wine?.dotnetFramework
+                                ? t('deps.wine.dotnetFrameworkOnly', '未检测到 .NET 10（仅有 .NET Framework {{version}}）', {
+                                      version: wine.dotnetFramework,
+                                  })
+                                : wine?.dotnetMono
+                                  ? t('deps.wine.dotnetMono10', '仅检测到 Wine Mono，未检测到 .NET 10')
+                                  : t('deps.wine.dotnet10Missing', '未检测到 .NET 10 — AnimeStudio 需要 .NET 10 桌面运行时')}
                     </Text>
-                    {wine && wine.valid && !(wine.dotnetFramework || wine.dotnetCore) ? (
+                    {wine && wine.valid && !wine.dotnet10 ? (
                         <Text size={200} style={{ color: 'var(--studio-text-muted)', display: 'block', marginTop: 3 }}>
                             {t(
-                                'deps.wine.hint',
-                                '请选择已安装 .NET 的启动器/游戏前缀（或在该前缀安装 .NET）后重新检测；设置会立即作用于之后启动的转换任务。',
+                                'deps.wine.hint10',
+                                'AnimeStudio 基于 net10.0-windows，需要 .NET 10 桌面运行时：请选择已安装 .NET 10 的前缀（游戏前缀通常已带），或在当前前缀安装 windowsdesktop-runtime 10.0 后重新检测。',
                             )}
                         </Text>
                     ) : null}

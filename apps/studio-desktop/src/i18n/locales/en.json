@@ -107,10 +107,11 @@
       "badge": {
         "ready": "Prefix ready",
         "noDotnet": "Missing .NET",
-        "invalid": "Invalid prefix"
+        "invalid": "Invalid prefix",
+        "noDotnet10": "Missing .NET 10"
       },
       "source": {
-      "settings": "from settings",
+        "settings": "from settings",
         "auto": "auto-detected",
         "env": "environment variable {{key}}"
       },
@@ -121,7 +122,13 @@
       "dotnetMono": "Only Wine Mono detected (may be insufficient for .NET apps)",
       "dotnetMissing": "No .NET detected — AnimeStudio and the conversion tools need a prefix with .NET installed",
       "hint": "Pick the launcher/game prefix that has .NET installed (or install .NET into this prefix) and re-check; the setting applies to the next conversion job immediately.",
-      "binary": "Wine command"
+      "binary": "Wine command",
+      "dotnet10Ready": ".NET {{version}} detected (Windows Desktop runtime)",
+      "dotnet10Other": "No .NET 10 detected (installed runtimes: {{versions}})",
+      "dotnetFrameworkOnly": "No .NET 10 detected (only .NET Framework {{version}})",
+      "dotnetMono10": "Only Wine Mono detected, no .NET 10",
+      "dotnet10Missing": "No .NET 10 detected — AnimeStudio needs the .NET 10 desktop runtime",
+      "hint10": "AnimeStudio targets net10.0-windows and needs the .NET 10 desktop runtime: pick a prefix that already has it (the game prefix usually does), or install windowsdesktop-runtime 10.0 into this prefix and re-check."
     },
     "pickIndexTitle": "Select local .effindex / .gz index package",
     "prefsTitle": "Preferences",
@@ -432,7 +439,14 @@
     }
   },
   "viewer": {
-    "axisViews": {"right":"Right view","left":"Left view","top":"Top view","bottom":"Bottom view","front":"Front view","back":"Back view"},
+    "axisViews": {
+      "right": "Right view",
+      "left": "Left view",
+      "top": "Top view",
+      "bottom": "Bottom view",
+      "front": "Front view",
+      "back": "Back view"
+    },
     "voiceMenu": "Game voice",
     "missingMotionAssets": "{{count}} motion assets could not load. Select the animation to retry.",
     "packagePath": "Path to an exported EFF package directory",

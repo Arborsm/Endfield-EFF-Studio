@@ -191,10 +191,17 @@ migrated toolchain / game prefix when they are not already set:
   shows the effective prefix, whether it is valid and which .NET runtime it
   contains). It is stored as `wine_prefix` in `gui-settings.json` and exported
   as `EFMI_WINE_PREFIX`; jobs started afterwards (conversions, dependency
-  installs) inherit it. Pick the launcher/game prefix when a tool needs .NET —
-  e.g. `~/Games/endfield`. "自动检测" clears the setting and falls back to
-  `WINEPREFIX` or the automatic prefix discovery. `wine_binary` (env
-  `EFMI_WINE`) can pin a specific Wine build.
+  installs) inherit it. `wine_binary` (env `EFMI_WINE`) can pin a specific Wine
+  build. "自动检测" clears the setting and falls back to `WINEPREFIX` or the
+  automatic prefix discovery.
+* **AnimeStudio needs the .NET 10 desktop runtime** (`net10.0-windows`). A prefix
+  with only .NET Framework 4.x, Wine Mono or an older .NET (6/8) cannot run it,
+  so the card marks such a prefix as "缺少 .NET 10" and reports the runtimes it
+  found. The game prefix usually already carries it (this machine:
+  `~/Games/endfield` → `.NET 10.0.15` under
+  `drive_c/Program Files/dotnet/shared/Microsoft.WindowsDesktop.App`); otherwise
+  install `windowsdesktop-runtime-10.0` inside the prefix (winetricks or the
+  official installer) and press "重新检测".
 
 * The shared native-tools install is handled **on the host** by
   `studio/deps/native_tools.py`: it fetches the release manifest, downloads the

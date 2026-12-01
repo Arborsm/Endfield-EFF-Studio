@@ -56,7 +56,8 @@ class ApplyWineEnvironmentTests(unittest.TestCase):
 
 
 class WineStatusTests(unittest.TestCase):
-    def _prefix(self, base: Path, *, dotnet: bool = False, mono: bool = False, core: bool = False) -> Path:
+    def _prefix(self, base: Path, *, dotnet: bool = False, mono: bool = False,
+                dotnet10: bool = False, dotnet8: bool = False) -> Path:
         prefix = base / 'prefix'
         (prefix / 'drive_c').mkdir(parents=True)
         if dotnet:
@@ -65,11 +66,21 @@ class WineStatusTests(unittest.TestCase):
             (framework / 'mscorlib.dll').write_bytes(b'MZ')
         if mono:
             (prefix / 'drive_c' / 'windows' / 'mono' / 'mono-2.0').mkdir(parents=True)
-        if core:
-            (prefix / 'drive_c' / 'Program Files' / 'dotnet' / 'shared' / 'Microsoft.NETCore.App').mkdir(parents=True)
+        host = prefix / 'drive_c' / 'Program Files' / 'dotnet' / 'shared'
+
+        def runtime(family: str, version: str) -> None:
+            target = host / family / version
+            target.mkdir(parents=True, exist_ok=True)
+            (target / f'{family}.deps.json').write_text('{}', encoding='utf-8')
+
+        if dotnet10:
+            runtime('Microsoft.NETCore.App', '10.0.15')
+            runtime('Microsoft.WindowsDesktop.App', '10.0.15')
+        if dotnet8:
+            runtime('Microsoft.NETCore.App', '8.0.11')
         return prefix
 
-    def test_reports_dotnet_framework(self) -> None:
+    def test_framework_alone_is_not_enough(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             prefix = self._prefix(Path(td), dotnet=True)
             with mock.patch.object(wine_module.pc, 'find_wine', return_value=Path('/usr/bin/wine-stable')):
@@ -77,8 +88,22 @@ class WineStatusTests(unittest.TestCase):
         self.assertTrue(status['valid'])
         self.assertEqual(status['dotnetFramework'], 'v4.0.30319')
         self.assertTrue(status['hasDotnet'])
-        self.assertTrue(status['dotnetRecommended'])
+        self.assertFalse(status['dotnet10'])
+        self.assertFalse(status['dotnetRecommended'])
+        self.assertIn('no .NET 10', wine_module.describe(status))
         self.assertEqual(status['wine'], '/usr/bin/wine-stable')
+
+    def test_reports_dotnet10_desktop_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            prefix = self._prefix(Path(td), dotnet10=True)
+            status = wine_module.wine_status(prefix)
+        self.assertTrue(status['dotnet10'])
+        self.assertEqual(status['dotnet10Version'], '10.0.15')
+        self.assertEqual(status['dotnet10DesktopVersion'], '10.0.15')
+        self.assertEqual(status['requiredDotnetMajor'], 10)
+        self.assertTrue(status['dotnetRecommended'])
+        self.assertIn('.NET 10.0.15', wine_module.describe(status))
+        self.assertTrue(status['dotnetExe'] == '' or status['dotnetExe'].endswith('dotnet.exe'))
 
     def test_reports_missing_dotnet(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -87,15 +112,18 @@ class WineStatusTests(unittest.TestCase):
                 status = wine_module.wine_status(prefix)
         self.assertTrue(status['valid'])
         self.assertFalse(status['hasDotnet'])
-        self.assertIn('no .NET', wine_module.describe(status))
+        self.assertIn('no .NET 10', wine_module.describe(status))
 
-    def test_reports_mono_and_core(self) -> None:
+    def test_reports_mono_and_older_core(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            prefix = self._prefix(Path(td), mono=True, core=True)
+            prefix = self._prefix(Path(td), mono=True, dotnet8=True)
             status = wine_module.wine_status(prefix)
         self.assertTrue(status['dotnetMono'])
         self.assertTrue(status['dotnetCore'])
-        self.assertTrue(status['dotnetRecommended'])
+        self.assertEqual(status['dotnetVersions'], ['8.0.11'])
+        self.assertFalse(status['dotnet10'])
+        self.assertFalse(status['dotnetRecommended'])
+        self.assertIn('found .NET 8.0.11', wine_module.describe(status))
 
     def test_invalid_prefix(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -146,8 +174,26 @@ class SettingsRpcTests(unittest.TestCase):
         self.assertTrue(status['valid'])
         self.assertEqual(status['configured'], str(prefix))
         self.assertEqual(status['dotnetFramework'], 'v4.0.30319')
+        self.assertFalse(status['dotnet10'])
         self.assertEqual(status['source'], 'EFMI_WINE_PREFIX')
         self.assertTrue(status['summary'])
+
+    def test_status_reports_net10(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            prefix = Path(td) / 'prefix'
+            shared = prefix / 'drive_c' / 'Program Files' / 'dotnet' / 'shared'
+            for family in ('Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App'):
+                target = shared / family / '10.0.15'
+                target.mkdir(parents=True)
+                (target / f'{family}.deps.json').write_text('{}', encoding='utf-8')
+            self.registry['settings.set'](self.ctx, {'patch': {'wine_prefix': str(prefix)}})
+            result = self.registry['deps.wineStatus'](self.ctx, {})
+        status = result['wine']
+        self.assertTrue(status['dotnet10'])
+        self.assertEqual(status['dotnet10Version'], '10.0.15')
+        self.assertEqual(status['dotnet10DesktopVersion'], '10.0.15')
+        self.assertTrue(status['dotnetRecommended'])
+        self.assertIn('.NET 10.0.15', status['summary'])
 
     def test_status_can_preview_a_prefix_without_saving(self) -> None:
         with tempfile.TemporaryDirectory() as td:

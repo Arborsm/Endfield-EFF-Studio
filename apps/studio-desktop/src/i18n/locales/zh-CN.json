@@ -107,10 +107,11 @@
       "badge": {
         "ready": "前缀就绪",
         "noDotnet": "缺少 .NET",
-        "invalid": "前缀无效"
+        "invalid": "前缀无效",
+        "noDotnet10": "缺少 .NET 10"
       },
       "source": {
-      "settings": "来自设置",
+        "settings": "来自设置",
         "auto": "自动探测",
         "env": "环境变量 {{key}}"
       },
@@ -121,7 +122,13 @@
       "dotnetMono": "仅检测到 Wine Mono（可能不足以运行 .NET 程序）",
       "dotnetMissing": "未检测到 .NET — AnimeStudio / 转换工具需要装有 .NET 的前缀",
       "hint": "请选择已安装 .NET 的启动器/游戏前缀（或在该前缀安装 .NET）后重新检测；设置会立即作用于之后启动的转换任务。",
-      "binary": "Wine 命令"
+      "binary": "Wine 命令",
+      "dotnet10Ready": "已检测到 .NET {{version}}（Windows Desktop 运行时）",
+      "dotnet10Other": "未检测到 .NET 10（当前运行时：{{versions}}）",
+      "dotnetFrameworkOnly": "未检测到 .NET 10（仅有 .NET Framework {{version}}）",
+      "dotnetMono10": "仅检测到 Wine Mono，未检测到 .NET 10",
+      "dotnet10Missing": "未检测到 .NET 10 — AnimeStudio 需要 .NET 10 桌面运行时",
+      "hint10": "AnimeStudio 基于 net10.0-windows，需要 .NET 10 桌面运行时：请选择已安装 .NET 10 的前缀（游戏前缀通常已带），或在当前前缀安装 windowsdesktop-runtime 10.0 后重新检测。"
     },
     "pickIndexTitle": "选择离线 .effindex / .gz 索引包",
     "prefsTitle": "界面与偏好设置",
@@ -432,7 +439,14 @@
     }
   },
   "viewer": {
-    "axisViews": {"right":"右视图","left":"左视图","top":"顶视图","bottom":"底视图","front":"前视图","back":"后视图"},
+    "axisViews": {
+      "right": "右视图",
+      "left": "左视图",
+      "top": "顶视图",
+      "bottom": "底视图",
+      "front": "前视图",
+      "back": "后视图"
+    },
     "voiceMenu": "游戏语音",
     "missingMotionAssets": "有 {{count}} 项动作素材加载失败，点击动作可重试。",
     "packagePath": "输入已导出的 EFF 模组包目录路径",
