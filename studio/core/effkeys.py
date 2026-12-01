@@ -14,7 +14,7 @@ from studio.pipeline.efmi.keymap import split_key_chord
 EFF_SPECIAL_KEYS = {
     'INSERT', 'DELETE', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN',
     'LEFT', 'RIGHT', 'UP', 'DOWN', 'SPACE', 'ENTER', 'ESC',
-    'TAB', 'BACKSPACE', 'CAPSLOCK', 'TILDE',
+    'TAB', 'BACKSPACE', 'CAPSLOCK', 'TILDE', '/', 'SLASH',
     'NUMPADPLUS', 'NUMPADMINUS', 'NUMPADMULTIPLY',
     'NUMPADDIVIDE', 'NUMPADDECIMAL',
 }
@@ -45,7 +45,8 @@ def validate_eff_key(raw: str) -> str | None:
     ):
         return None
     ordered = [m for m in ('CTRL', 'SHIFT', 'ALT') if m in modifiers]
-    return '+'.join(ordered + [key])
+    # EFF_Blender accepts both spellings but canonicalizes SLASH to `/`.
+    return '+'.join(ordered + ['/' if key == 'SLASH' else key])
 
 
 def format_eff_key_display(key: str) -> str:

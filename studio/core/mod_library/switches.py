@@ -20,7 +20,7 @@ EFF_RESERVED_KEYS = {'F9', 'F10', 'F11', 'F12', 'INSERT', 'INS', 'HOME', 'END', 
 EFF_SPECIAL_KEYS = {
     'INSERT', 'DELETE', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN',
     'LEFT', 'RIGHT', 'UP', 'DOWN', 'SPACE', 'ENTER', 'ESC',
-    'TAB', 'BACKSPACE', 'CAPSLOCK', 'TILDE',
+    'TAB', 'BACKSPACE', 'CAPSLOCK', 'TILDE', '/', 'SLASH',
     'NUMPADPLUS', 'NUMPADMINUS', 'NUMPADMULTIPLY',
     'NUMPADDIVIDE', 'NUMPADDECIMAL',
 }
@@ -42,7 +42,8 @@ def validate_eff_key_expr(raw: str) -> str | None:
     ):
         return None
     ordered = [m for m in ('CTRL', 'SHIFT', 'ALT') if m in mods]
-    return '+'.join(ordered + [key])
+    # EFF_Blender accepts both spellings but canonicalizes SLASH to `/`.
+    return '+'.join(ordered + ['/' if key == 'SLASH' else key])
 
 
 def load_eff_mod_switches(mod_dir: Path) -> dict[str, Any]:

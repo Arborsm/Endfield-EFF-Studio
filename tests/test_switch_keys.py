@@ -18,7 +18,7 @@ import unittest
 import _bootstrap  # noqa: F401  (repo root on sys.path)
 
 from studio.pipeline.efmi.command_parser import color_condition
-from studio.core.effkeys import allocate_switch_key, normalize_switch_chord
+from studio.core.effkeys import allocate_switch_key, normalize_switch_chord, validate_eff_key
 from studio.pipeline.efmi.keymap import normalize_key_token, split_key_chord
 from studio.pipeline.efmi.switch_state import (
     condition_variables,
@@ -50,6 +50,21 @@ class KeyMapTests(unittest.TestCase):
     def test_empty_input(self) -> None:
         self.assertEqual(split_key_chord(''), ([], ''))
         self.assertEqual(split_key_chord('   '), ([], ''))
+
+
+class EffKeyValidationTests(unittest.TestCase):
+    def test_slash_is_a_valid_eff_key(self) -> None:
+        # EFF_Blender accepts `/` and `SLASH` and canonicalizes SLASH to `/`;
+        # VK_OEM_2 must not fall back to an auto-assigned key.
+        self.assertEqual(validate_eff_key('/'), '/')
+        self.assertEqual(validate_eff_key('SLASH'), '/')
+        self.assertEqual(validate_eff_key('VK_OEM_2'), '/')
+        self.assertEqual(validate_eff_key('CTRL+/'), 'CTRL+/')
+        self.assertEqual(validate_eff_key('CTRL+VK_OEM_2'), 'CTRL+/')
+
+    def test_tilde_still_validates(self) -> None:
+        self.assertEqual(validate_eff_key('TILDE'), 'TILDE')
+        self.assertEqual(validate_eff_key('VK_OEM_3'), 'TILDE')
 
 
 class SwitchKeyAllocationTests(unittest.TestCase):
