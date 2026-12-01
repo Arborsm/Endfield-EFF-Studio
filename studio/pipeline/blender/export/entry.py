@@ -407,6 +407,20 @@ switch_info=create_efmi_switch_collections(
     switch_overrides, addon.validate_switch_key, out.name,
 ) if use_efmi_switches else []
 
+# Key-swap variables that gate exported components but produced no [KeySwitchN]:
+# typically a switch whose only components redraw native geometry (EFF cannot
+# toggle a native renderer), so the user can see why the key is missing.
+switch_variables={str(item.get('variable')) for item in switch_info if isinstance(item,dict)}
+used_switch_variables=set()
+for component_entry in components.values():
+    used_switch_variables.update(component_entry.get('switch_variables') or [])
+switches_unmapped=sorted(
+    variable for variable in key_swaps
+    if variable in used_switch_variables and variable not in switch_variables
+)
+if switches_unmapped:
+    print('SWITCHES_UNMAPPED',switches_unmapped,'(components draw native geometry only or were filtered)')
+
 # Sanitize any unmapped vertex groups (groups not present in the shared armature,
 # e.g. out-of-palette LOD1 or legacy slot indices) so EFF export_skin_binding
 # never fails on stray unmapped groups.
@@ -479,7 +493,7 @@ finally:
     if original_inherited_material_slot is not None:
         addon.native_export.inherited_source_material_slot=original_inherited_material_slot
 print('EXPORT_RESULT',{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')})
-report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'transcoded_dds':_TRANSCODED_REPORT,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'skipped_unmapped_components':skipped_unmapped_components,'degenerate_triangles_repaired':degenerate_triangle_reports,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
+report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'transcoded_dds':_TRANSCODED_REPORT,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'skipped_unmapped_components':skipped_unmapped_components,'degenerate_triangles_repaired':degenerate_triangle_reports,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'switches_unmapped':switches_unmapped,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
 if report_path:
     report_path.parent.mkdir(parents=True,exist_ok=True)
     report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')

@@ -1,6 +1,8 @@
 """EFF switch collection construction for reconstructed EFMI exports."""
 import bpy, re, hashlib
 
+from studio.pipeline.efmi.keymap import split_key_chord
+
 
 # Keys reserved by EFF global hotkeys (reload=F10, gui=INSERT), eff_mod_switcher (F9),
 # hide_uid (HOME), Windows (ALT+F4), and system keys. EFF rejects an entire mod package
@@ -33,13 +35,7 @@ def _clean_switch_label(variable):
     return raw or ('EFMI_'+variable.lstrip('$').replace('\\','_'))
 
 def efmi_key_to_eff(raw_key,used_keys,validate_key,fallback_key_offset):
-    parts=[part for part in re.split(r'[\s+]+',str(raw_key or '').strip()) if part]
-    modifiers=[]
-    for part in parts[:-1]:
-        token=part.upper()
-        if token in ('CTRL','SHIFT','ALT') and token not in modifiers:
-            modifiers.append(token)
-    key=parts[-1].upper() if parts else ''
+    modifiers,key=split_key_chord(raw_key)
     candidate='+'.join(modifiers+[key]) if key else ''
     if candidate:
         try:

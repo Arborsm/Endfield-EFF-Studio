@@ -97,8 +97,16 @@ def collect_hidden_targets(mapped_cids, recon_cids, components, failed_cids, fin
     hidden_targets=[]
     for cid in sorted(mapped_cids-recon_cids):
         if components[cid].get('cpu_posed'):
-            print('CPU_POSED_PASSTHROUGH', cid, Path(components[cid]['mesh']).stem, '(kept visible, texture overrides not yet applied)')
-            continue
+            if components[cid].get('pass_through_visible', True):
+                print('CPU_POSED_PASSTHROUGH', cid, Path(components[cid]['mesh']).stem, '(kept visible, texture overrides not yet applied)')
+                continue
+            # Every pass-through draw is blocked by a switch default (e.g. the
+            # component only redraws the native mesh inside `if $mask == 1` with
+            # `$mask` defaulting to 0), so the source mod hides it as well. EFF
+            # cannot gate a native renderer, so hide it unconditionally and let
+            # the export report the unrepresentable switch.
+            print('CONDITIONAL_PASSTHROUGH_HIDDEN', cid, Path(components[cid]['mesh']).stem,
+                  components[cid].get('pass_through_conditions'))
         if cid in failed_cids:
             print('FAILED_RECON_PASSTHROUGH', cid, Path(components[cid]['mesh']).stem, '(kept visible because reconstruction failed)')
             continue

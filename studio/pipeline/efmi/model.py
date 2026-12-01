@@ -61,6 +61,9 @@ class ComponentDef:
     # so the vanilla mesh is redrawn as-is with only texture overrides. Such
     # components must NOT be treated as hidden replacements.
     cpu_posed: bool = False
+    # Active condition stack of every pass-through (placeholder) draw, e.g.
+    # ``[('$mask == 1',)]``. An empty tuple means unconditional redraw.
+    pass_through_conditions: list[tuple[str, ...]] = field(default_factory=list)
 
 
 @dataclass

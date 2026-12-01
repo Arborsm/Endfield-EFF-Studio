@@ -7,6 +7,38 @@ from studio.pipeline.efmi.expressions import eval_default_expression  # noqa: F4
 from studio.pipeline.efmi.model import ComponentDef, DrawRange, IniSection
 
 
+_COLOR_CONDITION_RE = re.compile(r'\$(\w*(?:color|makeup|style|variant)\w*)\s*==\s*(-?\d+)', re.IGNORECASE)
+_COLOR_CONDITION_NEGATED_RE = re.compile(
+    r'!\(\s*\$(\w*(?:color|makeup|style|variant)\w*)\s*==\s*(-?\d+)\s*\)', re.IGNORECASE)
+
+
+def color_condition(condition: str, defaults: dict[str, int]) -> tuple[str, int] | None:
+    """Return ``($variable, value)`` for a colour-variant condition.
+
+    Handles both the non-default branch (``$color == 0``) and the ``else`` branch
+    (``!($color == 0)``), which selects the default value. Recording both sides
+    is required to export a colour variant at all: the EFF exporter needs the
+    default texture (value 1) plus at least one alternative (value 0).
+    """
+    text = str(condition or '').strip()
+    while (text.startswith('(') and text.endswith(')')
+           and text.count('(') == text.count(')')):
+        text = text[1:-1].strip()
+    match = _COLOR_CONDITION_RE.fullmatch(text)
+    if match:
+        return '$' + match.group(1), int(match.group(2))
+    match = _COLOR_CONDITION_NEGATED_RE.fullmatch(text)
+    if match:
+        variable = '$' + match.group(1)
+        excluded = int(match.group(2))
+        value = defaults.get(variable)
+        if value is None:
+            return None
+        value = int(value)
+        return (variable, value) if value != excluded else None
+    return None
+
+
 def extract_slot_format_hints(cond_stack: list[str]) -> dict[str, str]:
     hints: dict[str, str] = {}
     for cond in cond_stack:
@@ -85,9 +117,8 @@ class TextureHelperTracer:
                 if not target_res.lower().startswith('ps-t') and 'backup' not in alias_name.lower() and 'saved' not in alias_name.lower():
                     color_match = None
                     for cond in reversed(h_conds):
-                        cm = re.fullmatch(r'\$(\w*(?:color|makeup|style|variant)\w*)\s*==\s*(-?\d+)', cond.strip(), re.IGNORECASE)
-                        if cm:
-                            color_match = ('$' + cm.group(1), int(cm.group(2)))
+                        color_match = color_condition(cond, self.defaults)
+                        if color_match is not None:
                             break
                     default_val = self.defaults.get(color_match[0], 0) if color_match is not None else None
                     if color_match is None or color_match[1] == default_val or alias_name not in aliases:
@@ -249,6 +280,9 @@ def collect_component_draws(
             # native face). Never treat such components as hidden replacements.
             if re.match(r'^(?:draw\s*=\s*from_caller|drawindexed(?:instanced)?\s*=\s*(?:INDEX_COUNT\b|auto\b))', stripped, re.IGNORECASE):
                 comp.cpu_posed = True
+                pass_stack = tuple(condition_stack)
+                if pass_stack not in comp.pass_through_conditions:
+                    comp.pass_through_conditions.append(pass_stack)
 
             # Track dispatch variable assignments (e.g. `$outfit_draw = 1`, `$hair_draw = 1`)
             # used to select per-draw textures in [TextureOverride_Texture*] sections.
@@ -291,9 +325,8 @@ def collect_component_draws(
                 if kind and resource_name in resources and resources[resource_name].normalized_filename:
                     color_match = None
                     for condition in reversed(condition_stack):
-                        cm = re.fullmatch(r'\$(\w*color\w*)\s*==\s*(-?\d+)', condition.strip(), re.IGNORECASE)
-                        if cm:
-                            color_match = ('$' + cm.group(1), int(cm.group(2)))
+                        color_match = color_condition(condition, defaults)
+                        if color_match is not None:
                             break
                     default_color_value = defaults.get(color_match[0], 0) if color_match is not None else None
                     if color_match is None or color_match[1] == default_color_value:
