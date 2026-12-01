@@ -1,7 +1,7 @@
 """Multi-module update checker for Endfield EFF Studio.
 
 Checks GitHub Releases for:
-  1. Endfield EFF Studio itself (Eleanor-Mint/Endfield-EFF-Studio)
+  1. Endfield EFF Studio itself (Arborsm/Endfield-EFF-Studio)
   2. EFF Runtime framework (ssice-a/EFF)
   3. EFF_Blender addon (ssice-a/EFF-blender)
   4. AnimeStudio (ssice-a/AnimeStudio)
