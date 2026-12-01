@@ -219,7 +219,7 @@ if [[ -n "$ADDON_SOURCE" && -d "$ADDON_SOURCE" ]]; then
     copy_tree "$ADDON_SOURCE" "$OUTPUT/addon-scripts/addons/EFF_Blender"
 fi
 
-for file in README.md CHANGELOG.md LICENSE; do
+for file in README.md README.zh-CN.md CHANGELOG.md LICENSE; do
     [[ -f "$file" ]] && cp -f "$file" "$OUTPUT/"
 done
 [[ -d docs ]] && copy_tree docs "$OUTPUT/docs"

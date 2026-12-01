@@ -131,6 +131,7 @@ try {
   }
 
   Copy-Item README.md "$Output/README.md" -ErrorAction SilentlyContinue
+  Copy-Item README.zh-CN.md "$Output/README.zh-CN.md" -ErrorAction SilentlyContinue
   Copy-Item CHANGELOG.md "$Output/CHANGELOG.md" -ErrorAction SilentlyContinue
   Copy-Item LICENSE "$Output/LICENSE" -ErrorAction SilentlyContinue
   if (Test-Path docs) {
