@@ -74,6 +74,26 @@ class IniAndExpressionTests(unittest.TestCase):
         self.assertTrue(emr.default_condition_visible(['$slot_pass == 200'], defaults))
 
 
+class IbSkipRuleTests(unittest.TestCase):
+    def test_this_null_registers_a_skip_component(self):
+        from studio.pipeline.efmi.model import IniSection
+        from studio.pipeline.efmi.postprocess import apply_ib_skip_components
+
+        sections = [
+            IniSection('TextureOverride_IB_98aa3cf8',
+                       kv={'hash': '0c94b618', 'match_index_count': '15138', 'this': 'null'},
+                       lines=['hash = 0c94b618', 'match_index_count = 15138', 'this = null']),
+            IniSection('TextureOverride_IB_unrelated',
+                       kv={'hash': 'deadbeef', 'match_index_count': '12'},
+                       lines=['hash = deadbeef', 'match_index_count = 12']),
+        ]
+        components = {}
+        with tempfile.TemporaryDirectory() as td:
+            apply_ib_skip_components(Path(td), Path(td) / 'mod.ini', sections, components)
+        self.assertEqual([(c.match_index_count, c.hash) for c in components.values()],
+                         [(15138, '0c94b618')])
+
+
 class BinaryDecodeTests(unittest.TestCase):
     def test_decode_indices_uses_declared_r16_or_r32_format(self):
         with tempfile.TemporaryDirectory() as td:

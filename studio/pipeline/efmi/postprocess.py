@@ -110,6 +110,13 @@ def apply_ib_skip_components(root: Path, ini_path: Path, sections: list[IniSecti
             re.fullmatch(r'handling\s*=\s*skip', raw.strip(), re.IGNORECASE) for raw in ssec.lines
         )
         if not has_skip:
+            # `this = null` (or 0) is the short form used by newer XXMI mods:
+            # it replaces the matched resource with nothing, i.e. hides it.
+            has_skip = str(ssec.kv.get('this', '')).strip().lower() in ('null', '0') or any(
+                re.fullmatch(r'this\s*=\s*(?:null|0)\b', raw.partition(';')[0].strip(), re.IGNORECASE)
+                for raw in ssec.lines
+            )
+        if not has_skip:
             continue
         mc_raw = ssec.kv.get('match_index_count', '')
         if not mc_raw.isdigit():
