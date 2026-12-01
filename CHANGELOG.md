@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-01
+
+首个 Linux 移植发布：便携目录 + `.zip`，桌面端与 CLI 均可在 Linux 运行，转换工具链通过 Wine 调用。相比上游 v1.0.9 的完整变更见下。
+
 ### 变更
 - **合并 upstream v1.0.9**：引入查看器 DDS 贴图/分阶段加载、pythonnet 进程内资产导出、NPC/设施导出与骨骼修复。Linux 侧保留 Wine 边界：`viewer_index` 在 Windows 使用 pythonnet 进程内导出，非 Windows 仍走 Wine 的 AnimeStudio CLI；`viewer_facilities`/`viewer_npcs` 在非 Windows 给出明确「需要 Windows」提示；前端 vitest 仅收集 `src/**/*.test.ts`（上游 `e2e/pathshape.check.test.ts` 依赖本机绝对路径）。
 

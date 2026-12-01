@@ -172,7 +172,7 @@ The script freezes the JSON-RPC backend (`studio_backend`) and the conversion
 CLI (`efmi2eff-cli`) with PyInstaller, builds the Tauri host with the frontend
 embedded, and assembles the resource tree (`studio/`, `locales/`, `config/`,
 `assets/`, `plugins/`, `addon-scripts/`, docs). The result is a self-contained
-portable directory (205 MB), the same distribution model as the Windows build;
+portable directory (~300 MB including the seeded native-tools archive), the same distribution model as the Windows build;
 a distro package (`.deb`) would have to bundle the portable tree. Rebuilding
 into an existing directory keeps its user data (`dependencies/`, `inputs/`,
 `outputs/`, `work/`, caches) unless `--clean-data` is passed.

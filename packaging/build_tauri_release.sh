@@ -219,15 +219,18 @@ if [[ -n "$ADDON_SOURCE" && -d "$ADDON_SOURCE" ]]; then
     copy_tree "$ADDON_SOURCE" "$OUTPUT/addon-scripts/addons/EFF_Blender"
 fi
 
-for file in README.md README.zh-CN.md CHANGELOG.md LICENSE; do
+for file in README.md CHANGELOG.md LICENSE; do
     [[ -f "$file" ]] && cp -f "$file" "$OUTPUT/"
 done
 [[ -d docs ]] && copy_tree docs "$OUTPUT/docs"
 
 if [[ $ZIP -eq 1 ]]; then
-    ZIP_PATH="$OUTPUT.zip"
+    # Resolve to an absolute path first: the zip runs after ``cd`` into the
+    # output's parent, so a relative "$OUTPUT.zip" would be looked up twice.
+    OUTPUT_DIR="$(cd "$(dirname "$OUTPUT")" && pwd)"
+    ZIP_PATH="$OUTPUT_DIR/$(basename "$OUTPUT").zip"
     rm -f "$ZIP_PATH"
-    ( cd "$(dirname "$OUTPUT")" && zip -q -9 -r "$ZIP_PATH" "$(basename "$OUTPUT")" )
+    ( cd "$OUTPUT_DIR" && zip -q -9 -r "$(basename "$ZIP_PATH")" "$(basename "$OUTPUT")" )
     echo "ZIP_WRITTEN $ZIP_PATH"
 fi
 
