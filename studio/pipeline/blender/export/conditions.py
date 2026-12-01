@@ -3,7 +3,7 @@ import re
 
 
 _RUNTIME_NON_TOGGLE_RE=re.compile(
-    r'^\$(?:lod_level|slot_pass|efmi_guard_\w+_pass|velo_\w+_pass|mod_enabled|object_detected|active\d*|gui_\w+|menu\w*|ssmtdrag_\w+|outfit_draw|hair_draw|face_skin_draw|window_\w+|hover\w*|hold\w*|drag|slot\w*|dt|ts|cpx|cpy|ww|wh|mx|my|ui_scale|ui_px|inputmode|nav\w*)$',
+    r'^\$(?:lod_level|pass|slot_pass|efmi_guard_\w+_pass|velo_\w+_pass|mod_enabled|object_detected|active\d*|gui_\w+|menu\w*|ssmtdrag_\w+|outfit_draw|hair_draw|face_skin_draw|window_\w+|hover\w*|hold\w*|drag|slot\w*|dt|ts|cpx|cpy|ww|wh|mx|my|ui_scale|ui_px|inputmode|nav\w*)$',
     re.IGNORECASE,
 )
 
@@ -26,7 +26,7 @@ def simple_swapkey_condition(obj, toggle_aliases, key_swaps=None):
             return True
         if '\\efmittl\\' in low or '$ttl_' in low:
             return True
-        if re.search(r'(?:\bvs\b|\bps\b|\$slot_pass\b|\$efmi_guard_\w+_pass\b|\$velo_\w+_pass\b|\$lod_level\b)', low):
+        if re.search(r'(?:\bvs\b|\bps\b|\$pass\b|\$slot_pass\b|\$efmi_guard_\w+_pass\b|\$velo_\w+_pass\b|\$lod_level\b)', low):
             return True
         return False
     user_parts=[p for p in parts if not _is_non_user_guard(p)]

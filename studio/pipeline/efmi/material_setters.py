@@ -327,20 +327,32 @@ def direct_sampler_sites(sections, section_map, resources, key_swaps):
 _PASS_STATE_VARS = frozenset({'$pass', '$lod_level', '$object_detected', '$mod_enabled', '$active'})
 
 
+def _resolve_var(name: str, variables: dict[str, str]) -> str | None:
+    low = name.casefold()
+    if low in variables:
+        return variables[low]
+    if '\\' in low:
+        leaf = '$' + low.rsplit('\\', 1)[-1]
+        if leaf in variables:
+            return variables[leaf]
+    return None
+
+
 def _frame_is_non_switch_pass_guard(frame, variables) -> bool:
     for condition in frame:
         if condition is None:
             continue
-        vars_in_cond = [v.casefold() for v in re.findall(r'\$[\\\w]+', condition)]
-        if any(v in variables for v in vars_in_cond):
+        vars_in_cond = re.findall(r'\$[\\\w]+', condition)
+        if any(_resolve_var(v, variables) is not None for v in vars_in_cond):
             return False
-        if any(v not in _PASS_STATE_VARS for v in vars_in_cond):
+        if any(v.casefold() not in _PASS_STATE_VARS for v in vars_in_cond):
             return False
     return True
 
 
-def _sample_material_choices(mapping, pending, variables, switches):
+def _sample_material_choices(mapping, pending, variables, switches, extra_domains=None):
     assignments, axes = [], set()
+    observed: dict[str, set[int]] = {}
     for alias, role in mapping.items():
         for frames, resource in pending.get(alias, ()):
             checks, used = [], set()
@@ -352,12 +364,14 @@ def _sample_material_choices(mapping, pending, variables, switches):
                         continue
                     terms = []
                     for expression in condition.split('&&'):
-                        term = re.fullmatch(r'\s*(\$\w+)\s*==\s*(-?\d+)\s*', expression)
-                        if not term or term[1].casefold() not in variables:
+                        term = re.fullmatch(r'\s*(\$[\\\w]+)\s*==\s*(-?\d+)\s*', expression)
+                        variable = _resolve_var(term[1], variables) if term else None
+                        if variable is None:
                             break
-                        variable = variables[term[1].casefold()]
-                        terms.append((variable, int(term[2])))
+                        val = int(term[2])
+                        terms.append((variable, val))
                         used.add(variable)
+                        observed.setdefault(variable, set()).add(val)
                     else:
                         checks.append((terms, index == len(frame) - 1))
                         continue
@@ -371,8 +385,17 @@ def _sample_material_choices(mapping, pending, variables, switches):
     if not assignments:
         return None
     names = sorted(axes)
+    domains = {}
+    for name in names:
+        vals = switches.get(name, {}).get('values')
+        if not vals and extra_domains:
+            vals = extra_domains.get(name.casefold())
+        if not vals:
+            obs = observed.get(name, set())
+            vals = sorted(obs | ({0} if 0 not in obs else set()))
+        domains[name] = list(vals)
     variants = []
-    for values in product(*(switches[name]['values'] for name in names)):
+    for values in product(*(domains[name] for name in names)):
         state = dict(zip(names, values))
         textures = {}
         for role, resource, checks in assignments:
@@ -391,9 +414,91 @@ def _sample_material_choices(mapping, pending, variables, switches):
     return MaterialSelection('', {}, variants)
 
 
+def _self_contained_sampler_setter(section, resources, defaults, key_swaps, extra_domains):
+    """Parse a CommandList that both stages ResourceCurrentD/L/N and binds ps-t* = ref ResourceCurrent*."""
+    mapping = {}
+    for raw in section.lines:
+        statement = raw.partition(';')[0].strip()
+        bind = re.fullmatch(r'ps-t\d+\s*=\s*(?:ref(?:erence)?\s+)?(Resource\w+)', statement, re.I)
+        if bind:
+            role = _staged_alias_role(bind[1])
+            if role:
+                mapping[bind[1].casefold()] = role
+    if not mapping:
+        return None
+    variables = {v.casefold(): v for v in defaults}
+    for v in key_swaps:
+        variables[v.casefold()] = v
+    pending, stack = {}, []
+    for raw in section.lines:
+        line = raw.partition(';')[0].strip()
+        if not line:
+            continue
+        branch = re.fullmatch(r'(if|elif|else if)\s+(.+)', line, re.I)
+        if branch:
+            if branch[1].lower() == 'if':
+                stack.append([])
+            if stack:
+                stack[-1].append(branch[2])
+            continue
+        if line.lower() == 'else' and stack:
+            stack[-1].append(None)
+            continue
+        if line.lower() == 'endif' and stack:
+            stack.pop()
+            continue
+        assign = re.fullmatch(r'(Resource\w+)\s*=\s*ref(?:erence)?\s+(Resource\w+)', line, re.I)
+        if assign and assign[1].casefold() in mapping:
+            alias = assign[1].casefold()
+            resource = resources.get(assign[2])
+            val = assign[2] if (resource and resource.normalized_filename) else None
+            if not stack:
+                if val is None:
+                    pending.pop(alias, None)
+                else:
+                    pending[alias] = [((), val)]
+            else:
+                pending.setdefault(alias, []).append((tuple(tuple(frame) for frame in stack), val))
+    if not pending:
+        return None
+    return _sample_material_choices(mapping, pending, variables, key_swaps, extra_domains)
+
+
+def _is_texture_reset_section(section) -> bool:
+    for raw in section.lines:
+        line = raw.partition(';')[0].strip()
+        if not line:
+            continue
+        if re.fullmatch(r'run\s*=\s*CommandList\\KatFXMatcap\\Clear', line, re.I):
+            return True
+        if re.fullmatch(r'ps-t\d+\s*=\s*(?:ref(?:erence)?\s+)?Resource(?:Saved|Backup)\w*', line, re.I):
+            return True
+        reset = re.fullmatch(r'(Resource\w+)\s*=\s*null', line, re.I)
+        if reset and _staged_alias_role(reset[1]):
+            return True
+    return False
+
+
 def material_draw_sites(sections, section_map, resources, defaults, key_swaps):
-    setters = {id(s): selection for s in sections if s.name.casefold().startswith('commandlist')
-               and (selection := _read_setter(s, resources) or _delegated_material(s, section_map, resources))}
+    from studio.pipeline.efmi.panel_cycles import panel_cycle_domains
+    extra_domains = {
+        name.casefold(): list(range(first, last + 1))
+        for name, (first, last) in panel_cycle_domains(sections).items()
+    }
+    setters = {}
+    resetters = set()
+    for s in sections:
+        if not s.name.casefold().startswith('commandlist'):
+            continue
+        selection = (
+            _read_setter(s, resources)
+            or _delegated_material(s, section_map, resources)
+            or _self_contained_sampler_setter(s, resources, defaults, key_swaps, extra_domains)
+        )
+        if selection:
+            setters[id(s)] = selection
+        elif _is_texture_reset_section(s):
+            resetters.add(id(s))
     sites = guarded_texture_draw_sites(sections, resources)
     sites.update(direct_sampler_sites(sections, section_map, resources, key_swaps))
     sites.update(committed_alias_sites(sections, section_map, resources, defaults, key_swaps))
@@ -431,8 +536,14 @@ def material_draw_sites(sections, section_map, resources, defaults, key_swaps):
             call = re.fullmatch(r'run\s*=\s*(CommandList\S+)', line, re.I)
             if not call:
                 continue
+            if re.fullmatch(r'CommandList\\KatFXMatcap\\Clear', call[1], re.I):
+                current = None
+                continue
             target = resolve_section_name(section_map, call[1]) if call else None
-            current = setters.get(id(target))
+            if target is not None and id(target) in setters:
+                current = setters[id(target)]
+            elif target is not None and id(target) in resetters:
+                current = None
     return sites
 
 

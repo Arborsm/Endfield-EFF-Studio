@@ -405,3 +405,66 @@ drawindexed = 12, 0, 0
             parsed = parse_mod(root)
         self.assertEqual(parsed.components[0].hash, '77ea19b6')
         self.assertEqual(parsed.components[0].match_index_count, 15198)
+
+    def test_self_contained_sampler_setter_survives_non_texture_helpers_and_resets(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'menu.ini').write_text(r"""
+namespace = Menu
+[Constants]
+global persist $color = 0
+[CommandListClick]
+$color = $color + 1
+if $color > 1
+$color = 0
+endif
+""")
+            (root / 'mod.ini').write_text(r"""
+[TextureOverride_Component0]
+hash = abcdef12
+match_index_count = 24
+[CommandList_Draw_Component0]
+run = CommandListRestoreBindings
+run = CommandListBind_M00
+run = CommandListPoseHelper
+drawindexed = 12, 0, 0
+run = CommandListRestoreBindings
+drawindexed = 12, 12, 0
+[CommandListPoseHelper]
+$pose_flag = 1
+[CommandListRestoreBindings]
+ps-t70 = ref ResourceSavedT70
+[CommandListBind_M00]
+if $\Menu\color == 0
+ResourceCurrentD = ref ResourceA
+ResourceCurrentN = ref ResourceNA
+else
+ResourceCurrentD = ref ResourceB
+ResourceCurrentN = ref ResourceNB
+endif
+ps-t70 = ref ResourceCurrentD
+ps-t72 = ref ResourceCurrentN
+[ResourceSavedT70]
+[ResourceA]
+filename = a.dds
+[ResourceB]
+filename = b.dds
+[ResourceNA]
+filename = na.dds
+[ResourceNB]
+filename = nb.dds
+""")
+            draws = parse_mod(root).components[0].draws
+        self.assertEqual([(d.first, d.conditions, d.texture_refs) for d in draws], [
+            (0, ['$color == 0'], {'Diffuse': 'ResourceA', 'NormalMap': 'ResourceNA'}),
+            (0, ['$color == 1'], {'Diffuse': 'ResourceB', 'NormalMap': 'ResourceNB'}),
+            (12, [], {}),
+        ])
+
+    def test_pass_render_guard_is_not_exported_as_user_switch(self):
+        from studio.pipeline.blender.export.conditions import simple_swapkey_condition
+        self.assertIsNone(simple_swapkey_condition({'efmi_conditions': '!($pass == 1)'}, {}))
+        self.assertEqual(
+            simple_swapkey_condition({'efmi_conditions': '$pass == 1 && $outfit == 2'}, {}),
+            ('$outfit', 2),
+        )
