@@ -11,7 +11,7 @@
 ## 下载与运行
 
 1. 从 [Releases](https://github.com/Eleanor-Mint/Endfield-EFF-Studio/releases) 下载
-   `Endfield-EFF-Studio-v1.0.10-linux-x64-tauri.zip` 并解压（便携目录，无需安装）。
+   `Endfield-EFF-Studio-1.0.9-LinuxV1-x86_64.zip` 并解压（便携目录，无需安装）。
 2. 运行启动器：
 
    ```bash
