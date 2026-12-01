@@ -182,6 +182,19 @@ def discover_component_entrypoints(sections: list[IniSection]) -> tuple[dict[int
                         if vm:
                             var_refs[vm.group(1)] = vm.group(2)
                     comp = components.setdefault(post_cid, ComponentDef(post_cid))
+                    incoming_mc = None
+                    if 'match_index_count' in section.kv:
+                        try:
+                            incoming_mc = int(section.kv['match_index_count'])
+                        except ValueError:
+                            incoming_mc = None
+                    # Dynamic-dispatch mods list LOD0 and LOD1+ as separate numbered
+                    # TextureOverride<N> entries targeting the same component_id.
+                    # Keep the highest-detail (largest match_index_count) entry so
+                    # LOD1 never clobbers LOD0's hash/index-count fingerprint.
+                    if comp.match_index_count is not None and incoming_mc is not None and incoming_mc < comp.match_index_count:
+                        cid = None
+                        continue
                     comp.hash = section.kv.get('hash') or comp.hash
                     for attr, key in [
                         ('match_index_count', 'match_index_count'),

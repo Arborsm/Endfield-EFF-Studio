@@ -260,3 +260,7 @@ KatFXMatcap 的 Clear/Set 材质命令可在独立命令列表定义，调用后
 ### Alternate character forms
 
 Select `zhuangfangyi_ult` for the Zhuang Fangyi combat prefab. Its LOD0 component 0 and 1 index counts are 8532 and 5088. The normal form uses separate meshes. Select `si_boss` for an authored SiBoss mod with the mapped-bone compute pass. The current converter matches the enemy LOD0 index streams, applies the full mapping tables and authored scale, and bakes four normalized native influences per vertex. Enemy effect renderers sharing a clothing index stream and the other LODs keep their native geometry. Mid and far require their own weight bakes.
+
+### EFMITTL 透明贴图烘焙（无 Pillow 兼容）
+
+对于显式 `EFMITTL` 绘制，`bake_ttl_diffuse` 将底色 RGB 原样保留，把 `saturate(mask_channel * opacity)`（先乘后截断，支持可选反相）写入直通 Alpha 通道并保持源 sRGB/线性 DXGI 标记，同时将导出材质 `_VFXColorAlpha` 设为 `1`。在外部 Blender 内置 Python（缺少 `PIL`）环境下，直接读取未压缩 RGBA8 DDS，并通过 `texconv.exe`（按源 DXGI sRGB 标记无损解码）与纯 NumPy 双线性缩放完成遮罩合成。

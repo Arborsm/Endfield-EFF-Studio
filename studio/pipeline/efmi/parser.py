@@ -253,6 +253,11 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
                 comp.texture_refs.setdefault(kind, tex.group(2))
 
+    from studio.pipeline.efmi.material_setters import harvest_component_id_texture_overrides
+    harvest_component_id_texture_overrides(
+        all_sections, section_map, resources, components, infer_texture_kind, defaults, key_swaps,
+    )
+
     harvest_fallback_component_textures(
         all_sections, resources, components, root, infer_texture_kind, _dds_dims, _sample_dds_rgb_stats,
     )

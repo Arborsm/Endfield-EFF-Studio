@@ -246,3 +246,162 @@ filename=m.dds
         self.assertEqual([(d.conditions, d.texture_refs) for d in draws],
                          [(['$Style == 0'], {'Diffuse': 'ResourceA', 'NormalMap': 'ResourceN'}),
                           (['$Style == 1'], {'Diffuse': 'ResourceB', 'NormalMap': 'ResourceM'})])
+
+    def test_direct_sampler_samples_before_clearing_and_ignores_pass_guards(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(r"""
+[Constants]
+global persist $Color = 0
+[KeyColor]
+key = K
+type = cycle
+$Color = 0,1
+[TextureOverride_Component0]
+hash = abcdef12
+match_index_count = 12
+[CommandList_Draw_Component0]
+if $lod_level == 0
+if $Color == 0
+ResourceModDiffuse = ref ResourceA
+elif $Color == 1
+ResourceModDiffuse = ref ResourceB
+endif
+ResourceModNormalMap = ref ResourceN
+run = CommandListSetAndClear
+drawindexed = 12, 0, 0
+endif
+[CommandListSetAndClear]
+ps-t18 = ResourceModDiffuse
+ps-t20 = ResourceModNormalMap
+ResourceModDiffuse = null
+ResourceModNormalMap = null
+[ResourceA]
+filename = a.dds
+[ResourceB]
+filename = b.dds
+[ResourceN]
+filename = n.dds
+""")
+            draws = parse_mod(root).components[0].draws
+        self.assertEqual([(d.conditions, d.texture_refs) for d in draws], [
+            (['$lod_level == 0', '$Color == 0'], {'Diffuse': 'ResourceA', 'NormalMap': 'ResourceN'}),
+            (['$lod_level == 0', '$Color == 1'], {'Diffuse': 'ResourceB', 'NormalMap': 'ResourceN'}),
+        ])
+
+    def test_direct_sampler_short_role_aliases_and_backup_reset(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(r"""
+[TextureOverride_Component0]
+hash = abcdef12
+match_index_count = 24
+[CommandList_Draw_Component0]
+ResourceCurrentD = ref ResourceSkin
+ResourceCurrentN = ref ResourceSkinN
+run = CommandListSkinSlots
+drawindexed = 12, 0, 0
+if $pass == 1 || $pass == 3
+ResourceCurrentD = ref ResourceNeck
+ResourceCurrentN = ref ResourceBackup15
+else
+ResourceCurrentD = ref ResourceNeck
+ResourceCurrentN = ref ResourceBackup1
+endif
+run = CommandListSkinSlots
+drawindexed = 12, 12, 0
+[CommandListSkinSlots]
+ps-t14 = ref ResourceCurrentD
+ps-t15 = ref ResourceCurrentN
+[ResourceSkin]
+filename = skin.dds
+[ResourceSkinN]
+filename = skin_n.dds
+[ResourceNeck]
+filename = neck.dds
+[ResourceBackup15]
+[ResourceBackup1]
+""")
+            draws = parse_mod(root).components[0].draws
+        self.assertEqual([d.texture_refs for d in draws], [
+            {'Diffuse': 'ResourceSkin', 'NormalMap': 'ResourceSkinN'},
+            {'Diffuse': 'ResourceNeck'},
+        ])
+
+    def test_component_id_texture_override_helper_and_color_variants(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(r"""
+[Constants]
+global persist $s6 = 0
+[KeyColor]
+key = 6
+type = cycle
+$s6 = 0,1
+[TextureOverride_Component0]
+hash = abcdef12
+match_index_count = 12
+[CommandList_Draw_Component0]
+drawindexed = 12, 0, 0
+[TextureOverrideMS_11111111]
+hash = 11111111
+if $object_detected && $mod_enabled
+if $\EFMIv1\component_id == 0
+run = CommandListMaterial_abc-D
+endif
+endif
+[TextureOverrideMS_22222222]
+hash = 22222222
+if $\EFMIv1\component_id == 0
+run = CommandListMaterial_abc-N
+endif
+[CommandListMaterial_abc-D]
+if $s6 == 0
+this = Resource-abc-DiffuseMap
+elif $s6 == 1
+this = Resource-abc-DiffuseMapa
+endif
+[CommandListMaterial_abc-N]
+this = Resource-abc-NormalMap
+[Resource-abc-DiffuseMap]
+filename = d0.dds
+[Resource-abc-DiffuseMapa]
+filename = d1.dds
+[Resource-abc-NormalMap]
+filename = n0.dds
+""")
+            parsed = parse_mod(root)
+        draws = parsed.components[0].draws
+        self.assertEqual([(d.conditions, d.texture_refs) for d in draws], [
+            (['$s6 == 0'], {'NormalMap': 'Resource-abc-NormalMap', 'Diffuse': 'Resource-abc-DiffuseMap'}),
+            (['$s6 == 1'], {'NormalMap': 'Resource-abc-NormalMap', 'Diffuse': 'Resource-abc-DiffuseMapa'}),
+        ])
+
+    def test_numbered_texture_override_keeps_higher_lod0_index_count(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(r"""
+[TextureOverride372]
+hash = 77ea19b6
+match_index_count = 15198
+post run = CommandListD372
+[TextureOverride373]
+hash = cee64620
+match_index_count = 6954
+post run = CommandListD373
+[CommandListD372]
+$\EFMIv1\component_id = 0
+CommandList450 = ref CommandList002
+run = CommandList001
+[CommandListD373]
+$\EFMIv1\component_id = 0
+CommandList450 = ref CommandList002
+run = CommandList001
+[CommandList001]
+run = CommandList450
+[CommandList002]
+drawindexed = 12, 0, 0
+""")
+            parsed = parse_mod(root)
+        self.assertEqual(parsed.components[0].hash, '77ea19b6')
+        self.assertEqual(parsed.components[0].match_index_count, 15198)

@@ -322,3 +322,7 @@ mod 贴图常沿用官方命名，该表是分类器的第一优先级依据；`
 The SiBoss compute pass reads each mapping row as one global author joint followed by native-palette coefficients. Pool entries declare the row and column counts per component and source tier. Components may use joints outside their own mapping table. The full, mid, far and player-far streams address different native palettes.
 
 材质命令可以先把 DDS 资源绑定到 ResourceD、ResourceN、ResourceL，再由另一条命令写入像素着色器槽位。解析时按绘制顺序跟踪这些绑定。遇到条件分支时，各分支从入口处的材质开始，分支结束后的绘制继续使用实际选中分支的材质。
+
+直接采样材质命令（如 `CommandListSetTexturesComponent*`、`CommandListSkinSlots` / `CommandListClothSlots`）可先采样 `Resource*Diffuse/NormalMap/LightMap` 或短角色名 `ResourceCurrentD/N/M` 并在同一命令末尾将其清零；解析器在调用点先采样再清零，忽略仅含渲染 Pass/着色器状态变量（如 `$pass`、`$lod_level`、`vs`）的外层守卫，并在赋予非文件备份资源时清空该槽位防止跨绘制泄漏。
+
+对于按 `$\EFMIv1\component_id == N` 分发 `this = Resource*` 或 `run = CommandListMaterial_*` 的 `[TextureOverride*]`，解析器直接按目标组件号回收静态贴图及开关多色变体。对于动态分发的编号 `[TextureOverride<N>]`（`post run = CommandListD<N>`），同一 `component_id` 出现多个 LOD 入口时保留 `match_index_count` 更高的高模入口，避免 LOD1 覆盖 LOD0 哈希与索引计数指纹。

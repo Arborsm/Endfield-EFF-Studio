@@ -231,9 +231,27 @@ def _delegated_material(section, section_map, resources):
     return MaterialSelection('', textures) if textures else None
 
 
+def _staged_alias_role(raw_name: str) -> str | None:
+    low = raw_name.casefold()
+    for suffix, role in (
+        ('diffuse', 'Diffuse'),
+        ('albedo', 'Diffuse'),
+        ('basemap', 'Diffuse'),
+        ('normalmap', 'NormalMap'),
+        ('normal', 'NormalMap'),
+        ('lightmap', 'LightMap'),
+        ('parameters', 'LightMap'),
+    ):
+        if low.endswith(suffix):
+            return role
+    short = re.fullmatch(r'Resource(?:Current|Active|Pending|Slot|Selected|Mat|Tex)?([DNLM])', raw_name)
+    if short:
+        return {'D': 'Diffuse', 'N': 'NormalMap', 'L': 'LightMap', 'M': 'LightMap'}[short.group(1)]
+    return None
+
+
 def direct_sampler_sites(sections, section_map, resources, key_swaps):
     """Trace named material inputs sampled directly by a binding command."""
-    roles = {'diffuse': 'Diffuse', 'normalmap': 'NormalMap', 'lightmap': 'LightMap'}
     sampled = {}
     cleared = {}
     for section in sections:
@@ -241,10 +259,9 @@ def direct_sampler_sites(sections, section_map, resources, key_swaps):
             statement = raw.partition(';')[0].strip()
             bind = re.fullmatch(r'ps-t\d+\s*=\s*(?:ref(?:erence)?\s+)?(Resource\w+)', statement, re.I)
             if bind:
-                alias = bind[1].casefold()
-                for suffix, role in roles.items():
-                    if alias.endswith(suffix):
-                        sampled.setdefault(id(section), {})[alias] = role
+                role = _staged_alias_role(bind[1])
+                if role:
+                    sampled.setdefault(id(section), {})[bind[1].casefold()] = role
             reset = re.fullmatch(r'(Resource\w+)\s*=\s*null', statement, re.I)
             if reset:
                 cleared.setdefault(id(section), set()).add(reset[1].casefold())
@@ -270,27 +287,56 @@ def direct_sampler_sites(sections, section_map, resources, key_swaps):
             if line.lower() == 'endif' and stack:
                 stack.pop()
                 continue
+            clear_inline = re.fullmatch(r'(Resource\w+)\s*=\s*null', line, re.I)
+            if clear_inline and clear_inline[1].casefold() in aliases:
+                alias = clear_inline[1].casefold()
+                if not stack:
+                    pending.pop(alias, None)
+                else:
+                    pending.setdefault(alias, []).append((tuple(tuple(frame) for frame in stack), None))
+                continue
             assign = re.fullmatch(r'(Resource\w+)\s*=\s*ref(?:erence)?\s+(Resource\w+)', line, re.I)
             if assign and assign[1].casefold() in aliases:
+                alias = assign[1].casefold()
                 resource = resources.get(assign[2])
-                if resource and resource.normalized_filename:
-                    pending.setdefault(assign[1].casefold(), []).append(
-                        (tuple(tuple(frame) for frame in stack), assign[2]))
+                val = assign[2] if (resource and resource.normalized_filename) else None
+                if not stack:
+                    if val is None:
+                        pending.pop(alias, None)
+                    else:
+                        pending[alias] = [((), val)]
+                else:
+                    pending.setdefault(alias, []).append((tuple(tuple(frame) for frame in stack), val))
                 continue
             call = re.fullmatch(r'run\s*=\s*(CommandList\S+)', line, re.I)
             if call:
                 target = resolve_section_name(section_map, call[1])
-                resets = cleared.get(id(target), set()) & aliases
-                for alias in resets:
-                    pending.pop(alias, None)
-                if resets:
-                    current = None
                 mapping = sampled.get(id(target))
                 if mapping:
                     current = _sample_material_choices(mapping, pending, variables, key_swaps)
+                resets = cleared.get(id(target), set()) & aliases
+                for alias in resets:
+                    pending.pop(alias, None)
+                if resets and not mapping:
+                    current = None
             elif current and re.match(r'drawindexed(?:instanced)?\s*=', line, re.I):
                 sites[id(section), index] = current
     return sites
+
+
+_PASS_STATE_VARS = frozenset({'$pass', '$lod_level', '$object_detected', '$mod_enabled', '$active'})
+
+
+def _frame_is_non_switch_pass_guard(frame, variables) -> bool:
+    for condition in frame:
+        if condition is None:
+            continue
+        vars_in_cond = [v.casefold() for v in re.findall(r'\$[\\\w]+', condition)]
+        if any(v in variables for v in vars_in_cond):
+            return False
+        if any(v not in _PASS_STATE_VARS for v in vars_in_cond):
+            return False
+    return True
 
 
 def _sample_material_choices(mapping, pending, variables, switches):
@@ -299,6 +345,8 @@ def _sample_material_choices(mapping, pending, variables, switches):
         for frames, resource in pending.get(alias, ()):
             checks, used = [], set()
             for frame in frames:
+                if _frame_is_non_switch_pass_guard(frame, variables):
+                    continue
                 for index, condition in enumerate(frame):
                     if condition is None:
                         continue
@@ -330,11 +378,16 @@ def _sample_material_choices(mapping, pending, variables, switches):
         for role, resource, checks in assignments:
             if all(all(state[name] == value for name, value in terms) == expected
                    for terms, expected in checks):
-                textures[role] = resource
+                if resource is None:
+                    textures.pop(role, None)
+                else:
+                    textures[role] = resource
         if not names:
-            return MaterialSelection('', textures)
+            return MaterialSelection('', textures) if textures else None
         guard = ' && '.join(f'{name} == {state[name]}' for name in names)
         variants.append((guard, textures))
+    if not any(t for _, t in variants):
+        return None
     return MaterialSelection('', {}, variants)
 
 
@@ -403,3 +456,176 @@ def _merge_material_branches(guards, exits):
         if guard:
             excluded.append(f'!({guard})')
     return MaterialSelection('', {}, variants)
+
+
+_COMP_ID_COND_RE = re.compile(r'\$\\EFMIv1\\component_id\s*==\s*(\d+)', re.I)
+_THIS_RES_RE = re.compile(r'^this\s*=\s*(?:ref(?:erence)?\s+)?(Resource[^\s;]+)', re.I)
+_RUN_CMD_RE = re.compile(r'^run\s*=\s*(CommandList[^\s;]+)', re.I)
+
+
+def _kind_from_section_suffix(section_name: str) -> str | None:
+    low = section_name.casefold()
+    if low.endswith(('-d', '_d', 'diffuse')):
+        return 'Diffuse'
+    if low.endswith(('-n', '_n', 'normal', 'normalmap')):
+        return 'NormalMap'
+    if low.endswith(('-l', '_l', '-m', '_m', 'lightmap')):
+        return 'LightMap'
+    return None
+
+
+def _collect_this_assignments(lines, section_name, resources, infer_texture_kind, var_lookup):
+    """Collect (kind, var_or_none, val_or_none, res_name) from a TextureOverride or helper."""
+    out = []
+    stack = []
+    fallback_kind = _kind_from_section_suffix(section_name)
+    for raw in lines:
+        line = raw.partition(';')[0].strip()
+        if not line:
+            continue
+        br = re.fullmatch(r'(if|elif|else if)\s+(.+)', line, re.I)
+        if br:
+            if br[1].lower() == 'if':
+                stack.append(br[2])
+            elif stack:
+                stack[-1] = br[2]
+            continue
+        if line.lower() == 'else' and stack:
+            stack[-1] = ''
+            continue
+        if line.lower() == 'endif' and stack:
+            stack.pop()
+            continue
+        tm = _THIS_RES_RE.match(line)
+        if not tm:
+            continue
+        res_name = tm[1]
+        res = resources.get(res_name)
+        if not res or not res.normalized_filename:
+            continue
+        kind = infer_texture_kind(res_name) or fallback_kind
+        if kind not in ('Diffuse', 'NormalMap', 'LightMap', 'Emissive', 'Mask'):
+            continue
+        switch_cond = None
+        unsupported = False
+        for cond in stack:
+            if not cond:
+                unsupported = True
+                break
+            if _COMP_ID_COND_RE.search(cond):
+                continue
+            vars_in = [v.casefold() for v in re.findall(r'\$[\\\w]+', cond)]
+            if all(v in _PASS_STATE_VARS for v in vars_in):
+                continue
+            eq = re.fullmatch(r'(\$[\\\w]+)\s*==\s*(-?\d+)', cond)
+            if eq and eq[1].casefold() in var_lookup and switch_cond is None:
+                switch_cond = (var_lookup[eq[1].casefold()], int(eq[2]))
+            else:
+                unsupported = True
+                break
+        if unsupported:
+            continue
+        if switch_cond is None:
+            out.append((kind, None, None, res_name))
+        else:
+            out.append((kind, switch_cond[0], switch_cond[1], res_name))
+    return out
+
+
+def harvest_component_id_texture_overrides(
+    sections, section_map, resources, components, infer_texture_kind, defaults, key_swaps,
+):
+    """Harvest [TextureOverride*] sections that dispatch `this = Resource...` by `component_id`."""
+    var_lookup = {k.casefold(): k for k in defaults}
+    for k in key_swaps:
+        var_lookup[k.casefold()] = k
+
+    unconditional: dict[tuple[int, str], str] = {}
+    conditional: dict[tuple[int, str, str], dict[int, str]] = {}
+
+    for section in sections:
+        if not section.name.casefold().startswith('textureoverride'):
+            continue
+        stack = []
+        for raw in section.lines:
+            line = raw.partition(';')[0].strip()
+            if not line:
+                continue
+            br = re.fullmatch(r'(if|elif|else if)\s+(.+)', line, re.I)
+            if br:
+                if br[1].lower() == 'if':
+                    stack.append(br[2])
+                elif stack:
+                    stack[-1] = br[2]
+                continue
+            if line.lower() == 'else' and stack:
+                stack[-1] = ''
+                continue
+            if line.lower() == 'endif' and stack:
+                stack.pop()
+                continue
+            cids = []
+            for cond in stack:
+                for cm in _COMP_ID_COND_RE.finditer(cond):
+                    cids.append(int(cm.group(1)))
+            if not cids:
+                continue
+            cid = cids[-1]
+            if cid not in components:
+                continue
+            call = _RUN_CMD_RE.match(line)
+            if call:
+                target = resolve_section_name(section_map, call[1])
+                if target is None:
+                    continue
+                items = _collect_this_assignments(
+                    target.lines, target.name, resources, infer_texture_kind, var_lookup,
+                )
+            elif _THIS_RES_RE.match(line):
+                items = _collect_this_assignments(
+                    [*(f'if {c}' for c in stack if c), line, *('endif' for c in stack if c)],
+                    section.name, resources, infer_texture_kind, var_lookup,
+                )
+            else:
+                continue
+            for kind, var, val, res_name in items:
+                if var is None:
+                    unconditional.setdefault((cid, kind), res_name)
+                else:
+                    conditional.setdefault((cid, kind, var), {}).setdefault(val, res_name)
+
+    for (cid, kind), res_name in sorted(unconditional.items()):
+        comp = components[cid]
+        comp.texture_refs.setdefault(kind, res_name)
+        for draw in comp.draws:
+            draw.texture_refs.setdefault(kind, res_name)
+
+    # Apply switch-conditional texture variants (e.g., color swaps) per component.
+    by_comp_kind: dict[tuple[int, str], tuple[str, dict[int, str]]] = {}
+    for (cid, kind, var), mapping in sorted(conditional.items()):
+        if (cid, kind) in unconditional or (cid, kind) in by_comp_kind:
+            continue
+        by_comp_kind[(cid, kind)] = (var, mapping)
+
+    for (cid, kind), (var, mapping) in sorted(by_comp_kind.items()):
+        comp = components[cid]
+        default_val = defaults.get(var)
+        default_res = mapping.get(default_val) or mapping[min(mapping)]
+        comp.texture_refs.setdefault(kind, default_res)
+        domain = set(key_swaps.get(var, {}).get('values', []))
+        missing_vals = domain.difference(mapping.keys()) if domain else set()
+        new_draws = []
+        for draw in comp.draws:
+            if kind in draw.texture_refs or any(var.casefold() in c.casefold() for c in draw.conditions):
+                new_draws.append(draw)
+                continue
+            for val, res_name in sorted(mapping.items()):
+                new_draws.append(replace(
+                    draw,
+                    conditions=[*draw.conditions, f'{var} == {val}'],
+                    texture_refs={**draw.texture_refs, kind: res_name},
+                ))
+            if missing_vals:
+                fallback = ' && '.join(f'{var} != {val}' for val in sorted(mapping))
+                new_draws.append(replace(draw, conditions=[*draw.conditions, fallback]))
+        comp.draws = new_draws
