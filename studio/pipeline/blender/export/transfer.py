@@ -1,5 +1,4 @@
 """Mesh transfer and pre-export preparation helpers for EFMI exports."""
-import bpy
 from pathlib import Path
 
 
@@ -16,6 +15,7 @@ def filter_unmodified_targets(bound, target_token, find_official, switchable, co
             if (not obj.hide_render
                 and obj.name not in switchable
                 and not obj.get('efmi_colour_variable')
+                and not obj.get('efmi_colour_conditions_json')
                 and not obj.get('efmi_ttl_draw')
                 and not overrides_by_obj.get(obj.name,False)
                 and len(obj.data.polygons)==len(off.data.polygons)
@@ -32,7 +32,7 @@ def filter_unmodified_targets(bound, target_token, find_official, switchable, co
 def restore_vanilla_hairt_passes(bound, target_token, find_official, overrides_by_obj, coverage_by_obj, switchable):
     hairt_pair_additions=[]
     for obj in list(bound):
-        if obj.get('efmi_colour_variable') or obj.get('efmi_ttl_draw'):
+        if obj.get('efmi_colour_variable') or obj.get('efmi_colour_conditions_json') or obj.get('efmi_ttl_draw'):
             continue
         if overrides_by_obj.get(obj.name,False):
             continue
@@ -96,6 +96,8 @@ def sanitize_vertex_groups(bound, arm, official_by_component):
 def collect_hidden_targets(mapped_cids, recon_cids, components, failed_cids, find_official):
     hidden_targets=[]
     for cid in sorted(mapped_cids-recon_cids):
+        if components[cid].get('texture_only_passthrough'):
+            continue
         if components[cid].get('cpu_posed'):
             print('CPU_POSED_PASSTHROUGH', cid, Path(components[cid]['mesh']).stem, '(kept visible, texture overrides not yet applied)')
             continue

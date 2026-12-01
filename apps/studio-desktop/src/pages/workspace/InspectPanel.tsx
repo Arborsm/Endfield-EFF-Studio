@@ -60,8 +60,9 @@ export function InspectPanel({ inspect }: { inspect: InspectResult }) {
                                 <TableRow key={sw.variable}>
                                     <TableCell>
                                         <Text size={200} weight="semibold">
-                                            {sw.variable}
+                                            {sw.label || sw.variable}
                                         </Text>
+                                        {sw.label && <div><Text size={100}>{sw.variable}</Text></div>}
                                     </TableCell>
                                     <TableCell>
                                         <StatusPill tone="neutral">{sw.default_eff_key || sw.source_key || '—'}</StatusPill>

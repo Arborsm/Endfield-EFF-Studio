@@ -40,6 +40,7 @@ export interface ScenePart {
     /** 0 is the character package; positive indices are companion packages. */
     packageIndex?: number;
     morphNames?: string[];
+    shapeBindings?: Record<string, string>;
     defaultVisible?: boolean;
 }
 
@@ -98,8 +99,9 @@ export interface StageOptions {
 
 export interface EffSceneHandle {
     renderer: THREE.WebGLRenderer;
+    getVisiblePartNames: () => string[];
     setPartVisible: (name: string, visible: boolean) => void;
-    setMorphInfluence: (name: string, value: number) => void;
+    setMorphInfluence: (name: string, value: number, partName?: string) => void;
     resetMorphs: () => void;
     setShadingConfig: (cfg: EffShadingConfig) => void;
     setStageOptions: (opts: StageOptions) => void;
@@ -114,12 +116,13 @@ export interface EffSceneHandle {
     setParticles: (rootId:string,specs:Emitter[])=>void;
     playProgram: (program:MotionPlayback) => void;
     setTurntable: (enabled: boolean, speed?: number) => void;
-    setCameraPreset: (preset: CameraPreset) => void;
+    setCameraPreset: (preset: CameraPreset, smooth?: boolean) => void;
     fitView: () => void;
     screenshot: (backgroundCss?: string, scale?: 1 | 2) => string | null;
     playClip: (clip: THREE.AnimationClip, loop: boolean, frameOpening?: boolean) => void;
     stopClip: () => void;
     togglePause: () => boolean;
+    setPaused: (paused: boolean) => void;
     stepFrame: (direction: number) => void;
     seekClip: (seconds: number) => void;
     setTimeScale: (scale: number) => void;
@@ -641,6 +644,9 @@ export function EffScene({
 
         onReady({
             renderer,
+            getVisiblePartNames: () => Array.from(stateRef.current?.meshes ?? [])
+                .filter(([, mesh]) => mesh.visible)
+                .map(([name]) => name),
             setPartVisible: (name, visible) => {
                 const st = stateRef.current;
                 if (!st) return;
@@ -652,10 +658,11 @@ export function EffScene({
                 const overlay = st.eyeOverlays.get(name);
                 if (overlay) overlay.visible = visible && st.shading.eyeThroughHair;
             },
-            setMorphInfluence: (name, value) => {
+            setMorphInfluence: (name, value, partName) => {
                 const st = stateRef.current;
                 if (!st) return;
-                for (const mesh of st.meshes.values()) {
+                for (const [part, mesh] of st.meshes) {
+                    if (partName !== undefined && part !== partName) continue;
                     const idx = mesh.morphTargetDictionary?.[name];
                     if (idx !== undefined && mesh.morphTargetInfluences) {
                         mesh.morphTargetInfluences[idx] = value;
@@ -736,7 +743,7 @@ export function EffScene({
             },
             setTurntable: (enabled, speed = 0.6) => studioCam.setTurntable(enabled, speed),
             setCameraFrozen: value => studioCam.setFrozen(value),
-            setCameraPreset: preset => applyPreset(preset, true),
+            setCameraPreset: (preset, smooth = true) => applyPreset(preset, smooth),
             fitView: () => applyPreset('portrait',true),
             screenshot: (backgroundCss, scale = 1) => {
                 const st = stateRef.current;
@@ -792,6 +799,18 @@ export function EffScene({
                 const playing = animator.togglePause();
                 onPlaybackRef.current?.(animator.getPlaybackState());
                 return playing;
+            },
+            setPaused: (paused: boolean) => {
+                if (motion) {
+                    motion.paused = paused;
+                    onPlaybackRef.current?.(motion.state());
+                    return;
+                }
+                const st = animator.getPlaybackState();
+                if (st.active && st.paused !== paused) {
+                    animator.togglePause();
+                }
+                onPlaybackRef.current?.(animator.getPlaybackState());
             },
             stepFrame: direction => {
                 motion?.stepFrame(direction);
@@ -970,7 +989,6 @@ export function EffScene({
                 mesh = new THREE.Mesh(part.geometry, partMats);
             }
             if (part.morphNames?.length) {
-                (mesh as unknown as { morphTargetsRelative: boolean }).morphTargetsRelative = true;
                 mesh.morphTargetDictionary = Object.fromEntries(part.morphNames.map((n, idx) => [n, idx]));
                 mesh.morphTargetInfluences = new Array(part.morphNames.length).fill(0);
             }
@@ -1023,7 +1041,6 @@ export function EffScene({
                 if (mesh.morphTargetInfluences) {
                     outlineMesh.morphTargetDictionary = mesh.morphTargetDictionary;
                     outlineMesh.morphTargetInfluences = mesh.morphTargetInfluences;
-                    (outlineMesh as unknown as { morphTargetsRelative: boolean }).morphTargetsRelative = true;
                 }
                 outlineMesh.frustumCulled = mesh.frustumCulled;
                 outlineMesh.name = `${part.name}__outline`;
@@ -1067,7 +1084,6 @@ export function EffScene({
                 if (mesh.morphTargetInfluences) {
                     overlayMesh.morphTargetDictionary = mesh.morphTargetDictionary;
                     overlayMesh.morphTargetInfluences = mesh.morphTargetInfluences;
-                    (overlayMesh as unknown as { morphTargetsRelative: boolean }).morphTargetsRelative = true;
                 }
                 overlayMesh.frustumCulled = mesh.frustumCulled;
                 overlayMesh.renderOrder = 4;

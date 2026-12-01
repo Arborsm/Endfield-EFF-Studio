@@ -13,13 +13,17 @@ def collect_resources(sections: list[IniSection]) -> dict[str, ResourceDef]:
     for section in sections:
         if not section.name.startswith('Resource'):
             continue
-        resources[section.name] = ResourceDef(
+        resource = ResourceDef(
             name=section.name,
             filename=section.kv.get('filename'),
             stride=int(section.kv['stride']) if section.kv.get('stride', '').isdigit() else None,
             format=section.kv.get('format'),
             type=section.kv.get('type'),
         )
+        resources[section.name] = resource
+        if section.namespace and not section.name.startswith('Resource\\'):
+            qualified = 'Resource\\' + section.namespace + '\\' + section.name[len('Resource'):]
+            resources[qualified] = resource
     return resources
 
 

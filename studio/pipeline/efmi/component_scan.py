@@ -6,6 +6,17 @@ import re  # noqa: F401  (used by moved block)
 from studio.pipeline.efmi.model import ComponentDef, IniSection
 
 
+def build_section_map(sections: list[IniSection]) -> dict[str, IniSection]:
+    result = {}
+    for section in sections:
+        result[section.name] = section
+        match = re.fullmatch(r'(CommandList|CustomShader)([^\\]+)', section.name, re.I)
+        if section.namespace and match:
+            qualified = '\\'.join((match[1], section.namespace, match[2]))
+            result[qualified.casefold()] = section
+    return result
+
+
 def resolve_section_name(section_map: dict[str, IniSection], name: str) -> IniSection | None:
     """Resolve a run/ref target, including namespaced forms.
 
@@ -18,6 +29,9 @@ def resolve_section_name(section_map: dict[str, IniSection], name: str) -> IniSe
         return sec
     if '\\' not in name:
         return None
+    qualified = section_map.get(name.casefold())
+    if qualified is not None:
+        return qualified
     parts = [p for p in name.split('\\') if p]
     if len(parts) >= 2:
         tail = parts[-1]
@@ -25,7 +39,8 @@ def resolve_section_name(section_map: dict[str, IniSection], name: str) -> IniSe
             sec = section_map.get(candidate)
             if sec is not None:
                 return sec
-        matches = [s for key, s in section_map.items() if key.lower().endswith(tail.lower())]
+        matches = [s for key, s in section_map.items()
+                   if '\\' not in key and key.lower().endswith(tail.lower())]
         if len(matches) == 1:
             return matches[0]
     return None
@@ -44,7 +59,7 @@ def discover_component_entrypoints(sections: list[IniSection]) -> tuple[dict[int
     entry_name_re = re.compile(r'TextureOverrideEntry\d+(?:_\d+)?', re.IGNORECASE)
     numbered_name_re = re.compile(r'TextureOverride\d+', re.IGNORECASE)
     draw_probe_re = re.compile(r'drawindexed', re.IGNORECASE)
-    section_map = {section.name: section for section in sections}
+    section_map = build_section_map(sections)
 
     def cid_from_assigns(section: IniSection) -> int | None:
         for raw in section.lines:
@@ -77,7 +92,10 @@ def discover_component_entrypoints(sections: list[IniSection]) -> tuple[dict[int
             # where CommandList451 only does `run = CommandList450`, a variable bound per
             # component). Resolve one level of run-indirection to the concrete draw section.
             target_sec = resolve_section_name(section_map, target_name)
-            if target_sec is not None and depth < 3 and not has_draw_lines(target_sec):
+            binds_geometry = target_sec is not None and any(
+                re.match(r'^\s*(?:ib|vb\d+)\s*=', line, re.I) for line in target_sec.lines
+            )
+            if target_sec is not None and depth < 3 and not has_draw_lines(target_sec) and not binds_geometry:
                 run_targets = [run_line_re.match(r.strip()) for r in target_sec.lines]
                 run_targets = [m.group(1) for m in run_targets if m]
                 resolved_any = False
@@ -185,6 +203,18 @@ def discover_component_entrypoints(sections: list[IniSection]) -> tuple[dict[int
             continue  # higher-LOD tier of an already-discovered component
         cid_tier[cid] = tier
         comp = components.setdefault(cid, ComponentDef(cid))
+        commands = [line.partition(';')[0].strip().casefold() for line in section.lines]
+        runs = [line.split('=', 1)[1].strip() for line in commands
+                if re.match(r'^(?:(?:pre|post)\s+)?run\s*=', line)]
+        texture_only = bool(runs) and all(run == r'commandlist\efmiv1\overridetextures' for run in runs)
+        intercepts_geometry = any(re.match(
+            r'^(?:(?:pre|post)\s+)?(?:handling|draw\w*|ib|vb\d+)\s*=', line
+        ) for line in commands)
+        passthrough = texture_only and not intercepts_geometry
+        if previous_tier is None or tier < previous_tier:
+            comp.texture_only_passthrough = passthrough
+        else:
+            comp.texture_only_passthrough &= passthrough
         comp.hash = section.kv.get('hash') or comp.hash
         for attr, key in [
             ('match_index_count', 'match_index_count'),

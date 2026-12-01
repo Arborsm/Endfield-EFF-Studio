@@ -10,6 +10,8 @@ class IniSection:
     name: str
     kv: dict[str, str] = field(default_factory=dict)
     lines: list[str] = field(default_factory=list)
+    namespace: str = ''
+    source_ini: Path | None = None
 
 
 @dataclass
@@ -39,6 +41,7 @@ class DrawRange:
     color_bindings: list[dict] = field(default_factory=list)
     resources: dict[str, str] = field(default_factory=dict)
     texture_refs: dict[str, str] = field(default_factory=dict)
+    runtime_texture_slots: dict[str, str] = field(default_factory=dict)
 
     @property
     def triangle_count(self) -> int:
@@ -61,6 +64,7 @@ class ComponentDef:
     # so the vanilla mesh is redrawn as-is with only texture overrides. Such
     # components must NOT be treated as hidden replacements.
     cpu_posed: bool = False
+    texture_only_passthrough: bool = False
 
 
 @dataclass

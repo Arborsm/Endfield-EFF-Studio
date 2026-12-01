@@ -570,6 +570,7 @@ def describe_package(pkg_dir: Path) -> dict:
                 'mesh': fields.get('mesh', ''),
                 'visible': fields.get('visible', ''),
                 'materialSlot': fields.get('material_slot', ''),
+                'shapeBindings': {k[6:]: v for k, v in fields.items() if k.startswith('shape.')},
                 'material': fields.get('material', ''),
             }
         elif section.startswith('Replace'):
@@ -594,10 +595,10 @@ def describe_package(pkg_dir: Path) -> dict:
                 'values': values,
                 'label': fields.get('label', ''),
             })
-        elif section.startswith('ShapeControl'):
+        elif section.startswith('ShapeControl') or re.fullmatch(r'Control\d+', section):
             shape_controls.append({
                 'section': section,
-                'variable': next((k for k in fields if k.startswith('$')), ''),
+                'variable': fields.get('variable') or next((k for k in fields if k.startswith('$')), ''),
                 'label': fields.get('label', ''),
                 'min': fields.get('min', '0'),
                 'max': fields.get('max', '1'),

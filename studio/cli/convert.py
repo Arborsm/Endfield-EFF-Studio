@@ -525,9 +525,34 @@ def main():
         and physics_mode != 'inherit'
     )
 
+    diffuse_manifest = None
+    if not args.dry_run and not args.no_colors and not args.no_switches and opts.get('switches', True) and opts.get('color_switches', True):
+        from studio.pipeline.efmi.parser import parse_mod
+        from studio.pipeline.efmi.compute_diffuse import panel_diffuse_recipes
+        from studio.pipeline.blender.export.textures import bake_untinted_diffuse
+        baked = {}
+        texture_cache = {}
+        for output, recipes in panel_diffuse_recipes(parse_mod(mod)).items():
+            baked[output] = []
+            for recipe in recipes:
+                inputs = tuple(Path(path) if path else None for path in recipe['inputs'])
+                preserve_alpha = recipe.get('preserve_base_alpha', False)
+                opacity = recipe.get('opacity', 1.0)
+                cache_key = (inputs, preserve_alpha, opacity)
+                if cache_key not in texture_cache:
+                    texture_cache[cache_key] = str(bake_untinted_diffuse(
+                        inputs[0], inputs[1:], work / 'baked-diffuse',
+                        preserve_base_alpha=preserve_alpha, opacity=opacity,
+                    ))
+                baked[output].append({'conditions': recipe['conditions'], 'texture': texture_cache[cache_key]})
+        if baked:
+            diffuse_manifest = work / 'diffuse-variants.json'
+            diffuse_manifest.write_text(json.dumps(baked, ensure_ascii=False), encoding='utf-8')
+
     if use_fast_single_session:
         emit_progress(stage='pipeline', step='export', name=tr('cli.progress.fast_single_session'), percent=45)
         fast_cfg = {
+            'diffuse_manifest': str(diffuse_manifest) if diffuse_manifest else None,
             'mod': str(mod),
             'eff': str(eff),
             'slot_map': str(slot_map),
@@ -561,7 +586,7 @@ def main():
                            logs / '01_fast_pipeline.log', args.backend, blender, args.dry_run, addon_path=addon_path)
     else:
         emit_progress(stage='pipeline', step='reconstruct', name=tr('cli.progress.reconstruct_geometry'), percent=28)
-        run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'reconstruct.py', [mod, recon_blend, work / 'texture-previews', reports / f'{stem}-reconstruct.json'],
+        run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'reconstruct.py', [mod, recon_blend, work / 'texture-previews', reports / f'{stem}-reconstruct.json', *([diffuse_manifest] if diffuse_manifest else [])],
                            logs / '01_reconstruct.log', args.backend, blender, args.dry_run, factory=True, addon_path=addon_path)
 
         emit_progress(stage='pipeline', step='bones', name=tr('cli.progress.write_bone_metadata'), percent=44)

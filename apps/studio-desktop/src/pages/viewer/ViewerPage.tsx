@@ -27,7 +27,7 @@ import { type ClipInfo, type PlaybackState } from '../../viewer/animation';
 import { studioFileUrl } from '../../files/studioFileUrl';
 import type { EffMesh } from '../../viewer/effmesh';
 import { evaluateVisibility } from '../../viewer/expression';
-import { EffScene, disposeSceneParts, type EffSceneHandle, type PerfStats, type ScenePart } from '../../viewer/EffScene';
+import { EffScene, disposeSceneParts, type CameraPreset, type EffSceneHandle, type PerfStats, type ScenePart } from '../../viewer/EffScene';
 import {
     ActivityIcon, FolderIcon, WireframeIcon, ChevronRightIcon,
     BulbIcon,
@@ -281,7 +281,11 @@ export function ViewerPage() {
     const [showHud, setShowHud] = useState(true);
     const [showPerf, setShowPerf] = useViewerPreference<boolean>('showPerf', true);
     const statsReport = useRef<((value: PerfStats) => void) | null>(null);
-    const handleStats = useCallback((value: PerfStats) => statsReport.current?.(value), []);
+    const latestStatsRef = useRef<PerfStats | null>(null);
+    const handleStats = useCallback((value: PerfStats) => {
+        latestStatsRef.current = value;
+        statsReport.current?.(value);
+    }, []);
 
     const [backdropId, setBackdropId] = useViewerPreference<string>('backdropId', 'studio-light');
     const [customBg, setCustomBg] = useViewerPreference<string>('customBg', '#242938');
@@ -735,6 +739,7 @@ export function ViewerPage() {
                         const morphs = buildMorphTargets(mesh);
                         let morphNames: string[] | undefined;
                         if (morphs) {
+                            geometry.morphTargetsRelative = true;
                             geometry.morphAttributes.position = morphs.positions;
                             morphNames = morphs.names;
                         }
@@ -747,6 +752,7 @@ export function ViewerPage() {
                             skeletonRoot: shared?.root,
                             packageIndex,
                             morphNames,
+                            shapeBindings: part.shapeBindings,
                             defaultVisible: part.defaultVisible,
                         });
                     }),
@@ -999,6 +1005,90 @@ export function ViewerPage() {
         link.click();
     };
 
+    const debugBridgeRef = useRef<Record<string, unknown>>({});
+    debugBridgeRef.current = {
+        loadPackage: (params: { path?: string; folder?: string; inMods?: boolean; prefab?: string; npcAssembly?: string }, texSize?: number) =>
+            loadPackage(params, texSize),
+        getState: () => ({
+            loading,
+            loadProgress,
+            error,
+            packageDir: model?.packageDir ?? '',
+            packageId: model?.id ?? '',
+            matchedCharacter,
+            partsCount: parts.length,
+            visiblePartNames: sceneHandle.current?.getVisiblePartNames?.(),
+            visiblePartsCount: parts.filter((p) => partVisibility[p.name] ?? (p.defaultVisible !== false)).length,
+            partNames: parts.map((p) => p.name),
+            constants: model?.constants ?? {},
+            variables,
+            switches: model?.switchGroups ?? model?.keySwitches ?? [],
+            clips: clips.map((c) => ({ file: c.file, name: c.name, duration: c.duration })),
+            featuredClips: featuredClips.map((g) => ({
+                label: g.id || g.labelKey,
+                items: g.items.map((i) => ({ file: i.file, label: i.name || i.id || i.file })),
+            })),
+            selectedClip,
+            loadingClipFile,
+            clipStatus,
+            playback,
+            perfStats: latestStatsRef.current,
+        }),
+        setCameraPreset: (preset: CameraPreset, smooth = false) => {
+            sceneHandle.current?.setCameraPreset(preset, smooth);
+        },
+        fitView: () => sceneHandle.current?.fitView(),
+        setHudVisible: (visible: boolean) => {
+            setShowHud(visible);
+            if (!visible) {
+                setRightTab(null);
+                setMotionOpen(false);
+                setPickerOpen(false);
+                setBackdropOpen(false);
+                setVoiceOpen(false);
+                setSettingsOpen(false);
+            }
+        },
+        setTurntable: (enabled: boolean) => changeTurntable(enabled),
+        setCameraFrozen: (frozen: boolean) => freezeView(frozen),
+        stopClip: () => {
+            sceneHandle.current?.stopClip();
+            setSelectedClip('');
+        },
+        selectClip: (file: string) => playClipFileRef.current(file),
+        seekClip: (seconds: number, pause = true) => {
+            sceneHandle.current?.seekClip(seconds);
+            if (pause) sceneHandle.current?.setPaused(true);
+        },
+        setPaused: (paused: boolean) => sceneHandle.current?.setPaused(paused),
+        setVariable: (name: string, value: number) => setVariableValue(name, value),
+        resetAndSetVariable: (name: string, value: number) => {
+            if (!model) return;
+            const clean: Record<string, number> = {};
+            for (const [k, info] of Object.entries(model.constants)) {
+                clean[k.replace(/^\$/, '')] = info.value;
+            }
+            clean[name.replace(/^\$/, '')] = value;
+            setVariables(clean);
+            evaluateAll(clean, model);
+        },
+        resetVariables: () => resetVariables(),
+        capturePng: (scale: 1 | 2 = 1) => sceneHandle.current?.screenshot(activeBackdrop.css, scale) ?? null,
+    };
+
+    useEffect(() => {
+        const proxy = new Proxy(
+            {},
+            {
+                get: (_target, prop: string) => debugBridgeRef.current[prop],
+            },
+        );
+        (window as unknown as Record<string, unknown>).__studioViewer = proxy;
+        return () => {
+            delete (window as unknown as Record<string, unknown>).__studioViewer;
+        };
+    }, []);
+
     const morphNames = useMemo(() => {
         const names = new Set<string>();
         for (const p of parts) {
@@ -1015,6 +1105,15 @@ export function ViewerPage() {
                 && ((p.packageIndex ?? 0) === 0 || showProps));
         }
     }, [parts, partVisibility, potential, effects, showProps]);
+
+    useEffect(() => {
+        for (const part of parts) {
+            for (const [channel, binding] of Object.entries(part.shapeBindings ?? {})) {
+                const variable = binding.replace(/^\$/, '');
+                sceneHandle.current?.setMorphInfluence(channel, variables[variable] ?? 0, part.name);
+            }
+        }
+    }, [parts, variables]);
 
     useEffect(()=>{
         let current=true;

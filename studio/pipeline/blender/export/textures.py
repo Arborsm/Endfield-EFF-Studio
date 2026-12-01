@@ -12,6 +12,8 @@ if str(ROOT) not in sys.path:
 
 from studio.deps.resolver import DependencyResolver  # noqa: E402
 from studio.paths import data_root as _data_root  # noqa: E402
+from studio.pipeline.efmi.linear_dds import rgba8_unorm_dds
+from studio.pipeline.efmi.texture_pixels import compose_untinted_rgba, load_rgba
 
 _TEXCONV_PATH=None
 
@@ -40,7 +42,8 @@ def _dds_is_eff_supported(path: Path) -> tuple[bool, str]:
     if path.suffix.lower()!='.dds':
         return True,'non-dds'
     try:
-        hdr=path.open('rb').read(148)
+        with path.open('rb') as stream:
+            hdr=stream.read(148)
     except Exception:
         return True,'unreadable'
     if len(hdr)<128 or hdr[:4]!=b'DDS ':
@@ -58,6 +61,42 @@ def _dds_is_eff_supported(path: Path) -> tuple[bool, str]:
         return True,'RGBA8'
     tag=fourcc.decode('ascii','replace').strip('\x00') if (pf_flags&0x4) else f'RGB{rgb_bits}'
     return False,tag or 'legacy_dds'
+
+
+def bake_untinted_diffuse(base: Path, layers, cache_dir: Path, *, preserve_base_alpha=False,
+                          opacity=1.0) -> Path:
+    """Bake equally encoded DDS inputs to a content-addressed linear RGBA8 target."""
+    import tempfile
+
+    sources = [base, *(layer for layer in layers if layer is not None)]
+    srgb = None
+    pixels = []
+    for source in sources:
+        supported, tag = _dds_is_eff_supported(source)
+        if not supported or tag not in {'DXGI_28', 'DXGI_29', 'DXGI_98', 'DXGI_99', 'RGBA8'}:
+            raise ValueError(f'unsupported diffuse input {source}: {tag}')
+        encoded = tag in {'DXGI_29', 'DXGI_99'}
+        if srgb is not None and srgb != encoded:
+            raise ValueError('mixed diffuse input color spaces')
+        srgb = encoded
+        image = load_rgba(source)
+        if image is None:
+            raise ValueError(f'could not decode diffuse input {source}')
+        pixels.append(image)
+    composed = compose_untinted_rgba(pixels[0], pixels[1:], srgb_inputs=srgb,
+                                     preserve_base_alpha=preserve_base_alpha, opacity=opacity)
+    payload = rgba8_unorm_dds(composed)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    target = cache_dir / ('LayerMix_' + hashlib.sha256(payload).hexdigest() + '.dds')
+    if not target.is_file():
+        with tempfile.NamedTemporaryFile(dir=cache_dir, delete=False) as output:
+            tmp = Path(output.name)
+        try:
+            tmp.write_bytes(payload)
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return target
 
 
 def ensure_eff_supported_texture(path: Path, prop: str, out_dir: Path) -> tuple[str, str | None]:

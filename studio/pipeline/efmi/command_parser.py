@@ -5,6 +5,7 @@ import re  # noqa: F401  (used by moved parser blocks)
 
 from studio.pipeline.efmi.expressions import eval_default_expression  # noqa: F401  (used by moved parser blocks)
 from studio.pipeline.efmi.model import ComponentDef, DrawRange, IniSection
+from studio.pipeline.efmi.component_scan import resolve_section_name
 
 
 def extract_slot_format_hints(cond_stack: list[str]) -> dict[str, str]:
@@ -501,10 +502,11 @@ def replay_external_draws(
         inherited_textures: dict[str, str],
         depth: int = 0,
         inherited_variables: dict[str, int] | None = None,
+        inherited_runtime_slots: dict[str, str] | None = None,
     ) -> None:
         if depth >= 8:
             return
-        target = section_map.get(section_name)
+        target = resolve_section_name(section_map, section_name)
         if target is None or re.fullmatch(r'CommandList_Draw_Component\d+', target.name):
             return
         has_draw = any(
@@ -521,6 +523,8 @@ def replay_external_draws(
         target_comp = components.setdefault(target_component, ComponentDef(target_component))
         target_resources = dict(inherited_resources)
         target_texture_refs = dict(inherited_textures)
+        runtime_slots = dict(inherited_runtime_slots or {})
+        slot_branches = []
         for key, value in target_resources.items():
             target_comp.resources.setdefault(key, value)
 
@@ -537,6 +541,29 @@ def replay_external_draws(
             stripped = raw.strip()
             if not stripped:
                 continue
+            statement = stripped.partition(';')[0].strip().lower()
+            if statement.startswith('if '):
+                slot_branches.append((dict(runtime_slots), [], False))
+            elif slot_branches and (statement == 'else' or statement.startswith(('elif ', 'else if '))):
+                before, exits, _ = slot_branches[-1]
+                exits.append(runtime_slots)
+                runtime_slots = dict(before)
+                slot_branches[-1] = before, exits, statement == 'else'
+            elif slot_branches and statement == 'endif':
+                before, exits, has_else = slot_branches.pop()
+                if not has_else:
+                    exits.append(before)
+                runtime_slots = {k: v for k, v in runtime_slots.items()
+                                 if all(path.get(k) == v for path in exits)}
+            slot_write = re.match(r'^(ps-t\d+)\s*=', statement)
+            if slot_write:
+                slot = slot_write[1]
+                runtime_slots.pop(slot, None)
+                assignment = ps_tex_bind_re.match(stripped.partition(';')[0].strip())
+                if assignment and int(slot[4:]) < 60:
+                    resource = resources.get(assignment[1])
+                    if resource and not resource.filename and (resource.type or '').casefold() == 'texture2d':
+                        runtime_slots[slot] = assignment[1]
             var_assign = _VAR_ASSIGN_RE.match(stripped)
             if var_assign:
                 local_variables[var_assign.group(1)] = int(var_assign.group(2))
@@ -596,7 +623,7 @@ def replay_external_draws(
             nested_run = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
             if nested_run and not ttl_run_re.match(stripped):
                 nested_name = nested_run.group(1)
-                if nested_name in section_map:
+                if resolve_section_name(section_map, nested_name) is not None:
                     append_external_draws(
                         nested_name,
                         prefix_conditions + local_conditions,
@@ -605,6 +632,7 @@ def replay_external_draws(
                         dict(target_texture_refs),
                         depth + 1,
                         local_variables,
+                        runtime_slots,
                     )
                 continue
 
@@ -660,6 +688,7 @@ def replay_external_draws(
                 is_ttl_draw,
                 tuple(sorted(draw_resources.items())),
                 tuple(sorted(draw_textures.items())),
+                tuple(sorted(runtime_slots.items())),
             )
             if key in external_draw_seen:
                 continue
@@ -674,6 +703,7 @@ def replay_external_draws(
                 ttl=is_ttl_draw,
                 resources=draw_resources,
                 texture_refs=draw_textures,
+                runtime_texture_slots=dict(runtime_slots),
             ))
 
     for section_name, cid, conditions, inherited_resources, inherited_textures in external_invocations:

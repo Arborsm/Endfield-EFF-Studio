@@ -45,7 +45,7 @@ from studio.pipeline.efmi.summary import parsed_mod_summary, write_summary  # no
 from studio.pipeline.efmi.texture_heuristics import TextureKindInference  # noqa: E402,F401
 from studio.pipeline.efmi.key_swaps import collect_key_swaps  # noqa: E402,F401
 from studio.pipeline.efmi.toggles import collect_defaults_and_toggle_aliases  # noqa: E402,F401
-from studio.pipeline.efmi.component_scan import discover_component_entrypoints  # noqa: E402,F401
+from studio.pipeline.efmi.component_scan import build_section_map, discover_component_entrypoints  # noqa: E402,F401
 from studio.pipeline.efmi.raw_crossib import parse_raw_crossib_components  # noqa: E402,F401
 from studio.pipeline.efmi.command_parser import (  # noqa: E402,F401
     TextureHelperTracer,
@@ -154,6 +154,14 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     key_swaps = collect_key_swaps(all_sections)
 
     defaults, toggle_aliases = collect_defaults_and_toggle_aliases(pre_kv, all_sections)
+    # A panel state with no visible parts still belongs in the switch cycle.
+    for alias in toggle_aliases.values():
+        if len(alias) != 3:
+            continue
+        variable, _, domain = alias
+        key_swaps.setdefault(variable, {
+            'section': '', 'key': '', 'type': 'cycle', 'condition': '', 'values': domain,
+        })
 
     components, draw_section_to_cids = discover_component_entrypoints(all_sections)
 
@@ -187,7 +195,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 return True
         return False
 
-    section_map = {section.name: section for section in all_sections}
+    section_map = build_section_map(all_sections)
 
     var_dispatch_textures, var_dispatch_all = harvest_variable_dispatch_textures(
         all_sections, resources, defaults, infer_texture_kind,
@@ -243,6 +251,15 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
 
     filter_non_color_pass_draws(components)
 
+    from studio.pipeline.efmi.panel_cycles import panel_cycle_domains
+    panel_domains = {name.casefold(): limits for name, limits in panel_cycle_domains(all_sections).items()}
+    draw_variables = {name for component in components.values() for draw in component.draws
+                      for condition in draw.conditions for name in re.findall(r'\$[\\\w]+', condition)}
+    for name in sorted(draw_variables):
+        if name.casefold() in panel_domains:
+            first, last = panel_domains[name.casefold()]
+            key_swaps.setdefault(name, {'section': '', 'key': '', 'type': 'cycle',
+                                        'condition': '', 'values': list(range(first, last + 1))})
     return ParsedMod(root=root, ini_path=ini_path, pre_kv=pre_kv, sections=sections,
                      resources=resources, components=components, defaults=defaults,
                      key_swaps=key_swaps, has_merged_skeleton=has_merged_skeleton,

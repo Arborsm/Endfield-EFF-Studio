@@ -11,9 +11,10 @@ def parse_ini(path: Path) -> tuple[dict[str, str], list[IniSection]]:
     pre_kv: dict[str, str] = {}
     sections: list[IniSection] = []
     current: IniSection | None = None
-    for raw in path.read_text(encoding='utf-8', errors='replace').splitlines():
+    namespace = ''
+    for raw in path.read_text(encoding='utf-8-sig', errors='replace').splitlines():
         if raw.startswith('[') and raw.rstrip().endswith(']'):
-            current = IniSection(raw.strip()[1:-1])
+            current = IniSection(raw.strip()[1:-1], namespace=namespace, source_ini=path)
             sections.append(current)
             continue
         if current is not None:
@@ -24,6 +25,8 @@ def parse_ini(path: Path) -> tuple[dict[str, str], list[IniSection]]:
         key, value = stripped.split('=', 1)
         if current is None:
             pre_kv[key.strip()] = value.strip()
+            if key.strip().casefold() == 'namespace':
+                namespace = value.partition(';')[0].strip().strip('\\')
         else:
             # INI command lists may intentionally repeat keys. Resource sections do not;
             # for repeated keys preserve the first value because draw parsing uses raw lines.

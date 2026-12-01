@@ -2,9 +2,77 @@
 from __future__ import annotations
 
 import re
+from itertools import product
 
 from studio.pipeline.efmi.expressions import apply_command_defaults  # noqa: F401  (used by moved block)
 from studio.pipeline.efmi.model import IniSection
+from studio.pipeline.efmi.panel_cycles import panel_cycle_domains
+from studio.pipeline.efmi.expressions import eval_default_expression
+
+
+def _derived_flags(sections, domains):
+    """Infer a reset flag's truth table when all writes depend on one finite selector."""
+    records = {}
+    for section in sections:
+        if not section.name.casefold().startswith('commandlist'):
+            continue
+        stack = []
+        for raw in section.lines:
+            line = raw.partition(';')[0].strip()
+            branch = re.fullmatch(r'(if|elif|else if)\s+(.+)', line, re.I)
+            if branch:
+                if branch[1].lower() == 'if':
+                    stack.append([branch[2]])
+                elif stack:
+                    stack[-1].append(branch[2])
+            elif line.lower() == 'else' and stack:
+                stack[-1].append(None)
+            elif line.lower() == 'endif' and stack:
+                stack.pop()
+            else:
+                write = re.fullmatch(r'(\$[\\\w]+)\s*=\s*(.+)', line)
+                if write:
+                    records.setdefault(write[1], []).append((section, tuple(tuple(group) for group in stack), write[2]))
+    for flag, writes in records.items():
+        owner, context, initial = writes[0]
+        if context or initial not in ('0', '1') or len(writes) < 2 or flag in domains:
+            continue
+        if any(sec is not owner or rhs not in ('0', '1') for sec, _, rhs in writes):
+            continue
+        predicates = {p for _, groups, _ in writes for group in groups for p in group if p is not None}
+        atom = r'\$[\\\w]+\s*(?:==|!=|<=|>=|<|>)\s*-?\d+'
+        if not predicates or not all(re.fullmatch(rf'{atom}(?:\s*(?:&&|\|\|)\s*{atom})*', p) for p in predicates):
+            continue
+        sources = {name for p in predicates for name in re.findall(r'\$[\\\w]+', p)}
+        if not sources or len(sources) > 2 or not sources.issubset(domains):
+            continue
+        axes = sorted(sources)
+        states = [list(range(domains[name][0], domains[name][1] + 1)) for name in axes]
+        if len(axes) == 2 and len(states[0]) * len(states[1]) > 1024:
+            continue
+        names = {name: f'$state{i}' for i, name in enumerate(axes)}
+        expressions = {p: re.sub(r'\$[\\\w]+', lambda m: names[m[0]], p) for p in predicates}
+        visible = []
+        for state in product(*states):
+            values = dict(zip(names.values(), state))
+            truth = {p: eval_default_expression(expr, values) for p, expr in expressions.items()}
+            value = int(initial)
+            for _, groups, rhs in writes[1:]:
+                if all(not any(truth[p] for p in group[:-1]) and truth.get(group[-1], True) for group in groups):
+                    value = int(rhs)
+            if value:
+                visible.append(state)
+        if not visible:
+            continue
+        projections = [sorted({row[i] for row in visible}) for i in range(len(axes))]
+        if set(product(*projections)) != set(visible):
+            continue
+        terms = [[name, selected, domain] for name, selected, domain in zip(axes, projections, states)
+                 if selected != domain]
+        if len(terms) == 1:
+            yield flag, terms[0]
+        elif terms:
+            yield flag, ['joint', terms]
 
 
 def collect_defaults_and_toggle_aliases(pre_kv: dict[str, str], sections: list[IniSection]) -> tuple[dict[str, int], dict[str, list]]:
@@ -110,4 +178,49 @@ def collect_defaults_and_toggle_aliases(pre_kv: dict[str, str], sections: list[I
                 for a in aliases:
                     toggle_aliases[a] = [synth_var, 1]
                 defaults[synth_var] = 1 if ev else 0
+    domains = panel_cycle_domains(sections)
+    for flag, alias in _derived_flags(sections, domains):
+        toggle_aliases.setdefault(flag, alias)
+    for section in sections:
+        if section.name.casefold() != 'commandlistprocesstoggles':
+            continue
+        for raw in section.lines:
+            assignment = re.fullmatch(r'(\$[\\\w]+)\s*=\s*(.+)', raw.partition(';')[0].strip())
+            if not assignment:
+                continue
+            alias, expr = assignment.groups()
+            variables = set(re.findall(r'\$[\\\w]+', expr))
+            if len(variables) != 1 or not variables.issubset(domains):
+                continue
+            variable = next(iter(variables))
+            first, last = domains[variable]
+            # Normalize namespace-qualified names for the scalar expression evaluator.
+            predicate = re.sub(r'\$[\\\w]+', '$state', expr)
+            states = list(range(first, last + 1))
+            results = [eval_default_expression(predicate, {'$state': value}) for value in states]
+            if not all(isinstance(result, bool) for result in results):
+                continue
+            visible = [value for value, result in zip(states, results) if result]
+            if visible and len(visible) < len(states):
+                toggle_aliases[alias] = [variable, visible, states]
+                defaults[alias] = int(defaults.get(variable, first) in visible)
+    # Generated draw flags declared but never written are static visibility guards.
+    draw_flags = {name for name in defaults if name.casefold().startswith('$draw_component_')}
+    writes = set()
+    for section in sections:
+        for line in section.lines:
+            match = re.match(r'^\s*(?:post\s+|pre\s+)?(\$[\\\w]+)\s*=(?!=)', line, re.I)
+            if match:
+                writes.add(match[1].casefold())
+    for name in sorted(draw_flags):
+        if name.casefold() not in writes:
+            toggle_aliases[name] = []
+    for section in sections:
+        if not section.name.casefold().startswith('shaderoverride'):
+            continue
+        commands = [line.partition(';')[0].strip() for line in section.lines]
+        for first, second in zip(commands, commands[1:]):
+            assignment = re.fullmatch(r'(\$[\\\w]+)\s*=\s*1', first, re.I)
+            if assignment and re.fullmatch(r'post\s+' + re.escape(assignment[1]) + r'\s*=\s*0', second, re.I):
+                toggle_aliases.setdefault(assignment[1], ['shader_pass'])
     return defaults, toggle_aliases

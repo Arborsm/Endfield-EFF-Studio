@@ -1,4 +1,5 @@
 export interface SwitchInfo {
+    label?: string;
     variable: string;
     source_key: string;
     values: number[];

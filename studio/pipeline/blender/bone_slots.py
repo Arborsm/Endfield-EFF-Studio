@@ -117,6 +117,9 @@ def match_mesh(comp):
     return None,None,None
 
 result={'mod_root':str(MOD),'source_package':str(PKG),'has_merged_skeleton':bool(getattr(parsed,'has_merged_skeleton',bool(ranges))),'components':{},'total_slots':0,'warnings':[]}
+from studio.pipeline.efmi.texture_hash import resolve_texture_sections
+result['texture_sections'], texture_warnings = resolve_texture_sections(parsed, PKG)
+result['warnings'].extend(texture_warnings)
 if ranges:
     range_items=[(cid,ranges[cid][0],ranges[cid][1]) for cid in sorted(ranges)]
     next_extra_off=max((off+cnt for _,off,cnt in range_items),default=0)
@@ -159,6 +162,7 @@ for cid,off,count in range_items:
         'matched_submesh':sub,'material_slot':material_slot,
         'textures':textures,
         'cpu_posed':bool(getattr(comp,'cpu_posed',False)),
+        'texture_only_passthrough':comp.texture_only_passthrough,
         'palette_count':len(paths),'palette_matches_count':len(paths)==count,
         'slots':{}
     }
