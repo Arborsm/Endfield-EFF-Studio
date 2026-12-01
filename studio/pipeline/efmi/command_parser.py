@@ -451,6 +451,7 @@ def collect_component_draws(
                 count = int(dm.group(1) or dm.group(3))
                 first = int(dm.group(2) or dm.group(4))
             if count <= 3:
+                comp.degenerate_draw_count += 1
                 continue
             conditions = list(condition_stack)
             draw_resources = dict(current_resources)
@@ -712,6 +713,7 @@ def replay_external_draws(
                 count = int(dm.group(1) or dm.group(3))
                 first = int(dm.group(2) or dm.group(4))
             if count <= 3:
+                target_comp.degenerate_draw_count += 1
                 continue
 
             conditions = prefix_conditions + local_conditions

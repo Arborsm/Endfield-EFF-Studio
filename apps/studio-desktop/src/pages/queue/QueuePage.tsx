@@ -82,6 +82,7 @@ interface QueueItem {
     character?: string;
     detectedCharacter?: string;
     detectionReason?: string;
+    targetEcosystem?: 'eff' | 'bem';
     status: 'pending' | 'running' | 'done' | 'error' | 'cancelled';
     jobId?: string;
     error?: string;
@@ -115,7 +116,7 @@ async function openLocalPath(path: string): Promise<void> {
     await call('app.openPath', { path }).catch(() => undefined);
 }
 
-export function QueuePage() {
+export function QueuePage({ targetEcosystem = 'eff' }: { targetEcosystem?: 'eff' | 'bem' } = {}) {
     const styles = useStyles();
     const { t } = useTranslation();
     const navigate = useNavigate();
@@ -200,7 +201,9 @@ export function QueuePage() {
         if (!paths.length) return;
         const res = await call<{ added: QueueItem[]; effPaths: string[]; unknown: DropUnknownEntry[] }>('queue.ingest', {
             paths,
-            installDir: installDir || undefined,
+            targetEcosystem,
+            deploy: targetEcosystem === 'bem' ? true : undefined,
+            installDir: targetEcosystem === 'eff' ? installDir || undefined : undefined,
             lods: (settings.lods as string) || '0,1,2,3',
             switches: settings.switches !== false,
             colors: settings.colors !== false,

@@ -16,7 +16,7 @@ a = Analysis(
     datas=[],
     hiddenimports=[
         'configparser', 'dataclasses', 'ast', 'json',
-        'numpy', 'PIL', 'PIL.Image', 'py7zr',
+        'numpy', 'PIL', 'PIL.Image', 'py7zr', 'zstandard',
         'studio.server.methods.app',
         'studio.server.methods.settings',
         'studio.server.methods.env',
@@ -28,6 +28,9 @@ a = Analysis(
         'studio.server.methods.logs',
         'studio.server.methods.jobs',
         'studio.server.methods.library',
+        'studio.server.methods.viewer',
+        'studio.server.methods.gamebanana',
+        'studio.server.methods.ecosystem',
     ],
     hookspath=[],
     hooksconfig={},

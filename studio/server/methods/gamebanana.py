@@ -23,7 +23,7 @@ GAME_ID = '21842'
 SKINS_CAT_ID = 35464
 OPERATORS_CAT_ID = 42770
 BASE = 'https://gamebanana.com/apiv13'
-USER_AGENT = 'Endfield-EFF-Studio/1.0 (+https://github.com/endfield-eff-studio)'
+USER_AGENT = 'Endfield-Studio/1.0 (+https://github.com/Arborsm/Endfield-EFF-Studio)'
 RATE_LIMIT_SECONDS = 0.35
 CATEGORY_CACHE_TTL = 600.0
 
@@ -342,7 +342,21 @@ def register(registry: dict) -> None:
                 mod_id=int(args.get('modId') or 0),
                 mod_name=str(args.get('modName') or ''),
                 file_id=int(args.get('fileId') or 0),
+                target_ecosystem=str(args.get('targetEcosystem') or ''),
             )
+        except ValueError as exc:
+            raise invalid_params(str(exc)) from exc
+        return {'download': rec}
+
+    def gb_download_redeploy(ctx: ServerContext, params):
+        args = params if isinstance(params, dict) else {}
+        dl_id = str(args.get('id') or '').strip()
+        target_eco = str(args.get('targetEcosystem') or '').strip().lower()
+        if not dl_id or not target_eco:
+            raise invalid_params('gb.download.redeploy requires "id" and "targetEcosystem"')
+        from studio.server.downloads import get_manager
+        try:
+            rec = get_manager(ctx).redeploy(dl_id, target_eco)
         except ValueError as exc:
             raise invalid_params(str(exc)) from exc
         return {'download': rec}
@@ -382,6 +396,7 @@ def register(registry: dict) -> None:
     registry['gb.postReplies'] = gb_post_replies
     registry['gb.updates'] = gb_updates
     registry['gb.download.start'] = gb_download_start
+    registry['gb.download.redeploy'] = gb_download_redeploy
     registry['gb.download.list'] = gb_download_list
     registry['gb.download.cancel'] = gb_download_cancel
     registry['gb.download.remove'] = gb_download_remove

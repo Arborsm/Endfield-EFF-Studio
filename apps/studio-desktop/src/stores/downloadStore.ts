@@ -20,19 +20,34 @@ export type DownloadStatus =
     | 'cancelled'
     | 'interrupted';
 
+export type DeployTarget = '' | 'efmi' | 'eff' | 'bem' | 'none';
+
 export interface DownloadRecord {
     id: string;
     file: string;
     modName?: string;
     modId?: number;
     fileId?: number;
+    targetEcosystem?: DeployTarget;
+    deployState?: 'pending' | 'deployed' | 'queued_convert' | 'converting' | 'staged' | 'saved' | 'failed_fallback_ready';
+    deployJobId?: string;
+    fallbackPath?: string;
     status: DownloadStatus;
     bytes: number;
     total: number;
     speed: number;
     error?: string;
-    kind?: '' | 'eff' | 'efmi' | 'unknown' | 'error';
-    outcome?: { imported?: string[]; staged?: string[]; error?: string } | null;
+    kind?: '' | 'eff' | 'efmi' | 'bem' | 'bem_bundle' | 'unknown' | 'error';
+    outcome?: {
+        imported?: unknown[];
+        staged?: string[];
+        queued?: string[];
+        converted?: unknown[];
+        ecosystem?: string;
+        mismatch?: string;
+        saved?: string;
+        error?: string;
+    } | null;
     path?: string;
     createdAt?: number;
     finishedAt?: number;
@@ -101,12 +116,38 @@ export function recordForFile(
 
 let unsubscribe: (() => void) | null = null;
 
-/** Completion notice text shared by the toast and the manager panel. */
-function completionMessage(rec: DownloadRecord): { tone: 'success' | 'warning'; message: string } | null {
+/** Completion notice text shared by the toast, GbDetailPage, and DownloadCenter. */
+export function completionMessage(rec: DownloadRecord): { tone: 'success' | 'warning'; message: string } | null {
     const t = i18next.t.bind(i18next);
     if (rec.status === 'done') {
+        if (rec.deployState === 'failed_fallback_ready') {
+            const msg = rec.outcome?.mismatch || rec.outcome?.error || (t('gb.deployFailedFallback', '部署或转换失败，可一键改部署到 EFMI 原版') as string);
+            return { tone: 'warning', message: msg };
+        }
+        if (rec.deployState === 'queued_convert') {
+            return {
+                tone: 'success',
+                message: t('gb.queuedForEff', '已加入 EFF 转换队列（{{count}} 项）', { count: rec.outcome?.queued?.length ?? 1 }) as string,
+            };
+        }
+        if (rec.outcome?.ecosystem === 'bem' && (rec.outcome?.converted?.length || rec.outcome?.imported?.length)) {
+            const count = rec.outcome?.converted?.length || rec.outcome?.imported?.length || 1;
+            return {
+                tone: 'success',
+                message: t('gb.deployedBem', '已部署 {{count}} 个包到 BEM 模式', { count }) as string,
+            };
+        }
+        if (rec.outcome?.ecosystem === 'efmi' && rec.outcome?.imported?.length) {
+            return {
+                tone: 'success',
+                message: t('gb.deployedEfmi', '已部署 {{count}} 个模组到 EFMI (XXMI)', { count: rec.outcome.imported.length }) as string,
+            };
+        }
         if (rec.kind === 'eff') {
             return { tone: 'success', message: t('gb.importedEff', { count: rec.outcome?.imported?.length ?? 0 }) as string };
+        }
+        if (rec.kind === 'bem' || rec.kind === 'bem_bundle') {
+            return { tone: 'success', message: t('gb.deployedBem', '已部署 {{count}} 个包到 BEM 模式', { count: rec.outcome?.imported?.length ?? 1 }) as string };
         }
         if (rec.kind === 'efmi') {
             return { tone: 'success', message: t('gb.stagedEfmi', { count: rec.outcome?.staged?.length ?? 0 }) as string };
@@ -154,8 +195,20 @@ export async function startDownload(input: {
     modId?: number;
     modName?: string;
     fileId?: number;
+    targetEcosystem?: DeployTarget;
 }): Promise<void> {
     await call('gb.download.start', input);
+}
+
+export async function redeployDownload(id: string, targetEcosystem: 'efmi' | 'eff' | 'bem'): Promise<void> {
+    const res = await call<{ download?: DownloadRecord }>('gb.download.redeploy', { id, targetEcosystem });
+    if (res?.download) {
+        useDownloadStore.getState().upsert(res.download);
+        const notice = completionMessage(res.download);
+        if (notice) {
+            useAppStore.getState().setDropToast({ tone: notice.tone, message: notice.message, ts: Date.now() });
+        }
+    }
 }
 
 export async function cancelDownload(id: string): Promise<void> {

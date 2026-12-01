@@ -2,15 +2,22 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRightIcon, CloseIcon, FolderIcon, SearchIcon } from '../../components/Icons';
 import { studioFileUrl } from '../../files/studioFileUrl';
+import { useAppStore } from '../../stores/appStore';
 import type { ViewerPackageItem } from './types';
 
-const sources = {
-    all: 'viewer.sourceAll',
-    official: 'viewer.sourceOfficial',
-    mods: 'viewer.sourceMods',
-    library: 'viewer.sourceLibrary',
-    exports: 'viewer.sourceExports',
-} as const;
+type LoaderTab = 'efmi' | 'eff' | 'bem';
+
+const LOADER_TABS: Array<{ id: LoaderTab; labelKey: string; fallback: string }> = [
+    { id: 'efmi', labelKey: 'viewer.sourceEfmi', fallback: 'EFMI' },
+    { id: 'eff', labelKey: 'viewer.sourceEff', fallback: 'EFF' },
+    { id: 'bem', labelKey: 'viewer.sourceBem', fallback: 'BEM' },
+];
+
+function packageLoaderOf(p: ViewerPackageItem): LoaderTab {
+    if (p.source === 'efmi' || p.ecosystem === 'efmi') return 'efmi';
+    if (p.source === 'bem' || p.ecosystem === 'bem') return 'bem';
+    return 'eff';
+}
 
 const categories = {
     operator: ['干员', 'Operators'],
@@ -47,9 +54,12 @@ export function PackageSelectorContent({
 }: PickerProps) {
     const { t, i18n } = useTranslation();
     const zh = i18n.language.startsWith('zh');
+    const activeEcosystem = useAppStore((s) => s.activeEcosystem);
     const current = packages.find(item => item.path === currentPath);
     const [section, setSection] = useState<'official' | 'custom'>(current && current.source !== 'official' ? 'custom' : 'official');
-    const [source, setSource] = useState<keyof typeof sources>('all');
+    const [loader, setLoader] = useState<LoaderTab>(() =>
+        current && current.source !== 'official' ? packageLoaderOf(current) : activeEcosystem,
+    );
     const [character, setCharacter] = useState('');
     const [charQuery, setCharQuery] = useState('');
     const [category, setCategory] = useState(current?.category ?? 'operator');
@@ -64,8 +74,14 @@ export function PackageSelectorContent({
         : t('viewer.searchPackages');
 
     const counts = useMemo(() => {
-        const next = { all: packages.length, official: 0, mods: 0, library: 0, exports: 0 };
-        for (const item of packages) next[item.source]++;
+        const next = { all: packages.length, official: 0, efmi: 0, eff: 0, bem: 0 };
+        for (const item of packages) {
+            if (item.source === 'official') {
+                next.official++;
+            } else {
+                next[packageLoaderOf(item)]++;
+            }
+        }
         return next;
     }, [packages]);
     const customTotal = counts.all - counts.official;
@@ -73,8 +89,8 @@ export function PackageSelectorContent({
     const candidates = useMemo(
         () => packages.filter(p => official
             ? p.source === 'official' && (p.category ?? 'operator') === category
-            : p.source !== 'official' && (source === 'all' || p.source === source)),
-        [packages, official, category, source],
+            : p.source !== 'official' && packageLoaderOf(p) === loader),
+        [packages, official, category, loader],
     );
 
     const characterEntries = useMemo(() => {
@@ -120,11 +136,11 @@ export function PackageSelectorContent({
     const rangeFrom = filtered.length ? currentPage * pageSize + 1 : 0;
     const rangeTo = Math.min(filtered.length, (currentPage + 1) * pageSize);
 
-    useEffect(() => setPage(0), [section, source, category, character, query, sort, packages]);
+    useEffect(() => setPage(0), [section, loader, category, character, query, sort, packages]);
 
     const portraits = useRef<HTMLDivElement>(null);
     const showCharRail = !official && characterEntries.length > 1;
-    const hasActiveFilters = Boolean(query.trim() || (!official && (character || source !== 'all')));
+    const hasActiveFilters = Boolean(query.trim() || (!official && character));
 
     useEffect(() => {
         const grid = portraits.current;
@@ -133,7 +149,7 @@ export function PackageSelectorContent({
         grid.scrollTop = selected
             ? grid.scrollTop + selected.getBoundingClientRect().top - grid.getBoundingClientRect().top - 12
             : 0;
-    }, [section, source, category, character, query, sort, currentPage, currentPath, packages]);
+    }, [section, loader, category, character, query, sort, currentPage, currentPath, packages]);
 
     const goToPage = (nextPage: number) => {
         const clamped = Math.max(0, Math.min(pageCount - 1, nextPage));
@@ -145,26 +161,26 @@ export function PackageSelectorContent({
         setQuery('');
         setCharacter('');
         setCharQuery('');
-        setSource('all');
         setSort('default');
     };
 
     const renderSourcePills = () => (
-        <div className="wf-filters">
-            {(['all', 'library', 'mods', 'exports'] as const).map(id => (
+        <div className="wf-filters" role="tablist" aria-label={zh ? '按加载器筛选' : 'Filter by loader'}>
+            {LOADER_TABS.map(({ id, labelKey, fallback }) => (
                 <button
                     key={id}
                     type="button"
-                    aria-label={t(sources[id])}
-                    aria-pressed={source === id}
+                    role="tab"
+                    aria-selected={loader === id}
+                    aria-pressed={loader === id}
                     onClick={() => {
-                        setSource(id);
+                        setLoader(id);
                         setCharacter('');
                         setCharQuery('');
                     }}
                 >
-                    <span>{t(sources[id])}</span>
-                    <small>{id === 'all' ? customTotal : counts[id]}</small>
+                    <span>{t(labelKey, fallback)}</span>
+                    <small>{counts[id]}</small>
                 </button>
             ))}
         </div>
@@ -205,7 +221,7 @@ export function PackageSelectorContent({
             <div className="wf-portraits" ref={portraits}>
                 {visible.map(p => {
                     const label = official ? p.charDisplay : p.name;
-                    const showExportBadge = !official && source === 'all' && p.source === 'exports';
+                    const showExportBadge = !official && p.source === 'exports';
                     return (
                         <button
                             type="button"
@@ -234,6 +250,11 @@ export function PackageSelectorContent({
                                 {showExportBadge ? (
                                     <span className="wf-card-badge wf-card-badge-export">
                                         {t('viewer.badgeExport')}
+                                    </span>
+                                ) : null}
+                                {!official && (p.source === 'bem' || p.source === 'efmi') ? (
+                                    <span className="wf-card-badge wf-card-badge-export">
+                                        {p.source === 'bem' ? 'BEM' : 'EFMI'}
                                     </span>
                                 ) : null}
                             </span>

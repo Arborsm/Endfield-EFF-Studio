@@ -8,20 +8,38 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { makeStyles, Text, Button, Spinner, Dialog, DialogSurface } from '@fluentui/react-components';
+import {
+    makeStyles,
+    Text,
+    Button,
+    Spinner,
+    Dialog,
+    DialogSurface,
+    Menu,
+    MenuTrigger,
+    MenuPopover,
+    MenuList,
+    MenuItem,
+    SplitButton,
+    type MenuButtonProps,
+} from '@fluentui/react-components';
 import { call } from '../../rpc/client';
+import { useAppStore } from '../../stores/appStore';
 import { PageContainer, StatusPill } from '../../components/StudioPrimitives';
 import { ChevronRightIcon, CloseIcon, DownloadIcon, ExternalLinkIcon, ShieldIcon } from '../../components/Icons';
 import { sanitizeGbHtml } from './gbHtml';
 import {
     cancelDownload,
+    completionMessage,
     formatBytes,
     formatEta,
     formatSpeed,
     isActiveStatus,
     recordForFile,
+    redeployDownload,
     startDownload,
     useDownloadStore,
+    type DeployTarget,
     type DownloadRecord,
 } from '../../stores/downloadStore';
 
@@ -555,10 +573,33 @@ function PostCard({ post, depth = 0 }: { post: GbPost; depth?: number }) {
 function FileCard({ modId, modName, file }: { modId: number; modName: string; file: GbFile }) {
     const styles = useStyles();
     const { t } = useTranslation();
+    const activeEcosystem = useAppStore((s) => s.activeEcosystem);
     const records = useDownloadStore((s) => s.records);
     const rec = recordForFile(records, modId, file.id, file.file);
     const active = rec && isActiveStatus(rec.status);
     const pct = rec && rec.total ? Math.min(100, Math.round((rec.bytes / rec.total) * 100)) : rec?.bytes ? null : 0;
+
+    const isBemFile = file.file.toLowerCase().endsWith('.bem');
+    const defaultTarget: DeployTarget = isBemFile ? 'bem' : activeEcosystem;
+    const triggerDeploy = (target: DeployTarget) =>
+        void startDownload({
+            downloadUrl: file.downloadUrl,
+            file: file.file,
+            md5: file.md5,
+            modId,
+            modName,
+            fileId: file.id,
+            targetEcosystem: target,
+        });
+
+    const targetLabel = (target: DeployTarget) => {
+        if (target === 'efmi') return t('gb.deployToEfmi', '部署到 EFMI');
+        if (target === 'eff') return t('gb.deployToEff', '部署到 EFF');
+        if (target === 'bem') return t('gb.deployToBem', '部署到 BEM');
+        return t('gb.downloadOnly', '仅下载保存');
+    };
+
+    const doneNotice = rec?.status === 'done' ? completionMessage(rec) : null;
 
     return (
         <div className={styles.fileCard}>
@@ -566,6 +607,7 @@ function FileCard({ modId, modName, file }: { modId: number; modName: string; fi
                 <span className={styles.fileName} style={{ flex: 1 }}>
                     {file.file}
                 </span>
+                {isBemFile ? <StatusPill tone="accent">BEM</StatusPill> : null}
                 {file.version ? <StatusPill tone="accent">v{file.version}</StatusPill> : null}
             </div>
             <div className={styles.fileMeta}>
@@ -597,34 +639,64 @@ function FileCard({ modId, modName, file }: { modId: number; modName: string; fi
                     </div>
                 </>
             ) : (
-                <Button
-                    size="small"
-                    appearance="primary"
-                    icon={<DownloadIcon size={13} />}
-                    onClick={() =>
-                        void startDownload({
-                            downloadUrl: file.downloadUrl,
-                            file: file.file,
-                            md5: file.md5,
-                            modId,
-                            modName,
-                            fileId: file.id,
-                        })
-                    }
-                >
-                    {rec?.status === 'done' ? t('gb.dl.redownload', '重新下载') : t('gb.download', '下载')}
-                </Button>
+                <Menu positioning="below-end">
+                    <MenuTrigger disableButtonEnhancement>
+                        {(triggerProps: MenuButtonProps) => (
+                            <SplitButton
+                                size="small"
+                                appearance="primary"
+                                icon={<DownloadIcon size={13} />}
+                                menuButton={triggerProps}
+                                primaryActionButton={{ onClick: () => triggerDeploy(defaultTarget) }}
+                                style={{ width: '100%' }}
+                            >
+                                {targetLabel(defaultTarget)}
+                            </SplitButton>
+                        )}
+                    </MenuTrigger>
+                    <MenuPopover>
+                        <MenuList>
+                            <MenuItem onClick={() => triggerDeploy('efmi')}>
+                                {t('gb.deployToEfmi', '部署到 EFMI')}
+                            </MenuItem>
+                            <MenuItem onClick={() => triggerDeploy('eff')}>
+                                {t('gb.deployToEff', '部署到 EFF')}
+                            </MenuItem>
+                            <MenuItem onClick={() => triggerDeploy('bem')}>
+                                {t('gb.deployToBem', '部署到 BEM')}
+                            </MenuItem>
+                            <MenuItem onClick={() => triggerDeploy('none')}>
+                                {t('gb.downloadOnly', '仅下载保存')}
+                            </MenuItem>
+                        </MenuList>
+                    </MenuPopover>
+                </Menu>
             )}
-            {rec?.status === 'done' && rec.kind ? (
-                <Text size={100} style={{ color: 'var(--studio-text-muted)' }}>
-                    {rec.kind === 'eff'
-                        ? t('gb.importedEff', { count: rec.outcome?.imported?.length ?? 0 })
-                        : rec.kind === 'efmi'
-                          ? t('gb.stagedEfmi', { count: rec.outcome?.staged?.length ?? 0 })
-                          : rec.kind === 'error'
-                            ? rec.outcome?.error || t('gb.unknownKind')
-                            : t('gb.dl.savedOnly', '已下载（内容无法识别，未自动导入）')}
-                </Text>
+            {doneNotice ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <Text size={100} style={{ color: doneNotice.tone === 'warning' ? 'var(--pill-warn-fg, #F59E0B)' : 'var(--studio-text-muted)' }}>
+                        {doneNotice.message}
+                    </Text>
+                    {rec?.deployState === 'failed_fallback_ready' && rec.id ? (
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {rec.kind === 'efmi' ? (
+                                <Button size="small" appearance="secondary" onClick={() => void redeployDownload(rec.id, 'efmi')}>
+                                    {t('gb.fallbackDeployEfmi', '改部署到 EFMI 原版')}
+                                </Button>
+                            ) : null}
+                            {rec.kind === 'eff' ? (
+                                <Button size="small" appearance="secondary" onClick={() => void redeployDownload(rec.id, 'eff')}>
+                                    {t('gb.deployToEff', '部署到 EFF')}
+                                </Button>
+                            ) : null}
+                            {(rec.kind === 'bem' || rec.kind === 'bem_bundle') ? (
+                                <Button size="small" appearance="secondary" onClick={() => void redeployDownload(rec.id, 'bem')}>
+                                    {t('gb.deployToBem', '部署到 BEM')}
+                                </Button>
+                            ) : null}
+                        </div>
+                    ) : null}
+                </div>
             ) : null}
             {rec?.status === 'error' ? (
                 <Text size={100} style={{ color: 'var(--pill-err-fg)' }}>

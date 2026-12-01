@@ -1,8 +1,8 @@
 {
     "$schema": "https://schema.tauri.app/config/2",
-    "productName": "Endfield-EFF-Studio",
+    "productName": "Endfield-Studio",
     "version": "1.0.11",
-    "identifier": "com.endfield.eff-studio",
+    "identifier": "com.endfield.studio",
     "build": {
         "frontendDist": "../dist",
         "devUrl": "http://localhost:3100",
@@ -12,7 +12,7 @@
     "app": {
         "windows": [
             {
-                "title": "Endfield EFF Studio",
+                "title": "Endfield Studio",
                 "width": 1360,
                 "height": 860,
                 "minWidth": 980,

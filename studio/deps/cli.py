@@ -16,12 +16,16 @@ def _cli_main(argv=None):
     _ensure_utf8_stdio()
     ap = argparse.ArgumentParser(description='Probe or install converter dependencies with structured progress')
     ap.add_argument('--action', required=True, choices=[
-        'probe', 'install-blender', 'install-addon', 'update-addon',
+        'probe', 'install-all', 'install-blender', 'install-addon', 'update-addon',
         'install-animestudio', 'update-animestudio',
         'install-shared-tools', 'download-index', 'update-index', 'import-index',
         'install-eff-runtime', 'uninstall-eff-runtime',
         'install-switcher', 'uninstall-switcher',
+        'install-bem-tools', 'update-bem-tools',
+        'install-xxmi', 'uninstall-xxmi',
+        'install-be-runtime',
     ])
+    ap.add_argument('--components', help='Comma-separated sequential actions for --action install-all')
     ap.add_argument('--game', help='Arknights Endfield game directory')
     ap.add_argument('--blender', help='Explicit Blender 5.2 path')
     ap.add_argument('--eff-addon', help='Explicit EFF_Blender addon path')
@@ -41,6 +45,38 @@ def _cli_main(argv=None):
 
     if args.action == 'probe':
         print(json.dumps(resolver.probe_all(args.game, args.blender, args.eff_addon, args.animestudio), ensure_ascii=False, indent=2))
+        return 0
+    if args.action == 'install-all':
+        raw_steps = [s.strip() for s in str(args.components or '').split(',') if s.strip()]
+        steps = raw_steps or ['install-blender', 'install-addon', 'install-animestudio', 'install-shared-tools']
+        total_steps = len(steps)
+        for idx, step_action in enumerate(steps, 1):
+            if step_action in ('probe', 'install-all'):
+                continue
+            emit_progress(
+                stage='install_all',
+                name=f'[{idx}/{total_steps}] {step_action}',
+                percent=int(((idx - 1) / max(1, total_steps)) * 100),
+            )
+            step_argv = ['--action', step_action]
+            if args.yes:
+                step_argv.append('--yes')
+            if args.game:
+                step_argv += ['--game', args.game]
+            if args.blender:
+                step_argv += ['--blender', args.blender]
+            if args.eff_addon:
+                step_argv += ['--eff-addon', args.eff_addon]
+            if args.animestudio:
+                step_argv += ['--animestudio', args.animestudio]
+            if args.index_file:
+                step_argv += ['--index-file', args.index_file]
+            if getattr(args, 'data_root', None):
+                step_argv += ['--data-root', args.data_root]
+            rc = _cli_main(step_argv)
+            if rc:
+                return rc
+        emit_progress(stage='install_all', name='All requested dependencies ready', percent=100)
         return 0
     if args.action == 'install-blender':
         path = resolver.resolve_blender(args.blender)
@@ -205,5 +241,21 @@ def _cli_main(argv=None):
     if args.action == 'uninstall-switcher':
         resolver.uninstall_eff_switcher(args.game)
         print('UNINSTALLED eff_switcher', flush=True)
+        return 0
+    if args.action in ('install-bem-tools', 'update-bem-tools'):
+        dst, tag = resolver.install_bem_tools()
+        print('READY bem_tools', tag, dst, flush=True)
+        return 0
+    if args.action == 'install-xxmi':
+        dst, tag = resolver.install_xxmi_launcher()
+        print('READY xxmi_launcher', tag, dst, flush=True)
+        return 0
+    if args.action == 'uninstall-xxmi':
+        resolver.uninstall_xxmi_launcher()
+        print('UNINSTALLED xxmi_launcher', flush=True)
+        return 0
+    if args.action == 'install-be-runtime':
+        dst, tag = resolver.install_be_runtime()
+        print('READY be_runtime', tag, dst, flush=True)
         return 0
     return 0

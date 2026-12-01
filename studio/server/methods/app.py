@@ -55,10 +55,19 @@ def register(registry: dict) -> None:
         helper caches results under data_root/work so repeat calls within
         the TTL are cheap."""
         force = bool((params or {}).get('force')) if isinstance(params, dict) else False
+        settings = ctx.settings()
         try:
             from studio.deps.resolver import DependencyResolver
             resolver = DependencyResolver(ctx.data_root, interactive=False, assume_yes=False, allow_download=False)
-            env_info = resolver.probe_all()
+            env_info = resolver.probe_all(
+                explicit_game=settings.get('game_dir') or None,
+                explicit_blender=settings.get('blender_path') or None,
+                explicit_animestudio=settings.get('animestudio_path') or None,
+                explicit_addon=settings.get('eff_addon_path') or None,
+                explicit_xxmi=settings.get('xxmi_launcher_path') or None,
+                explicit_bem_dir=settings.get('bem_dir') or None,
+                explicit_be_launcher=settings.get('be_launcher_path') or None,
+            )
         except Exception:
             env_info = {}
         from studio.core.update_checker import check_all_updates
@@ -66,7 +75,6 @@ def register(registry: dict) -> None:
             report = check_all_updates(ctx.data_root, env_info=env_info, force=force)
         except Exception as exc:
             return {'ok': False, 'error': str(exc)[:200]}
-        settings = ctx.settings()
         ignored = settings.get('ignored_updates') or []
         report['ignored'] = ignored if isinstance(ignored, list) else []
         report['seenChangelog'] = settings.get('changelog_seen_version') or ''

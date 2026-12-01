@@ -9,6 +9,10 @@ from studio.pipeline.efmi.ini_parser import parse_ini
 from studio.pipeline.efmi.model import ComponentDef, IniSection, ResourceDef
 
 
+_NON_COLOR_PASS_RE = re.compile(r'(?:\bvs\b|\$\w*pass\b)\s*==\s*20[0145]\b', re.IGNORECASE)
+_COLOR_PASS_RE = re.compile(r'\b20[23]\b')
+
+
 def harvest_fallback_component_textures(
     sections: list[IniSection],
     resources: dict[str, ResourceDef],
@@ -154,9 +158,12 @@ def filter_non_color_pass_draws(components: dict[int, ComponentDef]) -> None:
     def _is_non_color_pass_condition(cond: str) -> bool:
         if '!=' in cond:
             return False
-        if not re.search(r'(?:\bvs\b|\$\w*pass\b)\s*==\s*20[0145]\b', cond, re.IGNORECASE):
+        low = cond.lower()
+        if 'pass' not in low and 'vs' not in low:
             return False
-        if re.search(r'\b20[23]\b', cond):
+        if not _NON_COLOR_PASS_RE.search(cond):
+            return False
+        if _COLOR_PASS_RE.search(cond):
             return False
         return True
 

@@ -56,6 +56,10 @@ export interface FeaturedClipGroup {
 export interface PackageModel {
     id: string;
     format: string;
+    ecosystem?: 'official' | 'eff' | 'bem' | 'efmi';
+    capabilities?: { animation: boolean; expressions: boolean; saveState: boolean };
+    sourceDir?: string;
+    sourceFile?: string;
     actor?: string;
     charId?: string;
     charDisplay?: string;
@@ -120,7 +124,8 @@ export interface ViewerPackageItem {
     npcAssembly?: string;
     name: string;
     path: string;
-    source: 'mods' | 'library' | 'exports' | 'official';
+    source: 'mods' | 'library' | 'exports' | 'official' | 'bem' | 'efmi';
+    ecosystem?: 'official' | 'eff' | 'bem' | 'efmi';
     charDisplay: string;
     active: boolean;
     folderName?: string;

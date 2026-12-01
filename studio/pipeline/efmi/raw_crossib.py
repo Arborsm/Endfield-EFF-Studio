@@ -510,6 +510,7 @@ def parse_raw_crossib_components(
                         count = int(dm.group(1) or dm.group(3))
                         first = int(dm.group(2) or dm.group(4))
                         if count <= 3:
+                            comp.degenerate_draw_count += 1
                             continue
                         if frame_stack:
                             if any(f[5] for f in frame_stack):

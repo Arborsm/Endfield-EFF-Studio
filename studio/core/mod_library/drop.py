@@ -61,17 +61,27 @@ def _copy_tree_progress(src: Path, dst: Path, progress: DropProgress | None) -> 
 
 
 def classify_and_prepare_drop(src_path: Path, staging_root: Path, progress: DropProgress | None = None) -> tuple[str, list[Path], str]:
-    """Classify a dropped folder or archive (.zip/.7z/.rar) as ('eff', [...]), ('efmi', [...]), or ('unknown', []).
+    """Classify a dropped file, folder, or archive as ('eff'|'efmi'|'bem'|'bem_bundle'|'unknown', targets, reason_key).
 
-    Returns (kind, targets, reason_key); reason_key is empty unless kind is 'unknown'.
-
-    For EFMI archives, extracts into `<staging_root>/<stem>` so the converter can run directly on the folder.
+    For EFMI archives, extracts into ``<staging_root>/<stem>`` so converters can run directly on the folder.
     """
+    from studio.ecosystems.bem.reader import classify_bem_file
+
     src = Path(src_path).resolve()
+    if src.is_file():
+        bem_kind = classify_bem_file(src)
+        if bem_kind in ('bem', 'bem_zip'):
+            return 'bem', [src], ''
+        if bem_kind == 'bem_bundle':
+            return 'bem_bundle', [src], ''
+
     if src.is_dir():
         eff_pkgs = _discover_eff_packages_in_tree(src)
         if eff_pkgs:
             return 'eff', [src], ''
+        bem_files = [p for p in sorted(src.glob('*.bem')) if p.is_file()]
+        if bem_files:
+            return 'bem', bem_files, ''
         if _looks_like_efmi_character_mod(src) is not None:
             return 'efmi', [src], ''
         nested_efmi = scan_efmi_mods_dir(src, include_disabled=True)

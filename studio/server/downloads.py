@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from studio.server.context import ServerContext
 
-USER_AGENT = 'Endfield-EFF-Studio/1.0 (+https://github.com/endfield-eff-studio)'
+USER_AGENT = 'Endfield-Studio/1.0 (+https://github.com/Arborsm/Endfield-EFF-Studio)'
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 CHUNK_BYTES = 256 * 1024
 PROGRESS_INTERVAL = 0.25
@@ -125,11 +125,24 @@ class DownloadManager:
             records = [self._snapshot(r) for r in self._records.values()]
         return sorted(records, key=lambda r: r.get('createdAt', 0), reverse=True)
 
-    def start(self, *, url: str, file: str, md5: str = '', mod_id: int = 0, mod_name: str = '', file_id: int = 0) -> dict:
+    def start(
+        self,
+        *,
+        url: str,
+        file: str,
+        md5: str = '',
+        mod_id: int = 0,
+        mod_name: str = '',
+        file_id: int = 0,
+        target_ecosystem: str = '',
+    ) -> dict:
         if not _valid_download_url(url):
             raise ValueError('download url must be https')
         safe_name = ''.join(c for c in file if c not in chr(92) + '/:*?"<>|') or 'download.bin'
         dl_id = f'dl-{next(self._seq)}-{int(time.time() * 1000) % 100000}'
+        target_eco = str(target_ecosystem or '').strip().lower()
+        if target_eco not in ('', 'efmi', 'eff', 'bem', 'none'):
+            raise ValueError(f'unsupported targetEcosystem: {target_ecosystem}')
         rec = {
             'id': dl_id,
             'file': safe_name,
@@ -138,6 +151,10 @@ class DownloadManager:
             'modId': mod_id,
             'modName': mod_name,
             'fileId': file_id,
+            'targetEcosystem': target_eco,
+            'deployState': 'pending',
+            'deployJobId': '',
+            'fallbackPath': '',
             'status': 'queued',
             'bytes': 0,
             'total': 0,
@@ -287,32 +304,166 @@ class DownloadManager:
             return
 
         self._update(rec, status='processing')
-        outcome: dict = {}
-        kind = 'unknown'
-        try:
-            from studio.core.mod_library.drop import classify_and_prepare_drop
-
-            staging_root = self.ctx.data_root / 'inputs' / 'efmi-mods' / '_staging'
-            staging_root.mkdir(parents=True, exist_ok=True)
-            kind, targets, _reason = classify_and_prepare_drop(dest, staging_root)
-            if kind == 'eff':
-                from studio.server.methods.library import import_into_library
-
-                outcome['imported'] = import_into_library(self.ctx, list(targets or [dest]), params={})
-            elif kind == 'efmi':
-                outcome['staged'] = [str(t) for t in targets]
-        except Exception as exc:  # noqa: BLE001 - keep the file, report the failure
-            kind = 'error'
-            outcome['error'] = str(exc)[:200]
+        target_eco = str(rec.get('targetEcosystem') or '').strip().lower()
+        kind, outcome, deploy_state, deploy_job_id, fallback_path = self._deploy_payload(dest, target_eco)
         self._update(
             rec,
             save=True,
             status='done',
             kind=kind,
             outcome=outcome,
+            deployState=deploy_state,
+            deployJobId=deploy_job_id,
+            fallbackPath=fallback_path,
             md5=digest or rec.get('md5') or '',
             finishedAt=time.time(),
         )
+
+    def _deploy_payload(self, dest: Path, target_eco: str) -> tuple[str, dict, str, str, str]:
+        """Classify ``dest`` and execute ecosystem-aware deployment with failure fallback."""
+        outcome: dict = {}
+        kind = 'unknown'
+        deploy_state = 'saved'
+        deploy_job_id = ''
+        fallback_path = ''
+        try:
+            from studio.core.mod_library.drop import classify_and_prepare_drop
+            from studio.ecosystems.registry import get_adapter
+
+            staging_root = self.ctx.data_root / 'inputs' / 'efmi-mods' / '_staging'
+            staging_root.mkdir(parents=True, exist_ok=True)
+            kind, targets, _reason = classify_and_prepare_drop(dest, staging_root)
+            if target_eco == 'none':
+                if kind == 'efmi':
+                    outcome['staged'] = [str(t) for t in targets]
+                    fallback_path = str(targets[0]) if targets else str(dest)
+                else:
+                    outcome['saved'] = str(dest)
+                return kind, outcome, 'saved', '', fallback_path
+
+            if kind in ('bem', 'bem_bundle'):
+                if target_eco in ('', 'bem'):
+                    res = get_adapter('bem').import_mod(self.ctx, dest)
+                    outcome['imported'] = res.get('imported', [])
+                    outcome['ecosystem'] = 'bem'
+                    deploy_state = 'deployed'
+                else:
+                    outcome['mismatch'] = f'BEM package cannot be deployed to {target_eco.upper()}; deploy to BEM instead'
+                    fallback_path = str(dest)
+                    deploy_state = 'failed_fallback_ready'
+            elif kind == 'eff':
+                if target_eco in ('', 'eff'):
+                    from studio.server.methods.library import import_into_library
+                    outcome['imported'] = import_into_library(self.ctx, list(targets or [dest]), params={})
+                    outcome['ecosystem'] = 'eff'
+                    deploy_state = 'deployed'
+                else:
+                    outcome['mismatch'] = f'EFF package cannot be deployed to {target_eco.upper()}; deploy to EFF instead'
+                    fallback_path = str(dest)
+                    deploy_state = 'failed_fallback_ready'
+            elif kind == 'efmi':
+                staged = [str(t) for t in targets]
+                outcome['staged'] = staged
+                fallback_path = staged[0] if staged else str(dest)
+                if target_eco == 'efmi':
+                    res = get_adapter('efmi').import_mod(self.ctx, dest)
+                    outcome['imported'] = res.get('imported', [])
+                    outcome['ecosystem'] = 'efmi'
+                    deploy_state = 'deployed'
+                elif target_eco == 'eff':
+                    from studio.core.characters import auto_detect_character
+                    from studio.server.methods.queue import queue_for
+                    default_install = str(self.ctx.settings().get('install_dir') or '').strip()
+                    q_entries = []
+                    for mod_p in targets:
+                        try:
+                            det, reason = auto_detect_character(None, Path(mod_p))
+                        except Exception:
+                            det, reason = '', ''
+                        item = {
+                            'modDir': str(mod_p),
+                            'name': Path(mod_p).name,
+                            'character': det or '',
+                            'detectedCharacter': det or '',
+                            'detectionReason': reason or '',
+                            'targetEcosystem': 'eff',
+                            'enabled': True,
+                        }
+                        if default_install:
+                            item['installDir'] = default_install
+                        q_entries.append(item)
+                    added = queue_for(self.ctx).add(q_entries)
+                    outcome['queued'] = [a['queueId'] for a in added]
+                    outcome['ecosystem'] = 'eff'
+                    deploy_state = 'queued_convert'
+                elif target_eco == 'bem':
+                    # Run pure-Python EFMI -> BEM conversion immediately & deploy into BE library!
+                    from studio.ecosystems.bem.converter import convert_efmi_to_bem, sanitize_package_id
+                    from studio.ecosystems.bem.library import import_bem_source
+                    bem_out_dir = self.ctx.data_root / 'outputs' / 'bem-exports'
+                    bem_out_dir.mkdir(parents=True, exist_ok=True)
+                    converted: list[dict] = []
+                    errors: list[str] = []
+                    for mod_p in targets:
+                        out_bem = bem_out_dir / f'{sanitize_package_id(Path(mod_p).name)}.bem'
+                        try:
+                            rep = convert_efmi_to_bem(
+                                Path(mod_p),
+                                out_bem,
+                                data_root=self.ctx.data_root,
+                                resource_root=self.ctx.resource_root,
+                            )
+                            imp = import_bem_source(self.ctx, out_bem, overwrite=True)
+                            converted.append({'output': str(out_bem), 'imported': imp, 'character': rep.get('character_id', '')})
+                        except Exception as conv_exc:  # noqa: BLE001
+                            errors.append(str(conv_exc)[:220])
+                    if converted and not errors:
+                        outcome['converted'] = converted
+                        outcome['ecosystem'] = 'bem'
+                        deploy_state = 'deployed'
+                    else:
+                        outcome['converted'] = converted
+                        outcome['error'] = '; '.join(errors) or 'BEM conversion failed'
+                        outcome['ecosystem'] = 'bem'
+                        deploy_state = 'failed_fallback_ready'
+                else:
+                    # Legacy default (target_eco == ''): keep EFMI staged without extra mutation
+                    deploy_state = 'staged'
+        except Exception as exc:  # noqa: BLE001 - keep the file, report the failure
+            kind = 'error'
+            outcome['error'] = str(exc)[:200]
+            fallback_path = str(dest)
+            deploy_state = 'failed_fallback_ready'
+        return kind, outcome, deploy_state, deploy_job_id, fallback_path
+
+    def redeploy(self, dl_id: str, target_ecosystem: str) -> dict:
+        """Redeploy an already-downloaded archive/staged mod into another ecosystem without re-downloading."""
+        target_eco = str(target_ecosystem or '').strip().lower()
+        if target_eco not in ('efmi', 'eff', 'bem'):
+            raise ValueError(f'redeploy requires targetEcosystem in ("efmi", "eff", "bem"), got {target_ecosystem!r}')
+        with self._lock:
+            rec = self._records.get(str(dl_id))
+        if rec is None:
+            raise ValueError(f'download record not found: {dl_id}')
+        src = Path(str(rec.get('fallbackPath') or rec.get('path') or ''))
+        if not src.exists():
+            src = Path(str(rec.get('path') or ''))
+        if not src.exists():
+            raise ValueError(f'downloaded file no longer exists on disk: {src}')
+        self._update(rec, targetEcosystem=target_eco, status='processing')
+        kind, outcome, deploy_state, deploy_job_id, fallback_path = self._deploy_payload(src, target_eco)
+        self._update(
+            rec,
+            save=True,
+            status='done',
+            kind=kind,
+            outcome=outcome,
+            deployState=deploy_state,
+            deployJobId=deploy_job_id,
+            fallbackPath=fallback_path or rec.get('fallbackPath') or str(src),
+            finishedAt=time.time(),
+        )
+        return self._snapshot(rec)
 
     def _finish_error(self, rec: dict, message: str) -> None:
         self._update(rec, save=True, status='error', error=message, finishedAt=time.time(), speed=0)

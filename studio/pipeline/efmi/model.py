@@ -42,6 +42,8 @@ class DrawRange:
     resources: dict[str, str] = field(default_factory=dict)
     texture_refs: dict[str, str] = field(default_factory=dict)
     runtime_texture_slots: dict[str, str] = field(default_factory=dict)
+    material_variant: bool = False
+    geometry_conditions: list[str] | None = None
 
     @property
     def triangle_count(self) -> int:
@@ -69,6 +71,7 @@ class ComponentDef:
     pass_through_conditions: list[tuple[str, ...]] = field(default_factory=list)
     texture_only_passthrough: bool = False
     vanilla_fallback_conditions: list[str] = field(default_factory=list)
+    degenerate_draw_count: int = 0
 
 
 @dataclass

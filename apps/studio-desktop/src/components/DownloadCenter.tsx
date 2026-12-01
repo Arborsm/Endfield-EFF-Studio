@@ -9,10 +9,12 @@ import {
     activeDownloads,
     cancelDownload,
     clearFinishedDownloads,
+    completionMessage,
     finishedDownloads,
     formatBytes,
     formatEta,
     formatSpeed,
+    redeployDownload,
     removeDownload,
     useDownloadStore,
     type DownloadRecord,
@@ -179,20 +181,22 @@ function ActiveRow({ rec }: { rec: DownloadRecord }) {
 function HistoryRow({ rec }: { rec: DownloadRecord }) {
     const styles = useStyles();
     const { t } = useTranslation();
-    let outcome = rec.error || '';
-    if (rec.status === 'done') {
-        if (rec.kind === 'eff') outcome = t('gb.importedEff', { count: rec.outcome?.imported?.length ?? 0 });
-        else if (rec.kind === 'efmi') outcome = t('gb.stagedEfmi', { count: rec.outcome?.staged?.length ?? 0 });
-        else if (rec.kind === 'error') outcome = (rec.outcome?.error as string) || '';
-        else outcome = t('gb.dl.savedOnly', '已下载（内容无法识别，未自动导入）');
-    }
+    const msg = completionMessage(rec);
+    const outcome = msg?.message || rec.error || '';
+    const targetBadge =
+        rec.targetEcosystem && rec.targetEcosystem !== 'none'
+            ? `→ ${rec.targetEcosystem.toUpperCase()}`
+            : '';
     return (
         <div className={styles.row}>
             <div className={styles.rowTop}>
                 <span className={styles.fileName} title={rec.file}>
                     {rec.file}
                 </span>
-                <StatusPill tone={STATUS_TONE[rec.status] ?? 'neutral'}>{statusLabel(rec, t)}</StatusPill>
+                {targetBadge ? <StatusPill tone="info">{targetBadge}</StatusPill> : null}
+                <StatusPill tone={rec.deployState === 'failed_fallback_ready' ? 'warning' : (STATUS_TONE[rec.status] ?? 'neutral')}>
+                    {statusLabel(rec, t)}
+                </StatusPill>
                 <Button
                     size="small"
                     appearance="subtle"
@@ -208,6 +212,25 @@ function HistoryRow({ rec }: { rec: DownloadRecord }) {
                 </span>
                 <span style={{ flexShrink: 0 }}>{formatBytes(rec.bytes || rec.total || 0)}</span>
             </div>
+            {rec.deployState === 'failed_fallback_ready' ? (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                    {rec.kind === 'efmi' ? (
+                        <Button size="small" appearance="secondary" onClick={() => void redeployDownload(rec.id, 'efmi')}>
+                            {t('gb.fallbackDeployEfmi', '改部署到 EFMI 原版')}
+                        </Button>
+                    ) : null}
+                    {rec.kind === 'eff' ? (
+                        <Button size="small" appearance="secondary" onClick={() => void redeployDownload(rec.id, 'eff')}>
+                            {t('gb.deployToEff', '部署到 EFF')}
+                        </Button>
+                    ) : null}
+                    {(rec.kind === 'bem' || rec.kind === 'bem_bundle') ? (
+                        <Button size="small" appearance="secondary" onClick={() => void redeployDownload(rec.id, 'bem')}>
+                            {t('gb.deployToBem', '部署到 BEM')}
+                        </Button>
+                    ) : null}
+                </div>
+            ) : null}
         </div>
     );
 }

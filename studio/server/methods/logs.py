@@ -156,6 +156,11 @@ def write_diagnostic_zip(ctx: ServerContext, dest: Path, console_text: str) -> d
 
         game_included = 0
         game_dir_raw = str(ctx.settings().get('game_dir') or '').strip()
+        if not game_dir_raw:
+            env_info = snapshot.get('env_info')
+            detected_game = env_info.get('game_dir') if isinstance(env_info, dict) else None
+            if isinstance(detected_game, dict) and detected_game.get('ok') and detected_game.get('path'):
+                game_dir_raw = str(detected_game['path']).strip()
         game_notes: list[str] = []
         if game_dir_raw:
             game_dir = Path(game_dir_raw).expanduser()

@@ -27,7 +27,8 @@ _METADATA_KEYS = {
 _EDITABLE_KEYS = {
     'enabled', 'character', 'installDir', 'out', 'lods',
     'switches', 'colors', 'ttl', 'physics', 'audit',
-    'maxTextureSize', 'allowDownload',
+    'maxTextureSize', 'allowDownload', 'targetEcosystem',
+    'deploy', 'autoEnable', 'bemDir',
 }
 
 
@@ -185,12 +186,18 @@ class SessionQueue:
             self._changed()
             try:
                 opts = {k: v for k, v in item.items() if k not in _METADATA_KEYS}
-                if not str(opts.get('installDir') or '').strip():
-                    default_install = str(self.ctx.settings().get('install_dir') or '').strip()
-                    if default_install:
-                        opts['installDir'] = default_install
-                cmd = build_convert_command(self.ctx, opts)
-                job = self.ctx.jobs.start('convert', cmd, cwd=self.ctx.resource_root, label=item['name'])
+                target_eco = str(opts.get('targetEcosystem') or 'eff').strip().lower()
+                if target_eco == 'bem':
+                    from studio.ecosystems.bem.adapter import build_bem_convert_command
+                    cmd = build_bem_convert_command(self.ctx, opts)
+                    job = self.ctx.jobs.start('bem-convert', cmd, cwd=self.ctx.resource_root, label=item['name'])
+                else:
+                    if not str(opts.get('installDir') or '').strip():
+                        default_install = str(self.ctx.settings().get('install_dir') or '').strip()
+                        if default_install:
+                            opts['installDir'] = default_install
+                    cmd = build_convert_command(self.ctx, opts)
+                    job = self.ctx.jobs.start('convert', cmd, cwd=self.ctx.resource_root, label=item['name'])
                 self._current_job = job
                 self._set_item(item['queueId'], jobId=job.id)
                 while job.status == 'running':
@@ -256,7 +263,11 @@ def register(registry: dict) -> None:
         staging_root = ctx.data_root / 'work' / 'dropped-efmi'
         staging_root.mkdir(parents=True, exist_ok=True)
         shared_opts: dict = {}
-        for key in ('installDir', 'lods', 'switches', 'colors', 'ttl', 'physics', 'audit', 'maxTextureSize', 'allowDownload'):
+        for key in (
+            'installDir', 'lods', 'switches', 'colors', 'ttl', 'physics',
+            'audit', 'maxTextureSize', 'allowDownload', 'targetEcosystem',
+            'deploy', 'autoEnable', 'bemDir',
+        ):
             if key in params and params[key] not in (None, ''):
                 shared_opts[key] = params[key]
         entries: list[dict] = []
