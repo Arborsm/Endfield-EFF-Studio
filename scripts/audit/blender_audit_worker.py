@@ -120,6 +120,12 @@ def audit_package(pkg_dir: Path) -> dict:
 
     armatures = [{'name': o.name, 'bones': len(o.data.bones)} for o in bpy.data.objects if o.type == 'ARMATURE']
     images = [im for im in bpy.data.images]
+    images_with_pixels = 0
+    for image in images:
+        images_with_pixels += int(image.size[0] > 0)
+        # This is the last image consumer. Release large decoded DDS buffers between probes.
+        if image.source == 'FILE':
+            image.buffers_free()
     report['objects'] = objects
     report['armatures'] = armatures
     report['counts'] = {
@@ -127,7 +133,7 @@ def audit_package(pkg_dir: Path) -> dict:
         'armatures': len(armatures),
         'materials': len(bpy.data.materials),
         'images': len(images),
-        'images_with_pixels': sum(1 for im in images if im.size[0] > 0),
+        'images_with_pixels': images_with_pixels,
     }
     report['elapsed_seconds'] = time.time() - start
     return report

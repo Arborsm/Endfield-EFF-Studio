@@ -88,8 +88,11 @@ def inspect_mod(mod_dir: Path) -> dict:
     """Qt-free port of the legacy ModInspectWorker analysis."""
     import studio.pipeline.efmi.parser as recon
     from studio.core.effkeys import resolve_default_eff_keys
+    from studio.pipeline.efmi.switch_states import switch_states
+    from studio.pipeline.efmi.compute_diffuse import panel_diffuse_recipes
 
     parsed = recon.parse_mod(mod_dir)
+    diffuse_recipes = panel_diffuse_recipes(parsed)
     total_draws = sum(len(c.draws) for c in parsed.components.values())
     ttl_draws = sum(1 for c in parsed.components.values() for d in c.draws if d.ttl)
 
@@ -97,11 +100,24 @@ def inspect_mod(mod_dir: Path) -> dict:
     var_parts: dict[str, list[str]] = {}
     var_has_ttl: dict[str, bool] = {}
     var_values_seen: dict[str, set[int]] = {}
-    cond_var_re = re.compile(r'(\$\w+)\s*==\s*(-?\d+)')
+    from studio.pipeline.blender.export.conditions import draw_switch_conditions, _is_static_component_wrapper
+
+    candidates = []
+    groups = {}
+    component_counts = {cid: len(comp.draws) for cid, comp in parsed.components.items()}
 
     for cid, c in parsed.components.items():
         for d in c.draws:
             part = _clean_part_name(d.mesh_name, cid)
+            matched = diffuse_recipes.keys() & {name.casefold() for name in d.runtime_texture_slots.values()}
+            if len(matched) == 1:
+                for variant in diffuse_recipes[next(iter(matched))]:
+                    for variable, value in variant['conditions'].items():
+                        color_vars.add(variable)
+                        var_values_seen.setdefault(variable, set()).add(value)
+                        parts = var_parts.setdefault(variable, [])
+                        if part not in parts:
+                            parts.append(part)
             for cb in d.color_bindings:
                 var = str(cb.get('variable') or '')
                 if var:
@@ -113,29 +129,29 @@ def inspect_mod(mod_dir: Path) -> dict:
                         var_values_seen.setdefault(var, set()).add(int(cb.get('value', 0)))
                     except Exception:
                         pass
-            for cond in d.conditions:
-                if 'efmittl' in cond.lower() or '$ttl_' in cond.lower():
-                    continue
-                for m in cond_var_re.finditer(cond):
-                    var = m.group(1)
-                    val = int(m.group(2))
-                    lst = var_parts.setdefault(var, [])
-                    if part not in lst:
-                        lst.append(part)
-                    if d.ttl:
-                        var_has_ttl[var] = True
-                    var_values_seen.setdefault(var, set()).add(val)
+            obj = {'efmi_component': cid, 'efmi_conditions': ' && '.join(d.conditions)}
+            for condition in draw_switch_conditions(obj, parsed.toggle_aliases, parsed.key_swaps):
+                var, states = condition
+                groups.setdefault(var, []).append(obj)
+                candidates.append((var, states, part, d.ttl))
+
+    for var, states, part, ttl in candidates:
+        if _is_static_component_wrapper(var, groups[var], component_counts, parsed.key_swaps):
+            continue
+        values = states if isinstance(states, tuple) else (states,)
+        var_values_seen.setdefault(var, set()).update(values)
+        parts = var_parts.setdefault(var, [])
+        if part not in parts:
+            parts.append(part)
+        if ttl:
+            var_has_ttl[var] = True
 
     switches: list[dict] = []
     seen_vars: set[str] = set()
-    for var, meta in parsed.key_swaps.items():
+    for var in sorted(var_values_seen):
+        meta = parsed.key_swaps.get(var, {})
         seen_vars.add(var)
-        vals = [int(v) for v in (meta.get('values') or []) if isinstance(v, (int, float))]
-        for v in sorted(var_values_seen.get(var, ())):
-            if v not in vals:
-                vals.append(v)
-        if len(vals) < 2:
-            vals = [0, 1]
+        vals, default = switch_states(var, meta.get('values') or [], var_values_seen.get(var, ()), parsed.defaults)
         is_color = var in color_vars or 'color' in var.lower()
         parts = var_parts.get(var, [])
         hint_bits = []
@@ -152,21 +168,21 @@ def inspect_mod(mod_dir: Path) -> dict:
             'variable': var,
             'source_key': meta.get('key', ''),
             'values': vals,
-            'default_val': int(parsed.defaults.get(var, vals[0] if vals else 0)),
+            'default_val': default,
             'is_color': is_color,
             'hint': ' · '.join(hint_bits),
         })
 
     for var in sorted(color_vars):
         if var not in seen_vars:
-            vals = sorted(var_values_seen.get(var, {0, 1}))
+            vals, default = switch_states(var, [], var_values_seen.get(var, ()), parsed.defaults)
             parts = var_parts.get(var, [])
             shown = ' / '.join(parts[:2]) if parts else ''
             switches.append({
                 'variable': var,
                 'source_key': '',
                 'values': vals,
-                'default_val': int(parsed.defaults.get(var, 0)),
+                'default_val': default,
                 'is_color': True,
                 'hint': tr('workers.inspect.color_levels', count=len(vals)) + (f' · {shown}' if shown else ''),
             })
@@ -246,21 +262,44 @@ def register(registry: dict) -> None:
         items: list[dict] = []
         eff_paths: list[str] = []
         unknown: list[str] = []
-        for raw in params['paths']:
+        total_paths = len(params['paths'])
+
+        def notify(path: Path, index: int, phase: str, bytes_done: int = 0, bytes_total: int = 0) -> None:
+            try:
+                ctx.notify('drop.progress', {
+                    'path': str(path),
+                    'name': path.name,
+                    'index': index,
+                    'total': total_paths,
+                    'phase': phase,
+                    'bytesDone': bytes_done,
+                    'bytesTotal': bytes_total,
+                })
+            except Exception:
+                pass
+
+        for index, raw in enumerate(params['paths'], 1):
             src = Path(str(raw))
             if not src.exists():
-                unknown.append(str(raw))
+                unknown.append({'path': str(raw), 'name': src.name, 'reason': 'missing'})
                 continue
+            notify(src, index, 'scan')
+
+            def progress(phase: str, done: int, total: int, _src: Path = src, _index: int = index) -> None:
+                notify(_src, _index, phase, done, total)
+
             try:
-                kind, targets = classify_and_prepare_drop(src, staging_root)
+                kind, targets, reason = classify_and_prepare_drop(src, staging_root, progress=progress)
             except Exception as exc:  # noqa: BLE001 - per-path isolation
-                unknown.append(f'{src.name} ({exc})')
+                unknown.append({'path': str(src), 'name': src.name, 'reason': str(exc)[:160]})
+                notify(src, index, 'error')
                 continue
             if kind == 'eff':
                 eff_paths.extend(str(t) for t in (targets or [src]))
             elif kind == 'efmi':
                 for mod_dir in targets:
                     dpath = Path(mod_dir)
+                    notify(src, index, 'detect')
                     try:
                         det, reason = auto_detect_character(None, dpath)
                     except Exception:
@@ -272,7 +311,8 @@ def register(registry: dict) -> None:
                         'reason': reason or '',
                     })
             else:
-                unknown.append(str(src))
+                unknown.append({'path': str(src), 'name': src.name, 'reason': reason or 'not_mod_dir'})
+            notify(src, index, 'done')
         return {'items': items, 'effPaths': eff_paths, 'unknown': unknown}
 
     registry['efmi.detectDirs'] = efmi_detect_dirs

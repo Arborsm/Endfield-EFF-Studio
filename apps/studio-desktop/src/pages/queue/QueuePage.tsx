@@ -21,6 +21,7 @@ import {
     TableCell,
 } from '@fluentui/react-components';
 import { call, onNotification } from '../../rpc/client';
+import { dropUnknownSummary, type DropUnknownEntry, type DropTrFn } from '../../files/dropFeedback';
 import { useJobStore } from '../../stores/jobStore';
 import { useAppStore } from '../../stores/appStore';
 import { PageContainer, StudioCard, StatusPill, GoldButton, PageHeader, StudioSelect, type PillTone } from '../../components/StudioPrimitives';
@@ -197,7 +198,7 @@ export function QueuePage() {
 
     const ingestPaths = async (paths: string[]) => {
         if (!paths.length) return;
-        const res = await call<{ added: QueueItem[]; effPaths: string[]; unknown: string[] }>('queue.ingest', {
+        const res = await call<{ added: QueueItem[]; effPaths: string[]; unknown: DropUnknownEntry[] }>('queue.ingest', {
             paths,
             installDir: installDir || undefined,
             lods: (settings.lods as string) || '0,1,2,3',
@@ -215,7 +216,7 @@ export function QueuePage() {
         const parts: string[] = [];
         if (res.added.length) parts.push(t('library.batchAdded', '已入队 {{count}} 个模组', { count: res.added.length }));
         if (res.effPaths?.length) parts.push(t('library.dropImported', '已导入 {{count}} 个 EFF 包', { count: res.effPaths.length }));
-        if (res.unknown?.length) parts.push(t('library.dropUnknown', '未识别 {{count}} 项', { count: res.unknown.length }));
+        if (res.unknown?.length) parts.push(dropUnknownSummary(t as DropTrFn, res.unknown));
         if (parts.length) setNotice(parts.join(' · '));
     };
 

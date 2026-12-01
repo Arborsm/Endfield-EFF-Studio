@@ -35,7 +35,7 @@ def parse_args():
     argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     if len(argv) < 4:
         raise SystemExit('usage: blender_reconstruct.py -- <mod_root> <output_blend> <preview_dir> <manifest_json>')
-    return [Path(x) for x in argv[:4]]
+    return [Path(x) for x in argv[:4]] + [Path(argv[4]) if len(argv)>4 else None]
 
 
 def reset_scene():
@@ -114,6 +114,10 @@ def set_custom_props(obj, draw, comp, blend_mode: str, unique_vertices: int):
     if draw.ttl_mask_channel is not None:
         obj['efmi_ttl_mask_channel'] = draw.ttl_mask_channel
     obj['efmi_color_bindings_json'] = json.dumps(draw.color_bindings, ensure_ascii=False, separators=(',', ':'))
+    if draw.runtime_texture_slots:
+        obj['efmi_runtime_texture_slots_json'] = json.dumps(
+            draw.runtime_texture_slots, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+        )
     obj['efmi_commented_vertex_count'] = draw.commented_vertex_count or -1
     obj['efmi_unique_vertex_count'] = unique_vertices
     obj['efmi_blend_mode'] = blend_mode
@@ -160,6 +164,31 @@ def add_vertex_groups(obj, weights, blend_indices):
     obj['efmi_vertex_group_count'] = len(groups)
 
 
+def apply_boss_palette(obj, slot_map, component):
+    from mathutils import Matrix
+    from studio.pipeline.efmi.boss_palettes import bake_weights
+
+    rows = {**slot_map['boss_shared_rows'], **component['boss_rows']}
+    # Prefer this component's donor when the same native path occurs in
+    # multiple palettes. Combine identical paths before the four-weight limit.
+    paths = {int(slot): info['path'] for entry in slot_map['components'].values()
+             for slot, info in entry['slots'].items()}
+    canonical = {path: slot for slot, path in paths.items()}
+    canonical.update({info['path']: int(slot) for slot, info in component['slots'].items()})
+    rows = {key: [(canonical[paths[slot]], w) for slot, w in row] for key, row in rows.items()}
+    groups = {group.index: int(group.name[3:]) for group in obj.vertex_groups}
+    weights = np.zeros((len(obj.data.vertices), 4), dtype=np.float32)
+    indices = np.zeros(weights.shape, dtype=np.int32)
+    for vertex in obj.data.vertices:
+        for j, item in enumerate(vertex.groups):
+            weights[vertex.index, j] = item.weight
+            indices[vertex.index, j] = groups[item.group]
+    weights, indices = bake_weights(weights, indices, rows)
+    obj.vertex_groups.clear()
+    add_vertex_groups(obj, weights, indices)
+    obj.data.transform(Matrix.Scale(slot_map['boss_mesh_scale'], 4), shape_keys=True)
+
+
 def add_linear_shape_keys(obj, positions, src_ids, shape_keys):
     """Attach GIMI-style linear morph targets as relative Blender shape keys.
 
@@ -174,7 +203,8 @@ def add_linear_shape_keys(obj, positions, src_ids, shape_keys):
         return added
     if obj.data.shape_keys is None:
         obj.shape_key_add(name='Basis', from_mix=False)
-    for part, variable, dense_delta in shape_keys:
+    frames = {}
+    for part, variable, dense_delta, *weights in shape_keys:
         if len(dense_delta) <= int(src_ids.max()):
             continue
         local = dense_delta[src_ids].astype(np.float32).copy()
@@ -192,11 +222,21 @@ def add_linear_shape_keys(obj, positions, src_ids, shape_keys):
         key.slider_max = 1.0
         key.value = 0.0
         obj[f'efmi_shapekey_{part}_variable'] = variable
+        if weights:
+            frames.setdefault(variable, []).append({'key': key.name, 'weight': weights[0]})
         added.append(str(part))
+    if frames:
+        obj.data['eiem_blend_shapes_json'] = json.dumps([
+            {'name': name, 'frames': entries} for name, entries in frames.items()])
+        obj['efmi_interpolated_channels'] = json.dumps(sorted(frames))
     return added
 
 
-def build_mesh_object(draw, comp, buffers, collection, material, defaults, parsed=None, shape_keys=None):
+def read_diffuse_variants(path):
+    return json.loads(Path(path).read_text(encoding='utf-8')) if path else {}
+
+
+def build_mesh_object(draw, comp, buffers, collection, material, defaults, parsed=None, shape_keys=None, diffuse_variants=None):
     compact = compact_range(
         buffers['positions'], buffers['uv'], buffers['normals'],
         buffers['weights'], buffers['blend_indices'], buffers['ib'],
@@ -337,6 +377,24 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
     except Exception as exc:
         obj['normal_import_warning'] = str(exc)
 
+    if 'tangents' in buffers:
+        from studio.pipeline.efmi.buffers import sanitize_authored_tangents
+        from studio.pipeline.blender.export.transfer import record_normal_baseline
+        frames = buffers['tangents'][src_ids].copy()
+        if np.any(frames[:, 3]):
+            frames[:, 0] *= -1
+            src_n = n_arr if 'n_arr' in locals() else normals
+            clean_n, clean_frames = sanitize_authored_tangents(src_n, frames)
+            if np.any(clean_frames[:, 3]):
+                for name, kind, field, values in (
+                    ('Tangent', 'FLOAT_VECTOR', 'vector', clean_frames[:, :3]),
+                    ('TangentSign', 'FLOAT', 'value', clean_frames[:, 3]),
+                    ('SourceNormal', 'FLOAT_VECTOR', 'vector', clean_n),
+                ):
+                    attr = mesh.attributes.new(name=name, type=kind, domain='POINT')
+                    attr.data.foreach_set(field, np.ascontiguousarray(values).ravel())
+                record_normal_baseline(mesh)
+
     if material:
         obj.data.materials.append(material)
 
@@ -354,6 +412,11 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
         if added:
             obj['efmi_shape_keys'] = ','.join(added)
     set_custom_props(obj, draw, comp, str(buffers['blend_mode']), len(src_ids))
+    if diffuse_variants:
+        outputs = {resource.casefold() for resource in draw.runtime_texture_slots.values()}
+        matched = outputs.intersection(diffuse_variants)
+        if len(matched) == 1:
+            obj['efmi_baked_diffuse_variants_json'] = json.dumps(diffuse_variants[next(iter(matched))])
     collection.objects.link(obj)
     dynamic_variables = set(getattr(parsed, 'dynamic_variables', set()) or ()) if parsed is not None else set()
     if not default_condition_visible(draw.conditions, defaults, dynamic_variables):
@@ -363,16 +426,8 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
     return obj, len(src_ids), len(faces_np)
 
 
-def main():
-    mod_root, output_blend, preview_dir, manifest_path = parse_args()
-    start = time.time()
-    scene = reset_scene()
-    parsed = parse_mod(mod_root)
-
-    # GIMI-style linear shape keys (KatTheDev/KatModular framework): scan the whole
-    # INI namespace once, extract dense per-component position deltas (blend minus
-    # base VB0). Morph targets attach to every draw object of their component.
-    shape_keys_by_comp: dict[int, list] = {}
+def load_draw_shape_keys(mod_root, parsed):
+    by_buffer = {}
     linear_keys = scan_linear_shape_keys(getattr(parsed, 'all_sections', None) or parsed.sections, parsed.resources)
     for lk in linear_keys:
         if lk.component is None or not lk.blend_filename or not lk.base_filename:
@@ -382,9 +437,24 @@ def main():
         except Exception as exc:
             print(f'WARNING shape key {lk.part} comp{lk.component}: {exc}')
             continue
-        shape_keys_by_comp.setdefault(lk.component, []).append((lk.part, lk.variable, delta))
-    if shape_keys_by_comp:
-        print('LINEAR_SHAPE_KEYS', {cid: [part for part, _v, _d in keys] for cid, keys in shape_keys_by_comp.items()})
+        base = (mod_root / lk.base_filename).resolve()
+        by_buffer.setdefault(base, []).append((lk.part, lk.variable, delta))
+
+    from studio.pipeline.efmi.packed_shapes import interpolated_draw_shapes, packed_draw_shapes
+    for base, shape in packed_draw_shapes(mod_root, parsed.all_sections, parsed.resources):
+        by_buffer.setdefault(base, []).append(shape)
+    for base, shape in interpolated_draw_shapes(mod_root, parsed.all_sections, parsed.resources):
+        by_buffer.setdefault(base, []).append(shape)
+    return by_buffer
+
+
+def main():
+    mod_root, output_blend, preview_dir, manifest_path, diffuse_manifest = parse_args()
+    start = time.time()
+    scene = reset_scene()
+    parsed = parse_mod(mod_root)
+    shapes_by_buffer = load_draw_shape_keys(mod_root, parsed)
+    diffuse_variants = read_diffuse_variants(diffuse_manifest)
 
     root_col = new_collection('Zhuangfangyi Summer Collection - reconstructed')
     manifest = {
@@ -428,9 +498,11 @@ def main():
         any_draw_has_tex = any(bool(d.texture_refs) for d in comp.draws)
         for draw_index, draw in enumerate(comp.draws):
             try:
+                buffers = buffers_for_draw(draw)
                 obj, unique_vertices, triangle_count = build_mesh_object(
-                    draw, comp, buffers_for_draw(draw), comp_col, material, parsed.defaults, parsed=parsed,
-                    shape_keys=shape_keys_by_comp.get(cid),
+                    draw, comp, buffers, comp_col, material, parsed.defaults, parsed=parsed,
+                    shape_keys=shapes_by_buffer.get(Path(buffers['position_path'])),
+                    diffuse_variants=diffuse_variants,
                 )
                 texture_meta = {}
                 if any_draw_has_tex:

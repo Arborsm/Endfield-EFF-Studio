@@ -72,6 +72,7 @@ export interface PackageModel {
             materialSlot: string;
             material: string;
             materials?: string[];
+            shapeBindings?: Record<string, string>;
             defaultVisible?: boolean;
         }
     >;

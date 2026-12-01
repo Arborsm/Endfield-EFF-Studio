@@ -12,11 +12,13 @@ Covers the JK mod regressions:
 """
 from __future__ import annotations
 
+import re
 import unittest
 
 import _bootstrap  # noqa: F401  (repo root on sys.path)
 
 from studio.pipeline.efmi.command_parser import color_condition
+from studio.core.effkeys import allocate_switch_key, normalize_switch_chord
 from studio.pipeline.efmi.keymap import normalize_key_token, split_key_chord
 from studio.pipeline.efmi.switch_state import (
     condition_variables,
@@ -48,6 +50,34 @@ class KeyMapTests(unittest.TestCase):
     def test_empty_input(self) -> None:
         self.assertEqual(split_key_chord(''), ([], ''))
         self.assertEqual(split_key_chord('   '), ([], ''))
+
+
+class SwitchKeyAllocationTests(unittest.TestCase):
+    """EFF_Blender's validator only splits on ``+``; EFMI writes ``ALT LEFT``."""
+
+    @staticmethod
+    def _validate(value: str) -> str:
+        parts = [part.strip().upper() for part in str(value).split('+')]
+        if (not parts or any(part not in {'CTRL', 'SHIFT', 'ALT'} for part in parts[:-1])):
+            raise ValueError('invalid key: ' + str(value))
+        key = parts[-1]
+        if not (re.fullmatch(r'[A-Z0-9]', key) or key in {'UP', 'DOWN', 'LEFT', 'RIGHT'}
+                or re.fullmatch(r'F(?:[1-9]|1[0-9]|2[0-4])', key)):
+            raise ValueError('invalid key: ' + str(value))
+        return '+'.join([p for p in ('CTRL', 'SHIFT', 'ALT') if p in parts[:-1]] + [key])
+
+    def test_space_written_chords_keep_the_author_key(self) -> None:
+        self.assertEqual(normalize_switch_chord('ALT LEFT'), 'ALT+LEFT')
+        used: set[str] = set()
+        self.assertEqual(allocate_switch_key('ALT LEFT', used, self._validate), 'ALT+LEFT')
+        self.assertEqual(allocate_switch_key('SHIFT DOWN', used, self._validate), 'SHIFT+DOWN')
+        self.assertEqual(allocate_switch_key('VK_UP', used, self._validate), 'UP')
+
+    def test_unknown_key_falls_back_to_a_documented_key(self) -> None:
+        used: set[str] = set()
+        key = allocate_switch_key('=', used, self._validate)
+        self.assertIn(key, {'CTRL+SHIFT+1', 'CTRL+SHIFT+2', 'CTRL+ALT+1', 'ALT+1'})
+        self.assertNotIn(key, {'F9', 'F10', 'F11', 'F12'})
 
 
 class ColorConditionTests(unittest.TestCase):

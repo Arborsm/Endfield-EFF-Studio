@@ -1,13 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRightIcon, CloseIcon, FolderIcon, RefreshIcon, SearchIcon } from '../../components/Icons';
+import { ChevronRightIcon, CloseIcon, FolderIcon, SearchIcon } from '../../components/Icons';
 import { studioFileUrl } from '../../files/studioFileUrl';
 import type { ViewerPackageItem } from './types';
 
 const sources = {
-    all: 'viewer.sourceAll', official: 'viewer.sourceOfficial', mods: 'viewer.sourceMods',
-    library: 'viewer.sourceLibrary', exports: 'viewer.sourceExports',
+    all: 'viewer.sourceAll',
+    official: 'viewer.sourceOfficial',
+    mods: 'viewer.sourceMods',
+    library: 'viewer.sourceLibrary',
+    exports: 'viewer.sourceExports',
 } as const;
+
+const categories = {
+    operator: ['干员', 'Operators'],
+    npc: ['主要 NPC', 'Main NPCs'],
+    minor: ['次要 NPC', 'Minor NPCs'],
+    generic: ['通用 NPC', 'Generic NPCs'],
+    weapon: ['武器', 'Weapons'],
+    prop: ['道具', 'Props'],
+    enemy: ['敌人', 'Enemies'],
+    facility: ['设备', 'Facilities'],
+    animal: ['动物', 'Animals'],
+} as const;
+
+type SortMode = 'default' | 'name' | 'size';
 
 interface PickerProps {
     packages: ViewerPackageItem[];
@@ -16,15 +33,17 @@ interface PickerProps {
     onPathInputChange: (value: string) => void;
     onLoadPath: (path: string) => void;
     onLoadPackageItem: (item: ViewerPackageItem) => void;
-    onPickFolder: () => void;
-    onRefreshPackages: () => void;
-    onClose?: () => void;
     currentPath?: string;
 }
 
 export function PackageSelectorContent({
-    packages, loadingPackages, pathInput, onPathInputChange, onLoadPath, onLoadPackageItem,
-    onPickFolder, onRefreshPackages, currentPath, onClose,
+    packages,
+    loadingPackages,
+    pathInput,
+    onPathInputChange,
+    onLoadPath,
+    onLoadPackageItem,
+    currentPath,
 }: PickerProps) {
     const { t, i18n } = useTranslation();
     const zh = i18n.language.startsWith('zh');
@@ -32,120 +51,427 @@ export function PackageSelectorContent({
     const [section, setSection] = useState<'official' | 'custom'>(current && current.source !== 'official' ? 'custom' : 'official');
     const [source, setSource] = useState<keyof typeof sources>('all');
     const [character, setCharacter] = useState('');
+    const [charQuery, setCharQuery] = useState('');
     const [category, setCategory] = useState(current?.category ?? 'operator');
+    const [query, setQuery] = useState('');
+    const [sort, setSort] = useState<SortMode>('default');
+    const [manual, setManual] = useState(false);
+
     const official = section === 'official';
-    const categories = {operator: ['干员','Operators'], npc: ['主要 NPC','Main NPCs'], minor: ['次要 NPC','Minor NPCs'], generic: ['通用 NPC','Generic NPCs'], weapon: ['武器','Weapons'], prop: ['道具','Props'], enemy: ['敌人','Enemies'], facility: ['设备','Facilities'], animal: ['动物','Animals']};
     const categoryNames = categories[category as keyof typeof categories] ?? categories.operator;
     const searchLabel = official
         ? (zh ? '搜索' + categoryNames[0].replace(' NPC', 'NPC') : 'Search ' + categoryNames[1])
         : t('viewer.searchPackages');
-    const counts = {all: packages.length, official: 0, mods: 0, library: 0, exports: 0};
-    for (const item of packages) counts[item.source]++;
-    const [query, setQuery] = useState('');
-    const [manual, setManual] = useState(false);
-    const candidates = packages.filter(p => official
-        ? p.source === 'official' && (p.category ?? 'operator') === category
-        : p.source !== 'official' && (source === 'all' || p.source === source));
-    const characters = official ? [] : Array.from(new Set(candidates.map(p => p.charDisplay))).filter(Boolean).sort((a,b) => a.localeCompare(b, i18n.language));
-    const filtered = candidates.filter(p => (official || !character || p.charDisplay === character)
-        && [p.charDisplay, p.name].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
-    const pageSize = 120;
+
+    const counts = useMemo(() => {
+        const next = { all: packages.length, official: 0, mods: 0, library: 0, exports: 0 };
+        for (const item of packages) next[item.source]++;
+        return next;
+    }, [packages]);
+    const customTotal = counts.all - counts.official;
+
+    const candidates = useMemo(
+        () => packages.filter(p => official
+            ? p.source === 'official' && (p.category ?? 'operator') === category
+            : p.source !== 'official' && (source === 'all' || p.source === source)),
+        [packages, official, category, source],
+    );
+
+    const characterEntries = useMemo(() => {
+        if (official) return [];
+        const map = new Map<string, { count: number; activeCount: number }>();
+        for (const item of candidates) {
+            if (!item.charDisplay) continue;
+            const entry = map.get(item.charDisplay) ?? { count: 0, activeCount: 0 };
+            entry.count++;
+            if (item.active) entry.activeCount++;
+            map.set(item.charDisplay, entry);
+        }
+        return Array.from(map.entries())
+            .map(([name, info]) => ({ name, count: info.count, activeCount: info.activeCount }))
+            .sort((a, b) => a.name.localeCompare(b.name, i18n.language));
+    }, [candidates, official, i18n.language]);
+
+    const visibleCharacters = useMemo(() => {
+        const needle = charQuery.trim().toLowerCase();
+        if (!needle) return characterEntries;
+        return characterEntries.filter(entry => entry.name.toLowerCase().includes(needle));
+    }, [characterEntries, charQuery]);
+
+    const filtered = useMemo(() => {
+        const needle = query.trim().toLowerCase();
+        const base = candidates.filter(p => (official || !character || p.charDisplay === character)
+            && (!needle || [p.charDisplay, p.name, p.folderName ?? ''].join(' ').toLowerCase().includes(needle)));
+        if (official || sort === 'default') return base;
+        const copy = [...base];
+        if (sort === 'name') {
+            copy.sort((a, b) => a.name.localeCompare(b.name, i18n.language));
+        } else if (sort === 'size') {
+            copy.sort((a, b) => (b.sizeMb ?? -1) - (a.sizeMb ?? -1) || a.name.localeCompare(b.name, i18n.language));
+        }
+        return copy;
+    }, [candidates, official, character, query, sort, i18n.language]);
+
+    const pageSize = official ? 96 : 60;
     const [page, setPage] = useState(0);
     const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
     const currentPage = Math.min(page, pageCount - 1);
     const visible = filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
-    useEffect(() => setPage(0), [section, source, category, character, query, packages]);
+    const rangeFrom = filtered.length ? currentPage * pageSize + 1 : 0;
+    const rangeTo = Math.min(filtered.length, (currentPage + 1) * pageSize);
+
+    useEffect(() => setPage(0), [section, source, category, character, query, sort, packages]);
+
     const portraits = useRef<HTMLDivElement>(null);
-    const hasPortraits = filtered.length > 0;
+    const showCharRail = !official && characterEntries.length > 1;
+    const hasActiveFilters = Boolean(query.trim() || (!official && (character || source !== 'all')));
+
     useEffect(() => {
         const grid = portraits.current;
         if (!grid) return;
-        const scrollWithWheel = (event: WheelEvent) => {
-            if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-            if (grid.scrollWidth <= grid.clientWidth || grid.scrollHeight > grid.clientHeight + 1) return;
-            const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? grid.clientWidth
-                : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
-            event.preventDefault();
-            grid.scrollLeft += event.deltaY * unit;
-        };
-        grid.addEventListener('wheel', scrollWithWheel, { passive: false });
-        return () => grid.removeEventListener('wheel', scrollWithWheel);
-    }, [hasPortraits]);
-    useEffect(() => {
-        const grid = portraits.current;
-        const selected = grid?.querySelector<HTMLButtonElement>('[aria-pressed=true]');
-        if (!grid) return;
-        if (grid.closest('.wf-entry-catalog')) {
-            grid.scrollTop = selected ? grid.scrollTop + selected.getBoundingClientRect().top - grid.getBoundingClientRect().top : 0;
-        } else {
-            grid.scrollLeft = selected ? grid.scrollLeft + selected.getBoundingClientRect().left - grid.getBoundingClientRect().left - grid.clientWidth / 2 + selected.offsetWidth / 2 : 0;
-        }
-    }, [section, source, category, character, query, currentPath, packages]);
+        const selected = grid.querySelector<HTMLButtonElement>('[aria-pressed=true]');
+        grid.scrollTop = selected
+            ? grid.scrollTop + selected.getBoundingClientRect().top - grid.getBoundingClientRect().top - 12
+            : 0;
+    }, [section, source, category, character, query, sort, currentPage, currentPath, packages]);
+
+    const goToPage = (nextPage: number) => {
+        const clamped = Math.max(0, Math.min(pageCount - 1, nextPage));
+        setPage(clamped);
+        portraits.current?.scrollTo({ top: 0, left: 0 });
+    };
+
+    const resetFilters = () => {
+        setQuery('');
+        setCharacter('');
+        setCharQuery('');
+        setSource('all');
+        setSort('default');
+    };
+
+    const renderSourcePills = () => (
+        <div className="wf-filters">
+            {(['all', 'library', 'mods', 'exports'] as const).map(id => (
+                <button
+                    key={id}
+                    type="button"
+                    aria-label={t(sources[id])}
+                    aria-pressed={source === id}
+                    onClick={() => {
+                        setSource(id);
+                        setCharacter('');
+                        setCharQuery('');
+                    }}
+                >
+                    <span>{t(sources[id])}</span>
+                    <small>{id === 'all' ? customTotal : counts[id]}</small>
+                </button>
+            ))}
+        </div>
+    );
+
+    const renderSearchBox = () => (
+        <label className="wf-search">
+            <SearchIcon size={14} className="wf-search-icon" />
+            <input
+                type="text"
+                aria-label={searchLabel}
+                placeholder={searchLabel}
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                onKeyDown={e => {
+                    if (e.key === 'Escape' && query) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setQuery('');
+                    }
+                }}
+            />
+            {query ? (
+                <button
+                    type="button"
+                    className="wf-search-clear"
+                    aria-label={t('common.clear', zh ? '清除' : 'Clear')}
+                    onClick={() => setQuery('')}
+                >
+                    <CloseIcon size={12} />
+                </button>
+            ) : null}
+        </label>
+    );
+
+    const renderGrid = () => (
+        filtered.length ? (
+            <div className="wf-portraits" ref={portraits}>
+                {visible.map(p => {
+                    const label = official ? p.charDisplay : p.name;
+                    const showExportBadge = !official && source === 'all' && p.source === 'exports';
+                    return (
+                        <button
+                            type="button"
+                            className="wf-portrait"
+                            key={`${p.source}:${p.category}:${p.name}:${p.path}`}
+                            title={official ? p.charDisplay : `${p.name}${p.charDisplay ? ` · ${p.charDisplay}` : ''}`}
+                            aria-label={label}
+                            aria-pressed={p.path === currentPath}
+                            onClick={() => onLoadPackageItem(p)}
+                        >
+                            <span className="wf-portrait-image" data-empty={!p.preview}>
+                                {p.preview ? (
+                                    <img loading="lazy" alt="" src={studioFileUrl(p.preview.rootId, p.preview.relativePath)} />
+                                ) : (
+                                    <span className="wf-portrait-placeholder">
+                                        <FolderIcon size={22} />
+                                        {!official ? <small>{t('viewer.noPreview')}</small> : null}
+                                    </span>
+                                )}
+                                {!official && p.active ? (
+                                    <span className="wf-card-badge wf-card-badge-active">
+                                        <span className="wf-card-dot" aria-hidden="true" />
+                                        {t('library.active')}
+                                    </span>
+                                ) : null}
+                                {showExportBadge ? (
+                                    <span className="wf-card-badge wf-card-badge-export">
+                                        {t('viewer.badgeExport')}
+                                    </span>
+                                ) : null}
+                            </span>
+                            {!official ? (
+                                <span className="wf-portrait-body">
+                                    <span className="wf-portrait-name">{label}</span>
+                                    <span className="wf-portrait-meta">
+                                        <span className="wf-portrait-char" title={p.charDisplay}>{p.charDisplay || '—'}</span>
+                                        {typeof p.sizeMb === 'number' ? (
+                                            <span className="wf-portrait-size">{p.sizeMb.toFixed(1)} MB</span>
+                                        ) : null}
+                                    </span>
+                                </span>
+                            ) : (
+                                <span className="wf-portrait-name">{label}</span>
+                            )}
+                        </button>
+                    );
+                })}
+            </div>
+        ) : (
+            <div className="wf-empty" role="status">
+                <p>{loadingPackages ? t('viewer.loadingPkg') : packages.length ? t('viewer.noMatches') : t('viewer.noPackages')}</p>
+                {!loadingPackages && hasActiveFilters && packages.length > 0 ? (
+                    <button type="button" className="wf-empty-reset" onClick={resetFilters}>
+                        {t('viewer.clearFilters')}
+                    </button>
+                ) : null}
+            </div>
+        )
+    );
+
+    const renderPagination = () => (
+        pageCount > 1 ? (
+            <div className="wf-pagination" role="navigation" aria-label={zh ? '分页' : 'Pagination'}>
+                <button
+                    type="button"
+                    className="wf-icon-btn wf-scroll"
+                    title={t('viewer.previousPackages')}
+                    aria-label={t('viewer.previousPackages')}
+                    disabled={currentPage === 0}
+                    onClick={() => goToPage(currentPage - 1)}
+                >
+                    <span style={{ display: 'inline-flex', transform: 'rotate(180deg)' }}><ChevronRightIcon size={14} /></span>
+                </button>
+                <span className="wf-page-indicator">{currentPage + 1} / {pageCount}</span>
+                <button
+                    type="button"
+                    className="wf-icon-btn wf-scroll"
+                    title={t('viewer.nextPackages')}
+                    aria-label={t('viewer.nextPackages')}
+                    disabled={currentPage >= pageCount - 1}
+                    onClick={() => goToPage(currentPage + 1)}
+                >
+                    <ChevronRightIcon size={14} />
+                </button>
+            </div>
+        ) : null
+    );
+
     return (
         <div className="wf-roster" data-section={section}>
             <div className="wf-model-sections">
-                {(['official','custom'] as const).map(id => <button key={id} type="button" aria-pressed={section === id}
-                    onClick={() => {setSection(id); setQuery('');}}>{id === 'official' ? (zh ? '官方' : 'Official') : (zh ? '模组' : 'Mods')}</button>)}
-                {onClose && <button type="button" className="wf-icon-btn wf-model-close" onClick={onClose} aria-label={t('common.close')}><CloseIcon size={15} /></button>}
-            </div>
-            <div className="wf-catalog-toolbar">
-                <div className="wf-filters">
-                    {official ? Object.entries(categories).map(([id,labels]) => <button type="button" key={id} aria-pressed={category === id}
-                        onClick={() => {setCategory(id); setQuery('');}}>{labels[zh ? 0 : 1]}</button>) : (['all','library','mods','exports'] as const).map(id => (
-                        <button key={id} type="button" aria-label={t(sources[id])} aria-pressed={source === id} onClick={() => {setSource(id);setCharacter('');}}>{t(sources[id])} <small>{id === 'all' ? counts.all-counts.official : counts[id]}</small></button>
+                <div className="wf-section-tabs" role="tablist">
+                    {(['official', 'custom'] as const).map(id => (
+                        <button
+                            key={id}
+                            type="button"
+                            role="tab"
+                            aria-selected={section === id}
+                            aria-pressed={section === id}
+                            onClick={() => {
+                                setSection(id);
+                                setQuery('');
+                            }}
+                        >
+                            <span>{id === 'official' ? (zh ? '官方' : 'Official') : (zh ? '模组' : 'Mods')}</span>
+                            <small>{id === 'official' ? counts.official : customTotal}</small>
+                        </button>
                     ))}
                 </div>
-            <div className="wf-roster-bar">
-                {!official && <select className="wf-character-filter" aria-label={zh ? '按角色筛选' : 'Filter by character'} value={character} onChange={e => setCharacter(e.target.value)}>
-                    <option value="">{zh ? '全部角色' : 'All characters'}</option>
-                    {characters.map(name => <option key={name}>{name}</option>)}
-                </select>}
-                <label className="wf-search"><SearchIcon size={14} />
-                    <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={query} onChange={e => setQuery(e.target.value)} />
-                </label>
-                {([-1, 1] as const).map(direction => <button type="button" className="wf-icon-btn wf-scroll" key={direction}
-                    title={`${t(direction < 0 ? 'viewer.previousPackages' : 'viewer.nextPackages')}${pageCount > 1 ? ` ${currentPage + 1}/${pageCount}` : ''}`}
-                    onClick={() => {
-                        if (pageCount > 1) {
-                            setPage((currentPage + direction + pageCount) % pageCount);
-                            portraits.current?.scrollTo(0, 0);
-                        } else if (portraits.current?.closest('.wf-entry-catalog')) {
-                            portraits.current.scrollBy({top: direction * portraits.current.clientHeight, behavior: 'smooth'});
-                        } else {
-                            portraits.current?.scrollBy({ left: direction * portraits.current.clientWidth, behavior: 'smooth' });
-                        }
-                    }}>
-                    <span style={{ display: 'inline-flex', transform: direction < 0 ? 'rotate(180deg)' : undefined }}><ChevronRightIcon size={14} /></span>
-                </button>)}
+                {!official ? renderSourcePills() : null}
             </div>
-            </div>
-            {filtered.length ? (
-                <div className="wf-portraits" ref={portraits}>
-                    {visible.map(p => {
-                        const label = official ? p.charDisplay : p.name;
-                        return (
-                            <button type="button" className="wf-portrait" key={`${p.source}:${p.category}:${p.name}:${p.path}`} title={p.name} aria-label={label}
-                                aria-pressed={p.path === currentPath} onClick={() => onLoadPackageItem(p)}>
-                                <span className="wf-portrait-image">
-                                    {p.preview ? <img loading="lazy" alt="" src={studioFileUrl(p.preview.rootId, p.preview.relativePath)} /> : <FolderIcon size={24} />}
-                                </span>
-                                <span className="wf-portrait-name">{label}</span>
-                                {!official && <span className="wf-portrait-detail" title={p.charDisplay}>{p.charDisplay}</span>}
-                                {!official && <span className="wf-portrait-detail">{[typeof p.sizeMb === 'number' ? p.sizeMb.toFixed(1) + ' MB' : '', p.active ? t('library.active') : ''].filter(Boolean).join(' · ')}</span>}
-                            </button>
-                        );
-                    })}
+
+            {!official ? (
+                <div className="wf-catalog-split" data-has-rail={showCharRail}>
+                    {showCharRail ? (
+                        <aside className="wf-char-rail" aria-label={zh ? '按角色筛选' : 'Filter by character'}>
+                            {characterEntries.length > 8 ? (
+                                <label className="wf-char-search">
+                                    <SearchIcon size={12} className="wf-search-icon" />
+                                    <input
+                                        type="text"
+                                        aria-label={t('viewer.filterCharacters')}
+                                        placeholder={t('viewer.filterCharacters')}
+                                        value={charQuery}
+                                        onChange={e => setCharQuery(e.target.value)}
+                                        onKeyDown={e => {
+                                            if (e.key === 'Escape' && charQuery) {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setCharQuery('');
+                                            }
+                                        }}
+                                    />
+                                    {charQuery ? (
+                                        <button
+                                            type="button"
+                                            className="wf-search-clear"
+                                            aria-label={t('common.clear', zh ? '清除' : 'Clear')}
+                                            onClick={() => setCharQuery('')}
+                                        >
+                                            <CloseIcon size={11} />
+                                        </button>
+                                    ) : null}
+                                </label>
+                            ) : null}
+                            <div className="wf-char-list">
+                                <button
+                                    type="button"
+                                    className="wf-char-item"
+                                    aria-pressed={character === ''}
+                                    onClick={() => setCharacter('')}
+                                >
+                                    <span className="wf-char-name">{t('viewer.allCharacters')}</span>
+                                    <small>{candidates.length}</small>
+                                </button>
+                                {visibleCharacters.map(entry => (
+                                    <button
+                                        key={entry.name}
+                                        type="button"
+                                        className="wf-char-item"
+                                        title={entry.name}
+                                        aria-pressed={character === entry.name}
+                                        onClick={() => setCharacter(entry.name)}
+                                    >
+                                        <span className="wf-char-name">
+                                            {entry.activeCount > 0 ? <span className="wf-char-active-dot" aria-hidden="true" /> : null}
+                                            <span>{entry.name}</span>
+                                        </span>
+                                        <small>{entry.count}</small>
+                                    </button>
+                                ))}
+                            </div>
+                        </aside>
+                    ) : null}
+                    <div className="wf-catalog-main">
+                        <div className="wf-roster-bar">
+                            {renderSearchBox()}
+                            {character ? (
+                                <button
+                                    type="button"
+                                    className="wf-active-filter-chip"
+                                    onClick={() => setCharacter('')}
+                                    title={t('viewer.allCharacters')}
+                                >
+                                    <span>{character}</span>
+                                    <CloseIcon size={11} />
+                                </button>
+                            ) : null}
+                            <div className="wf-sort-group" role="group" aria-label={zh ? '排序方式' : 'Sort order'}>
+                                {([
+                                    ['default', t('viewer.sortDefault')],
+                                    ['name', t('viewer.sortName')],
+                                    ['size', t('viewer.sortSize')],
+                                ] as const).map(([id, label]) => (
+                                    <button
+                                        key={id}
+                                        type="button"
+                                        aria-pressed={sort === id}
+                                        onClick={() => setSort(id)}
+                                    >
+                                        {label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        {renderGrid()}
+                    </div>
                 </div>
-            ) : <div className="wf-empty" role="status">{loadingPackages ? t('viewer.loadingPkg') : packages.length ? t('viewer.noMatches') : t('viewer.noPackages')}</div>}
+            ) : (
+                <>
+                    <div className="wf-catalog-toolbar">
+                        <div className="wf-filters">
+                            {Object.entries(categories).map(([id, labels]) => (
+                                <button
+                                    type="button"
+                                    key={id}
+                                    aria-pressed={category === id}
+                                    onClick={() => {
+                                        setCategory(id);
+                                        setQuery('');
+                                    }}
+                                >
+                                    {labels[zh ? 0 : 1]}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="wf-roster-bar">
+                            {renderSearchBox()}
+                        </div>
+                    </div>
+                    {renderGrid()}
+                </>
+            )}
+
             <div className="wf-roster-tools">
-                {!official && <button type="button" onClick={onPickFolder}><FolderIcon size={14} />{t('viewer.pickFolder')}</button>}
-                {!official && <button type="button" aria-expanded={manual} onClick={() => setManual(!manual)}>{t('viewer.manualPath')}</button>}
-                <button type="button" className="wf-icon-btn" title={t('deps.probe')} onClick={onRefreshPackages} disabled={loadingPackages}><RefreshIcon size={14} /></button>
+                <div className="wf-tools-left">
+                    {!official ? (
+                        <button type="button" className="wf-tool-link" aria-expanded={manual} onClick={() => setManual(!manual)}>
+                            {t('viewer.manualPath')}
+                        </button>
+                    ) : null}
+                </div>
+                <div className="wf-tools-right">
+                    {filtered.length > 0 ? (
+                        <span className="wf-result-summary">
+                            {pageCount > 1
+                                ? t('viewer.resultRange', { from: rangeFrom, to: rangeTo, total: filtered.length })
+                                : t('viewer.resultCount', { count: filtered.length })}
+                        </span>
+                    ) : null}
+                    {renderPagination()}
+                </div>
             </div>
-            {!official && manual && <form className="wf-path" onSubmit={e => { e.preventDefault(); if (pathInput.trim()) onLoadPath(pathInput); }}>
-                <input autoFocus aria-label={t('viewer.packagePath')} placeholder={t('viewer.packagePath')} value={pathInput} onChange={e => onPathInputChange(e.target.value)} />
-                <button type="submit" disabled={!pathInput.trim()}>{t('viewer.load')}</button>
-            </form>}
+
+            {!official && manual ? (
+                <form className="wf-path" onSubmit={e => { e.preventDefault(); if (pathInput.trim()) onLoadPath(pathInput); }}>
+                    <input
+                        autoFocus
+                        aria-label={t('viewer.packagePath')}
+                        placeholder={t('viewer.packagePath')}
+                        value={pathInput}
+                        onChange={e => onPathInputChange(e.target.value)}
+                    />
+                    <button type="submit" disabled={!pathInput.trim()}>{t('viewer.load')}</button>
+                </form>
+            ) : null}
         </div>
     );
 }

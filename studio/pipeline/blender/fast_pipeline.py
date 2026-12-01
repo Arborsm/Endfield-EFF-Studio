@@ -81,12 +81,14 @@ def _load_or_cache_official(eff_dir: Path, cache_dir: Path) -> Path:
     return cache_file
 
 
-def _reconstruct_into_scene(mod_root: Path, preview_dir: Path, manifest_path: Path) -> list:
+def _reconstruct_into_scene(mod_root: Path, preview_dir: Path, manifest_path: Path, diffuse_manifest=None) -> list:
     start = time.time()
     scene = bpy.context.scene
     scene.unit_settings.system = 'METRIC'
     scene.unit_settings.scale_length = 1.0
     parsed = parse_mod(mod_root)
+    shapes_by_buffer = br.load_draw_shape_keys(mod_root, parsed)
+    diffuse_variants = br.read_diffuse_variants(diffuse_manifest)
 
     root_col = br.new_collection('EFMI Reconstructed')
     manifest = {
@@ -127,8 +129,11 @@ def _reconstruct_into_scene(mod_root: Path, preview_dir: Path, manifest_path: Pa
         any_draw_has_tex = any(bool(d.texture_refs) for d in comp.draws)
         for draw_index, draw in enumerate(comp.draws):
             try:
+                buffers = buffers_for_draw(draw)
                 obj, unique_vertices, triangle_count = br.build_mesh_object(
-                    draw, comp, buffers_for_draw(draw), comp_col, material, parsed.defaults, parsed=parsed,
+                    draw, comp, buffers, comp_col, material, parsed.defaults, parsed=parsed,
+                    shape_keys=shapes_by_buffer.get(Path(buffers['position_path'])),
+                    diffuse_variants=diffuse_variants,
                 )
                 texture_meta = {}
                 if any_draw_has_tex:
@@ -208,6 +213,8 @@ def _apply_bone_names_in_memory(slot_map_path: Path) -> None:
         comp = components.get(cid)
         if not comp:
             continue
+        if 'boss_rows' in comp:
+            br.apply_boss_palette(obj, slot_map, comp)
         off = int(comp['offset'])
         count = int(comp['count'])
         slots = comp['slots']
@@ -484,7 +491,8 @@ def main() -> int:
     _load_or_cache_official(eff_dir, cache_dir)
     t = _stage_timer('load_official', t)
 
-    _reconstruct_into_scene(mod_root, work_dir / 'texture-previews', reports_dir / f'{stem}-reconstruct.json')
+    _reconstruct_into_scene(mod_root, work_dir / 'texture-previews', reports_dir / f'{stem}-reconstruct.json',
+                            cfg.get('diffuse_manifest'))
     t = _stage_timer('reconstruct', t)
 
     _apply_bone_names_in_memory(slot_map)

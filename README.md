@@ -1,6 +1,6 @@
 # Endfield EFF Studio · Linux 移植版
 
-> 基于上游 [Arborsm/Endfield-EFF-Studio](https://github.com/Arborsm/Endfield-EFF-Studio) **v1.0.9** 的 Linux 移植分支，源码仓库：[Eleanor-Mint/Endfield-EFF-Studio](https://github.com/Eleanor-Mint/Endfield-EFF-Studio)。
+> 基于上游 [Arborsm/Endfield-EFF-Studio](https://github.com/Arborsm/Endfield-EFF-Studio) **v1.0.11** 的 Linux 移植分支，源码仓库：[Eleanor-Mint/Endfield-EFF-Studio](https://github.com/Eleanor-Mint/Endfield-EFF-Studio)。
 
 《明日方舟：终末地》Mod 工作台：把 **EFMI / XXMI（3dmigoto）Mod 转换成 EFF Format 3**，管理 EFF Mod 库、安装运行时依赖，并配合游戏内 END 键换装面板使用。桌面端为 Tauri 2 + React + WebKitGTK，转换编排与报告生成在 Linux 原生运行，Blender / AnimeStudio / `texconv.exe` 通过 Wine 执行。
 
@@ -11,7 +11,7 @@
 ## 下载与运行
 
 1. 从 [Releases](https://github.com/Eleanor-Mint/Endfield-EFF-Studio/releases) 下载
-   `Endfield-EFF-Studio-1.0.9-LinuxV1-x86_64.zip` 并解压（便携目录，无需安装）。
+   `Endfield-EFF-Studio-1.0.11-LinuxV1-x86_64.zip` 并解压（便携目录，无需安装）。
 2. 运行启动器：
 
    ```bash
@@ -69,11 +69,19 @@
 - **重复 draw**：`if ps == <shader>` 的自定义着色器分支与普通 draw 使用同一段 IB 时只保留普通分支（EFF 无 shader hash 判定），避免双重渲染 z-fighting。
 - **CrossIB 骨骼调色板**：raw XXMI 在其它组件段里借用 IB/VB 绘制时，Blend 权重属于**提供方**骨骼调色板。此前按消费方偏移处理，导致腿部/衣摆绑到头部/手臂骨——Studio 预览正常但游戏内一摆姿势就崩坏。新增 `efmi/bone_offsets.py::resolve_draw_bone_offset()` 按 VB2 资源名解析提供方；合并骨架 mod 不受影响。
 
-### 5. 发布工程与测试
+### 5. 上游 v1.0.10 / v1.0.11 合并
+
+- 上游新增能力全部保留：形态滑条（`[Control*]` + Part `shape.<通道>` 绑定与查看器 morph）、compute 换色/肤色预烘焙、纯贴图替换 Mod、庄方宜大招与祀首领（`si_boss`）目标、EFMI 面板开关解析重写（整数回绕、`if/elif/else`、复位标志、面板材质 setter 全链路）、法线/切线无损、嵌套 draw、EFMITTL alpha 烘焙免 Pillow、目录式模组选择器与 HiDPI 缩略图、拖放进度/失败反馈。
+- 冲突按「两边都保留」处理：`bone_slots` 同时输出本分支的 `pass_through_conditions`/`switch_variables` 与上游的 `texture_only_passthrough`/`vanilla_fallback_conditions`；`parser` 同时执行 shader 变体去重与面板循环域补全；`switches` 采用上游 `effkeys`/`switch_states` 实现（排序、热键分配、标签去重），上游新增的开关语义测试全部通过。
+- 条件解析：本分支的 DNF 引擎保留为导出主路径（`switch_condition_alternatives()`），并适配上游新增的 3 元组别名（`[变量, 可见值, 值域]`）与 `joint` / `draw_type` / `shader_pass` 守卫；同时提供上游签名的 `simple_swapkey_condition()` / `draw_switch_conditions()` 供工作台、查看器与上游测试复用。
+- RabbitFX / EFMITTL 命名槽与上游新增分支合并为同一条 `_record_texture()` 路径，组件级与逐 draw 贴图引用都会写入。
+- 上游 v1.0.11 的「冻结版优先加载磁盘 `studio/` 源码树」修复与本分支的 PyInstaller 打包兼容。
+
+### 6. 发布工程与测试
 
 - 重建便携目录时保留 `dependencies/`、`inputs/`、`outputs/`、`work/`、`cache/` 等用户数据（`--clean-data` 才会清空）。
 - 新增 Linux 启动器、native-tools 离线种子、`.deb` 打包能力。
-- 测试基线：Python `pytest`（当前 239 passed / 6 skipped）、前端 vitest（`src/**/*.test.ts`）、Tauri 构建；新增条件解析、骨骼调色板、键位、原生工具安装、Wine 设置等回归测试。
+- 测试基线：Python `pytest`（当前 323 passed / 6 skipped）、前端 vitest（`src/**/*.test.ts`）、Tauri 构建；新增条件解析、骨骼调色板、键位、原生工具安装、Wine 设置等回归测试。
 
 ---
 

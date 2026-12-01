@@ -45,7 +45,7 @@ from studio.pipeline.efmi.summary import parsed_mod_summary, write_summary  # no
 from studio.pipeline.efmi.texture_heuristics import TextureKindInference  # noqa: E402,F401
 from studio.pipeline.efmi.key_swaps import collect_key_swaps  # noqa: E402,F401
 from studio.pipeline.efmi.toggles import collect_defaults_and_toggle_aliases  # noqa: E402,F401
-from studio.pipeline.efmi.component_scan import discover_component_entrypoints  # noqa: E402,F401
+from studio.pipeline.efmi.component_scan import build_section_map, discover_component_entrypoints  # noqa: E402,F401
 from studio.pipeline.efmi.raw_crossib import parse_raw_crossib_components  # noqa: E402,F401
 from studio.pipeline.efmi.command_parser import (  # noqa: E402,F401
     TextureHelperTracer,
@@ -115,17 +115,25 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     primary_names = {section.name for section in sections}
     draw_sections = sections + [s for s in secondary_sections if s.name not in primary_names]
     ttl_alpha_globals: dict[str, float] = {}
-    for raw in ini_path.read_text(encoding='utf-8', errors='replace').splitlines():
-        match = re.fullmatch(r'global\s+(?:persist\s+)?(\$ttl_alpha_\w+)\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))', raw.strip())
-        if match:
-            ttl_alpha_globals[match.group(1)] = float(match.group(2))
+    for section in all_sections:
+        if section.name.casefold() != 'constants':
+            continue
+        for raw in section.lines:
+            match = re.fullmatch(r'global\s+(?:(?:persist|locked)\s+)*(\$\w+)\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))', raw.partition(';')[0].strip(), re.I)
+            if match:
+                ttl_alpha_globals[match.group(1).lower()] = float(match.group(2))
 
     def resolve_ttl_alpha(value: str) -> float | None:
-        value = value.strip()
+        value = value.partition(';')[0].strip().lower()
+        if not re.fullmatch(r'(?:\$\w+|[\d.()+*/%\s-])+', value) or any(
+            name not in ttl_alpha_globals for name in re.findall(r'\$\w+', value)
+        ):
+            return None
         try:
-            return float(value)
-        except ValueError:
-            return ttl_alpha_globals.get(value)
+            result = eval_default_expression(value, ttl_alpha_globals)
+            return float(result) if result is not None else None
+        except (ArithmeticError, ValueError):
+            return None
 
     resources = collect_resources(all_sections)
 
@@ -155,6 +163,16 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     key_swaps = collect_key_swaps(all_sections)
 
     defaults, toggle_aliases = collect_defaults_and_toggle_aliases(pre_kv, all_sections)
+    from studio.pipeline.efmi.resources import resolve_present_resource_aliases
+    resolve_present_resource_aliases(all_sections, resources, defaults)
+    # A panel state with no visible parts still belongs in the switch cycle.
+    for alias in toggle_aliases.values():
+        if len(alias) != 3:
+            continue
+        variable, _, domain = alias
+        key_swaps.setdefault(variable, {
+            'section': '', 'key': '', 'type': 'cycle', 'condition': '', 'values': domain,
+        })
 
     components, draw_section_to_cids = discover_component_entrypoints(all_sections)
 
@@ -188,7 +206,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 return True
         return False
 
-    section_map = {section.name: section for section in all_sections}
+    section_map = build_section_map(all_sections)
 
     var_dispatch_textures, var_dispatch_all = harvest_variable_dispatch_textures(
         all_sections, resources, defaults, infer_texture_kind,
@@ -202,18 +220,20 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     )
     _extract_slot_format_hints = texture_helper_tracer.extract_slot_format_hints
     _trace_texture_helper = texture_helper_tracer._trace_texture_helper
+    from studio.pipeline.efmi.material_setters import material_draw_sites
+    material_sites = material_draw_sites(all_sections, section_map, resources, defaults, key_swaps)
     external_invocations = collect_component_draws(
         draw_sections, draw_section_to_cids, components,
         mesh_comment_re, alpha_draw_comment_re, draw_re, texture_bind_re, ps_tex_bind_re,
         texture_kind_names, resources, defaults, infer_texture_kind, resolve_ttl_alpha,
         ttl_value_re, ttl_run_re, _trace_texture_helper,
-        var_dispatch_textures, var_dispatch_all,
+        var_dispatch_textures, var_dispatch_all, material_sites,
     )
 
     replay_external_draws(
         external_invocations, section_map, draw_re, ttl_run_re, ttl_value_re,
         mesh_comment_re, texture_bind_re, ps_tex_bind_re, texture_kind_names,
-        resources, components, infer_texture_kind, resolve_ttl_alpha,
+        resources, components, infer_texture_kind, resolve_ttl_alpha, material_sites,
     )
 
     # Raw XXMI / CrossIB texture overrides do not have EFMI's generated
@@ -234,6 +254,12 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
                 kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
                 comp.texture_refs.setdefault(kind, tex.group(2))
 
+    from studio.pipeline.efmi.material_setters import harvest_component_id_texture_overrides
+    harvest_component_id_texture_overrides(
+        all_sections, section_map, resources, components, infer_texture_kind, defaults, key_swaps,
+        draw_sections=draw_sections, draw_section_to_cids=draw_section_to_cids,
+    )
+
     harvest_fallback_component_textures(
         all_sections, resources, components, root, infer_texture_kind, _dds_dims, _sample_dds_rgb_stats,
     )
@@ -251,6 +277,15 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
 
     dynamic_variables = collect_dynamic_variables(all_sections)
 
+    from studio.pipeline.efmi.panel_cycles import panel_cycle_domains
+    panel_domains = {name.casefold(): limits for name, limits in panel_cycle_domains(all_sections).items()}
+    draw_variables = {name for component in components.values() for draw in component.draws
+                      for condition in draw.conditions for name in re.findall(r'\$[\\\w]+', condition)}
+    for name in sorted(draw_variables):
+        if name.casefold() in panel_domains:
+            first, last = panel_domains[name.casefold()]
+            key_swaps.setdefault(name, {'section': '', 'key': '', 'type': 'cycle',
+                                        'condition': '', 'values': list(range(first, last + 1))})
     return ParsedMod(root=root, ini_path=ini_path, pre_kv=pre_kv, sections=sections,
                      resources=resources, components=components, defaults=defaults,
                      key_swaps=key_swaps, has_merged_skeleton=has_merged_skeleton,

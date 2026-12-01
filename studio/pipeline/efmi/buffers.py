@@ -82,8 +82,60 @@ def decode_normals_10_10_10_2(encoded: np.ndarray) -> np.ndarray:
     return normals
 
 
+def decode_packed_tangents(encoded: np.ndarray, normals: np.ndarray) -> np.ndarray:
+    """Decode the diamond tangent and source sign for marked packed frames."""
+    words = encoded.astype(np.uint32, copy=False)
+    n = normals.astype(np.float64)
+    seed = np.column_stack((n[:, 1] - n[:, 2], n[:, 2] - n[:, 0], n[:, 0] - n[:, 1]))
+    basis = seed - np.sum(seed * n, axis=1)[:, None] * n
+    length = np.linalg.norm(basis, axis=1)
+    valid = ((words & (1 << 30)) != 0) & np.isfinite(length) & (length > 1e-10)
+    result = np.zeros((len(words), 4), dtype=np.float32)
+    basis = basis[valid] / length[valid, None]
+    bits = ((words[valid] >> 20) & 1023).astype(np.int32)
+    angle = np.where(bits >= 512, bits - 1024, bits) / 511.0
+    dx = 1 - 2 * np.abs(angle)
+    dy = (1 - np.abs(dx)) * np.where(angle < 0, -1, 1)
+    tangent = dx[:, None] * basis + dy[:, None] * np.cross(n[valid], basis)
+    result[valid, :3] = tangent / np.linalg.norm(tangent, axis=1)[:, None]
+    result[valid, 3] = np.where(words[valid] >> 31, 1, -1)
+    return result
+
+
+def sanitize_authored_tangents(normals: np.ndarray, frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Orthonormalize authored tangent frames against normals for packed-frame encoding."""
+    n = np.asarray(normals, dtype=np.float64)
+    n_len = np.linalg.norm(n, axis=1)
+    good_n = np.isfinite(n_len) & (n_len > 1e-6)
+    n_unit = np.zeros_like(n)
+    n_unit[good_n] = n[good_n] / n_len[good_n, None]
+    n_unit[~good_n] = (0.0, 0.0, 1.0)
+
+    f = np.asarray(frames, dtype=np.float64)
+    t = f[:, :3]
+    sign = f[:, 3]
+    t_ortho = t - np.sum(t * n_unit, axis=1, keepdims=True) * n_unit
+    t_len = np.linalg.norm(t_ortho, axis=1)
+    good_t = (
+        np.isfinite(t_len)
+        & (t_len > 1e-5)
+        & np.isfinite(sign)
+        & (np.abs(sign) > 1e-6)
+    )
+    out_frames = np.zeros((len(f), 4), dtype=np.float32)
+    out_frames[good_t, :3] = (t_ortho[good_t] / t_len[good_t, None]).astype(np.float32)
+    out_frames[good_t, 3] = np.where(sign[good_t] > 0.0, 1.0, -1.0).astype(np.float32)
+    return n_unit.astype(np.float32), out_frames
+
+
 def decode_blend(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray, str]:
     rows = read_structured(path, stride)
+    if stride == 24:
+        weights = rows[:, :16].copy().view('<f4').reshape(-1, 4)
+        indices = rows[:, 16:24].copy().view('<u2').reshape(-1, 4)
+        if not np.isfinite(weights).all() or np.any(weights < 0):
+            raise ValueError(f'{path}: invalid float32 skin weights')
+        return weights, indices, 'float32x4+u16index4'
     if stride == 16:
         weights = rows[:, :8].copy().view('<u2').reshape((-1, 4)).astype(np.float32) / 65535.0
         indices = rows[:, 8:].copy().view('<u2').reshape((-1, 4)).astype(np.uint16)
@@ -165,8 +217,19 @@ def load_mesh_buffers(root: Path, parsed: ParsedMod, resource_names: dict[str, s
         raise KeyError(name or key)
 
     ib = decode_indices(resource_path(root, res('ib')), res('ib'))
-    pos, encoded = decode_positions(resource_path(root, res('vb0')), res('vb0').stride or 16)
-    normals = decode_normals_10_10_10_2(encoded)
+    vb0 = res('vb0')
+    position_path = resource_path(root, vb0)
+    if vb0.stride == 40:
+        rows = read_structured(position_path, 40).copy().view('<f4').reshape(-1, 10)
+        pos, normals, tangents = rows[:, :3].copy(), rows[:, 3:6].copy(), rows[:, 6:].copy()
+    elif vb0.stride == 24 and (vb0.format or '').upper().removeprefix('DXGI_FORMAT_') == 'R32G32B32_FLOAT':
+        rows = read_structured(position_path, 24).copy().view('<f4').reshape(-1, 6)
+        pos, normals = rows[:, :3].copy(), rows[:, 3:].copy()
+        tangents = None
+    else:
+        pos, encoded = decode_positions(position_path, vb0.stride or 16)
+        normals = decode_normals_10_10_10_2(encoded)
+        tangents = decode_packed_tangents(encoded, normals)
     uv, extra_uvs = decode_texcoords(resource_path(root, res('vb1')), res('vb1').stride or 8)
     weights, blend_indices, blend_mode = decode_blend(resource_path(root, res('vb2')), res('vb2').stride or 16)
 
@@ -177,7 +240,9 @@ def load_mesh_buffers(root: Path, parsed: ParsedMod, resource_names: dict[str, s
     return {
         'ib': ib,
         'positions': pos,
+        'position_path': str(position_path.resolve()),
         'normals': normals,
+        **({'tangents': tangents} if tangents is not None else {}),
         'uv': uv,
         'extra_uvs': extra_uvs,
         'weights': weights,

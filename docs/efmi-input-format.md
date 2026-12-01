@@ -302,3 +302,27 @@ mod 贴图常沿用官方命名，该表是分类器的第一优先级依据；`
 4. 跑 `build_bone_slot_map.py`，确认每个 Component 都能匹配官方 mesh 或明确属于隐藏替换；
 5. 对比 draw count、triangle count、commented vertex count 和重建 unique vertex count；
 6. 再进入 Blender 重建和导出。
+### 已验证的面板循环与打包切线
+
+面板按钮可以在命令段内用整数加一和上限回绕表达状态循环。应依据写入逻辑确定完整值域，再用各个绘制谓词计算每态可见的部件集合。没有可见部件的状态仍是有效选项。Si OG GUI v1.1 的袖子源值为 -1、0、1，对应 3、1、0 个受控部件。
+
+面板还可以用显式的 `if/elif/else` 逐态赋值形成闭环。取得完整值域后，应在这个值域内计算 `!=` 的补集。B841EE3125 的鞋型值域为 0–3，其中 `!= 1` 覆盖 0、2、3。显隐标志也可能在同一命令后段被覆盖，例如宽袖在身体状态 2、3 下被清零。
+
+计算着色器的有效绑定要在实际执行的 `Dispatch` 处读取。调用方和辅助命令可设置叠层与透明度，着色器段本身可绑定底图和输出，并在派发后清空槽位。比较命名空间变量时忽略大小写，生成材质条件时沿用源 INI 声明的拼写，避免同一变量形成重复开关。
+
+只调用 `CommandList\EFMIv1\OverrideTextures` / `CommandList\RabbitFX\*` 或仅做 `$object_detected = 1` 探测、且不含 `handling = skip` / 几何绘制指令的入口均属于直通组件（`texture_only_passthrough`），保留原版网格绘制并对其应用已解析的贴图覆盖，不能仅凭没有替换 draw 就隐藏该组件。对于 Raw CrossIB 中将 `handling = skip` 写在条件分支内（如 `if $gui03_ears == 0: handling = skip` 或 `if $swapkey3 == 0: handling = skip`）的入口，补集状态仍绘制原版网格，导出器自动为补集状态补齐原版网格副本（含 `else` 分支贴图）；`CommandList*Init*` 中绑定的中性默认资源别名（如 `ResourceColorAtlasActive = ref Resource-...-DiffuseMap`）也会在 `ps-t*` 贴图类型推断时穿透还原。
+
+主 INI 的 `TextureOverride` 可通过 `this = Resource*` 或 `this = ref Resource*` 替换纹理。当前支持无条件赋值和单层 `if $object_detected` 守卫。对已验证的 BC7 sRGB、BC7 线性和 BC5 线性官方纹理，从 manifest 指向的压缩流读取 mip 0，与 D3D11 纹理描述符依次计算 CRC32C，据此匹配官方材质引用。遇到同一哈希的冲突绑定、其他条件分支或未命中的哈希时，保留诊断信息。
+
+对于带 bit 30 打包标志的 16 字节 VB0，末尾 32 位字的低两个 10 位字段表示八面体法线，第三个 10 位字段表示切线方向，bit 31 表示手性。方宜 Component 4 的 39,795 个源顶点均有该标志。
+手写的 TextureOverride 可以仅声明原生 hash 和 match_index_count，将 drawindexedinstanced 委托给多级 CommandList。应跟踪最终绘制时的 IB/VB 绑定。只有纹理替换与 EFMI 框架调用的 DDS 包可以作为纯贴图跳过。
+语料预扫的 pose_t112 结构标记要求同一命令段绑定 cs-t110、cs-t111、cs-t112 和 cs-u5，对应基础顶点、蒙皮、姿态和输出。gs-t112 面板文字、ps-t112 遮罩与深度各自属于独立着色阶段。
+面板按钮可以先对命名空间变量加一，再在大于上限时回到起点。若仅一个命名空间声明该全局变量，局部绘制中的短变量名沿用同一值域。
+
+The SiBoss compute pass reads each mapping row as one global author joint followed by native-palette coefficients. Pool entries declare the row and column counts per component and source tier. Components may use joints outside their own mapping table. The full, mid, far and player-far streams address different native palettes.
+
+材质命令可以先把 DDS 资源绑定到 ResourceD、ResourceN、ResourceL，再由另一条命令写入像素着色器槽位。解析时按绘制顺序跟踪这些绑定。遇到条件分支时，各分支从入口处的材质开始，分支结束后的绘制继续使用实际选中分支的材质。
+
+直接采样材质命令（如 `CommandListSetTexturesComponent*`、`CommandListSkinSlots` / `CommandListClothSlots`）可先采样 `Resource*Diffuse/NormalMap/LightMap` 或短角色名 `ResourceCurrentD/N/M` 并在同一命令末尾将其清零；解析器在调用点先采样再清零，忽略仅含渲染 Pass/着色器状态变量（如 `$pass`、`$lod_level`、`vs`）的外层守卫，并在赋予非文件备份资源时清空该槽位防止跨绘制泄漏。对于在同段内先按命名空间/叶名开关变量赋值 `ResourceCurrentD/L/N`（含跨命名空间别名 `Resource\<ns>\CurrentD/L/N` 与一级选择辅助命令 `run = CommandList\<ns>\Choose*`）再绑定 `ps-t*` 的自包含材质命令（如 `CommandListBind_*`），解析器直接内联提取其多色材质选择并在非纹理辅助命令（如姿态/交互绑定）间保持生效，直至遇到恢复/清零命令；内部渲染变量 `$pass` 不导出为用户开关。
+
+对于按 `$\EFMIv1\component_id == N` 或绘制段内唯一组件作用域变量（如 `$texture_scope = 1/2`）分发 `this = Resource*` / `run = CommandListMaterial_*` 的 `[TextureOverride*]`，解析器直接按目标组件号回收静态贴图及开关多色变体（不将非开关作用域变量误导为用户开关）。对于动态分发的编号 `[TextureOverride<N>]`（`post run = CommandListD<N>`），同一 `component_id` 出现多个 LOD 入口时保留 `match_index_count` 更高的高模入口，避免 LOD1 覆盖 LOD0 哈希与索引计数指纹。

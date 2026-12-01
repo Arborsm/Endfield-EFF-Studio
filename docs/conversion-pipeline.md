@@ -1,4 +1,4 @@
-﻿# EFMI/XXMI → EFF Format 3 当前转换流程
+# EFMI/XXMI → EFF Format 3 当前转换流程
 
 本文只记录当前已验证、仍在使用的流程。旧 prototype、错误 physics 包和中间实验不再作为事实来源。
 
@@ -40,7 +40,8 @@
 - EFMI buffer 的 position/normal 已是游戏 Unity 左手系；导入 Blender 时必须做 X 镜像，导出后才会和官方 `.mesh` 对齐；
 - UV 需要按 Blender/EFF 方向翻转 `v = 1 - v`；
 - Blender 5.2 已移除 `mesh.create_normals_split()`；custom normals 必须用 `mesh.normals_split_custom_set_from_vertices()` 写入；
-- `studio/pipeline/blender/reconstruct.py` 会在重建阶段自动清洗退化法线、剔除零面积 3D 退化三角形、并对零面积塌陷 UV0 三角形做极小偏移，防止上游 `EFF_Blender` 切线/法线校验崩溃；`studio/pipeline/blender/export/transfer.py::repair_degenerate_triangles` 再在导出前兜底——对仍残留的退化 UV0 三角形按 loop 做 1e-4 UV 偏移、对零面积 3D 三角形做 1e-5 顶点偏移（如 SnowShine/YV 的 UV0 三角化退化会让上游 MikkTSpace 产生零切线并报 `cannot generate a usable tangent`）。
+- 当 VB0 包含打包切线帧（bit 30 标记）时，`studio/pipeline/efmi/buffers.py::sanitize_authored_tangents` 先对每顶点 `SourceNormal` 与 `Tangent` 做 Gram-Schmidt 正交归一化（平行退化切线清零由上游按 UV0 重算），`reconstruct.py` 写入 `Tangent`/`TangentSign`/`SourceNormal` 后立即记录与 `EFF_Blender` 完全同布局（`<I3f` zlib CRC32）的 `eiem_normal_baseline_crc`（`transfer_author_channels` 迁移官方帧后同步更新），使上游 `write_mesh` 命中 `preserve_normals=True` 并无损保留原始八面体法线与切线，避免 Blender `corner_normals` 重编码/细长三角缩放触发 `pack_frames` 精度超限（`tangent_error > 0.015`）；
+- `studio/pipeline/blender/reconstruct.py` 会在重建阶段自动清洗退化法线、剔除零面积 3D 退化三角形、并对零面积塌陷 UV0 三角形做极小偏移，防止上游 `EFF_Blender` 切线/法线校验崩溃；`studio/pipeline/blender/export/transfer.py::repair_degenerate_triangles` 再在导出前兜底——对仍残留的退化 UV0 三角形按 loop 做 1e-4 UV 偏移、对零面积 3D 三角形做 1e-5 顶点偏移后调用 `mesh.update()`（若未改动法线且存在 `SourceNormal`，同步刷新 `eiem_normal_baseline_crc` 保持无损法线路径）。
 
 如果 custom normals 写入失败，Blender 会退化为面法线/自动法线，EFF exporter 会把三角形 corner 全部拆成独立顶点，游戏里表现为硬边、低模四边形。庄方宜脸部修复前导出约 11538 顶点，修复后约 2263 顶点。
 
@@ -235,3 +236,32 @@ studio/pipeline/blender/audits/import_geometry.py     # 要求坏顶点/坏权�
 - `studio/gui/main.py` 只是简单 orchestrator 外壳，当前产品化重点是 CLI。
 - `CustomShader*`/`RabbitFx` 的自定义 HLSL、blend factor、compute shader、取色器菜单和动态换色 UI 不会转换为 EFF；转换器只提取其中的几何、buffer/texture state 和可表达的 key switch。
 - EFMITTL 透明导出仍是材质近似：alpha 常数、mask channel、lit/unlit 双 pass 和严格排序语义未完整复刻。
+### 开关状态与源切线的验证
+
+快速转换与分步重建均按绘制实际解码的基础 VB0 文件选择线性形变。压缩后的网格顶点通过源顶点索引查找位移；跨组件绘制沿用所绑定缓冲的索引空间。方宜有 8 组形变缓冲绑定，其中两个组件共用 Thigh 变量。导出包用 7 个 `[ControlN]` 声明控件，由各 Part 的 `shape.<通道>` 指向相应变量。
+
+验证方宜产物时，先核对控件声明、部件通道和稀疏位移，再检查查看器画面。已解码的 29 个部件含 98 条绑定，每条绑定均有非零、有限且顶点索引有效的位移。查看器按部件应用变量值，在共享几何体上启用相对形变。七个滑杆的画面效果仍待使用修复后的后端复验。
+
+工作台和 Blender 导出器共用开关排序、快捷键分配和值域计算。面板的绘制别名可映射到同一变量的多个状态，导出时同一网格可属于多个状态集合。EFF 插件会重新编号负状态，核验默认态时应同时比对源值、导出值和部件集合。
+
+当面板命令先重置显隐标志、再按两个有限选择器赋值时，解析器按源分支顺序回放，保留后续覆盖。只有可见组合恰好等于两个选择器各自允许值的笛卡尔积，才将其写成 EFF 状态集合的交集。样本 B841EE3125 中，内搭 1 切到 3 会在两个组件间替换网格；核验这类开关应比较可见部件名称集合，单看部件数量会漏掉替换。
+
+对于能识别的计算着色器，CLI 在 Blender 启动前按面板取值组合烘焙漫反射 DDS。身体 UV 叠层按叠层 alpha 与透明度的乘积混合线性 RGB，并保留底图 alpha。导出的材质引用线性纹理。方宜已验证的范围是关闭染色、投影贴花和额外叠层时的四种肤色与六种服装，其中服装 3、4 分别使用黑、白丝袜。
+
+重建时按原始顶点索引提取带打包标志的切线，按位置和法线使用的约定镜像 X，保留源手性。方宜样本修复前在角点 8275 生成零切线，保留源切线后通过 Blender 重导入、几何和骨骼绑定审计。
+
+对于只覆盖纹理的原版部件，导出器按官方纹理段名找到使用该纹理的材质槽。Format 3 的无网格 Part 只接受动画字段，因此有纹理替换的部件连同原版网格一起导出。克隆材质写入网格数据的材质槽；已有重建或隐藏规则的目标不再重复导出。逐绘制纹理绑定优先于全局静态替换。
+
+伊冯样本的 10 个普通纹理目标中，9 个命中官方纹理。产物包含 9 张 DDS，脸部漫反射和高光分别绑定到脸部的 `_BaseMap` 和 `_HighlightMap`，虹膜漫反射绑定到虹膜的 `_BaseMap`。剩余一个哈希未匹配。Blender 重导入 23 个对象，离线审计通过；查看器已验证静态面部，动态表情尚待验证。
+原生匹配段经多级命令调用的索引绘制归属于调用段。解析得到绘制范围只验证网格入口。自定义计算着色器写回 vs-t0 的私有骨骼调色板，需要另行验证与官方骨架的对应关系。
+KatFXMatcap 的 Clear/Set 材质命令可在独立命令列表定义，调用后的连续索引绘制使用其文件贴图。布尔条件控制材质时，导出分别保留启用贴图和回到原材质的状态。
+
+原始 CrossIB 命令中，若简单 if/else 的两侧各有一条实例化绘制，且索引数量、起始索引和基础顶点一致，静态导出只保留一份网格。仅改变实例数量和首实例的判断不生成用户开关。任一几何范围不同则保留分支。
+
+### Alternate character forms
+
+Select `zhuangfangyi_ult` for the Zhuang Fangyi combat prefab. Its LOD0 component 0 and 1 index counts are 8532 and 5088. The normal form uses separate meshes. Select `si_boss` for an authored SiBoss mod with the mapped-bone compute pass. The current converter matches the enemy LOD0 index streams, applies the full mapping tables and authored scale, and bakes four normalized native influences per vertex. Enemy effect renderers sharing a clothing index stream and the other LODs keep their native geometry. Mid and far require their own weight bakes.
+
+### EFMITTL 透明贴图烘焙（无 Pillow 兼容）
+
+对于显式 `EFMITTL` 绘制，`bake_ttl_diffuse` 将底色 RGB 原样保留，把 `saturate(mask_channel * opacity)`（先乘后截断，支持可选反相）写入直通 Alpha 通道并保持源 sRGB/线性 DXGI 标记，同时将导出材质 `_VFXColorAlpha` 设为 `1`。在外部 Blender 内置 Python（缺少 `PIL`）环境下，直接读取未压缩 RGBA8 DDS，并通过 `texconv.exe`（按源 DXGI sRGB 标记无损解码）与纯 NumPy 双线性缩放完成遮罩合成。

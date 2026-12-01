@@ -18,6 +18,9 @@ for obj in bpy.data.objects:
     comp=components.get(cid)
     if not comp:
         warnings.append(f'{obj.name}: no component mapping for {cid}'); continue
+    if 'boss_rows' in comp:
+        from studio.pipeline.blender.reconstruct import apply_boss_palette
+        apply_boss_palette(obj, slot_map, comp)
     off=int(comp['offset']); count=int(comp['count'])
     slots=comp['slots']
     group_paths={}; used_paths=set(); bad=[]

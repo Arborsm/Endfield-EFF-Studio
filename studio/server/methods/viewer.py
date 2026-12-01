@@ -490,10 +490,13 @@ def _build_part_groups(parts: dict, replaces: dict) -> list[dict]:
     for pname in parts:
         gkey, glabel = part_to_group.get(pname, ('other', 'Other Parts'))
         grp = grouped.setdefault(gkey, {'key': gkey, 'label': glabel, 'parts': []})
-        grp['parts'].append({
+        entry = {
             'name': pname,
             'displayName': _friendly_part_name(pname),
-        })
+        }
+        if 'defaultVisible' in parts[pname]:
+            entry['defaultVisible'] = parts[pname]['defaultVisible']
+        grp['parts'].append(entry)
     return list(grouped.values())
 
 
@@ -571,6 +574,7 @@ def describe_package(pkg_dir: Path) -> dict:
                 'mesh': fields.get('mesh', ''),
                 'visible': fields.get('visible', ''),
                 'materialSlot': fields.get('material_slot', ''),
+                'shapeBindings': {k[6:]: v for k, v in fields.items() if k.startswith('shape.')},
                 'material': fields.get('material', ''),
             }
         elif section.startswith('Replace'):
@@ -595,10 +599,10 @@ def describe_package(pkg_dir: Path) -> dict:
                 'values': values,
                 'label': fields.get('label', ''),
             })
-        elif section.startswith('ShapeControl'):
+        elif section.startswith('ShapeControl') or re.fullmatch(r'Control\d+', section):
             shape_controls.append({
                 'section': section,
-                'variable': next((k for k in fields if k.startswith('$')), ''),
+                'variable': fields.get('variable') or next((k for k in fields if k.startswith('$')), ''),
                 'label': fields.get('label', ''),
                 'min': fields.get('min', '0'),
                 'max': fields.get('max', '1'),
@@ -669,6 +673,20 @@ def describe_package(pkg_dir: Path) -> dict:
             state_ini = None
 
     constants = _parse_constants(sections.get('Constants', {}))
+    for rep in replaces.values():
+        lower_asset = (rep.get('targetAsset') or '').lower()
+        if not lower_asset:
+            continue
+        if (
+            'vfx' in lower_asset
+            or 'toppotential' in lower_asset
+            or '_skill_' in lower_asset
+            or lower_asset.startswith('s_wpn_')
+        ):
+            for raw_part in rep.get('parts') or []:
+                pname = re.sub(r'^Part', '', raw_part.strip())
+                if pname in parts:
+                    parts[pname]['defaultVisible'] = False
     actor = _extract_actor(materials, material_payloads, replaces, renders=renders, pkg_dir=pkg_dir)
     material_props = _extract_material_props(material_payloads)
     switch_groups = _build_switch_groups(constants, key_switches, parts, state_ini)

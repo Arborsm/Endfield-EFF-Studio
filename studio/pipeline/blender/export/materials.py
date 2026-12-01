@@ -106,9 +106,12 @@ def transfer_author_channels(ef, off):
 
     source_normals = point_values(off.data, 'SourceNormal', 'FLOAT_VECTOR')
     if source_normals is not None:
+        from studio.pipeline.blender.export.transfer import record_normal_baseline
         normals = []
         for index, vertex in enumerate(ef.data.vertices):
             source_index = matches[index]
             normals.append(source_normals[source_index] if source_index is not None else tuple(vertex.normal))
         ef.data.normals_split_custom_set_from_vertices(normals)
+        ef.data.update()
+        record_normal_baseline(ef.data)
     return {'coverage': coverage, 'applied': bool(transferred), 'attributes': transferred}

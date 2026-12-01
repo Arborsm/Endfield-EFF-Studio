@@ -1,0 +1,10 @@
+scripts:
+  setup: |
+    git submodule update --init --recursive
+    python scripts/dev/orca_setup.py
+    pnpm --dir apps/studio-desktop install --frozen-lockfile
+setupAgentStartupPolicy: wait-for-setup
+worktree:
+  sharedDirectories:
+    - dependencies
+    - inputs

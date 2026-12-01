@@ -22,6 +22,17 @@ RESERVED_HOTKEYS = {'F9', 'F10'}
 
 def find_packages(root: Path) -> list:
     """Top-level dirs that contain a mod.ini (possibly one level nested)."""
+    if root.is_file():
+        entries = json.loads(root.read_text(encoding='utf-8-sig'))
+        if not isinstance(entries, list) or not all(isinstance(entry, str) for entry in entries):
+            raise ValueError('Expected a JSON array of package directory paths')
+        packages = sorted({(root.parent / entry).resolve() for entry in entries})
+        for package in packages:
+            if not (package / 'mod.ini').is_file():
+                raise ValueError(f'Missing mod.ini in listed package: {package}')
+        if len({p.name.casefold() for p in packages}) != len(packages):
+            raise ValueError('Package directory names must be unique for per-package reports')
+        return packages
     out = []
     for ent in sorted(root.iterdir()):
         if not ent.is_dir():
@@ -54,11 +65,12 @@ def static_ini_scan(pkg: Path) -> dict:
             except OSError:
                 pass
             ext = f.suffix.lower()
-            if ext == '.mesh':
+            directory = f.relative_to(ini.parent).parts[0].casefold() if f.is_relative_to(ini.parent) else ''
+            if ext == '.mesh' or (ext == '.effres' and directory == 'meshes'):
                 info['mesh_files'] += 1
-            elif ext == '.tex':
+            elif ext == '.tex' or (ext in ('.dds', '.png', '.effres') and directory == 'textures'):
                 info['tex_files'] += 1
-            elif ext == '.mat':
+            elif ext == '.mat' or (ext == '.effres' and directory == 'materials'):
                 info['mat_files'] += 1
     info['size_mb'] = round(total / (1024 * 1024), 1)
     if ini.is_file():

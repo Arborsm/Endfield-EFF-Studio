@@ -54,12 +54,12 @@ def _plugin_dir(ctx: ServerContext, params: dict | None) -> Path:
 
 
 def _thumbnail_for(ctx: ServerContext, src: Path) -> Path | None:
-    """Return a downscaled thumbnail for ``src``, generating it into the
-    data-root cache on first use. The old GUI scaled pixmaps to card size
-    before caching; full-resolution JPEGs decode at 5-15ms each on the
-    webview main thread, which is what makes fast scrolling stutter."""
+    """Return a crisp HiDPI thumbnail for ``src``, generating it into the
+    data-root cache on first use. Full-resolution 4K PNGs decode slowly on
+    the webview main thread during fast scrolling, while a 720px Lanczos
+    JPEG stays sharp on HiDPI displays and decodes in ~1-2ms."""
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
     except ImportError:
         return None
     cache_dir = ctx.data_root / 'cache' / 'thumbnails'
@@ -67,14 +67,15 @@ def _thumbnail_for(ctx: ServerContext, src: Path) -> Path | None:
     stat = src.stat()
     import hashlib
     digest = hashlib.md5(str(src).encode('utf-8'), usedforsecurity=False).hexdigest()[:16]
-    key = f'{digest}_{int(stat.st_mtime)}_{stat.st_size}.jpg'
+    key = f'{digest}_{int(stat.st_mtime)}_{stat.st_size}_720.jpg'
     dest = cache_dir / key
     if dest.is_file():
         return dest
     try:
-        img = Image.open(src)
-        img.thumbnail((320, 320))
-        img.convert('RGB').save(dest, 'JPEG', quality=82)
+        with Image.open(src) as opened:
+            img = ImageOps.exif_transpose(opened)
+            img.thumbnail((720, 720), Image.Resampling.LANCZOS)
+            img.convert('RGB').save(dest, 'JPEG', quality=90, optimize=True)
         return dest
     except Exception:
         return None
@@ -101,17 +102,22 @@ def _scan(ctx: ServerContext, params: dict | None) -> dict:
     for entry in result['entries']:
         preview = entry.pop('preview_path', '') or ''
         entry['preview'] = None
+        entry['previewFull'] = None
         if preview:
             src_path = Path(preview)
+            full_ref = None
+            if plugin_root and src_path.is_file():
+                try:
+                    rel = src_path.resolve().relative_to(plugin).as_posix()
+                    full_ref = {'rootId': plugin_root, 'relativePath': rel}
+                except ValueError:
+                    pass
+            entry['previewFull'] = full_ref
             thumb = thumbs.get(preview) if src_path.is_file() else None
             if thumb and cache_root:
                 entry['preview'] = {'rootId': cache_root, 'relativePath': thumb.name}
-            elif plugin_root and src_path.is_file():
-                try:
-                    rel = src_path.resolve().relative_to(plugin).as_posix()
-                    entry['preview'] = {'rootId': plugin_root, 'relativePath': rel}
-                except ValueError:
-                    pass
+            elif full_ref:
+                entry['preview'] = full_ref
     result['pluginRootId'] = plugin_root
     return result
 
@@ -283,17 +289,40 @@ def register(registry: dict) -> None:
         staging_root = ctx.data_root / 'inputs' / 'efmi-mods' / '_staging'
         staging_root.mkdir(parents=True, exist_ok=True)
         outcomes = []
-        for raw in params['paths']:
+        total_paths = len(params['paths'])
+
+        def notify(path: Path, index: int, phase: str, bytes_done: int = 0, bytes_total: int = 0) -> None:
+            try:
+                ctx.notify('drop.progress', {
+                    'path': str(path),
+                    'name': path.name,
+                    'index': index,
+                    'total': total_paths,
+                    'phase': phase,
+                    'bytesDone': bytes_done,
+                    'bytesTotal': bytes_total,
+                })
+            except Exception:
+                pass
+
+        for index, raw in enumerate(params['paths'], 1):
             src_path = Path(str(raw))
             if not src_path.exists():
                 outcomes.append({'path': str(raw), 'kind': 'missing'})
                 continue
+            notify(src_path, index, 'scan')
+
+            def progress(phase: str, done: int, total: int, _src: Path = src_path, _index: int = index) -> None:
+                notify(_src, _index, phase, done, total)
+
             try:
-                kind, targets = classify_and_prepare_drop(src_path, staging_root)
+                kind, targets, reason = classify_and_prepare_drop(src_path, staging_root, progress=progress)
             except Exception as exc:  # noqa: BLE001 - per-file isolation
                 outcomes.append({'path': str(src_path), 'kind': 'error', 'error': str(exc)[:200]})
+                notify(src_path, index, 'error')
                 continue
             if kind == 'eff':
+                notify(src_path, index, 'import')
                 imported = import_into_library(ctx, targets or [src_path], params)
                 outcomes.append({'path': str(src_path), 'kind': 'eff', 'imported': imported})
             elif kind == 'efmi':
@@ -303,7 +332,8 @@ def register(registry: dict) -> None:
                     'staged': [str(t) for t in targets],
                 })
             else:
-                outcomes.append({'path': str(src_path), 'kind': 'unknown'})
+                outcomes.append({'path': str(src_path), 'kind': 'unknown', 'reason': reason or 'not_mod_dir'})
+            notify(src_path, index, 'done')
         if any(o['kind'] == 'eff' for o in outcomes):
             _changed(ctx)
         return {'outcomes': outcomes}

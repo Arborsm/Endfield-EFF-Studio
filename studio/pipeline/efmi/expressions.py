@@ -122,6 +122,6 @@ def apply_command_defaults(sections: list[IniSection], section_name: str, defaul
             value = eval_default_expression(assign.group(2), defaults)
             if value is not None:
                 try:
-                    defaults[assign.group(1)] = int(float(value))
+                    defaults[assign.group(1)] = int(value) if float(value).is_integer() else value
                 except (TypeError, ValueError, OverflowError):
                     pass

@@ -27,11 +27,12 @@ import { type ClipInfo, type PlaybackState } from '../../viewer/animation';
 import { studioFileUrl } from '../../files/studioFileUrl';
 import type { EffMesh } from '../../viewer/effmesh';
 import { evaluateVisibility } from '../../viewer/expression';
-import { EffScene, disposeSceneParts, type EffSceneHandle, type PerfStats, type ScenePart } from '../../viewer/EffScene';
+import { EffScene, disposeSceneParts, type CameraPreset, type EffSceneHandle, type PerfStats, type ScenePart } from '../../viewer/EffScene';
 import {
     ActivityIcon, FolderIcon, WireframeIcon, ChevronRightIcon,
     BulbIcon,
     CameraIcon,
+    CloseIcon,
     EyeIcon,
     EyeOffIcon,
     FilmIcon,
@@ -45,6 +46,7 @@ import {
     PaletteIcon,
     PauseIcon,
     PlayIcon,
+    RefreshIcon,
     RepeatIcon,
     RotateCcwIcon,
     SkipNextIcon,
@@ -281,7 +283,11 @@ export function ViewerPage() {
     const [showHud, setShowHud] = useState(true);
     const [showPerf, setShowPerf] = useViewerPreference<boolean>('showPerf', true);
     const statsReport = useRef<((value: PerfStats) => void) | null>(null);
-    const handleStats = useCallback((value: PerfStats) => statsReport.current?.(value), []);
+    const latestStatsRef = useRef<PerfStats | null>(null);
+    const handleStats = useCallback((value: PerfStats) => {
+        latestStatsRef.current = value;
+        statsReport.current?.(value);
+    }, []);
 
     const [backdropId, setBackdropId] = useViewerPreference<string>('backdropId', 'studio-light');
     const [customBg, setCustomBg] = useViewerPreference<string>('customBg', '#242938');
@@ -455,9 +461,9 @@ export function ViewerPage() {
                 continue;
             }
             try {
-                visibility[partName] = evaluateVisibility(part.visible, vars);
+                visibility[partName] = part.defaultVisible !== false && evaluateVisibility(part.visible, vars);
             } catch {
-                visibility[partName] = true;
+                visibility[partName] = part.defaultVisible !== false;
             }
         }
         setPartVisibility(visibility);
@@ -735,6 +741,7 @@ export function ViewerPage() {
                         const morphs = buildMorphTargets(mesh);
                         let morphNames: string[] | undefined;
                         if (morphs) {
+                            geometry.morphTargetsRelative = true;
                             geometry.morphAttributes.position = morphs.positions;
                             morphNames = morphs.names;
                         }
@@ -747,6 +754,7 @@ export function ViewerPage() {
                             skeletonRoot: shared?.root,
                             packageIndex,
                             morphNames,
+                            shapeBindings: part.shapeBindings,
                             defaultVisible: part.defaultVisible,
                         });
                     }),
@@ -999,6 +1007,90 @@ export function ViewerPage() {
         link.click();
     };
 
+    const debugBridgeRef = useRef<Record<string, unknown>>({});
+    debugBridgeRef.current = {
+        loadPackage: (params: { path?: string; folder?: string; inMods?: boolean; prefab?: string; npcAssembly?: string }, texSize?: number) =>
+            loadPackage(params, texSize),
+        getState: () => ({
+            loading,
+            loadProgress,
+            error,
+            packageDir: model?.packageDir ?? '',
+            packageId: model?.id ?? '',
+            matchedCharacter,
+            partsCount: parts.length,
+            visiblePartNames: sceneHandle.current?.getVisiblePartNames?.(),
+            visiblePartsCount: parts.filter((p) => partVisibility[p.name] ?? (p.defaultVisible !== false)).length,
+            partNames: parts.map((p) => p.name),
+            constants: model?.constants ?? {},
+            variables,
+            switches: model?.switchGroups ?? model?.keySwitches ?? [],
+            clips: clips.map((c) => ({ file: c.file, name: c.name, duration: c.duration })),
+            featuredClips: featuredClips.map((g) => ({
+                label: g.id || g.labelKey,
+                items: g.items.map((i) => ({ file: i.file, label: i.name || i.id || i.file })),
+            })),
+            selectedClip,
+            loadingClipFile,
+            clipStatus,
+            playback,
+            perfStats: latestStatsRef.current,
+        }),
+        setCameraPreset: (preset: CameraPreset, smooth = false) => {
+            sceneHandle.current?.setCameraPreset(preset, smooth);
+        },
+        fitView: () => sceneHandle.current?.fitView(),
+        setHudVisible: (visible: boolean) => {
+            setShowHud(visible);
+            if (!visible) {
+                setRightTab(null);
+                setMotionOpen(false);
+                setPickerOpen(false);
+                setBackdropOpen(false);
+                setVoiceOpen(false);
+                setSettingsOpen(false);
+            }
+        },
+        setTurntable: (enabled: boolean) => changeTurntable(enabled),
+        setCameraFrozen: (frozen: boolean) => freezeView(frozen),
+        stopClip: () => {
+            sceneHandle.current?.stopClip();
+            setSelectedClip('');
+        },
+        selectClip: (file: string) => playClipFileRef.current(file),
+        seekClip: (seconds: number, pause = true) => {
+            sceneHandle.current?.seekClip(seconds);
+            if (pause) sceneHandle.current?.setPaused(true);
+        },
+        setPaused: (paused: boolean) => sceneHandle.current?.setPaused(paused),
+        setVariable: (name: string, value: number) => setVariableValue(name, value),
+        resetAndSetVariable: (name: string, value: number) => {
+            if (!model) return;
+            const clean: Record<string, number> = {};
+            for (const [k, info] of Object.entries(model.constants)) {
+                clean[k.replace(/^\$/, '')] = info.value;
+            }
+            clean[name.replace(/^\$/, '')] = value;
+            setVariables(clean);
+            evaluateAll(clean, model);
+        },
+        resetVariables: () => resetVariables(),
+        capturePng: (scale: 1 | 2 = 1) => sceneHandle.current?.screenshot(activeBackdrop.css, scale) ?? null,
+    };
+
+    useEffect(() => {
+        const proxy = new Proxy(
+            {},
+            {
+                get: (_target, prop: string) => debugBridgeRef.current[prop],
+            },
+        );
+        (window as unknown as Record<string, unknown>).__studioViewer = proxy;
+        return () => {
+            delete (window as unknown as Record<string, unknown>).__studioViewer;
+        };
+    }, []);
+
     const morphNames = useMemo(() => {
         const names = new Set<string>();
         for (const p of parts) {
@@ -1015,6 +1107,15 @@ export function ViewerPage() {
                 && ((p.packageIndex ?? 0) === 0 || showProps));
         }
     }, [parts, partVisibility, potential, effects, showProps]);
+
+    useEffect(() => {
+        for (const part of parts) {
+            for (const [channel, binding] of Object.entries(part.shapeBindings ?? {})) {
+                const variable = binding.replace(/^\$/, '');
+                sceneHandle.current?.setMorphInfluence(channel, variables[variable] ?? 0, part.name);
+            }
+        }
+    }, [parts, variables]);
 
     useEffect(()=>{
         let current=true;
@@ -1049,8 +1150,6 @@ export function ViewerPage() {
         onLoadPath: (path: string) => void loadPackage({ path: path.trim() }),
         onLoadPackageItem: (item: ViewerPackageItem) => void loadPackage(item.npcAssembly ? {npcAssembly:item.npcAssembly} : item.prefab ? {prefab:item.prefab} : item.folderName
             ? { folder: item.folderName, inMods: item.inMods ?? true } : { path: item.path }),
-        onPickFolder: () => void pickFolder(),
-        onRefreshPackages: refreshPackages,
     };
 
     const swatches=<BackdropChoices id={backdropId} color={customBg} select={selectBackdrop} custom={color=>{setCustomBg(color);selectBackdrop('custom');}}/>;
@@ -1154,57 +1253,6 @@ export function ViewerPage() {
                     background: 'transparent',
                 }}
             >
-                {!model && !loading ? (
-                    <div
-                        style={{
-                            position: 'absolute',
-                            inset: 0,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            padding: 24,
-                            pointerEvents: 'none',
-                        }}
-                    >
-                        <div
-                            className={pillCls}
-                            style={{
-                                pointerEvents: 'auto',
-                                width: 'min(1160px, 100%)',
-                                height: 720,
-                                maxHeight: '100%',
-                                boxSizing: 'border-box',
-                                overflowY: 'auto',
-                                borderRadius: 16,
-                                padding: '20px 22px',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: 12,
-                            }}
-                        >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                                <ViewerIcon size={22} />
-                                <Text size={500} weight="semibold">
-                                    {t('viewer.pickerTitle')}
-                                </Text>
-                            </div>
-                            <Text size={200} style={{ opacity: 0.75 }}>
-                                {t('viewer.welcomeHint', '从已安装或已导出的 EFF 模组包中选择，或点击「选择文件夹…」/直接拖入模组文件夹开始预览。')}
-                            </Text>
-
-                            <div className="wf-entry-catalog">
-                                <PackageSelectorContent {...pickerProps} />
-                            </div>
-
-                            {error ? (
-                                <Text size={200} style={{ color: '#EF4444' }}>
-                                    {error.slice(0, 200)}
-                                </Text>
-                            ) : null}
-                        </div>
-                    </div>
-                ) : null}
-
                 {dragOver ? (
                     <div
                         style={{
@@ -1467,11 +1515,6 @@ export function ViewerPage() {
                                 {setting(t('viewer.shading.groundShadow'), showGroundShadow, setShowGroundShadow)}
                                 {setting(t('viewer.backdrop.grid'), showGrid, setShowGrid)}
                             </div></section>}
-                        {pickerOpen && (
-                            <section className={pillCls + ' wf-picker'} aria-label={t('viewer.pickerTitle')}>
-                                <PackageSelectorContent {...pickerProps} currentPath={model.packageDir} onClose={() => setPickerOpen(false)} />
-                            </section>
-                        )}
                         {clips.length > 0 && showPlayback ? (
                             <div className={pillCls + ' wf-playback'} aria-label={t('viewer.timeline')}>
                                 <button type="button" className="wf-icon-btn" title={t('viewer.previousClip')} onClick={() => stepClip(-1)}><SkipPrevIcon size={15}/></button>
@@ -1589,7 +1632,7 @@ export function ViewerPage() {
                     </div>
                 ) : null}
 
-                {showHud ? (
+                {showHud && model ? (
                     <div className="wf-faders" hidden={!showFaders}>
                         <div className={pillCls} style={{ borderRadius: 11, padding: 4, display: 'flex', gap: 4 }}>
                             <button type="button" className="wf-icon-btn" onClick={() => patchShading({ lockLight: !shading.lockLight })} title={t('viewer.shading.lockLight', '固定光源')} style={{ color: shading.lockLight ? '#2563EB' : undefined }}>
@@ -1613,6 +1656,69 @@ export function ViewerPage() {
                                 <input type="range" className="wf-vslider" min={10} max={80} step={1} value={fov} onChange={(e) => setFov(Number(e.target.value))} aria-label="FOV" />
                                 <span style={{ fontSize: 10, fontFamily: 'Consolas, monospace', opacity: 0.75 }}>{Math.round(fov)}°</span>
                             </div>
+                        </div>
+                    </div>
+                ) : null}
+
+                {(!model && !loading) || (model && pickerOpen) ? (
+                    <div
+                        className="wf-entry-backdrop"
+                        style={model ? { pointerEvents: 'auto' } : undefined}
+                        onClick={(event) => {
+                            if (model && event.target === event.currentTarget) setPickerOpen(false);
+                        }}
+                    >
+                        <div className={pillCls + ' wf-entry-modal'}>
+                            <div className="wf-entry-header">
+                                <div className="wf-entry-title-group">
+                                    <div className="wf-entry-title-row">
+                                        <ViewerIcon size={20} />
+                                        <Text size={500} weight="semibold">
+                                            {t('viewer.pickerTitle')}
+                                        </Text>
+                                    </div>
+                                    <Text size={200} className="wf-entry-subtitle">
+                                        {t('viewer.welcomeHint', '从已安装或已导出的 EFF 模组包中选择，或点击「选择文件夹…」/直接拖入模组文件夹开始预览。')}
+                                    </Text>
+                                </div>
+                                <div className="wf-entry-actions">
+                                    <button type="button" className="wf-entry-pick-btn" onClick={() => void pickFolder()}>
+                                        <FolderIcon size={15} />
+                                        <span>{t('viewer.pickFolder')}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="wf-icon-btn wf-entry-refresh-btn"
+                                        title={t('deps.probe')}
+                                        aria-label={t('deps.probe')}
+                                        onClick={refreshPackages}
+                                        disabled={loadingPackages}
+                                    >
+                                        <RefreshIcon size={15} className={loadingPackages ? 'wf-spin' : undefined} />
+                                    </button>
+                                    {model ? (
+                                        <button
+                                            type="button"
+                                            className="wf-icon-btn wf-entry-refresh-btn"
+                                            title={t('common.close')}
+                                            aria-label={t('common.close')}
+                                            onClick={() => setPickerOpen(false)}
+                                        >
+                                            <CloseIcon size={15} />
+                                        </button>
+                                    ) : null}
+                                </div>
+                            </div>
+
+                            <div className="wf-entry-catalog">
+                                <PackageSelectorContent {...pickerProps} currentPath={model?.packageDir} />
+                            </div>
+
+                            {!model && error ? (
+                                <Text size={200} style={{ color: '#EF4444' }}>
+                                    {error.slice(0, 200)}
+                                </Text>
+                            ) : null}
                         </div>
                     </div>
                 ) : null}

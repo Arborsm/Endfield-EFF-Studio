@@ -139,6 +139,33 @@ def classify_rgba(arr: np.ndarray, accept_lightmap: bool = True) -> str | None:
     return material_map_role(arr, accept_lightmap=accept_lightmap)
 
 
+def compose_untinted_rgba(base: np.ndarray, layers, *, srgb_inputs=False,
+                          preserve_base_alpha=False, opacity=1.0) -> np.ndarray:
+    """Blend equal-format RGBA inputs into a linear UNORM target."""
+    if base.dtype != np.uint8 or base.ndim != 3 or base.shape[-1] != 4:
+        raise ValueError('expected an HxWx4 uint8 base texture')
+    def sampled(pixels):
+        values = pixels.astype(np.float32)
+        if srgb_inputs:
+            rgb = values[..., :3] / 255
+            values[..., :3] = 255 * np.where(rgb <= 0.04045, rgb / 12.92,
+                                             ((rgb + 0.055) / 1.055) ** 2.4)
+        return values
+
+    result = sampled(base)
+    for layer in layers:
+        if layer is None:
+            continue
+        if layer.dtype != np.uint8 or layer.shape != base.shape:
+            raise ValueError('layer must match the base RGBA texture dimensions and dtype')
+        front = sampled(layer)
+        weight = np.clip(front[..., 3:4] / 255 * opacity, 0, 1)
+        result[..., :3] = result[..., :3] * (1 - weight) + front[..., :3] * weight
+        if not preserve_base_alpha:
+            result[..., 3:4] = 255 * weight + result[..., 3:4] * (1 - weight)
+    return np.rint(result).clip(0, 255).astype(np.uint8)
+
+
 def load_rgba(path) -> np.ndarray | None:
     """Decode an image file to HxWx4 uint8 RGBA; supports PNG/TGA and non-BC DDS
     through PIL. Returns None on failure."""
