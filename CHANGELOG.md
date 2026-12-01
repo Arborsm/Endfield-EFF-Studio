@@ -2,6 +2,28 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
+## [Unreleased]
+
+### 新增
+- **体型/形态滑条端到端打通**：EFMI 形态变量导出为 Format 3 `[Control*]` 控件声明与各 Part 的 `shape.<通道>` 绑定（EFF 运行时原生格式）；compute pass 产出的索引化稀疏 shape 增量按频率图解包为 dense 形变，多帧插值通道经 `[Parameter*]`/`[Binding*]` 程序绑定挂接；3D 查看器滑条按部件实时驱动 morph（切换为相对形变模式）——庄方宜样本 8 组形变缓冲汇为 7 个滑条。
+- **计算着色器换色/肤色烘焙**：可识别的 compute 叠层（身体 UV 叠层、投影贴花、染色）在 Blender 启动前按面板取值组合预烘焙漫反射 DDS（叠层 alpha×透明度混合线性 RGB、保留底图 alpha）；庄方宜已验证 4 种肤色 × 6 种服装组合。
+- **纯贴图替换 Mod 转换**：`TextureOverride`（含 `this = ref Resource*` 与单层 `$object_detected` 守卫）的贴图哈希按 CRC32C 匹配官方 BC7/BC5 纹理并反查使用它的材质槽，仅换贴图的部件连同原版网格一并导出，逐绘制绑定优先于全局静态替换；伊冯样本 10 个纹理目标命中 9 个，脸部漫反射/高光与虹膜漫反射正确绑定 `_BaseMap`/`_HighlightMap`。
+- **新转换目标**：庄方宜大招形态（`zhuangfangyi_ult` 战斗 prefab）与祀首领形态（`si_boss`，首个敌人目标）——支持 SiBoss mapped-bone compute pass：匹配敌人 LOD0 索引流、应用完整映射表与作者缩放、每顶点烘焙 4 条归一化原生骨骼影响；游戏内切换器角色表同步收录。
+- **拖放进度与失败反馈**：桌面端全局拖入显示进度卡片（解压/暂存阶段标签、逐文件计数与字节进度条）；无法识别的拖入项在失败提示中逐项列出名称与本地化原因；显式拖入 `DISABLED` 禁用目录里的 Mod 不再被过滤，可直接转换/入库。
+- **更多 EFMI Mod 可识别**：单 INI 的 rabbitfx 类 Mod（如 SERENAGILBERTA）经两段式回退评分正确分类为 EFMI；目录名含跳过词但主 INI 评分达标的 Mod（如 GUI_Animation 类）不再被扫描漏过。
+
+### 修复
+- **EFMI 面板开关解析重写**：支持整数加一上限回绕循环、`if/elif/else` 逐态闭环、复位标志+双选择器的笛卡尔积交集、同命令后段显隐覆盖与无可见部件的有效空态；开关排序、热键分配与值域计算在工作台检视和 Blender 导出间统一，`!=` 补集在完整值域内求解，逐状态可见部件集合按名称精确计算。
+- **内部变量不再泄漏为开关**：`$pass`、`$lod_level`、`vs` 等渲染状态变量与仅作组件分发作用域的变量（如 `$texture_scope`）不再生成用户开关；开关变量比较忽略大小写但沿用源 INI 拼写，避免同一变量形成重复开关。
+- **面板材质 setter 全链路追踪**：覆盖直接采样命令（`CommandListSetTextures*`、`CommandListSkinSlots/ClothSlots` 的同段采样即清零）、自包含采样器（`CommandListBind_*` 内联多色选择且在辅助命令间保持生效）、跨命名空间别名 `Resource\<ns>\CurrentD/L/N` 与 `Choose*` 选择辅助、`component_id` 分发的静态贴图与多色变体回收；动态编号 `[TextureOverride<N>]` 同一组件多个 LOD 入口时保留高模指纹，避免 LOD1 覆盖 LOD0。
+- **法线/切线无损保留**：bit 30 打包标志 VB0 解码八面体法线与切线手性（Gram-Schmidt 正交归一化，平行退化切线清零交由上游按 UV0 重算），按上游同布局记录的 `eiem_normal_baseline_crc` 使 EFF_Blender 命中 `preserve_normals=True`，避免角点法线重编码与细长三角缩放触发 `tangent_error` 精度超限——庄方宜 Component 4 修复前 8275 个角点零切线的问题消除。
+- **嵌套/委托 draw 追踪**：仅声明 hash + `match_index_count` 的手写 `TextureOverride` 跟踪到多级 CommandList 末端绘制实际的 IB/VB 绑定；if/else 两侧索引数量、起始索引与基础顶点完全一致的实例化绘制去重为一份网格（几何范围不同则保留分支）；KatFXMatcap 的 `Clear/Set` 材质命令可定义在独立命令列表并在调用后对连续绘制生效。
+- **EFMITTL alpha 烘焙免 Pillow**：在 Blender 内嵌 Python（无 PIL）环境下直读未压缩 RGBA8 DDS，或经 `texconv.exe` 按源 DXGI sRGB 标记无损解码、再以 NumPy 双线性缩放合成遮罩，`saturate(mask×opacity)` 写入直通 Alpha 并保持源 sRGB/线性标记。
+
+### 变更
+- **开关默认热键扩容**：源热键缺失或冲突时的回退序列从裸 F4–F24 扩为修饰键组合优先（CTRL+SHIFT/CTRL+ALT/SHIFT+ALT + 数字/字母、CTRL/SHIFT+F 键），裸 F 键殿后；F9–F12、Insert、Home、End、Esc、PrintScreen、Alt+F4 列为系统保留键不再自动分配，热键耗尽时明确报错而非重复占用 F4。
+- **开关标签自动清理**：`ui_show_`/`zfgui_show_`/`draw_component*`/`swapvar_` 等机器前缀自动剥离，标签按 58 UTF-8 字节截断并去重；工作台检视面板同时显示清理后标签与原始变量名。
+
 ## [1.0.9] - 2026-12-01
 
 ### 新增
