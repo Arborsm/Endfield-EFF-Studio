@@ -3,6 +3,7 @@ import unittest
 import _bootstrap  # noqa: F401
 from studio.pipeline.blender.export.conditions import (
     FALSE,
+    combine_conditions,
     condition_alternatives,
     split_top_level,
     strip_outer_parens,
@@ -66,6 +67,15 @@ class ConditionTranslationTests(unittest.TestCase):
     def test_conjunction_of_two_switch_variables(self):
         self.assertEqual(translate('$shoe == 1 && $skirt == 0'),
                          [[('$shoe', 1), ('$skirt', 0)]])
+
+    def test_combined_conditions_keep_or_terms_scoped(self):
+        # Bunny's cross-IB draws: runtime guard OR + dispatch alias must stay an
+        # AND, otherwise the alias requirement is swallowed and the part is
+        # visible in every state (overlapping boots/legs).
+        text = combine_conditions(['vs == 202 || vs == 203', '$draw_jiao'])
+        self.assertEqual(text, '(vs == 202 || vs == 203) && ($draw_jiao)')
+        aliases = {'$draw_jiao': ['$shoe', 1]}
+        self.assertEqual(translate(text, aliases=aliases), [[('$shoe', 1)]])
 
     def test_static_false_condition(self):
         self.assertEqual(translate('$hb == 1'), FALSE)

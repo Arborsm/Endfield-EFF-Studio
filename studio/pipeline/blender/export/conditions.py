@@ -135,6 +135,18 @@ def _not_equal_alternatives(variable, value, switch_domains):
     return [[(variable, int(item))] for item in sorted(allowed)]
 
 
+def combine_conditions(conditions):
+    """Join one draw's condition stack so OR terms cannot swallow later AND terms.
+
+    ``['vs == 202 || vs == 203', '$draw_x']`` must become
+    ``(vs == 202 || vs == 203) && ($draw_x)``; a naive join would parse as
+    ``vs == 202 || (vs == 203 && $draw_x)`` and the unknown runtime guard would
+    hide the switch requirement (Bunny's boots/legs were drawn in every state).
+    """
+    terms = [str(condition).strip() for condition in conditions or () if str(condition).strip()]
+    return ' && '.join(f'({term})' for term in terms)
+
+
 def _alias_requirement(alias, truth, switch_domains):
     """Translate a boolean alias ``$alias = ($source == a) || ($source == b)``.
 
@@ -340,6 +352,7 @@ def _is_static_component_wrapper(var_name, objs_for_var, comp_obj_counts, key_sw
 
 __all__ = [
     'FALSE',
+    'combine_conditions',
     'condition_alternatives',
     'simple_swapkey_condition',
     'strip_outer_parens',

@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from studio.pipeline.efmi.bone_offsets import resolve_draw_bone_offset  # noqa: E402
+from studio.pipeline.blender.export.conditions import combine_conditions  # noqa: E402
 from studio.pipeline.efmi.deformers import extract_linear_delta, scan_linear_shape_keys  # noqa: E402
 from studio.pipeline.efmi.parser import (  # noqa: E402
     parse_mod,
@@ -106,7 +107,7 @@ def set_custom_props(obj, draw, comp, blend_mode: str, unique_vertices: int):
     obj['efmi_mesh_name'] = draw.mesh_name
     obj['efmi_draw_first'] = draw.first
     obj['efmi_draw_count'] = draw.count
-    obj['efmi_conditions'] = ' && '.join(draw.conditions)
+    obj['efmi_conditions'] = combine_conditions(draw.conditions)
     obj['efmi_ttl_draw'] = draw.ttl
     if draw.ttl_alpha is not None:
         obj['efmi_ttl_alpha'] = draw.ttl_alpha
