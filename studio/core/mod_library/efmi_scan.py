@@ -114,12 +114,17 @@ def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
 
 def _looks_like_efmi_character_mod(folder: Path) -> Path | None:
     """Return main INI path if folder looks like an EFMI/XXMI character mod root."""
+    return _classify_efmi_folder(folder)[0]
+
+
+def _classify_efmi_folder(folder: Path) -> tuple[Path | None, bool]:
+    """Return (main INI path, matched-via-primary-pass) for an EFMI character mod folder."""
     try:
         inis = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.ini']
     except OSError:
-        return None
+        return None, False
     if not inis:
-        return None
+        return None, False
 
     def score_ini(ini: Path) -> int:
         try:
@@ -154,11 +159,11 @@ def _looks_like_efmi_character_mod(folder: Path) -> Path | None:
     primary = [p for p in inis if not any(tok in p.name.lower() for tok in SKIP_INI_TOKENS)]
     found = best_of(primary)
     if found is not None:
-        return found
+        return found, True
     # Some single-INI mods ship their main script under an auxiliary-looking
     # name (for example `mod_rabbitfx.ini` from the RabbitFX template). Only
     # fall back to token-skipped names when no regular INI qualified.
-    return best_of([p for p in inis if p not in primary])
+    return best_of([p for p in inis if p not in primary]), False
 
 
 def scan_efmi_mods_dir(efmi_mods_dir: Path, existing_library_folders: set[str] | None = None, include_disabled: bool = False) -> list[dict[str, Any]]:
@@ -177,10 +182,18 @@ def scan_efmi_mods_dir(efmi_mods_dir: Path, existing_library_folders: set[str] |
         if depth > 4:
             return
         name_low = cur.name.lower()
-        if depth > 0 and (name_low.startswith('.') or any(tok in name_low for tok in skip_tokens)):
+        main_ini: Path | None = None
+        primary_hit = False
+        if depth > 0:
+            main_ini, primary_hit = _classify_efmi_folder(cur)
+        # Directory-name tokens are only a noise filter for descending. A folder
+        # whose own INI positively scores as a character mod in the primary pass
+        # is real content regardless of its name (e.g. "GUI_Animation" mods);
+        # the token skip still wins for folders that only match through the
+        # auxiliary-INI fallback (RabbitFX/ShaderFixes utility dirs).
+        if depth > 0 and (name_low.startswith('.') or (any(tok in name_low for tok in skip_tokens) and not primary_hit)):
             return
         if depth > 0:
-            main_ini = _looks_like_efmi_character_mod(cur)
             if main_ini is not None:
                 if not any(r == cur or r in cur.parents for r in visited_roots):
                     visited_roots.append(cur)
