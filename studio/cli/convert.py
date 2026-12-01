@@ -11,7 +11,7 @@ Three-layer configuration architecture:
      polluting other mods of the same character.
 """
 from pathlib import Path
-import argparse, contextlib, json, os, runpy, shutil, subprocess, sys, threading, time
+import argparse, contextlib, importlib, importlib.machinery, json, os, runpy, shutil, subprocess, sys, threading, time
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -104,6 +104,36 @@ def run_with_index_progress(cmd, log, progress_file: Path, dry=False):
         t.join(timeout=1.0)
 
 
+class _StudioDiskFirstFinder:
+    """Prefer the on-disk studio/ tree over PyInstaller's partial module set."""
+
+    def find_spec(self, fullname, path=None, target=None):
+        if not fullname.startswith('studio.') or path is None:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
+        if spec is None or not spec.origin:
+            return None
+        try:
+            origin = Path(spec.origin).resolve()
+            disk_root = (ROOT / 'studio').resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if origin.is_relative_to(disk_root):
+            return spec
+        return None
+
+
+def _prepend_package_path(pkg, disk_dir: Path):
+    pkg_path = getattr(pkg, '__path__', None)
+    if pkg_path is None:
+        return
+    disk = str(disk_dir)
+    disk_key = os.path.normcase(os.path.abspath(disk))
+    paths = list(pkg_path)
+    if not any(os.path.normcase(os.path.abspath(str(p))) == disk_key for p in paths):
+        pkg.__path__ = [disk, *paths]
+
+
 def _expose_disk_studio_package():
     root_value = str(ROOT)
     if root_value not in sys.path:
@@ -111,13 +141,20 @@ def _expose_disk_studio_package():
     pkg = sys.modules.get('studio')
     if pkg is None:
         import studio as pkg  # noqa: F401
-    pkg_path = getattr(pkg, '__path__', None)
-    disk_dir = str(ROOT / 'studio')
-    if pkg_path is not None:
-        paths = list(pkg_path)
-        if disk_dir not in paths:
-            paths.append(disk_dir)
-            pkg.__path__ = paths
+    disk_root = ROOT / 'studio'
+    _prepend_package_path(pkg, disk_root)
+    if disk_root.is_dir():
+        for module_name, module in list(sys.modules.items()):
+            if not module_name.startswith('studio.') or module is None:
+                continue
+            package_dir = disk_root.joinpath(*module_name.split('.')[1:])
+            if (package_dir / '__init__.py').is_file():
+                _prepend_package_path(module, package_dir)
+        finder = next((item for item in sys.meta_path if isinstance(item, _StudioDiskFirstFinder)), None)
+        if finder is not None:
+            sys.meta_path.remove(finder)
+        sys.meta_path.insert(0, finder or _StudioDiskFirstFinder())
+    importlib.invalidate_caches()
 
 
 def run_python_script(script, args, log, dry=False):
