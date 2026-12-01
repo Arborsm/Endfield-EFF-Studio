@@ -19,6 +19,8 @@
 - **法线/切线无损保留**：bit 30 打包标志 VB0 解码八面体法线与切线手性（Gram-Schmidt 正交归一化，平行退化切线清零交由上游按 UV0 重算），按上游同布局记录的 `eiem_normal_baseline_crc` 使 EFF_Blender 命中 `preserve_normals=True`，避免角点法线重编码与细长三角缩放触发 `tangent_error` 精度超限——庄方宜 Component 4 修复前 8275 个角点零切线的问题消除。
 - **嵌套/委托 draw 追踪**：仅声明 hash + `match_index_count` 的手写 `TextureOverride` 跟踪到多级 CommandList 末端绘制实际的 IB/VB 绑定；if/else 两侧索引数量、起始索引与基础顶点完全一致的实例化绘制去重为一份网格（几何范围不同则保留分支）；KatFXMatcap 的 `Clear/Set` 材质命令可定义在独立命令列表并在调用后对连续绘制生效。
 - **EFMITTL alpha 烘焙免 Pillow**：在 Blender 内嵌 Python（无 PIL）环境下直读未压缩 RGBA8 DDS，或经 `texconv.exe` 按源 DXGI sRGB 标记无损解码、再以 NumPy 双线性缩放合成遮罩，`saturate(mask×opacity)` 写入直通 Alpha 并保持源 sRGB/线性标记。
+- **直通与条件跳过部件不再被误删**：纯 `$object_detected = 1` 探测入口与 `RabbitFX` 纯贴图直通入口（不含 `handling = skip` / 几何替换）正确保留原版网格并自动应用直通贴图（修复 Gilberta 黑脸、LastRite 缺脸缺发）；Raw CrossIB 中写在条件分支内的 `handling = skip`（如 `if $gui03_ears == 0` / `if $swapkey3 == 0`）自动为补集开关态补齐原版网格副本（含 `else` 分支贴图），并穿透解析 `[CommandList*Init*]` 中性默认资源别名（如 `ResourceColorAtlasActive`/`ResourceColorCapeActive`），修复洛茜死库水光头、缺贴图与默认残留披风问题。
+- **3D 查看器替换技能/特效部件继承默认隐藏态**：Mod 通过 `[Replace*]` 替换 `_skill_`、`vfx`、`toppotential`、`s_wpn_` 等官方默认隐藏目标时，查看器同步继承 `defaultVisible = false`（并在开关表达式求值中尊重默认隐藏态），修复梨诺 Mod 在查看器站姿中重叠显示战斗技能机甲靴的问题（不影响游戏内技能触发）。
 
 ### 变更
 - **开关默认热键扩容**：源热键缺失或冲突时的回退序列从裸 F4–F24 扩为修饰键组合优先（CTRL+SHIFT/CTRL+ALT/SHIFT+ALT + 数字/字母、CTRL/SHIFT+F 键），裸 F 键殿后；F9–F12、Insert、Home、End、Esc、PrintScreen、Alt+F4 列为系统保留键不再自动分配，热键耗尽时明确报错而非重复占用 F4。
