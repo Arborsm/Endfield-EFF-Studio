@@ -64,6 +64,8 @@
 - **透传部件**：`if $mask == 1` 包裹的原版 draw（无作者网格）此前一律当无条件重绘，默认本应隐藏的原版部件会残留叠模。现在按默认值输出 `handling=skip`，无法表达的开关写入报告 `switches_unmapped`。
 - **默认状态**：`[Constants]` 中被注释掉的 `global persist`（如 `; global persist $UP = 1`）不再被误当作默认值；未被赋值过的常量变量按默认值折叠。
 - **复合开关条件**：`&&` 链、多重括号、`||` 此前只要不是单个简单比较就整条丢弃，导致部件在所有状态可见（JK 的两份右脚鞋一直叠加）。现在按布尔表达式解析为 DNF，互斥备选拆成多个 Part，永远为假的分支不再导出。
+- **多值派发别名**：`$draw_a = ($v == 0) || ($v == 1) || ($v == 2)` 这类菜单型别名此前被拆成凭空发明的 `*_alt` 开关，真实按键只能切换子变体，主体部件会在不兼容变体间混用（Arcane/Bunny 的胸部出现裸胸 + 束腰残块）。现在单变量的 `==` 值组保留在真实开关变量上并按值拆 Part，多变量 `&&` / `!=` 组合仍走合成开关。
+- **条件拼接优先级**：一个 draw 带多条条件时此前用 `' && '.join()` 直接拼串，`vs == 202 || vs == 203 && $dispatch` 被 EFF 按优先级解析成 OR，运行时不存在的 `vs` 让开关要求失效——所有鞋型同时可见，走路时靴子穿小腿。现在每项先加括号再用 `&&` 连接（`combine_conditions()`）。
 - **重复 draw**：`if ps == <shader>` 的自定义着色器分支与普通 draw 使用同一段 IB 时只保留普通分支（EFF 无 shader hash 判定），避免双重渲染 z-fighting。
 - **CrossIB 骨骼调色板**：raw XXMI 在其它组件段里借用 IB/VB 绘制时，Blend 权重属于**提供方**骨骼调色板。此前按消费方偏移处理，导致腿部/衣摆绑到头部/手臂骨——Studio 预览正常但游戏内一摆姿势就崩坏。新增 `efmi/bone_offsets.py::resolve_draw_bone_offset()` 按 VB2 资源名解析提供方；合并骨架 mod 不受影响。
 
@@ -71,7 +73,7 @@
 
 - 重建便携目录时保留 `dependencies/`、`inputs/`、`outputs/`、`work/`、`cache/` 等用户数据（`--clean-data` 才会清空）。
 - 新增 Linux 启动器、native-tools 离线种子、`.deb` 打包能力。
-- 测试基线：Python `pytest`（当前 234 passed / 6 skipped）、前端 vitest（`src/**/*.test.ts`）、Tauri 构建；新增条件解析、骨骼调色板、键位、原生工具安装、Wine 设置等回归测试。
+- 测试基线：Python `pytest`（当前 239 passed / 6 skipped）、前端 vitest（`src/**/*.test.ts`）、Tauri 构建；新增条件解析、骨骼调色板、键位、原生工具安装、Wine 设置等回归测试。
 
 ---
 
