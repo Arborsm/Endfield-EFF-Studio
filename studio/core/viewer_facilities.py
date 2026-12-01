@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import json
 import mmap
+import os
 from pathlib import Path
 import re
 import struct
@@ -127,7 +128,17 @@ def write_facility_package(directory: Path, config: AssetReference, device: str,
 
 def export_facility(directory: Path, config: AssetReference, tool: Path,
                     game: Path, workspace: Path) -> None:
-    """Build one local LOD0 package using the building's serialized renderer slots."""
+    """Build one local LOD0 package using the building's serialized renderer slots.
+
+    The extractor drives Windows PowerShell and the Windows-only AnimeStudio
+    assemblies, so facility (building) previews are Windows-only for now;
+    character prefabs use the Wine-capable AnimeStudio CLI instead.
+    """
+    if os.name != 'nt':
+        raise RuntimeError(
+            'facility (building) package export requires Windows PowerShell and the '
+            'Windows AnimeStudio assemblies; character prefabs work on this platform'
+        )
     device = Path(config.path).stem
     directory.mkdir(parents=True, exist_ok=True)
     index = workspace / 'index/endfield_assets.eidx'

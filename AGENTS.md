@@ -15,6 +15,8 @@
 - AnimeStudio: `dependencies/animestudio/AnimeStudio.GUI.exe`（当前 v1.9.9；旧的 `reference/AnimeStudio_v1.9.7_net10.0-windows` 仅作历史参考）。
 - The CLI can now auto-resolve/download Blender 5.2.5 portable, the EFF_Blender add-on, AnimeStudio, and the EFF shared native tools; download caches and indexes live in `dependencies/` and are not committed. EFF_Blender must use the upstream continuous main-channel feed rather than the lagging formal release zip; installs record `.version.json` with `tag`, `revision` and `channel`.
 - The `bpy-module` backend has been verified to export fully in the project `.venv`; the release CLI still defaults to the external `blender.exe`.
+- Linux GUI: the Tauri desktop app (`apps/studio-desktop`) builds and runs on Linux — Rust shell + WebKitGTK, file pickers through `tauri-plugin-dialog` off Windows, `studiofs://localhost` protocol URLs, sidecar names per target triple. See `docs/linux.md`; release assembly is `packaging/build_tauri_release.sh`.
+- Linux: the CLI export flow runs natively; the Blender 5.2 Windows portable, AnimeStudio and `texconv.exe` run through Wine. `studio/platform_compat.py` owns the host/Wine boundary (PE detection, prefix-aware path translation, translated JSON job files, child environment). Reuse a Windows toolchain with `EFMI2EFF_DEPS_DIR=.../dependencies`, select the prefix with `EFMI_WINE_PREFIX`/`WINEPREFIX`; see `docs/linux.md`. Native Linux Blender builds are rejected because the author add-on needs the Windows DLLs.
 
 ## Git and content boundaries
 

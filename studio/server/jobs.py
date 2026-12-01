@@ -12,6 +12,7 @@ Notifications emitted:
 from __future__ import annotations
 
 import itertools
+import os
 import subprocess
 import threading
 import time
@@ -103,6 +104,11 @@ class JobManager:
         if job is None or job.status != 'running':
             return False
         job.cancel_requested = True
+        # A cancel right after start() can land before Popen() has published the
+        # handle; the runner re-checks cancel_requested once it has it.
+        deadline = time.monotonic() + 2.0
+        while job.proc is None and job.status == 'running' and time.monotonic() < deadline:
+            time.sleep(0.01)
         kill_process_tree(job.proc)
         return True
 
@@ -155,8 +161,14 @@ class JobManager:
                 errors='replace',
                 bufsize=1,
                 creationflags=flags,
+                # POSIX: give the job its own process group so cancelling it
+                # also stops Wine/Blender grandchildren (killpg).
+                start_new_session=os.name != 'nt',
             )
             job.proc = proc
+            if job.cancel_requested:
+                # cancel() arrived between start() and Popen(): stop it now.
+                kill_process_tree(proc)
             assert proc.stdout is not None
             for raw in proc.stdout:
                 line = raw.rstrip('\n')

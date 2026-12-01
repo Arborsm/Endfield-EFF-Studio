@@ -100,6 +100,25 @@ python studio/cli/convert.py `
   --audit --yes --non-interactive
 ```
 
+### Option 3: Linux (Wine toolchain)
+
+The CLI export flow runs natively on Linux; Blender, AnimeStudio and `texconv.exe`
+run through Wine because the EFF author add-on loads Windows-only DLLs. Point the
+Studio at an existing Windows toolchain directory and a working Wine prefix:
+
+```bash
+export EFMI2EFF_DEPS_DIR="$HOME/Games/EFFStudio/dependencies"
+export WINEPREFIX="$HOME/Games/endfield"
+python -m studio.cli.convert --mod /path/to/EFMI/Mod --audit --yes --non-interactive
+```
+
+The desktop app also runs on Linux (Tauri 2 + WebKitGTK): build it with
+`packaging/build_tauri_release.sh --zip` or run `pnpm --dir apps/studio-desktop
+tauri dev` from a checkout.
+
+See [docs/linux.md](docs/linux.md) for prerequisites, environment variables and
+known limitations.
+
 ### Common CLI arguments
 
 ```text

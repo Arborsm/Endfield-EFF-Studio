@@ -43,23 +43,60 @@ def parse_artifact_line(line: str) -> tuple[str, str] | None:
 
 
 def kill_process_tree(proc: subprocess.Popen | None) -> None:
+    """Terminate *proc* together with its descendants.
+
+    Jobs are started in their own process group on POSIX, so signalling the
+    group also stops the Wine/Blender children a deps install spawned; killing
+    only the CLI would leave the download running.
+    """
     if proc is None or proc.poll() is not None:
         return
-    try:
-        if os.name == 'nt':
+    if os.name == 'nt':
+        try:
             subprocess.run(
                 ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
-        else:
-            proc.terminate()
-    except Exception:
-        try:
-            proc.kill()
         except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return
+    import signal
+    try:
+        pgid = os.getpgid(proc.pid)
+    except OSError:
+        pgid = None
+    if pgid is not None:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except OSError:
             pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except OSError:
+                pass
+        else:
+            return
+        try:
+            proc.wait(timeout=2)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
 
 
 def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:

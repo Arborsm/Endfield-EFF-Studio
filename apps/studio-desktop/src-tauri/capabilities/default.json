@@ -2,7 +2,9 @@
     "$schema": "../gen/schemas/desktop-schema.json",
     "identifier": "default",
     "description": "default capability for the main window",
-    "windows": ["main"],
+    "windows": [
+        "main"
+    ],
     "permissions": [
         "core:default",
         "core:window:allow-start-dragging",
@@ -13,6 +15,8 @@
         "core:window:allow-close",
         "core:window:allow-is-maximized",
         "core:window:allow-set-fullscreen",
-        "core:window:allow-is-fullscreen"
+        "core:window:allow-is-fullscreen",
+        "dialog:allow-open",
+        "dialog:allow-save"
     ]
 }

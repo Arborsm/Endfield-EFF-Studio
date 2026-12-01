@@ -15,7 +15,7 @@ from studio.server.rpc import invalid_params
 def _cli_command(ctx: ServerContext) -> list[str]:
     if getattr(sys, 'frozen', False):
         exe_dir = Path(sys.executable).resolve().parent
-        for name in ('efmi2eff-cli.exe', 'efmi-converter-cli.exe'):
+        for name in ('efmi2eff-cli.exe', 'efmi-converter-cli.exe', 'efmi2eff-cli', 'efmi-converter-cli'):
             candidate = exe_dir / name
             if candidate.is_file():
                 return [str(candidate)]

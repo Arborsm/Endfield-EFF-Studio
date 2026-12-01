@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
+from studio import platform_compat as pc
 from studio.deps.progress import emit_progress
 from studio.i18n import tr
 
@@ -13,7 +14,11 @@ INDEX_PROGRESS_RE = re.compile(
 
 def run_index_update_streamed(animestudio, game, ws, cwd, log_file=None):
     """Run AnimeStudio --update-eff-index and stream real-time INDEX-PROGRESS events."""
-    cmd = [str(animestudio), '--update-eff-index', str(game), str(ws)]
+    # AnimeStudio is a Windows build: on Linux it runs through Wine, so both the
+    # executable and the path arguments must be translated.
+    cmd, child_env = pc.tool_command(
+        animestudio, ['--update-eff-index', game, ws], cwd=cwd, needs_display=True,
+    )
     started = time.perf_counter()
     last_emit = 0.0
     emit_progress(
@@ -36,6 +41,7 @@ def run_index_update_streamed(animestudio, game, ws, cwd, log_file=None):
         proc = subprocess.Popen(
             cmd,
             cwd=str(cwd),
+            env=child_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

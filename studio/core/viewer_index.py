@@ -145,8 +145,12 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
                 ready.rename(target)
             return target
         with TemporaryDirectory(prefix='eff-') as tmp, TemporaryDirectory(dir=target.parent) as publish:
-            subprocess.run([str(exe), '--export-eff-prefab', str(game), str(workspace), prefab, tmp],
-                           check=True, stdout=subprocess.DEVNULL, timeout=300)
+            from studio import platform_compat as pc
+            command, child_env = pc.tool_command(
+                exe, ['--export-eff-prefab', game, workspace, prefab, tmp], needs_display=True,
+            )
+            subprocess.run(command, check=True, env=child_env,
+                           stdout=subprocess.DEVNULL, timeout=600)
             result = Path(tmp) / Path(prefab).with_suffix('.eff')
             if not (result / 'mod.ini').is_file():
                 raise ValueError(f'AnimeStudio produced no EFF package for {prefab}')

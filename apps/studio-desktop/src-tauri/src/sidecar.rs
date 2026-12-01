@@ -59,12 +59,46 @@ fn dev_repo_root() -> Option<PathBuf> {
 }
 
 fn dev_python(repo: &std::path::Path) -> PathBuf {
-    let venv_python = repo.join(".venv").join("Scripts").join("python.exe");
-    if venv_python.is_file() {
-        venv_python
-    } else {
-        PathBuf::from("python")
+    // POSIX venvs use bin/python, Windows venvs Scripts\python.exe.
+    let venv = repo.join(".venv");
+    for candidate in [
+        venv.join("Scripts").join("python.exe"),
+        venv.join("bin").join("python"),
+        venv.join("bin").join("python3"),
+    ] {
+        if candidate.is_file() {
+            return candidate;
+        }
     }
+    if let Ok(explicit) = std::env::var("STUDIO_PYTHON") {
+        if !explicit.trim().is_empty() {
+            return PathBuf::from(explicit);
+        }
+    }
+    for name in ["python3", "python"] {
+        if let Some(found) = which_on_path(name) {
+            return found;
+        }
+    }
+    PathBuf::from(if cfg!(windows) { "python" } else { "python3" })
+}
+
+/// Minimal PATH lookup so development launches work without a shell.
+fn which_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if cfg!(windows) {
+            let exe = dir.join(format!("{name}.exe"));
+            if exe.is_file() {
+                return Some(exe);
+            }
+        }
+    }
+    None
 }
 
 struct BackendLaunch {
@@ -112,13 +146,27 @@ fn resolve_backend_launch() -> Result<BackendLaunch, String> {
     }
 
     // 3. Release layout: frozen backend next to the host executable.
-    //    Full packaging resolution is completed in wave W6.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for name in [
-                "studio_backend-x86_64-pc-windows-msvc.exe",
-                "studio_backend.exe",
-            ] {
+            let names: &[&str] = if cfg!(windows) {
+                &[
+                    "studio_backend-x86_64-pc-windows-msvc.exe",
+                    "studio_backend.exe",
+                ]
+            } else if cfg!(target_os = "macos") {
+                &[
+                    "studio_backend-aarch64-apple-darwin",
+                    "studio_backend-x86_64-apple-darwin",
+                    "studio_backend",
+                ]
+            } else {
+                &[
+                    "studio_backend-x86_64-unknown-linux-gnu",
+                    "studio_backend-aarch64-unknown-linux-gnu",
+                    "studio_backend",
+                ]
+            };
+            for name in names.iter().copied() {
                 let candidate = dir.join(name);
                 if candidate.is_file() {
                     return Ok(BackendLaunch {

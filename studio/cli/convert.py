@@ -15,6 +15,8 @@ import argparse, contextlib, json, os, runpy, shutil, subprocess, sys, threading
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from studio import platform_compat as pc
+from studio.deps import native_tools
 from studio.paths import DATA_ROOT_ENV, app_root, data_file, data_root, export_data_root_env, resolve_deps_dir
 from studio.deps.resolver import DependencyResolver, _ensure_utf8_stdio, emit_progress, run_index_update_streamed
 from studio.i18n import set_language, tr
@@ -56,13 +58,13 @@ def parse_switch_assignments(values, field):
     return result
 
 
-def run(cmd, log, dry=False):
+def run(cmd, log, dry=False, env=None):
     print('+', ' '.join(str(x) for x in cmd), flush=True)
     if dry:
         return
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open('w', encoding='utf-8', errors='replace') as stream:
-        cp = subprocess.run([str(x) for x in cmd], cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
+        cp = subprocess.run([str(x) for x in cmd], cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT)
     text = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
     if cp.returncode or 'Traceback (most recent call last)' in text:
         tail = text[-3000:]
@@ -146,13 +148,19 @@ def default_addon_parent():
     bundled = data_file('addon-scripts', 'addons')
     if (bundled / 'EFF_Blender').is_dir():
         return bundled
-    return Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons'
+    # %APPDATA%/Blender Foundation on Windows, ~/.config/blender elsewhere.
+    return pc.user_blender_scripts_dir() / 'addons'
 
 
 def default_blender():
-    bundled = data_file('blender', 'blender.exe')
-    if bundled.is_file():
-        return bundled
+    """Best-guess Blender for dry runs and the bpy backend.
+
+    A real conversion resolves Blender through ``DependencyResolver``; this only
+    has to be close enough to print a plausible command line.
+    """
+    for candidate in pc.blender_candidates(resolve_deps_dir(), ROOT):
+        if candidate.is_file():
+            return candidate
     return DEFAULT_BLENDER
 
 
@@ -200,19 +208,19 @@ def load_bpy_with_eff(addon_path=None):
     return bpy
 
 
-def run_blender_script(script, args, log, backend, blender, dry=False, blend=None, factory=False, addon_path=None):
+def run_blender_script(script, args, log, backend, blender, dry=False, blend=None, factory=False, addon_path=None, bridge=None):
     display = [script, *args]
     print('+', ' '.join(str(x) for x in display), flush=True)
     if dry:
         return
     if backend == 'blender-exe':
-        cmd = [blender, '-b']
-        if factory:
-            cmd.append('--factory-startup')
-        elif blend is not None:
-            cmd.append(blend)
-        cmd += ['-noaudio', '--python', script, '--', *args]
-        run(cmd, log, dry)
+        bridge = bridge or pc.BlenderBridge(blender)
+        if not bridge.export_capable:
+            raise RuntimeError(pc.export_backend_error(blender))
+        # Wine hosts need translated argv (host -> Z:/drive paths) plus an env
+        # whose path-valued exports are Windows paths.
+        cmd, env = bridge.command(script, args, blend=blend, factory=factory, cwd=ROOT)
+        run(cmd, log, dry, env=env)
         return
 
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -234,6 +242,12 @@ def run_blender_script(script, args, log, backend, blender, dry=False, blend=Non
             raise RuntimeError(f'bpy stage failed ({exc.code}): {log}')
     finally:
         sys.argv = old_argv
+
+
+def run_windows_tool(exe, args, log, dry=False, needs_display=True):
+    """Run a Windows tool (AnimeStudio) natively or through Wine."""
+    cmd, env = pc.tool_command(exe, args, cwd=ROOT, needs_display=needs_display)
+    run(cmd, log, dry, env=env)
 
 
 def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False, regenerate=False, workspace=None, resolver=None):
@@ -265,12 +279,12 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
             print('[source] prebuilt index unavailable or declined:', exc, flush=True)
         if downloaded:
             archive, version = downloaded
-            import_cmd = [animestudio, '--import-eff-index', game, workspace, archive]
+            import_args = ['--import-eff-index', game, workspace, archive]
             import_log = Path(log).with_name('source-index-import.log')
             try:
                 print('[source] trying prebuilt index', version, flush=True)
                 emit_progress(stage='index', name=tr('cli.progress.import_prebuilt_index', version=version), percent=30)
-                run(import_cmd, import_log, dry)
+                run_windows_tool(animestudio, import_args, import_log, dry)
                 print('[source] prebuilt index imported', flush=True)
             except RuntimeError:
                 print('[source] prebuilt index does not match current game; discarding it and building locally', flush=True)
@@ -294,10 +308,10 @@ def generate_eff_source(animestudio, game, prefab, target, work, log, dry=False,
         if rc:
             raise RuntimeError(f'AnimeStudio index update failed ({rc}): {index_log}')
 
-    cmd = [animestudio, '--export-eff-prefab', game, workspace, prefab, staging]
+    export_args = ['--export-eff-prefab', game, workspace, prefab, staging]
     print('[source] generating', target, 'from', prefab, flush=True)
     emit_progress(stage='source', name=tr('cli.progress.export_official_source', stem=stem), percent=85)
-    run(cmd, log, dry)
+    run_windows_tool(animestudio, export_args, log, dry)
     if dry:
         return target
     if not (expected / 'mod.ini').is_file():
@@ -368,6 +382,8 @@ def main():
     if args.data_root:
         os.environ[DATA_ROOT_ENV] = str(Path(args.data_root).expanduser().resolve())
     DATA = export_data_root_env()
+    from studio.core.settings import apply_wine_environment
+    apply_wine_environment()
 
     mod = rel_or_abs(args.mod).resolve()
     if not mod.is_dir():
@@ -470,6 +486,16 @@ def main():
         addon_path = str(resolver.resolve_eff_addon(args.eff_addon))
     if args.backend == 'blender-exe' and not blender.is_file() and not args.dry_run:
         raise SystemExit(f'Blender not found: {blender}')
+    # Host/Wine boundary for this run: job files and slot maps handed to a
+    # Windows Blender must carry Windows paths, and a native Unix Blender can
+    # never load the Windows-only EFF author DLLs.
+    bridge = None
+    if args.backend == 'blender-exe' and blender.is_file():
+        bridge = pc.BlenderBridge(blender)
+        if not bridge.export_capable:
+            raise SystemExit(pc.export_backend_error(blender))
+        if bridge.uses_wine:
+            print('[deps] Blender:', bridge.describe(), flush=True)
     scripts_root = blender_scripts_root(addon_path)
     if addon_path:
         os.environ['EFF_ADDON_DIR'] = str(addon_path)
@@ -481,18 +507,47 @@ def main():
     shared_tools = resolver.find_eff_native_tools()
     if shared_tools:
         print('[deps] EFF shared native tools:', shared_tools, flush=True)
+        # A toolchain reused from another data root is invisible to the addon's
+        # EFF_RESOURCE_ROOT lookup; pass the explicit override so the export
+        # stage never re-downloads the ~93 MB package.
+        if resolver.native_tools_are_reused(shared_tools):
+            os.environ.setdefault('EFF_NATIVE_TOOLS_DIR', str(shared_tools))
+            print('[deps] reusing shared tools from another Studio data root (EFF_NATIVE_TOOLS_DIR)', flush=True)
     elif args.dry_run:
         print('[dry-run] would prepare EFF shared native tools in', eff_res_root)
     else:
+        offline_archive = os.environ.get(native_tools.ARCHIVE_ENV, '').strip()
+        if not offline_archive and not getattr(resolver, 'allow_download', True):
+            raise SystemExit('EFF shared native tools are required; downloads are disabled by --no-download')
         if not resolver.confirm(tr('cli.prompt.shared_tools'), default=False):
             raise SystemExit('EFF shared native tools are required; download declined')
         emit_progress(stage='shared_tools', name=tr('cli.progress.prepare_shared_tools'), percent=-1)
-        run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'prepare_shared_tools.py', [],
-                           logs / '00b_shared_tools.log', args.backend, blender, args.dry_run,
-                           factory=True, addon_path=addon_path)
+        installed = None
+        try:
+            installed = native_tools.install_native_tools(
+                eff_res_root / 'tools',
+                emit=emit_progress,
+                name=tr('deps.progress.shared_tools_package'),
+                log=lambda line: print(line, flush=True),
+            )
+        except native_tools.NativeToolsError as exc:
+            print('[deps] host-side shared-tools install failed; using the EFF_Blender installer:', exc, flush=True)
+        if installed is not None:
+            os.environ['EFF_NATIVE_TOOLS_DIR'] = str(installed)
+            print('[deps] EFF shared native tools installed:', installed, flush=True)
+        else:
+            run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'prepare_shared_tools.py', [],
+                               logs / '00b_shared_tools.log', args.backend, blender, args.dry_run,
+                               factory=True, addon_path=addon_path)
 
     emit_progress(stage='pipeline', step='slotmap', name=tr('cli.progress.build_bone_slot_map'), percent=12)
     run_python_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'bone_slots.py', [mod, eff, slot_map], logs / '00_slotmap.log', args.dry_run)
+
+    # bone_slots.py is host Python and writes host paths; Blender may need a
+    # translated copy (the report keeps the host form for the GUI).
+    blender_slot_map = slot_map
+    if bridge is not None and bridge.uses_wine and not args.dry_run:
+        blender_slot_map = bridge.copy_json_for_blender(slot_map, work / f'{stem}-bone-slot-map.windows.json')
 
     physics_mode = args.physics or opts.get('physics', 'off')
     switch_overrides = {}
@@ -530,7 +585,7 @@ def main():
         fast_cfg = {
             'mod': str(mod),
             'eff': str(eff),
-            'slot_map': str(slot_map),
+            'slot_map': str(blender_slot_map),
             'out': str(out),
             'work': str(work),
             'reports': str(reports),
@@ -556,20 +611,23 @@ def main():
         }
         fast_cfg_path = work / 'fast-job.json'
         if not args.dry_run:
-            fast_cfg_path.write_text(json.dumps(fast_cfg, ensure_ascii=False, indent=2), encoding='utf-8')
+            if bridge is not None and bridge.uses_wine:
+                bridge.write_job_file(fast_cfg_path, fast_cfg)
+            else:
+                fast_cfg_path.write_text(json.dumps(fast_cfg, ensure_ascii=False, indent=2), encoding='utf-8')
         run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'fast_pipeline.py', [fast_cfg_path],
-                           logs / '01_fast_pipeline.log', args.backend, blender, args.dry_run, addon_path=addon_path)
+                           logs / '01_fast_pipeline.log', args.backend, blender, args.dry_run, addon_path=addon_path, bridge=bridge)
     else:
         emit_progress(stage='pipeline', step='reconstruct', name=tr('cli.progress.reconstruct_geometry'), percent=28)
         run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'reconstruct.py', [mod, recon_blend, work / 'texture-previews', reports / f'{stem}-reconstruct.json'],
                            logs / '01_reconstruct.log', args.backend, blender, args.dry_run, factory=True, addon_path=addon_path)
 
         emit_progress(stage='pipeline', step='bones', name=tr('cli.progress.write_bone_metadata'), percent=44)
-        run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'bone_names.py', [slot_map, named_blend],
+        run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'bone_names.py', [blender_slot_map, named_blend],
                            logs / '02_bones.log', args.backend, blender, args.dry_run, blend=recon_blend, addon_path=addon_path)
 
         emit_progress(stage='pipeline', step='attach', name=tr('cli.progress.attach_official_skeleton'), percent=60)
-        run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'official_attach.py', [eff, slot_map, reports / f'{stem}-attach.json', conversion_blend],
+        run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'official_attach.py', [eff, blender_slot_map, reports / f'{stem}-attach.json', conversion_blend],
                            logs / '03_attach.log', args.backend, blender, args.dry_run, blend=named_blend, addon_path=addon_path)
 
         export_blend = conversion_blend
@@ -590,7 +648,7 @@ def main():
                                    blend=physics_blend, addon_path=addon_path)
                 export_blend = cloth_blend
 
-        export_args = [slot_map, out, '--report', report, '--lods', args.lods or opts.get('lods', '0,1,2,3')]
+        export_args = [blender_slot_map, out, '--report', report, '--lods', args.lods or opts.get('lods', '0,1,2,3')]
         if opts.get('efmi_materials', True):
             export_args.append('--efmi-materials')
         if not args.no_ttl and (opts.get('ttl_transparent', True) or args.ttl_material_token):
@@ -611,7 +669,7 @@ def main():
 
         if args.audit and not args.dry_run:
             emit_progress(stage='pipeline', step='audit', name=tr('cli.progress.run_blender_audits'), percent=90)
-            run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'audits' / 'exported_bone_sources.py', [slot_map, out, bone_rep],
+            run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'audits' / 'exported_bone_sources.py', [blender_slot_map, out, bone_rep],
                                logs / '06a_audit_bones.log', args.backend, blender, args.dry_run, blend=export_blend, addon_path=addon_path)
             run_blender_script(ROOT / 'studio' / 'pipeline' / 'blender' / 'audits' / 'verify_import.py', [out, import_rep],
                                logs / '06b_audit_import.log', args.backend, blender, args.dry_run, addon_path=addon_path)

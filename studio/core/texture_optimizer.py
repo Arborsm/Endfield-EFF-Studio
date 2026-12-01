@@ -15,10 +15,10 @@ import os
 import re
 import shutil
 import struct
-import subprocess
 import tempfile
 from pathlib import Path
 
+from studio import platform_compat as pc
 from studio.i18n import tr
 from typing import Any, Callable
 
@@ -232,8 +232,6 @@ def optimize_eff_packages(
     if total == 0:
         return {'optimized': 0, 'skipped': 0, 'failed': 0, 'before_mb': 0.0, 'after_mb': 0.0, 'saved_mb': 0.0}
 
-    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
-
     def _run_one(item: tuple[Path, Path, dict[str, Any], int, int, str]) -> tuple[str, int, int, str]:
         if cancel_check and cancel_check():
             return 'cancelled', 0, 0, ''
@@ -241,8 +239,7 @@ def optimize_eff_packages(
         orig_sz = info['size']
         mips_arg = str(info['mips']) if info['mips'] == 1 else '0'
         with tempfile.TemporaryDirectory(prefix='eff_texopt_') as td:
-            cmd = [
-                str(texconv),
+            args = [
                 '-f', fmt,
                 '-dx10',
                 '-w', str(nw),
@@ -252,15 +249,9 @@ def optimize_eff_packages(
                 '-o', td,
                 str(dds_path),
             ]
-            cp = subprocess.run(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                creationflags=flags,
-            )
+            # texconv.exe is a Windows PE; on Linux it runs through Wine with
+            # the output directory and input texture translated.
+            cp = pc.run_tool(texconv, args, capture=True)
             out_file = Path(td) / (dds_path.stem + '.dds')
             if cp.returncode != 0 or not out_file.is_file():
                 return 'failed', orig_sz, orig_sz, f'{dds_path.name}: {(cp.stdout or "").strip()[-160:]}'

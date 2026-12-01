@@ -29,6 +29,15 @@ def parse_raw_crossib_components(
         raw_draw_probe_re = re.compile(r'drawindexed', re.IGNORECASE)
         raw_draw_re = re.compile(r'(?:drawindexedinstanced\s*=\s*(\d+)\s*,\s*[^,\s]+\s*,\s*(\d+)\s*,|drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\s*,\s*0)', re.IGNORECASE)
         raw_tex_re = re.compile(r'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*(?:ref\s+)?(Resource\S+)', re.IGNORECASE)
+        # Newer EFMI/XXMI packages bind outfit textures through RabbitFX/EFMITTL
+        # named slots instead of ps-t*:
+        #   Resource\RabbitFx\Diffuse = ref Resource-<hash>-<count>-0-DiffuseMap
+        # Without this the whole material/texture set of such mods is dropped.
+        raw_named_tex_re = re.compile(
+            r'^Resource\\(?:EFMITTL|RabbitFX)\\(Diffuse|LightMap|NormalMap|Mask|FXMap)'
+            r'\s*=\s*(?:ref\s+)?(Resource\S+)',
+            re.IGNORECASE,
+        )
 
         def _raw_section_match(section: IniSection) -> tuple[str | None, int | None] | None:
             """Identify a raw texture-override section that directly owns draws."""
@@ -112,6 +121,39 @@ def parse_raw_crossib_components(
                 call_stack.add(sec.name)
                 # Each frame: [saved_tex, saved_res, branch_default_tex, branch_had_draw, branch_lod0_res, branch_is_lod1]
                 frame_stack: list[list] = []
+
+                def _record_texture(kind: str | None, resource_name: str, slot_tok: str = '') -> None:
+                    """Record one texture binding (ps-t* or Resource\\RabbitFX\\<kind>)."""
+                    if not kind or resource_name not in resources or not resources[resource_name].normalized_filename:
+                        return
+                    # Check if this texture assignment is inside a toggle branch (e.g. `if $swapkey10 == 1` / `else`)
+                    branch_visible = default_condition_visible(condition_stack[-1:], defaults) if condition_stack else True
+                    if branch_visible or kind not in current_raw_tex:
+                        current_raw_tex[kind] = resource_name
+                    if frame_stack and (branch_visible or kind not in frame_stack[-1][2]):
+                        frame_stack[-1][2][kind] = resource_name
+                    if not any('$' in c for c in condition_stack):
+                        comp.texture_refs.setdefault(kind, resource_name)
+                    if kind == 'Diffuse' and condition_stack:
+                        top_c = condition_stack[-1].strip()
+                        cm = re.fullmatch(r'\$(\w+)\s*==\s*(-?\d+)', top_c, re.IGNORECASE)
+                        cm_neg = re.fullmatch(r'!\(\s*\$(\w+)\s*==\s*(-?\d+)\s*\)', top_c, re.IGNORECASE) if not cm else None
+                        if cm:
+                            vname = '$' + cm.group(1)
+                            vval = int(cm.group(2))
+                            if 'color' in vname.lower() or vname in key_swaps:
+                                binding = {'variable': vname, 'value': vval, 'resource': resource_name}
+                                if binding not in color_bindings:
+                                    color_bindings.append(binding)
+                        elif cm_neg:
+                            vname = '$' + cm_neg.group(1)
+                            excluded = int(cm_neg.group(2))
+                            ks_vals = (key_swaps.get(vname) or {}).get('values') or [0, 1]
+                            alt_vals = [v for v in ks_vals if v != excluded]
+                            if alt_vals:
+                                binding = {'variable': vname, 'value': alt_vals[0], 'resource': resource_name}
+                                if binding not in color_bindings:
+                                    color_bindings.append(binding)
                 pending_mesh_name = sec.name
                 pending_vertex_count: int | None = None
                 try:
@@ -241,36 +283,12 @@ def parse_raw_crossib_components(
                             resource_name = tex.group(2)
                             if slot_tok.lower().startswith('ps-t') and slot_tok[4:].isdigit() and int(slot_tok[4:]) >= 60:
                                 continue
-                            kind = raw_texture_kind(resource_name, slot_tok)
-                            if kind and resource_name in resources and resources[resource_name].normalized_filename:
-                                # Check if this texture assignment is inside a toggle branch (e.g. `if $swapkey10 == 1` / `else`)
-                                branch_visible = default_condition_visible(condition_stack[-1:], defaults) if condition_stack else True
-                                if branch_visible or kind not in current_raw_tex:
-                                    current_raw_tex[kind] = resource_name
-                                if frame_stack and (branch_visible or kind not in frame_stack[-1][2]):
-                                    frame_stack[-1][2][kind] = resource_name
-                                if not any('$' in c for c in condition_stack):
-                                    comp.texture_refs.setdefault(kind, resource_name)
-                                if kind == 'Diffuse' and condition_stack:
-                                    top_c = condition_stack[-1].strip()
-                                    cm = re.fullmatch(r'\$(\w+)\s*==\s*(-?\d+)', top_c, re.IGNORECASE)
-                                    cm_neg = re.fullmatch(r'!\(\s*\$(\w+)\s*==\s*(-?\d+)\s*\)', top_c, re.IGNORECASE) if not cm else None
-                                    if cm:
-                                        vname = '$' + cm.group(1)
-                                        vval = int(cm.group(2))
-                                        if 'color' in vname.lower() or vname in key_swaps:
-                                            binding = {'variable': vname, 'value': vval, 'resource': resource_name}
-                                            if binding not in color_bindings:
-                                                color_bindings.append(binding)
-                                    elif cm_neg:
-                                        vname = '$' + cm_neg.group(1)
-                                        excluded = int(cm_neg.group(2))
-                                        ks_vals = (key_swaps.get(vname) or {}).get('values') or [0, 1]
-                                        alt_vals = [v for v in ks_vals if v != excluded]
-                                        if alt_vals:
-                                            binding = {'variable': vname, 'value': alt_vals[0], 'resource': resource_name}
-                                            if binding not in color_bindings:
-                                                color_bindings.append(binding)
+                            _record_texture(raw_texture_kind(resource_name, slot_tok), resource_name, slot_tok)
+                            continue
+
+                        named_tex = raw_named_tex_re.match(stripped)
+                        if named_tex:
+                            _record_texture(named_tex.group(1), named_tex.group(2))
                             continue
 
                         mm = mesh_comment_re.search(stripped)

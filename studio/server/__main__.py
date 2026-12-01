@@ -110,6 +110,8 @@ def main(argv=None) -> int:
     import os
     os.environ[DATA_ROOT_ENV] = str(data_root)
     export_data_root_env()
+    from studio.core.settings import apply_wine_environment
+    apply_wine_environment()
 
     _prewarm_native_imports()
     ctx = ServerContext(resource_root, data_root, sys.stdout.buffer)

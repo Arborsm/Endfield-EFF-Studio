@@ -7,8 +7,10 @@ stack never loads inside the protocol process. numpy/PIL ship inside because
 ``efmi.inspect`` parses mod geometry in-process.
 """
 
+import os
+
 a = Analysis(
-    ['studio\\server\\__main__.py'],
+    [os.path.join('studio', 'server', '__main__.py')],
     pathex=['.'],
     binaries=[],
     datas=[],

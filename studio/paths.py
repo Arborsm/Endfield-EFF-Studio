@@ -24,6 +24,8 @@ import os
 import sys
 from pathlib import Path
 
+from studio import platform_compat as _host
+
 DATA_ROOT_ENV = 'EFMI2EFF_DATA_ROOT'
 
 _LAUNCHER_CONFIG_DIR = 'Endfield-EFF-Studio'
@@ -63,10 +65,8 @@ def app_root() -> Path:
 
 
 def _launcher_config_path() -> Path | None:
-    roaming = os.environ.get('APPDATA')
-    if not roaming:
-        return None
-    return Path(roaming) / _LAUNCHER_CONFIG_DIR / _LAUNCHER_CONFIG_NAME
+    # APPDATA on Windows, XDG_CONFIG_HOME (~/.config) elsewhere.
+    return _host.launcher_config_path(_LAUNCHER_CONFIG_DIR, _LAUNCHER_CONFIG_NAME)
 
 
 DEPS_DIR_ENV = 'EFMI2EFF_DEPS_DIR'
@@ -112,7 +112,7 @@ def write_launcher_config(config: dict) -> Path:
     """Persist the launcher config atomically next to its final location."""
     path = _launcher_config_path()
     if path is None:
-        raise RuntimeError('APPDATA is not set; cannot write launcher config')
+        raise RuntimeError('no launcher config location is available')
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -153,10 +153,7 @@ def data_root() -> Path:
     for candidate in (exe_dir, exe_dir / '_internal'):
         if candidate.joinpath(*markers).is_file() or candidate.joinpath(*legacy_markers).is_file():
             return exe_dir
-    local = os.environ.get('LOCALAPPDATA')
-    if local:
-        return (Path(local) / _LAUNCHER_CONFIG_DIR / 'data').resolve()
-    return exe_dir
+    return (_host.local_app_data_dir() / _LAUNCHER_CONFIG_DIR / 'data').resolve()
 
 
 def resource_file(*parts: str) -> Path:

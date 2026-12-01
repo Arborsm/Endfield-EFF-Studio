@@ -1,4 +1,4 @@
-//! Native desktop helper commands: Explorer file/folder reveal and async DDS decoding.
+//! Native desktop helper commands: file-manager reveal and async DDS decoding.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -40,10 +40,78 @@ pub fn open_path(path: String) -> Result<(), String> {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        if target.is_file() {
+            Command::new("open")
+                .args(["-R", &target.to_string_lossy()])
+                .spawn()
+                .map_err(|e| format!("failed to launch Finder: {e}"))?;
+        } else {
+            Command::new("open")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| format!("failed to launch Finder: {e}"))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // Directories open in the file manager; files are revealed through the
+        // freedesktop FileManager1 interface, falling back to the parent dir.
+        if target.is_file() {
+            let uri = file_uri(&target);
+            let shown = Command::new("dbus-send")
+                .args([
+                    "--session",
+                    "--print-reply",
+                    "--dest=org.freedesktop.FileManager1",
+                    "/org/freedesktop/FileManager1",
+                    "org.freedesktop.FileManager1.ShowItems",
+                    &format!("array:string:{uri}"),
+                    "string:",
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            if matches!(shown, Ok(status) if status.success()) {
+                return Ok(());
+            }
+            let parent = target.parent().unwrap_or(&target).to_path_buf();
+            Command::new("xdg-open")
+                .arg(&parent)
+                .spawn()
+                .map_err(|e| format!("failed to launch the file manager: {e}"))?;
+        } else {
+            Command::new("xdg-open")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| format!("failed to launch the file manager: {e}"))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
     {
         Err(format!("unsupported platform for open_path: {}", target.display()))
     }
+}
+
+/// Percent-encode a path into a `file://` URI for the FileManager1 D-Bus call.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn file_uri(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::from("file://");
+    for byte in path.as_os_str().as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(*byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
 }
 
 #[tauri::command]

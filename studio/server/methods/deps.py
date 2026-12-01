@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from studio.deps import wine as wine_status_module
 from studio.deps.resolver import DependencyResolver
 from studio.server.context import ServerContext
 from studio.server.rpc import invalid_params
@@ -39,7 +40,7 @@ INSTALL_ALL_ORDER = ['blender', 'addon', 'animestudio', 'shared-tools']
 def _deps_cli_command(ctx: ServerContext, action: str) -> list[str]:
     if getattr(sys, 'frozen', False):
         exe_dir = Path(sys.executable).resolve().parent
-        for name in ('efmi2eff-cli.exe', 'efmi-converter-cli.exe'):
+        for name in ('efmi2eff-cli.exe', 'efmi-converter-cli.exe', 'efmi2eff-cli', 'efmi-converter-cli'):
             candidate = exe_dir / name
             if candidate.is_file():
                 return [str(candidate), '--deps-action', action]
@@ -79,15 +80,48 @@ def register(registry: dict) -> None:
         job_id = str((params or {}).get('jobId') or '')
         return {'cancelled': ctx.jobs.cancel(job_id)}
 
+    def deps_wine_status(ctx: ServerContext, params):
+        """Report the effective Wine prefix and the .NET runtimes inside it."""
+        prefix = None
+        if isinstance(params, dict):
+            prefix = params.get('prefix') or None
+        settings = ctx.settings()
+        status = wine_status_module.wine_status(prefix or settings.get('wine_prefix') or None)
+        status['configured'] = str(settings.get('wine_prefix') or '')
+        status['configuredBinary'] = str(settings.get('wine_binary') or '')
+        status['summary'] = wine_status_module.describe(status)
+        return {'wine': status}
+
     registry['deps.list'] = deps_list
     registry['deps.install'] = deps_install
     registry['deps.cancel'] = deps_cancel
+    registry['deps.wineStatus'] = deps_wine_status
+
+
+def running_install_job(ctx: ServerContext, action: str):
+    """Return the running install job for *action*, if one exists.
+
+    Repeated clicks used to start a second CLI that then blocked on the addon's
+    ``install.lock`` behind the first download; returning the existing job keeps
+    one download and one progress stream.
+    """
+    for summary in ctx.jobs.list_jobs():
+        if summary.get('status') != 'running':
+            continue
+        if summary.get('kind') == 'deps' and summary.get('label') == action:
+            job = ctx.jobs.get(summary.get('jobId') or '')
+            if job is not None:
+                return job
+    return None
 
 
 def _start_install(ctx: ServerContext, component: str, params: dict):
     action = INSTALL_ACTIONS.get(component)
     if action is None:
         raise invalid_params(f'unknown dependency component: {component!r}', {'known': sorted(INSTALL_ACTIONS)})
+    running = running_install_job(ctx, action)
+    if running is not None:
+        return running
     settings = ctx.settings()
     cmd = _deps_cli_command(ctx, action)
     cmd.append('--yes')

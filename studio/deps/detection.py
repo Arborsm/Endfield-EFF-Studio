@@ -2,6 +2,8 @@
 from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, threading, time, urllib.request, zipfile
 
+from studio import platform_compat as pc
+from studio.deps import native_tools
 from studio.paths import app_root
 from studio.i18n import tr
 from studio.deps.constants import (
@@ -17,24 +19,68 @@ from studio.deps.constants import (
 )
 
 
+#: ``Player.log`` lines contain paths like ``C:\Games\...\Endfield_Data``.
+_PLAYER_LOG_DATA_RE = re.compile(r'([A-Za-z]:[/\\][^:\"\'\r\n<>|]+?)[/\\]Endfield_Data', re.IGNORECASE)
+
 _BLENDER_CHECK_LOCK = threading.Lock()
 _BLENDER_CHECK_CACHE: dict = {}
+#: Files whose presence/mtime decides a cached validation outcome; the embedded
+#: Python interpreter differs between the Windows portable build and a native
+#: Linux build, so it is resolved dynamically.
 _BLENDER_KEY_FILES = (
-    'blender.exe',
-    '5.2/python/bin/python.exe',
-    '5.2/python/DLLs/unicodedata.pyd',
     '5.2/scripts/modules/addon_utils.py',
     '5.2/datafiles/fonts/Inter.woff2',
 )
 
 
+def _blender_embedded_python(root: Path) -> Path | None:
+    """Locate Blender's bundled Python interpreter inside a portable install."""
+    bin_dir = root / '5.2' / 'python' / 'bin'
+    for name in ('python.exe', 'python3', 'python'):
+        candidate = bin_dir / name
+        if candidate.is_file():
+            return candidate
+    if bin_dir.is_dir():
+        matches = sorted(bin_dir.glob('python3.*'))
+        for candidate in matches:
+            if candidate.is_file() and candidate.suffix not in ('.dll', '.so'):
+                return candidate
+    return None
+
+
+def _blender_unicodedata_file(root: Path) -> Path | None:
+    """Locate the ``unicodedata`` extension of the embedded Python."""
+    candidates = [
+        root / '5.2' / 'python' / 'DLLs' / 'unicodedata.pyd',
+        root / '5.2' / 'python' / 'lib' / 'python3.11' / 'lib-dynload' / 'unicodedata.cpython-311-x86_64-linux-gnu.so',
+    ]
+    candidates.extend(sorted((root / '5.2' / 'python' / 'lib').glob('python3.*/lib-dynload/unicodedata*.so')))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _blender_key_paths(exe: Path) -> list[tuple[str, Path]]:
+    """The files whose identity decides whether a validation cache entry holds."""
+    root = exe.parent
+    entries: list[tuple[str, Path]] = [(exe.name, exe)]
+    for rel in _BLENDER_KEY_FILES:
+        entries.append((rel, root.joinpath(*rel.split('/'))))
+    embedded_python = _blender_embedded_python(root)
+    if embedded_python is not None:
+        entries.append(('embedded-python', embedded_python))
+    unicodedata = _blender_unicodedata_file(root)
+    if unicodedata is not None:
+        entries.append(('unicodedata', unicodedata))
+    return entries
+
+
 def _blender_fingerprint(path) -> tuple:
     """Fingerprint the files that determine Blender validation outcome."""
     exe = Path(path).expanduser().resolve()
-    root = exe.parent
     parts = []
-    for rel in _BLENDER_KEY_FILES:
-        target = exe if rel == 'blender.exe' else root.joinpath(*rel.split('/'))
+    for rel, target in _blender_key_paths(exe):
         try:
             st = target.stat()
             parts.append((rel, st.st_mtime_ns, st.st_size))
@@ -46,41 +92,59 @@ def _blender_fingerprint(path) -> tuple:
 class DetectionMixin:
     @staticmethod
     def valid_blender(path):
-        return path and Path(path).is_file() and Path(path).name.lower() == 'blender.exe'
+        """True for a ``blender.exe`` (portable Windows build) or native ``blender``."""
+        if not path:
+            return False
+        candidate = Path(path)
+        return candidate.is_file() and candidate.name.lower() in ('blender.exe', 'blender')
+    @staticmethod
+    def blender_exe(path):
+        """Resolve an explicit ``--blender`` value (file or portable directory)."""
+        p = Path(path).expanduser()
+        if p.is_dir():
+            for name in ('blender.exe', 'blender'):
+                if (p / name).is_file():
+                    return p / name
+            return p / 'blender.exe'
+        return p
+    def export_capable_blender(self, path):
+        """True when this Blender can load the Windows-only EFF author DLLs.
+
+        Native Linux builds cannot: the author addon calls ``ctypes.WinDLL`` and
+        ``kernel32``. On Windows every build can; elsewhere the executable must
+        be a Windows PE so it can run under Wine.
+        """
+        return pc.NATIVE_WINDOWS or pc.is_pe(path)
     @staticmethod
     def blender_missing_support_files(path):
-        """Return Blender 5.2 support files missing beside ``blender.exe``.
+        """Return Blender 5.2 support files missing beside the executable.
 
         ``blender --version`` can still work when a portable install was only
         partially copied, because the root executable/DLLs are present while
         the embedded Python and datafiles trees are not. The conversion path
-        needs those support files (notably ``unicodedata.pyd``), so version
+        needs those support files (notably ``unicodedata``), so version
         detection alone is not a sufficient health check.
         """
         if not path:
             return []
         root = Path(path).expanduser().resolve().parent
-        required = (
-            '5.2/scripts/modules/addon_utils.py',
-            '5.2/datafiles/fonts/Inter.woff2',
-            '5.2/python/bin/python.exe',
-            '5.2/python/DLLs/unicodedata.pyd',
-        )
         missing = []
-        for rel in required:
+        for rel in _BLENDER_KEY_FILES:
             target = root.joinpath(*rel.split('/'))
             try:
                 if not target.is_file() or target.stat().st_size <= 0:
                     missing.append(rel)
             except OSError:
                 missing.append(rel)
+        if _blender_embedded_python(root) is None:
+            missing.append('5.2/python/bin/python*')
+        if _blender_unicodedata_file(root) is None:
+            missing.append('5.2/python/**/unicodedata*')
         return missing
     @staticmethod
     def blender_version(path):
         try:
-            cp = subprocess.run([str(path), '--version'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding='utf-8', errors='replace', timeout=15,
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            cp = pc.run_tool(path, ['--version'], timeout=60, capture=True)
         except Exception:
             return None
         match = re.search(r'Blender\s+(\d+)\.(\d+)\.(\d+)', cp.stdout or '')
@@ -89,27 +153,25 @@ class DetectionMixin:
     def blender_python_error(path):
         """Return a short error when Blender's embedded Python cannot import unicodedata.
 
-        Prefer the embedded ``python.exe`` over launching the whole Blender UI
-        runtime. Both use the same portable Python/DLL payload, but the direct
-        interpreter check is roughly 20-30x faster and dependency probes run
-        whenever users navigate between several desktop pages.
+        Prefer the embedded ``python`` over launching the whole Blender UI
+        runtime. Both use the same portable Python payload, but the direct
+        interpreter check is far faster and dependency probes run whenever
+        users navigate between several desktop pages.
         """
         marker = 'EFMI_BLENDER_PY_OK'
         root = Path(path).expanduser().resolve().parent
-        embedded_python = root / '5.2' / 'python' / 'bin' / 'python.exe'
-        if embedded_python.is_file():
-            cmd = [str(embedded_python), '-c', f'import unicodedata; print("{marker}")']
-            timeout = 8
+        embedded_python = _blender_embedded_python(root)
+        wine_slowed = pc.requires_wine(embedded_python if embedded_python is not None else path)
+        if embedded_python is not None:
+            exe = embedded_python
+            args = ['-c', f'import unicodedata; print("{marker}")']
+            timeout = 30 if wine_slowed else 8
         else:
-            cmd = [str(path), '-b', '--factory-startup', '-noaudio', '--python-expr', f'import unicodedata; print("{marker}")']
-            timeout = 20
+            exe = Path(path)
+            args = ['-b', '--factory-startup', '-noaudio', '--python-expr', f'import unicodedata; print("{marker}")']
+            timeout = 90 if wine_slowed else 20
         try:
-            cp = subprocess.run(
-                cmd,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding='utf-8', errors='replace', timeout=timeout,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-            )
+            cp = pc.run_tool(exe, args, timeout=timeout, capture=True)
         except Exception as exc:
             return str(exc)
         output = cp.stdout or ''
@@ -237,46 +299,68 @@ class DetectionMixin:
         p = Path(path).expanduser()
         if p.is_dir():
             p = p / 'AnimeStudio.GUI.exe'
-        return p.is_file() and p.name.lower() == 'animestudio.gui.exe'
+        return p.is_file() and p.name.lower() in ('animestudio.gui.exe', 'animestudio.cli.exe')
     @staticmethod
     def animestudio_exe(path):
         p = Path(path).expanduser()
         if p.is_dir():
-            p = p / 'AnimeStudio.GUI.exe'
+            for name in ('AnimeStudio.GUI.exe', 'AnimeStudio.CLI.exe'):
+                if (p / name).is_file():
+                    return (p / name).resolve()
+            return (p / 'AnimeStudio.GUI.exe').resolve()
         return p.resolve()
     def eff_resource_root(self):
         configured = os.environ.get('EFF_RESOURCE_ROOT')
         if configured:
             return Path(configured).expanduser().resolve()
-        local = os.environ.get('LOCALAPPDATA')
-        if local:
-            settings = Path(local) / 'EFF' / 'Resources' / 'settings.json'
-            try:
-                data = json.loads(settings.read_text(encoding='utf-8-sig'))
-                value = data.get('resourceRoot')
-                if isinstance(value, str) and value:
-                    return Path(value).expanduser().resolve()
-            except Exception:
-                pass
+        local = pc.local_app_data_dir()
+        settings = Path(local) / 'EFF' / 'Resources' / 'settings.json'
+        try:
+            data = json.loads(settings.read_text(encoding='utf-8-sig'))
+            value = data.get('resourceRoot')
+            if isinstance(value, str) and value:
+                return Path(value).expanduser().resolve()
+        except Exception:
+            pass
         return (self.deps_dir / 'eff-resources').resolve()
     def find_eff_native_tools(self):
+        """Locate a usable nativepack, preferring this data root.
+
+        An explicit ``EFF_NATIVE_TOOLS_DIR`` wins, then the tools installed under
+        the current ``eff-resources``, then a nativepack that another Studio data
+        root on this host already downloaded (the release layout and migrated
+        Windows installs otherwise fetch the same ~93 MB package again).
+        """
         override = os.environ.get('EFF_NATIVE_TOOLS_DIR')
         candidates = []
         if override:
             candidates.append(Path(override).expanduser())
         root = self.eff_resource_root()
-        try:
-            receipt = json.loads((root / 'tools' / 'current.json').read_text(encoding='utf-8-sig'))
-            digest = receipt.get('sha256')
-            if digest:
-                candidates.append(root / 'tools' / digest)
-        except Exception:
-            pass
-        required = ('eff_author_assets.dll', 'eff_author_core.dll', 'texconv.exe')
+        installed = native_tools.installed_tools(root)
+        if installed is not None:
+            candidates.append(installed)
+        for _label, tools_dir in native_tools.legacy_toolchains():
+            candidates.append(tools_dir)
+        seen: set[str] = set()
         for candidate in candidates:
-            if candidate and all((candidate / 'nativepack' / name).is_file() for name in required):
-                return candidate.resolve()
+            if not candidate:
+                continue
+            key = str(candidate)
+            if key in seen:
+                continue
+            seen.add(key)
+            if native_tools.is_nativepack_dir(candidate):
+                return Path(candidate).resolve()
         return None
+    def native_tools_are_reused(self, tools_dir) -> bool:
+        """True when *tools_dir* lives outside the active ``eff-resources``."""
+        if not tools_dir:
+            return False
+        try:
+            Path(tools_dir).resolve().relative_to((self.eff_resource_root() / 'tools').resolve())
+            return False
+        except (ValueError, OSError):
+            return True
     @staticmethod
     def valid_game_dir(path):
         try:
@@ -342,11 +426,10 @@ class DetectionMixin:
                         except OSError:
                             pass
             log_entries.sort(key=lambda x: x[0], reverse=True)
-            data_re = re.compile(r'([A-Za-z]:[/\\][^:\"\'\r\n<>|]+?)[/\\]Endfield_Data', re.IGNORECASE)
             for _mtime, label, lf in log_entries:
                 try:
                     head = lf.read_text(encoding='utf-8', errors='ignore')[:16384]
-                    for m in data_re.finditer(head):
+                    for m in _PLAYER_LOG_DATA_RE.finditer(head):
                         _add(label, m.group(1))
                 except OSError:
                     pass
@@ -446,6 +529,26 @@ class DetectionMixin:
                     except Exception:
                         pass
 
+        # 3b. Wine prefixes (Linux/macOS): the game is a Windows install living
+        #     inside a prefix, so the layout heuristics apply to drive_c. The
+        #     Player.log of a prefix also records the real install path, which
+        #     covers launchers that keep the game outside the defaults.
+        if not pc.NATIVE_WINDOWS:
+            for label, candidate in pc.detect_wine_game_dirs():
+                _add(label, candidate)
+            for prefix_label, prefix in pc.wine_prefix_roots():
+                try:
+                    players = sorted((prefix / 'drive_c' / 'users').glob('*/AppData/LocalLow/*/Endfield/Player*.log'))
+                except OSError:
+                    players = []
+                for log_file in players:
+                    try:
+                        head = log_file.read_text(encoding='utf-8', errors='ignore')[:16384]
+                    except OSError:
+                        continue
+                    for match in _PLAYER_LOG_DATA_RE.finditer(head):
+                        _add(f'{prefix_label}: Player.log', pc.to_host_path(match.group(1), prefix=prefix))
+
         # 4. Standard default installation folders across drives
         rel_templates = (
             'Program Files/GRYPHLINK/games/Arknights Endfield',
@@ -498,16 +601,15 @@ class DetectionMixin:
         b_found = None
         b_ver = None
         b_reject_hint = ''
-        env_b = os.environ.get('EFMI_BLENDER')
         for cand in (
             Path(explicit_blender).expanduser() if explicit_blender else None,
-            Path(env_b).expanduser() if env_b else None,
-            self.deps_dir / 'blender' / 'blender.exe',
-            self.root / 'blender' / 'blender.exe',
-            Path('C:/Program Files/Blender Foundation/Blender 5.2/blender.exe'),
+            *pc.blender_candidates(self.deps_dir, self.root),
         ):
             if cand and cand.is_dir():
-                cand = cand / 'blender.exe'
+                cand = self.blender_exe(cand)
+            if self.valid_blender(cand) and not self.export_capable_blender(cand):
+                b_reject_hint = pc.export_backend_error(cand)
+                continue
             if self.valid_blender(cand):
                 ver, missing, python_error = self.validate_blender(cand)
                 if ver and ver[:2] == (5, 2) and not missing and not python_error:
@@ -536,13 +638,9 @@ class DetectionMixin:
         a_ver = ''
         a_rev = ''
         a_channel = ''
-        env_a = os.environ.get('EFMI_EFF_ADDON')
         for cand in (
             self.addon_parent(explicit_addon) if explicit_addon else None,
-            self.addon_parent(env_a) if env_a else None,
-            self.deps_dir / 'addon-scripts' / 'addons',
-            self.root / 'addon-scripts' / 'addons',
-            Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons',
+            *pc.addon_parent_candidates(self.deps_dir, self.root),
         ):
             if self.valid_addon_parent(cand):
                 ad = (cand / 'EFF_Blender').resolve()
@@ -588,24 +686,29 @@ class DetectionMixin:
 
         # EFF Shared Native Tools
         native = self.find_eff_native_tools()
+        reused = self.native_tools_are_reused(native)
+        if native and reused:
+            hint = tr('deps.hint.shared_tools_reused', path=str(native.parent.parent))
+        elif native:
+            hint = tr('deps.hint.shared_tools_ready')
+        else:
+            hint = tr('deps.hint.shared_tools_missing')
         out['shared_tools'] = {
             'name': 'EFF Shared Native Tools',
             'ok': bool(native),
             'version': '',
             'path': str(native) if native else '',
-            'hint': tr('deps.hint.shared_tools_ready') if native else tr('deps.hint.shared_tools_missing'),
+            'hint': hint,
+            'reused': bool(native) and reused,
             'installable': True,
         }
 
         # AnimeStudio
         as_found = None
         as_ver = ''
-        env_as = os.environ.get('EFMI_ANIMESTUDIO')
         for cand in (
             self.animestudio_exe(explicit_animestudio) if explicit_animestudio else None,
-            self.animestudio_exe(env_as) if env_as else None,
-            self.deps_dir / 'animestudio' / 'AnimeStudio.GUI.exe',
-            self.root / 'reference' / f'AnimeStudio_v{ANIMESTUDIO_VERSION}_net10.0-windows' / 'AnimeStudio.GUI.exe',
+            *pc.animestudio_candidates(self.deps_dir, self.root, ANIMESTUDIO_VERSION),
         ):
             if self.valid_animestudio(cand):
                 exe_p = self.animestudio_exe(cand)

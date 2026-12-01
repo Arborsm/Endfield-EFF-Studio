@@ -52,3 +52,34 @@ def merge_settings(patch: dict[str, Any], path: Path | None = None) -> dict[str,
             current[key] = value
     save_settings(current, path)
     return current
+
+
+# Keys that configure the Wine runtime the conversion tools execute in.
+WINE_PREFIX_KEY = 'wine_prefix'
+WINE_BINARY_KEY = 'wine_binary'
+_APPLIED_ENV: set[str] = set()
+
+
+def apply_wine_environment(settings: dict[str, Any] | None = None) -> dict[str, str]:
+    """Export the configured Wine prefix/binary for this process and children.
+
+    Pass the complete settings map: a missing key means the user removed that
+    setting, so a previously applied value is cleared. ``EFMI_WINE_PREFIX``/
+    ``EFMI_WINE`` are only cleared when a previous call set them from settings:
+    an explicit launcher environment keeps working while no setting exists.
+    Child jobs inherit the result through their normal environment.
+    """
+    values = load_settings() if settings is None else settings
+    prefix = str(values.get(WINE_PREFIX_KEY) or '').strip()
+    binary = str(values.get(WINE_BINARY_KEY) or '').strip()
+    applied: dict[str, str] = {}
+    for env_key, value in (('EFMI_WINE_PREFIX', prefix), ('EFMI_WINE', binary)):
+        if value:
+            exported = str(Path(value).expanduser())
+            os.environ[env_key] = exported
+            _APPLIED_ENV.add(env_key)
+            applied[env_key] = exported
+        elif env_key in _APPLIED_ENV:
+            os.environ.pop(env_key, None)
+            _APPLIED_ENV.discard(env_key)
+    return applied

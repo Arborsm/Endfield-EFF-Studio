@@ -30,6 +30,9 @@ import {
 } from '../../components/Icons';
 
 const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+// Wine only exists on non-Windows hosts; the Windows build keeps its native
+// toolchain and must not show the Wine runtime card.
+const IS_WINDOWS_HOST = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
 
 const useStyles = makeStyles({
     stack: {
@@ -70,6 +73,23 @@ interface DepEntry {
 }
 
 type DepsInfo = Record<string, DepEntry>;
+
+interface WineStatus {
+    prefix?: string;
+    source?: string;
+    valid?: boolean;
+    wine?: string;
+    wineSource?: string;
+    dotnetFramework?: string;
+    dotnetFrameworkVersions?: string[];
+    dotnetMono?: boolean;
+    dotnetCore?: boolean;
+    hasDotnet?: boolean;
+    dotnetRecommended?: boolean;
+    configured?: string;
+    configuredBinary?: string;
+    summary?: string;
+}
 
 interface DepActionSpec {
     action: string;
@@ -179,6 +199,7 @@ export function DepsPage() {
     const settings = useAppStore((s) => s.settings);
     const updateSettings = useAppStore((s) => s.updateSettings);
     const [deps, setDeps] = useState<DepsInfo | null>(null);
+    const [wine, setWine] = useState<WineStatus | null>(null);
     const [installJobs, setInstallJobs] = useState<Record<string, string>>({});
     const [editingKey, setEditingKey] = useState<string | null>(null);
     const [pathDraft, setPathDraft] = useState('');
@@ -190,7 +211,14 @@ export function DepsPage() {
             .catch(() => setDeps(null));
     }, []);
 
+    const refreshWine = useCallback(() => {
+        call<{ wine: WineStatus }>('deps.wineStatus')
+            .then((result) => setWine(result.wine))
+            .catch(() => setWine(null));
+    }, []);
+
     useEffect(probe, [probe]);
+    useEffect(refreshWine, [refreshWine]);
 
     const terminalSignature = Object.entries(installJobs)
         .map(([key, jobId]) => `${key}:${jobs[jobId]?.status ?? 'running'}`)
@@ -317,7 +345,35 @@ export function DepsPage() {
         if (typeof patch.language === 'string') {
             await call('app.setLanguage', { language: toBackendLanguage(patch.language) }).catch(() => undefined);
         }
+        if ('wine_prefix' in patch || 'wine_binary' in patch) {
+            refreshWine();
+            probe();
+        }
     };
+
+    const saveWinePrefix = async (value: string) => {
+        const clean = value.trim().replace(/^"|"$/g, '');
+        updateSettings({ wine_prefix: clean });
+        await call('settings.set', { patch: { wine_prefix: clean || null } }).catch(() => undefined);
+        setEditingKey(null);
+        refreshWine();
+        probe();
+    };
+
+    const browseWinePrefix = async () => {
+        const current = String(settings.wine_prefix || wine?.prefix || '');
+        try {
+            const picked = await call<{ path: string }>('app.pickDirectory', {
+                title: t('deps.wine.title', 'Wine 运行环境'),
+                initialDir: current,
+            });
+            if (picked.path) await saveWinePrefix(picked.path);
+        } catch {
+            setEditingKey('wine_prefix');
+            setPathDraft(current);
+        }
+    };
+
 
     const anyMissing = deps != null && DEP_CARDS.some((c) => c.installAllAction && deps[c.key]?.ok !== true);
 
@@ -493,6 +549,102 @@ export function DepsPage() {
                         </StudioCard>
                     );
                 })}
+
+                {/* Wine runtime card (non-Windows hosts only) */}
+                {!IS_WINDOWS_HOST ? (
+                <StudioCard padding="14px 16px" style={{ marginTop: 4 }}>
+                    <div className={styles.cardTop}>
+                        <Text weight="semibold" size={400}>
+                            {t('deps.wine.title', 'Wine 运行环境')}
+                        </Text>
+                        {wine == null ? (
+                            <Spinner size="extra-small" />
+                        ) : !wine.valid ? (
+                            <StatusPill tone="warning">{t('deps.wine.badge.invalid', '前缀无效')}</StatusPill>
+                        ) : wine.dotnetFramework || wine.dotnetCore ? (
+                            <StatusPill tone="success">{t('deps.wine.badge.ready', '前缀就绪')}</StatusPill>
+                        ) : (
+                            <StatusPill tone="warning">{t('deps.wine.badge.noDotnet', '缺少 .NET')}</StatusPill>
+                        )}
+                        <div style={{ flex: 1 }} />
+                        <Button size="small" appearance="subtle" icon={<FolderIcon size={13} />} onClick={() => void browseWinePrefix()}>
+                            {t('deps.browse', '浏览…')}
+                        </Button>
+                        <Button
+                            size="small"
+                            appearance="subtle"
+                            onClick={() => {
+                                setEditingKey(editingKey === 'wine_prefix' ? null : 'wine_prefix');
+                                setPathDraft(String(settings.wine_prefix || wine?.prefix || ''));
+                            }}
+                        >
+                            {t('deps.customPath', '自定义路径')}
+                        </Button>
+                        <Button size="small" appearance="subtle" onClick={() => void patchSetting({ wine_prefix: null })}>
+                            {t('deps.wine.useAuto', '自动检测')}
+                        </Button>
+                        <Button size="small" appearance="subtle" icon={<RefreshIcon size={13} />} onClick={refreshWine}>
+                            {t('deps.wine.refresh', '重新检测')}
+                        </Button>
+                    </div>
+                    <Text
+                        size={200}
+                        style={{ color: 'var(--studio-text-muted)', wordBreak: 'break-all', display: 'block', marginTop: 5 }}
+                    >
+                        {wine
+                            ? `${wine.prefix || '—'}${
+                                  wine.configured
+                                      ? '  (' + t('deps.wine.source.settings', '来自设置') + ')'
+                                      : wine.source === 'auto'
+                                        ? '  (' + t('deps.wine.source.auto', '自动探测') + ')'
+                                        : '  (' + t('deps.wine.source.env', '环境变量 {{key}}', { key: wine.source }) + ')'
+                              }`
+                            : '—'}
+                    </Text>
+                    <Text size={200} style={{ color: 'var(--studio-text-muted)', display: 'block', marginTop: 3 }}>
+                        {wine?.dotnetFramework
+                            ? t('deps.wine.dotnetReady', '已检测到 .NET Framework {{version}}', { version: wine.dotnetFramework })
+                            : wine?.dotnetCore
+                              ? t('deps.wine.dotnetCore', '已检测到 .NET Runtime')
+                              : wine?.dotnetMono
+                                ? t('deps.wine.dotnetMono', '仅检测到 Wine Mono（可能不足以运行 .NET 程序）')
+                                : t('deps.wine.dotnetMissing', '未检测到 .NET — AnimeStudio / 转换工具需要装有 .NET 的前缀')}
+                    </Text>
+                    {wine && wine.valid && !(wine.dotnetFramework || wine.dotnetCore) ? (
+                        <Text size={200} style={{ color: 'var(--studio-text-muted)', display: 'block', marginTop: 3 }}>
+                            {t(
+                                'deps.wine.hint',
+                                '请选择已安装 .NET 的启动器/游戏前缀（或在该前缀安装 .NET）后重新检测；设置会立即作用于之后启动的转换任务。',
+                            )}
+                        </Text>
+                    ) : null}
+                    {wine?.wine ? (
+                        <Text size={200} style={{ color: 'var(--studio-text-muted)', wordBreak: 'break-all', display: 'block', marginTop: 3 }}>
+                            {t('deps.wine.binary', 'Wine 命令')}: {wine.wine}
+                        </Text>
+                    ) : null}
+                    {editingKey === 'wine_prefix' ? (
+                        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
+                            <Input
+                                size="small"
+                                style={{ flex: 1 }}
+                                value={pathDraft}
+                                placeholder="/home/user/Games/endfield"
+                                onChange={(e) => setPathDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') void saveWinePrefix(pathDraft);
+                                }}
+                            />
+                            <Button size="small" appearance="primary" onClick={() => void saveWinePrefix(pathDraft)}>
+                                {t('common.confirm')}
+                            </Button>
+                            <Button size="small" onClick={() => setEditingKey(null)}>
+                                {t('common.cancel')}
+                            </Button>
+                        </div>
+                    ) : null}
+                </StudioCard>
+                ) : null}
 
                 {/* Studio Preferences Card */}
                 <StudioCard padding="14px 16px" style={{ marginTop: 4 }}>

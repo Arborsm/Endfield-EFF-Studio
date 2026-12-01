@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
+from studio import platform_compat as pc
 from studio.paths import app_root
 from studio.deps.progress import emit_progress
 from studio.i18n import tr
@@ -26,12 +27,7 @@ class AnimeStudioMixin:
                 self.log(f'AnimeStudio: {exe}')
                 return exe
             raise RuntimeError(f'--animestudio is not AnimeStudio.GUI.exe or its directory: {explicit}')
-        env = os.environ.get('EFMI_ANIMESTUDIO')
-        candidates = [
-            self.animestudio_exe(env) if env else None,
-            self.deps_dir / 'animestudio' / 'AnimeStudio.GUI.exe',
-            self.root / 'reference' / f'AnimeStudio_v{ANIMESTUDIO_VERSION}_net10.0-windows' / 'AnimeStudio.GUI.exe',
-        ]
+        candidates = pc.animestudio_candidates(self.deps_dir, self.root, ANIMESTUDIO_VERSION)
         for candidate in candidates:
             if self.valid_animestudio(candidate):
                 exe = self.animestudio_exe(candidate)

@@ -9,6 +9,7 @@ mod studiofs;
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(roots::RootRegistry::new())
         .manage(sidecar::SidecarState::new())
         .register_uri_scheme_protocol("studiofs", |ctx, request| {

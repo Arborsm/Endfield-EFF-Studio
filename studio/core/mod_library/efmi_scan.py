@@ -10,8 +10,52 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from studio import platform_compat as pc
 from studio.core.characters import list_characters
 from studio.core.mod_library.scanner import SKIP_EFMI_DIR_TOKENS, SKIP_INI_TOKENS
+
+
+def _wine_xxmi_mod_dirs() -> list[Path]:
+    """XXMI/EFMI mod directories inside Wine prefixes (Linux/macOS hosts).
+
+    The launcher is a Windows program, so its config and mod folders live in a
+    prefix and the configured ``importer_folder`` is a Windows path that has to
+    be translated back to the host.
+    """
+    import json
+
+    results: list[Path] = []
+    for _label, prefix in pc.wine_prefix_roots():
+        users = prefix / 'drive_c' / 'users'
+        try:
+            user_dirs = sorted(child for child in users.iterdir() if child.is_dir())
+        except OSError:
+            continue
+        for user in user_dirs:
+            if user.name.lower() in ('public', 'default', 'default user', 'all users'):
+                continue
+            for appdata in (user / 'AppData' / 'Roaming', user / 'AppData' / 'Local'):
+                for launcher in (appdata / 'XXMI Launcher', appdata / 'XXMI', appdata / 'EFMI'):
+                    results.extend([
+                        launcher / 'EFMI' / 'Mods',
+                        launcher / 'Mods',
+                        launcher / 'Resources' / 'Packages' / 'EFMI' / 'Mods',
+                    ])
+                    config_file = launcher / 'XXMI Launcher Config.json'
+                    if not config_file.is_file():
+                        continue
+                    try:
+                        config = json.loads(config_file.read_text(encoding='utf-8-sig', errors='ignore'))
+                        importer = ((config.get('Importers') or {}).get('EFMI') or {}).get('Importer') or {}
+                        configured = str(importer.get('importer_folder') or '').strip()
+                    except Exception:
+                        continue
+                    if not configured:
+                        continue
+                    translated = pc.to_host_path(configured, prefix=prefix)
+                    if translated is not None:
+                        results.append(translated / 'Mods')
+    return results
 
 def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
     """Auto-detect common EFMI / XXMI Launcher Mods directories via XXMI config, registry, and standard paths."""
@@ -30,6 +74,8 @@ def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
                 Path(val) / 'XXMI Launcher',
                 Path(val) / 'XXMI',
             ])
+    if not pc.NATIVE_WINDOWS:
+        cands.extend(_wine_xxmi_mod_dirs())
     if os.name == 'nt':
         try:
             import winreg
@@ -104,8 +150,9 @@ def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
         try:
             if c.is_dir():
                 rc = str(c.resolve())
-                if rc.lower() not in seen:
-                    seen.add(rc.lower())
+                key = rc.lower() if pc.NATIVE_WINDOWS else rc
+                if key not in seen:
+                    seen.add(key)
                     found.append(rc)
         except OSError:
             pass

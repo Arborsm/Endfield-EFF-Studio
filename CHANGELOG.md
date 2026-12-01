@@ -2,6 +2,24 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
+## [Unreleased]
+
+### 新增
+- **Linux 导出流程**：EFMI→EFF 转换不再要求 Windows 宿主——CLI 编排、`bone_slots` 与非 Blender 阶段在 Linux 原生运行，Blender 5.2 Windows 便携版、AnimeStudio 与 `texconv.exe` 通过 Wine 执行。新增 `studio/platform_compat.py` 统一宿主/Wine 边界（PE 探测、按前缀解析盘符与 `Z:\` 路径互转、JSON job 文件的路径转换、子进程环境变量转换、无显示器时的 `xvfb-run` 包装）。可用 `EFMI2EFF_DEPS_DIR` 直接复用 Windows 工具链，详情见 `docs/linux.md`。
+
+- **Linux 桌面端**：Tauri 2 桌面应用在 Linux 上可构建运行——新增 GTK3 原生文件/目录选择器（`tauri-plugin-dialog`，替换后端 PowerShell 选择器）、`xdg-open`/`FileManager1` 文件管理器定位、WebKitGTK 的 `studiofs://localhost` 协议 URL、Linux 目标三元组 sidecar 发现与 `.venv/bin/python` 开发启动；新增 `packaging/build_tauri_release.sh` 与跨平台 `studio-backend.spec`，可冻结 `studio_backend`/`efmi2eff-cli` 并打包便携目录或 `.deb`。
+
+### 修复
+- **Wine 前缀可配置**：依赖页新增「Wine 运行环境」卡片，可浏览/手填/一键改回自动探测，并显示前缀是否有效、检测到的 .NET Framework / .NET Runtime / Wine Mono；设为 `wine_prefix`（另支持 `wine_binary`）后立即导出 `EFMI_WINE_PREFIX`/`EFMI_WINE`，后续转换与依赖安装任务直接继承，进程内 Wine 调用（依赖探测、texconv 预览）也即时生效，无需重启。解决 AnimeStudio/.NET 工具在默认前缀缺少 .NET 时无法运行的问题。
+- **共享工具改为宿主侧安装**：不再依赖 Blender 里插件的单次 `urlopen` 下载——Studio 先在宿主下载 `EFF_Shared_Native_Tools_*.zip`，支持 **HTTP Range 断点续传**、失败退避重试（默认 6 次）、下载期间输出百分比、大小 + SHA256 校验，按插件布局解压并写 `tools/current.json` 收据；插件随后直接认定已安装，不会再下载。插件内下载保留为兜底。另支持离线/CI 安装：`EFMI2EFF_NATIVE_TOOLS_ARCHIVE` + `EFMI2EFF_NATIVE_TOOLS_SHA256`，或用 `EFMI2EFF_NATIVE_TOOLS_MANIFEST` 指向本地/镜像清单；`packaging/build_tauri_release.sh --seed-native-tools <zip>` 可把工具包随发布分发，启动器会自动导出这两个变量，首次安装无需联网。离线且已有可用安装时直接跳过。
+- **共享工具安装可观测/可取消/可复用**：`install-shared-tools` 期间轮询插件的 staging 压缩包并输出 `[PROGRESS]` 百分比（此前 92 MB 下载全程无进度，界面像卡死）；启动下载前清理超过 1 小时的 `.eff-native-tools-*` 残留；下载 90 秒无进展时提示改用 `EFMI2EFF_DEPS_DIR`；重复点击安装会复用同一个运行中的 job（不再排队多个 Blender 撞 `install.lock`）；取消/关闭时按进程组结束 Wine/Blender 子进程（此前只杀 CLI，下载继续跑）；若其他 Studio 数据根已有可用的 nativepack，则直接复用并跳过下载（`deps.list` 显示 `reused` 与来源路径）。
+- **Linux 便携目录**：新增 `Endfield-EFF-Studio.sh` 启动器（自动填充 `EFMI2EFF_DEPS_DIR`/`WINEPREFIX`）；`packaging/build_tauri_release.sh` 重建到已有目录时保留 `dependencies/`、`inputs/`、`outputs/`、`work/` 等用户数据（`--clean-data` 才清空），此前会连同已下载的工具链一起删除。
+- **Linux 桌面端细节**：`viewer_index` 的官方源导出改走 Wine 桥；查看器 texconv 预览改走 Wine；XXMI/EFMI 模组目录会扫描 Wine 前缀里的 `AppData`（含 `importer_folder` 路径换算）；设施（建筑）预览在 Linux 上给出明确不支持提示而不是崩溃。
+- **RabbitFX/EFMITTL 贴图丢失**：较新 EFMI/XXMI 包用 `Resource\RabbitFx\Diffuse = ref …` 这类命名槽绑定服装贴图（而非 `ps-t*`），raw XXMI 解析路径此前完全忽略它们，导致此类 mod 转换出 0 材质 0 贴图。现在命名槽与 `ps-t*` 一并采集。
+- **跨平台路径**：data root / launcher 配置 / EFF 资源目录改用 XDG 位置（Windows 仍优先 `%APPDATA%`/`%LOCALAPPDATA%`），插件目录与 AnimStudio/Blender 探测在 Linux 下可用。
+- **依赖探测**：Blender 校验改用跨平台执行器，Wine 下自动放宽超时；原生 Linux Blender 会被明确拒绝并给出原因，而不是在导出阶段崩溃。
+- **测试基线**：新增根 `conftest.py` 与 `tests/__init__.py`，修复 `tests._bootstrap` 收集失败，`scripts/research` 下的 bpy 专用脚本不再被收集。
+
 ## [1.0.8] - 2026-11-30
 
 ### 修复

@@ -125,15 +125,23 @@ def register(registry: dict) -> None:
         return {'dataRoot': str(target), 'requiresRestart': True}
 
     def app_pick_directory(ctx: ServerContext, params):
-        """Open a native Windows folder picker without importing Qt."""
+        """Open a native folder picker without importing Qt."""
         import subprocess
         opts = params if isinstance(params, dict) else {}
-        title = str(opts.get('title') or 'Select EFF Package Folder').replace("'", "''")
+        title = str(opts.get('title') or 'Select EFF Package Folder')
         default_dir = ctx.data_root / 'outputs' / 'exports'
         if not default_dir.is_dir():
             default_dir = ctx.data_root
         initial_raw = str(opts.get('initialDir') or '').strip()
         initial = Path(initial_raw) if initial_raw and Path(initial_raw).is_dir() else default_dir
+        if sys.platform != 'win32':
+            from studio.server import native_shell
+            from studio.server.rpc import invalid_params
+            try:
+                return {'path': native_shell.pick_directory_linux(title, initial)}
+            except native_shell.DialogUnavailableError as exc:
+                raise invalid_params(str(exc)) from exc
+        title = title.replace("'", "''")
         initial_esc = str(initial).replace("'", "''")
         ps_script = (
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
@@ -157,14 +165,24 @@ def register(registry: dict) -> None:
         return {'path': picked}
 
     def app_pick_file(ctx: ServerContext, params):
-        """Open a native Windows file picker without importing Qt."""
+        """Open a native file picker without importing Qt."""
         import subprocess
         opts = params if isinstance(params, dict) else {}
-        title = str(opts.get('title') or 'Select File').replace("'", "''")
-        file_filter = str(opts.get('filter') or 'All files (*.*)|*.*').replace("'", "''")
+        title = str(opts.get('title') or 'Select File')
+        file_filter = str(opts.get('filter') or 'All files (*.*)|*.*')
         multiple = bool(opts.get('multiple'))
         initial_raw = str(opts.get('initialDir') or '').strip()
         initial = Path(initial_raw) if initial_raw and Path(initial_raw).is_dir() else ctx.data_root
+        if sys.platform != 'win32':
+            from studio.server import native_shell
+            from studio.server.rpc import invalid_params
+            try:
+                paths = native_shell.pick_file_linux(title, initial, file_filter, multiple)
+            except native_shell.DialogUnavailableError as exc:
+                raise invalid_params(str(exc)) from exc
+            return {'path': paths[0] if paths else '', 'paths': paths}
+        title = title.replace("'", "''")
+        file_filter = file_filter.replace("'", "''")
         initial_esc = str(initial).replace("'", "''")
         multi_line = "$d.Multiselect = $true; " if multiple else ""
         write_block = (
@@ -195,15 +213,26 @@ def register(registry: dict) -> None:
         return {'path': paths[0] if paths else '', 'paths': paths}
 
     def app_pick_save_file(ctx: ServerContext, params):
-        """Open a native Windows save-file picker without importing Qt."""
+        """Open a native save-file picker without importing Qt."""
         import subprocess
         opts = params if isinstance(params, dict) else {}
-        title = str(opts.get('title') or 'Export File').replace("'", "''")
-        file_filter = str(opts.get('filter') or 'All files (*.*)|*.*').replace("'", "''")
-        default_name = str(opts.get('defaultFileName') or opts.get('fileName') or '').replace("'", "''")
+        title = str(opts.get('title') or 'Export File')
+        file_filter = str(opts.get('filter') or 'All files (*.*)|*.*')
+        default_name = str(opts.get('defaultFileName') or opts.get('fileName') or '')
         initial_raw = str(opts.get('initialDir') or '').strip()
         desktop = Path.home() / 'Desktop'
         initial = Path(initial_raw) if initial_raw and Path(initial_raw).is_dir() else (desktop if desktop.is_dir() else ctx.data_root)
+        if sys.platform != 'win32':
+            from studio.server import native_shell
+            from studio.server.rpc import invalid_params
+            try:
+                picked = native_shell.pick_save_file_linux(title, initial, file_filter, default_name)
+            except native_shell.DialogUnavailableError as exc:
+                raise invalid_params(str(exc)) from exc
+            return {'path': picked}
+        title = title.replace("'", "''")
+        file_filter = file_filter.replace("'", "''")
+        default_name = default_name.replace("'", "''")
         initial_esc = str(initial).replace("'", "''")
         ps_script = (
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
@@ -229,7 +258,7 @@ def register(registry: dict) -> None:
         return {'path': picked[0].strip() if picked else ''}
 
     def app_open_path(ctx: ServerContext, params):
-        """Open a local directory or reveal a file in Windows Explorer."""
+        """Open a local directory or reveal a file in the desktop file manager."""
         import os
         import subprocess
         from studio.server.rpc import invalid_params
@@ -246,6 +275,9 @@ def register(registry: dict) -> None:
                 subprocess.Popen(['explorer.exe', f'/select,{resolved}'])
             else:
                 os.startfile(str(resolved))  # noqa: S606
+        else:
+            from studio.server import native_shell
+            native_shell.open_target(resolved)
         return {'ok': True, 'path': str(resolved)}
 
     registry['app.info'] = app_info

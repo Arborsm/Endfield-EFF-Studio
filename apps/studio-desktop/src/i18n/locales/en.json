@@ -102,6 +102,27 @@
     "effSwitcher": "EFF Mod Switcher",
     "browse": "Browse…",
     "openDir": "Open folder",
+    "wine": {
+      "title": "Wine runtime",
+      "badge": {
+        "ready": "Prefix ready",
+        "noDotnet": "Missing .NET",
+        "invalid": "Invalid prefix"
+      },
+      "source": {
+      "settings": "from settings",
+        "auto": "auto-detected",
+        "env": "environment variable {{key}}"
+      },
+      "useAuto": "Auto detect",
+      "refresh": "Re-check",
+      "dotnetReady": ".NET Framework {{version}} detected",
+      "dotnetCore": ".NET Runtime detected",
+      "dotnetMono": "Only Wine Mono detected (may be insufficient for .NET apps)",
+      "dotnetMissing": "No .NET detected — AnimeStudio and the conversion tools need a prefix with .NET installed",
+      "hint": "Pick the launcher/game prefix that has .NET installed (or install .NET into this prefix) and re-check; the setting applies to the next conversion job immediately.",
+      "binary": "Wine command"
+    },
     "pickIndexTitle": "Select local .effindex / .gz index package",
     "prefsTitle": "Preferences",
     "allowDownload": "Auto-download missing tools",

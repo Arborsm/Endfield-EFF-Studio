@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
+from studio import platform_compat as pc
 from studio.paths import app_root
 from studio.deps.progress import emit_progress
 from studio.i18n import tr
@@ -26,13 +27,7 @@ class AddonMixin:
                 self.log(f'EFF_Blender addon: {p}')
                 return p.resolve()
             raise RuntimeError(f'--eff-addon is not an EFF_Blender addon directory or parent: {explicit}')
-        env = os.environ.get('EFMI_EFF_ADDON')
-        candidates = [
-            self.addon_parent(env) if env else None,
-            self.deps_dir / 'addon-scripts' / 'addons',
-            self.root / 'addon-scripts' / 'addons',
-            Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons',
-        ]
+        candidates = pc.addon_parent_candidates(self.deps_dir, self.root)
         for candidate in candidates:
             if self.valid_addon_parent(candidate):
                 self.log(f'EFF_Blender addon: {candidate}')
@@ -82,14 +77,16 @@ class AddonMixin:
             json.dumps({'tag': tag, 'revision': revision, 'channel': 'continuous', 'asset': asset_name, 'installed_at': time.strftime('%Y-%m-%d %H:%M:%S')}, ensure_ascii=False, indent=2),
             encoding='utf-8',
         )
-        # Also mirror into Blender 5.2 AppData addons dir if already installed there so Blender uses the updated version
-        appdata_addon = Path(os.environ.get('APPDATA', '')) / 'Blender Foundation/Blender/5.2/scripts/addons/EFF_Blender'
-        if appdata_addon.is_dir():
+        # Also mirror into Blender's per-user addons dir if already installed
+        # there (AppData on Windows, ~/.config/blender on Linux) so Blender
+        # picks up the updated version.
+        user_addon = pc.user_blender_scripts_dir() / 'addons' / 'EFF_Blender'
+        if user_addon.is_dir():
             try:
-                shutil.rmtree(appdata_addon)
-                shutil.copytree(install_dir, appdata_addon)
-                self.log(f'mirrored EFF_Blender {tag} -> {appdata_addon}')
+                shutil.rmtree(user_addon)
+                shutil.copytree(install_dir, user_addon)
+                self.log(f'mirrored EFF_Blender {tag} -> {user_addon}')
             except Exception as exc:
-                self.log(f'warning: could not mirror EFF_Blender to AppData: {exc}')
+                self.log(f'warning: could not mirror EFF_Blender to {user_addon}: {exc}')
         emit_progress(stage='addon', name=tr('deps.progress.eff_addon_updated', tag=tag), percent=100)
         return install_dir, tag

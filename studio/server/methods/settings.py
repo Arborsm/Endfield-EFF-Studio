@@ -1,6 +1,7 @@
 """settings.* methods: flat-key JSON store with atomic writes."""
 from __future__ import annotations
 
+from studio.core import settings as core_settings
 from studio.server.context import ServerContext
 from studio.server.rpc import invalid_params
 
@@ -11,7 +12,7 @@ _KNOWN_KEYS = {
     'efmi_mods_dir', 'max_texture_size', 'library_view_mode',
     'changelog_seen_version', 'ignored_updates', 'game_dir', 'blender_path',
     'animestudio_path', 'eff_addon_path',
-    'dependencies_dir',
+    'dependencies_dir', 'wine_prefix', 'wine_binary',
 }
 
 
@@ -28,6 +29,11 @@ def register(registry: dict) -> None:
             raise invalid_params('settings.set requires a "patch" object')
         unknown = sorted(k for k in patch if not str(k).startswith('frontend_') and k not in _KNOWN_KEYS)
         merged = ctx.merge_settings({str(k): v for k, v in patch.items()})
+        if any(str(k) in (core_settings.WINE_PREFIX_KEY, core_settings.WINE_BINARY_KEY) for k in patch):
+            # The backend itself also calls Wine (deps probes, texconv previews);
+            # refresh the process environment so in-process calls and the jobs it
+            # spawns switch prefixes immediately, without a restart.
+            core_settings.apply_wine_environment(merged)
         result = {'settings': merged}
         if unknown:
             # Unknown keys are still stored (forward compatibility) but the
