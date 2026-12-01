@@ -100,7 +100,7 @@ def inspect_mod(mod_dir: Path) -> dict:
     var_parts: dict[str, list[str]] = {}
     var_has_ttl: dict[str, bool] = {}
     var_values_seen: dict[str, set[int]] = {}
-    from studio.pipeline.blender.export.conditions import draw_switch_conditions, _is_static_component_wrapper
+    from studio.pipeline.blender.export.conditions import combine_conditions, draw_switch_conditions, _is_static_component_wrapper
 
     candidates = []
     groups = {}
@@ -129,7 +129,7 @@ def inspect_mod(mod_dir: Path) -> dict:
                         var_values_seen.setdefault(var, set()).add(int(cb.get('value', 0)))
                     except Exception:
                         pass
-            obj = {'efmi_component': cid, 'efmi_conditions': ' && '.join(d.conditions)}
+            obj = {'efmi_component': cid, 'efmi_conditions': combine_conditions(d.conditions)}
             for condition in draw_switch_conditions(obj, parsed.toggle_aliases, parsed.key_swaps):
                 var, states = condition
                 groups.setdefault(var, []).append(obj)

@@ -12,7 +12,7 @@ from studio.pipeline.blender.runtime import ensure_eff_addon
 from studio.i18n import tr
 from studio.deps.resolver import DependencyResolver
 from studio.pipeline.blender.export.conditions import (
-    _is_static_component_wrapper, draw_switch_conditions, switch_condition_alternatives,
+    _is_static_component_wrapper, combine_conditions, draw_switch_conditions, switch_condition_alternatives,
 )
 from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT, bake_ttl_diffuse, ensure_eff_supported_texture, material_texture_overrides
 from studio.pipeline.blender.export.materials import material_slot_for_object, transfer_author_channels
@@ -562,7 +562,7 @@ if use_efmi_switches:
         link_col = off.users_collection[0] if off.users_collection else bpy.context.scene.collection
         link_col.objects.link(dup)
         dup['efmi_component'] = cid
-        dup['efmi_conditions'] = ' && '.join(fallback_conds)
+        dup['efmi_conditions'] = combine_conditions(fallback_conds)
         cond = draw_switch_conditions(dup, toggle_aliases, key_swaps)
         if not cond:
             bpy.data.objects.remove(dup, do_unlink=True)
