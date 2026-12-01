@@ -22,6 +22,14 @@
     "dropHintQueue": "Accepts EFMI mod folders or .zip / .7z / .rar archives — auto-detects characters and enqueues",
     "dropHintDefault": "Accepts EFMI folders/archives (1 -> Convert, 2+ -> Queue) and EFF packages",
     "dropViewer": "Loaded in Viewer: {{name}}",
+    "dropPhaseStart": "Preparing dropped files…",
+    "dropPhaseScan": "Scanning content…",
+    "dropPhaseExtract": "Extracting",
+    "dropPhaseStage": "Staging files",
+    "dropPhaseDetect": "Detecting character",
+    "dropPhaseImport": "Importing EFF package",
+    "dropPhaseDone": "Done",
+    "dropPhaseError": "Error",
     "dropWorkspaceOne": "Loaded EFMI mod: {{name}}"
   },
   "backend": {
@@ -179,6 +187,16 @@
     "dropImported": "imported {{count}} EFF package(s)",
     "dropStaged": "queued {{count}} EFMI mod(s) for conversion",
     "dropUnknown": "nothing recognized in dropped items",
+    "dropUnknownDetail": "{{count}} unrecognized: {{detail}}",
+    "dropReason": {
+      "notModDir": "no recognizable mod content in folder",
+      "unsupportedFiletype": "unsupported file type",
+      "noModInArchive": "no recognizable mod found in archive",
+      "missing": "path does not exist",
+      "error": "processing error",
+      "generic": "unrecognized content",
+      "more": " and more"
+    },
     "efmiBatch": "Convert all EFMI",
     "gridView": "Grid view",
     "import": "Import",

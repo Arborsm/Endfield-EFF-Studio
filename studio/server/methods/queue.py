@@ -262,21 +262,44 @@ def register(registry: dict) -> None:
         entries: list[dict] = []
         eff_paths: list[str] = []
         unknown: list[str] = []
-        for raw in params['paths']:
+        total_paths = len(params['paths'])
+
+        def notify(path: Path, index: int, phase: str, bytes_done: int = 0, bytes_total: int = 0) -> None:
+            try:
+                ctx.notify('drop.progress', {
+                    'path': str(path),
+                    'name': path.name,
+                    'index': index,
+                    'total': total_paths,
+                    'phase': phase,
+                    'bytesDone': bytes_done,
+                    'bytesTotal': bytes_total,
+                })
+            except Exception:
+                pass
+
+        for index, raw in enumerate(params['paths'], 1):
             src = Path(str(raw))
             if not src.exists():
-                unknown.append(str(raw))
+                unknown.append({'path': str(raw), 'name': src.name, 'reason': 'missing'})
                 continue
+            notify(src, index, 'scan')
+
+            def progress(phase: str, done: int, total: int, _src: Path = src, _index: int = index) -> None:
+                notify(_src, _index, phase, done, total)
+
             try:
-                kind, targets = classify_and_prepare_drop(src, staging_root)
+                kind, targets, reason = classify_and_prepare_drop(src, staging_root, progress=progress)
             except Exception as exc:  # noqa: BLE001 - per-path isolation
-                unknown.append(f'{src.name} ({exc})')
+                unknown.append({'path': str(src), 'name': src.name, 'reason': str(exc)[:160]})
+                notify(src, index, 'error')
                 continue
             if kind == 'eff':
                 eff_paths.extend(str(t) for t in (targets or [src]))
             elif kind == 'efmi':
                 for mod_dir in targets:
                     dpath = Path(mod_dir)
+                    notify(src, index, 'detect')
                     try:
                         det, reason = auto_detect_character(None, dpath)
                     except Exception:
@@ -292,7 +315,8 @@ def register(registry: dict) -> None:
                     }
                     entries.append(entry)
             else:
-                unknown.append(str(src))
+                unknown.append({'path': str(src), 'name': src.name, 'reason': reason or 'not_mod_dir'})
+            notify(src, index, 'done')
         added = queue_for(ctx).add(entries) if entries else []
         return {'added': added, 'effPaths': eff_paths, 'unknown': unknown}
 

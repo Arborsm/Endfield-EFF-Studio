@@ -29,6 +29,15 @@ export interface DropToast {
     ts: number;
 }
 
+export interface DropProgress {
+    phase: string;
+    name: string;
+    index: number;
+    total: number;
+    bytesDone: number;
+    bytesTotal: number;
+}
+
 interface AppState {
     backendState: 'connecting' | 'ready' | 'degraded';
     info: AppInfo | null;
@@ -38,6 +47,7 @@ interface AppState {
     viewerFullscreen: boolean;
     pendingWorkspaceMod: string | null;
     dropToast: DropToast | null;
+    dropProgress: DropProgress | null;
     setBackendState: (s: AppState['backendState']) => void;
     setInfo: (info: AppInfo) => void;
     setSettings: (settings: Record<string, unknown>) => void;
@@ -47,6 +57,7 @@ interface AppState {
     setViewerFullscreen: (full: boolean) => void;
     setPendingWorkspaceMod: (path: string | null) => void;
     setDropToast: (toast: DropToast | null) => void;
+    setDropProgress: (progress: DropProgress | null) => void;
 }
 
 function readBootSettings(): Record<string, unknown> {
@@ -84,6 +95,7 @@ export const useAppStore = create<AppState>((set) => ({
     viewerFullscreen: false,
     pendingWorkspaceMod: null,
     dropToast: null,
+    dropProgress: null,
     setBackendState: (backendState) => set({ backendState }),
     setInfo: (info) => set({ info }),
     setSettings: (settings) => {
@@ -101,4 +113,5 @@ export const useAppStore = create<AppState>((set) => ({
     setViewerFullscreen: (viewerFullscreen) => set({ viewerFullscreen }),
     setPendingWorkspaceMod: (pendingWorkspaceMod) => set({ pendingWorkspaceMod }),
     setDropToast: (dropToast) => set({ dropToast }),
+    setDropProgress: (dropProgress) => set({ dropProgress }),
 }));

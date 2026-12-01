@@ -294,7 +294,7 @@ class DownloadManager:
 
             staging_root = self.ctx.data_root / 'inputs' / 'efmi-mods' / '_staging'
             staging_root.mkdir(parents=True, exist_ok=True)
-            kind, targets = classify_and_prepare_drop(dest, staging_root)
+            kind, targets, _reason = classify_and_prepare_drop(dest, staging_root)
             if kind == 'eff':
                 from studio.server.methods.library import import_into_library
 

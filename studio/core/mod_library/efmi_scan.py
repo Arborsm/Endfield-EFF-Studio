@@ -114,23 +114,22 @@ def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
 
 def _looks_like_efmi_character_mod(folder: Path) -> Path | None:
     """Return main INI path if folder looks like an EFMI/XXMI character mod root."""
-    inis = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.ini']
+    try:
+        inis = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.ini']
+    except OSError:
+        return None
     if not inis:
         return None
-    best_ini = None
-    best_score = -1
-    for ini in inis:
-        low_name = ini.name.lower()
-        if any(tok in low_name for tok in SKIP_INI_TOKENS):
-            continue
+
+    def score_ini(ini: Path) -> int:
         try:
             txt = ini.read_text(encoding='utf-8', errors='ignore')
         except Exception:
-            continue
+            return -1
         low = txt.lower()
         # Exclude EFF Format 3 packages
         if '[mod]' in low and 'target.path=' in low:
-            continue
+            return -1
         score = 0
         if 'textureoverride' in low:
             score += 4
@@ -140,18 +139,36 @@ def _looks_like_efmi_character_mod(folder: Path) -> Path | None:
             score += 3
         if 'vb0' in low or 'ib =' in low or 'ib=' in low:
             score += 2
-        if score >= 6 and score > best_score:
-            best_score = score
-            best_ini = ini
-    return best_ini
+        return score
+
+    def best_of(candidates: list[Path]) -> Path | None:
+        best_ini = None
+        best_score = -1
+        for ini in candidates:
+            score = score_ini(ini)
+            if score >= 6 and score > best_score:
+                best_score = score
+                best_ini = ini
+        return best_ini
+
+    primary = [p for p in inis if not any(tok in p.name.lower() for tok in SKIP_INI_TOKENS)]
+    found = best_of(primary)
+    if found is not None:
+        return found
+    # Some single-INI mods ship their main script under an auxiliary-looking
+    # name (for example `mod_rabbitfx.ini` from the RabbitFX template). Only
+    # fall back to token-skipped names when no regular INI qualified.
+    return best_of([p for p in inis if p not in primary])
 
 
-def scan_efmi_mods_dir(efmi_mods_dir: Path, existing_library_folders: set[str] | None = None) -> list[dict[str, Any]]:
+def scan_efmi_mods_dir(efmi_mods_dir: Path, existing_library_folders: set[str] | None = None, include_disabled: bool = False) -> list[dict[str, Any]]:
     """Recursively discover convertible EFMI/XXMI character mods inside an EFMI Mods directory."""
     base = Path(efmi_mods_dir).resolve()
     if not base.is_dir():
         return []
     existing_norm = {re.sub(r'[^a-z0-9\u4e00-\u9fff]+', '', n.lower().removesuffix('-eff')) for n in (existing_library_folders or set())}
+
+    skip_tokens = tuple(t for t in SKIP_EFMI_DIR_TOKENS if t != 'disabled') if include_disabled else SKIP_EFMI_DIR_TOKENS
 
     results: list[dict[str, Any]] = []
     visited_roots: list[Path] = []
@@ -160,7 +177,7 @@ def scan_efmi_mods_dir(efmi_mods_dir: Path, existing_library_folders: set[str] |
         if depth > 4:
             return
         name_low = cur.name.lower()
-        if depth > 0 and (name_low.startswith('.') or any(tok in name_low for tok in SKIP_EFMI_DIR_TOKENS)):
+        if depth > 0 and (name_low.startswith('.') or any(tok in name_low for tok in skip_tokens)):
             return
         if depth > 0:
             main_ini = _looks_like_efmi_character_mod(cur)

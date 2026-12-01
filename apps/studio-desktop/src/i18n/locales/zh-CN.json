@@ -22,6 +22,14 @@
     "dropHintQueue": "支持 EFMI 模组目录或 .zip / .7z / .rar 压缩包，将自动识别角色并加入队列",
     "dropHintDefault": "支持 EFMI 模组目录 / 压缩包（单个进入工作台，多个加入队列）及 EFF 安装包",
     "dropViewer": "已载入预览包：{{name}}",
+    "dropPhaseStart": "准备处理拖入的文件…",
+    "dropPhaseScan": "正在识别内容…",
+    "dropPhaseExtract": "解压中",
+    "dropPhaseStage": "复制到暂存区",
+    "dropPhaseDetect": "检测角色",
+    "dropPhaseImport": "导入 EFF 包",
+    "dropPhaseDone": "处理完成",
+    "dropPhaseError": "处理出错",
     "dropWorkspaceOne": "已载入 EFMI 模组：{{name}}"
   },
   "backend": {
@@ -179,6 +187,16 @@
     "dropImported": "已导入 {{count}} 个 EFF 包",
     "dropStaged": "已将 {{count}} 个 EFMI 模组加入转换队列",
     "dropUnknown": "拖入的内容无法识别",
+    "dropUnknownDetail": "未识别 {{count}} 项：{{detail}}",
+    "dropReason": {
+      "notModDir": "目录中没有可识别的模组内容",
+      "unsupportedFiletype": "不支持的文件类型",
+      "noModInArchive": "压缩包内未找到可识别的模组",
+      "missing": "路径不存在",
+      "error": "处理出错",
+      "generic": "无法识别的内容",
+      "more": " 等"
+    },
     "efmiBatch": "批量转换 EFMI",
     "gridView": "网格视图",
     "import": "导入",

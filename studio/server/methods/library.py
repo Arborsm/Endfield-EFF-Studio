@@ -283,17 +283,40 @@ def register(registry: dict) -> None:
         staging_root = ctx.data_root / 'inputs' / 'efmi-mods' / '_staging'
         staging_root.mkdir(parents=True, exist_ok=True)
         outcomes = []
-        for raw in params['paths']:
+        total_paths = len(params['paths'])
+
+        def notify(path: Path, index: int, phase: str, bytes_done: int = 0, bytes_total: int = 0) -> None:
+            try:
+                ctx.notify('drop.progress', {
+                    'path': str(path),
+                    'name': path.name,
+                    'index': index,
+                    'total': total_paths,
+                    'phase': phase,
+                    'bytesDone': bytes_done,
+                    'bytesTotal': bytes_total,
+                })
+            except Exception:
+                pass
+
+        for index, raw in enumerate(params['paths'], 1):
             src_path = Path(str(raw))
             if not src_path.exists():
                 outcomes.append({'path': str(raw), 'kind': 'missing'})
                 continue
+            notify(src_path, index, 'scan')
+
+            def progress(phase: str, done: int, total: int, _src: Path = src_path, _index: int = index) -> None:
+                notify(_src, _index, phase, done, total)
+
             try:
-                kind, targets = classify_and_prepare_drop(src_path, staging_root)
+                kind, targets, reason = classify_and_prepare_drop(src_path, staging_root, progress=progress)
             except Exception as exc:  # noqa: BLE001 - per-file isolation
                 outcomes.append({'path': str(src_path), 'kind': 'error', 'error': str(exc)[:200]})
+                notify(src_path, index, 'error')
                 continue
             if kind == 'eff':
+                notify(src_path, index, 'import')
                 imported = import_into_library(ctx, targets or [src_path], params)
                 outcomes.append({'path': str(src_path), 'kind': 'eff', 'imported': imported})
             elif kind == 'efmi':
@@ -303,7 +326,8 @@ def register(registry: dict) -> None:
                     'staged': [str(t) for t in targets],
                 })
             else:
-                outcomes.append({'path': str(src_path), 'kind': 'unknown'})
+                outcomes.append({'path': str(src_path), 'kind': 'unknown', 'reason': reason or 'not_mod_dir'})
+            notify(src_path, index, 'done')
         if any(o['kind'] == 'eff' for o in outcomes):
             _changed(ctx)
         return {'outcomes': outcomes}

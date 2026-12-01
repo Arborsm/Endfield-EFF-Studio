@@ -11,10 +11,13 @@ import {
     Text,
     Button,
     tokens,
+    Spinner,
 } from '@fluentui/react-components';
 import { useAppStore } from '../stores/appStore';
 import { useJobStore } from '../stores/jobStore';
-import { call } from '../rpc/client';
+import { call, onNotification } from '../rpc/client';
+import { formatBytes } from '../stores/downloadStore';
+import { dropUnknownSummary, type DropUnknownEntry } from '../files/dropFeedback';
 import {
     HomeIcon,
     ConvertIcon,
@@ -107,6 +110,42 @@ const useStyles = makeStyles({
         zIndex: 95,
         maxWidth: '420px',
     },
+    progressWrap: {
+        position: 'fixed',
+        top: '48px',
+        right: '18px',
+        zIndex: 96,
+        width: '340px',
+    },
+    progressBar: {
+        height: '4px',
+        borderRadius: '2px',
+        backgroundColor: 'var(--studio-border)',
+        overflow: 'hidden',
+        position: 'relative',
+    },
+    progressFill: {
+        height: '100%',
+        borderRadius: '2px',
+        backgroundColor: tokens.colorBrandBackground,
+        transitionProperty: 'width',
+        transitionDuration: '0.2s',
+    },
+    progressSlide: {
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        width: '40%',
+        borderRadius: '2px',
+        backgroundColor: tokens.colorBrandBackground,
+        animationName: {
+            from: { left: '-40%' },
+            to: { left: '100%' },
+        },
+        animationDuration: '1.1s',
+        animationIterationCount: 'infinite',
+        animationTimingFunction: 'ease-in-out',
+    },
     viewerContent: {
         flex: 1,
         overflow: 'hidden',
@@ -138,6 +177,8 @@ export function Shell({ children }: { children: ReactNode }) {
     const setPendingWorkspaceMod = useAppStore((s) => s.setPendingWorkspaceMod);
     const dropToast = useAppStore((s) => s.dropToast);
     const setDropToast = useAppStore((s) => s.setDropToast);
+    const dropProgress = useAppStore((s) => s.dropProgress);
+    const setDropProgress = useAppStore((s) => s.setDropProgress);
     const jobs = useJobStore((s) => s.jobs);
     const runningCount = Object.values(jobs).filter((j) => j.status === 'running').length;
 
@@ -148,6 +189,20 @@ export function Shell({ children }: { children: ReactNode }) {
     settingsRef.current = settings;
     const tRef = useRef(t);
     tRef.current = t;
+
+    useEffect(() => {
+        return onNotification('drop.progress', (params) => {
+            const p = (params ?? {}) as { phase?: string; name?: string; index?: number; total?: number; bytesDone?: number; bytesTotal?: number };
+            setDropProgress({
+                phase: p.phase || 'scan',
+                name: p.name || '',
+                index: p.index ?? 0,
+                total: p.total ?? 0,
+                bytesDone: p.bytesDone ?? 0,
+                bytesTotal: p.bytesTotal ?? 0,
+            });
+        });
+    }, [setDropProgress]);
 
     useEffect(() => {
         if (!dropToast) return;
@@ -175,6 +230,16 @@ export function Shell({ children }: { children: ReactNode }) {
                             const tr = tRef.current;
                             const installDir = (settingsRef.current.install_dir as string) || undefined;
                             try {
+                                if (route !== '/viewer') {
+                                    setDropProgress({
+                                        phase: 'start',
+                                        name: paths.length === 1 ? paths[0].replace(/.*[\\/]/, '') : '',
+                                        index: 0,
+                                        total: paths.length,
+                                        bytesDone: 0,
+                                        bytesTotal: 0,
+                                    });
+                                }
                                 if (route === '/viewer') {
                                     setViewerTarget({ path: paths[0] });
                                     setDropToast({
@@ -190,7 +255,7 @@ export function Shell({ children }: { children: ReactNode }) {
                                     const res = await call<{
                                         added: Array<{ name: string }>;
                                         effPaths: string[];
-                                        unknown: string[];
+                                        unknown: DropUnknownEntry[];
                                     }>('queue.ingest', { paths, installDir });
                                     let importedEff = 0;
                                     if (res.effPaths?.length) {
@@ -215,7 +280,7 @@ export function Shell({ children }: { children: ReactNode }) {
                                         parts.push(tr('library.dropImported', '已导入 {{count}} 个 EFF 包', { count: importedEff }));
                                     }
                                     if (res.unknown?.length) {
-                                        parts.push(tr('library.dropUnknown', '未识别 {{count}} 项', { count: res.unknown.length }));
+                                        parts.push(dropUnknownSummary(tr, res.unknown));
                                     }
                                     setDropToast({
                                         tone: parts.length && !res.unknown?.length ? 'success' : res.added?.length || importedEff ? 'info' : 'warning',
@@ -228,7 +293,7 @@ export function Shell({ children }: { children: ReactNode }) {
                                     const res = await call<{
                                         items: Array<{ path: string; name: string; character: string; reason: string }>;
                                         effPaths: string[];
-                                        unknown: string[];
+                                        unknown: DropUnknownEntry[];
                                     }>('efmi.preparePaths', { paths });
                                     if (res.effPaths?.length) {
                                         const dropRes = await call<{ outcomes: Array<{ kind: string; imported?: string[] }> }>(
@@ -279,7 +344,9 @@ export function Shell({ children }: { children: ReactNode }) {
                                     } else if (!res.effPaths?.length) {
                                         setDropToast({
                                             tone: 'warning',
-                                            message: tr('library.dropUnknown', '拖入的内容无法识别'),
+                                            message: res.unknown?.length
+                                                ? dropUnknownSummary(tr, res.unknown)
+                                                : tr('library.dropUnknown', '拖入的内容无法识别'),
                                             ts: Date.now(),
                                         });
                                     }
@@ -288,15 +355,21 @@ export function Shell({ children }: { children: ReactNode }) {
 
                                 // Default: Home / Library / other routes
                                 const dropRes = await call<{
-                                    outcomes: Array<{ kind: string; path: string; staged?: string[]; imported?: string[] }>;
+                                    outcomes: Array<{ kind: string; path: string; staged?: string[]; imported?: string[]; reason?: string; error?: string }>;
                                 }>('library.drop', { paths });
                                 let imported = 0;
                                 const stagedDirs: string[] = [];
-                                const failures: string[] = [];
+                                const failures: DropUnknownEntry[] = [];
                                 for (const o of dropRes.outcomes ?? []) {
                                     if (o.kind === 'eff') imported += o.imported?.length ?? 0;
                                     else if (o.kind === 'efmi') stagedDirs.push(...(o.staged ?? []));
-                                    else if (o.kind === 'error' || o.kind === 'missing') failures.push(o.path);
+                                    else if (o.kind === 'error' || o.kind === 'missing' || o.kind === 'unknown') {
+                                        failures.push({
+                                            path: o.path,
+                                            name: o.path.replace(/.*[\/]/, ''),
+                                            reason: o.error || o.reason || o.kind,
+                                        });
+                                    }
                                 }
                                 const parts: string[] = [];
                                 if (imported) parts.push(tr('library.dropImported', '已导入 {{count}} 个 EFF 包', { count: imported }));
@@ -318,7 +391,7 @@ export function Shell({ children }: { children: ReactNode }) {
                                     if (!imported) void navigate({ to: '/queue' });
                                 }
                                 if (failures.length) {
-                                    parts.push(tr('library.dropFailed', '{{count}} 个项目失败', { count: failures.length }));
+                                    parts.push(dropUnknownSummary(tr, failures));
                                 }
                                 setDropToast({
                                     tone: imported || stagedDirs.length ? 'success' : 'warning',
@@ -331,6 +404,8 @@ export function Shell({ children }: { children: ReactNode }) {
                                     message: String(err),
                                     ts: Date.now(),
                                 });
+                            } finally {
+                                setDropProgress(null);
                             }
                         })();
                     }
@@ -374,6 +449,21 @@ export function Shell({ children }: { children: ReactNode }) {
     const selected = currentItem.path;
     const isViewer = pathname === '/viewer';
     const hideChrome = isViewer && viewerFullscreen;
+
+    const dropPhaseLabel = (phase: string): string => {
+        const key = `shell.dropPhase${phase.charAt(0).toUpperCase() + phase.slice(1)}`;
+        return t(key, phase);
+    };
+    const dropBytesText = dropProgress
+        ? dropProgress.bytesTotal > 0
+            ? `${formatBytes(dropProgress.bytesDone)} / ${formatBytes(dropProgress.bytesTotal)}`
+            : dropProgress.bytesDone > 0
+              ? formatBytes(dropProgress.bytesDone)
+              : ''
+        : '';
+    const dropPct = dropProgress && dropProgress.bytesTotal > 0
+        ? Math.min(100, Math.round((dropProgress.bytesDone / dropProgress.bytesTotal) * 100))
+        : 0;
 
     return (
         <div className={styles.frame}>
@@ -461,7 +551,34 @@ export function Shell({ children }: { children: ReactNode }) {
                 </div>
             ) : null}
 
-            {dropToast ? (
+            {dropProgress ? (
+                <div className={styles.progressWrap}>
+                    <StudioCard tone="info" padding="10px 14px" style={{ boxShadow: '0 8px 24px rgba(0,0,0,0.25)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
+                            <Spinner size="tiny" />
+                            <Text size={200} weight="semibold" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {dropPhaseLabel(dropProgress.phase)}
+                                {dropProgress.total > 1 ? ` (${Math.min(dropProgress.index || 1, dropProgress.total)}/${dropProgress.total})` : ''}
+                            </Text>
+                        </div>
+                        {dropProgress.name ? (
+                            <Text size={100} style={{ display: 'block', color: 'var(--studio-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginBottom: 7 }} title={dropProgress.name}>
+                                {dropProgress.name}
+                                {dropBytesText ? ` · ${dropBytesText}` : ''}
+                            </Text>
+                        ) : null}
+                        <div className={styles.progressBar}>
+                            {dropProgress.bytesTotal > 0 ? (
+                                <div className={styles.progressFill} style={{ width: `${dropPct}%` }} />
+                            ) : (
+                                <div className={styles.progressSlide} />
+                            )}
+                        </div>
+                    </StudioCard>
+                </div>
+            ) : null}
+
+            {dropToast && !dropProgress ? (
                 <div className={styles.toastWrap}>
                     <StudioCard
                         tone={dropToast.tone === 'error' || dropToast.tone === 'warning' ? 'warn' : dropToast.tone === 'success' ? 'ok' : 'info'}
