@@ -54,12 +54,12 @@ def _plugin_dir(ctx: ServerContext, params: dict | None) -> Path:
 
 
 def _thumbnail_for(ctx: ServerContext, src: Path) -> Path | None:
-    """Return a downscaled thumbnail for ``src``, generating it into the
-    data-root cache on first use. The old GUI scaled pixmaps to card size
-    before caching; full-resolution JPEGs decode at 5-15ms each on the
-    webview main thread, which is what makes fast scrolling stutter."""
+    """Return a crisp HiDPI thumbnail for ``src``, generating it into the
+    data-root cache on first use. Full-resolution 4K PNGs decode slowly on
+    the webview main thread during fast scrolling, while a 720px Lanczos
+    JPEG stays sharp on HiDPI displays and decodes in ~1-2ms."""
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
     except ImportError:
         return None
     cache_dir = ctx.data_root / 'cache' / 'thumbnails'
@@ -67,14 +67,15 @@ def _thumbnail_for(ctx: ServerContext, src: Path) -> Path | None:
     stat = src.stat()
     import hashlib
     digest = hashlib.md5(str(src).encode('utf-8'), usedforsecurity=False).hexdigest()[:16]
-    key = f'{digest}_{int(stat.st_mtime)}_{stat.st_size}.jpg'
+    key = f'{digest}_{int(stat.st_mtime)}_{stat.st_size}_720.jpg'
     dest = cache_dir / key
     if dest.is_file():
         return dest
     try:
-        img = Image.open(src)
-        img.thumbnail((320, 320))
-        img.convert('RGB').save(dest, 'JPEG', quality=82)
+        with Image.open(src) as opened:
+            img = ImageOps.exif_transpose(opened)
+            img.thumbnail((720, 720), Image.Resampling.LANCZOS)
+            img.convert('RGB').save(dest, 'JPEG', quality=90, optimize=True)
         return dest
     except Exception:
         return None
@@ -101,17 +102,22 @@ def _scan(ctx: ServerContext, params: dict | None) -> dict:
     for entry in result['entries']:
         preview = entry.pop('preview_path', '') or ''
         entry['preview'] = None
+        entry['previewFull'] = None
         if preview:
             src_path = Path(preview)
+            full_ref = None
+            if plugin_root and src_path.is_file():
+                try:
+                    rel = src_path.resolve().relative_to(plugin).as_posix()
+                    full_ref = {'rootId': plugin_root, 'relativePath': rel}
+                except ValueError:
+                    pass
+            entry['previewFull'] = full_ref
             thumb = thumbs.get(preview) if src_path.is_file() else None
             if thumb and cache_root:
                 entry['preview'] = {'rootId': cache_root, 'relativePath': thumb.name}
-            elif plugin_root and src_path.is_file():
-                try:
-                    rel = src_path.resolve().relative_to(plugin).as_posix()
-                    entry['preview'] = {'rootId': plugin_root, 'relativePath': rel}
-                except ValueError:
-                    pass
+            elif full_ref:
+                entry['preview'] = full_ref
     result['pluginRootId'] = plugin_root
     return result
 

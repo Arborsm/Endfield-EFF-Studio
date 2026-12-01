@@ -1,14 +1,13 @@
 /**
- * EFF Mod Library: Modern full-viewport split workspace — collapsible character rail,
- * optimistic instant activate/deactivate, segmented status/sort/view toolbar,
- * virtualized 16:10 grid cards & fixed-column virtualized list rows.
+ * EFF Mod Library: Full-viewport split workspace — collapsible character rail,
+ * proportional crisp 4:3 grid cards with ResizeObserver-backed virtualization,
+ * calm status toggles, inline search clear, and virtualized list view.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { invoke } from '@tauri-apps/api/core';
 import {
-    makeStyles,
     Text,
     Button,
     Input,
@@ -32,6 +31,8 @@ import { useAppStore } from '../../stores/appStore';
 import { KeybindEditor } from './KeybindEditor';
 import { PageContainer, StudioCard, StatusPill, PageHeader, StudioSelect } from '../../components/StudioPrimitives';
 import {
+    CloseIcon,
+    ConvertIcon,
     ExternalLinkIcon,
     FolderIcon,
     GridIcon,
@@ -40,193 +41,14 @@ import {
     PlusIcon,
     RefreshIcon,
     SearchIcon,
+    SidebarToggleIcon,
     SparklesIcon,
     TrashIcon,
     ViewerIcon,
-    ConvertIcon,
 } from '../../components/Icons';
+import './library.css';
 
 const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-
-const LIST_GRID_COLS = '48px 96px minmax(0, 1fr) 104px 58px 80px 212px';
-
-const useStyles = makeStyles({
-    toolbar: {
-        display: 'flex',
-        gap: '8px',
-        alignItems: 'center',
-        marginBottom: '12px',
-        flexWrap: 'wrap',
-        flexShrink: 0,
-    },
-    split: {
-        display: 'flex',
-        gap: '14px',
-        flex: 1,
-        minHeight: 0,
-        overflow: 'hidden',
-    },
-    charRail: {
-        width: '212px',
-        flexShrink: 0,
-        height: '100%',
-        minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '8px',
-        backgroundColor: 'var(--studio-card-bg)',
-        border: '1px solid var(--studio-border)',
-        borderRadius: '12px',
-        padding: '10px',
-        overflow: 'hidden',
-    },
-    charList: {
-        flex: 1,
-        minHeight: 0,
-        overflowY: 'auto',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '2px',
-        paddingRight: '2px',
-    },
-    rightCol: {
-        flex: 1,
-        minWidth: 0,
-        minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-    },
-    scrollArea: {
-        flex: 1,
-        minHeight: 0,
-        overflowY: 'auto',
-        position: 'relative',
-        paddingRight: '2px',
-    },
-    gridRow: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        width: '100%',
-        display: 'flex',
-        gap: '12px',
-        padding: '2px 2px 10px',
-    },
-    cover: {
-        position: 'relative',
-        height: '160px',
-        backgroundColor: 'var(--studio-card-subtle)',
-        overflow: 'hidden',
-        flexShrink: 0,
-        cursor: 'pointer',
-    },
-    previewImg: {
-        width: '100%',
-        height: '100%',
-        objectFit: 'cover',
-        objectPosition: '50% 18%',
-        display: 'block',
-    },
-    coverTop: {
-        position: 'absolute',
-        top: '8px',
-        left: '8px',
-        right: '8px',
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        pointerEvents: 'none',
-        gap: '6px',
-    },
-    coverScrim: {
-        position: 'absolute',
-        left: 0,
-        right: 0,
-        bottom: 0,
-        height: '36px',
-        background: 'linear-gradient(to top, rgba(10, 14, 23, 0.56) 0%, rgba(10, 14, 23, 0) 100%)',
-        pointerEvents: 'none',
-    },
-    coverHoverBadge: {
-        position: 'absolute',
-        right: '8px',
-        bottom: '8px',
-        background: 'rgba(15, 23, 42, 0.82)',
-        color: '#F8FAFC',
-        borderRadius: '6px',
-        padding: '2px 7px',
-        fontSize: '11px',
-        fontWeight: 600,
-        pointerEvents: 'none',
-    },
-    cardBody: {
-        padding: '10px 11px',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '5px',
-        flex: 1,
-    },
-    cardTitle: {
-        fontSize: '13px',
-        fontWeight: 600,
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        whiteSpace: 'nowrap',
-        color: 'var(--studio-text)',
-    },
-    cardActions: {
-        display: 'flex',
-        gap: '5px',
-        marginTop: 'auto',
-        paddingTop: '4px',
-        alignItems: 'center',
-        whiteSpace: 'nowrap',
-    },
-    listCard: {
-        flex: 1,
-        minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-    },
-    listHeader: {
-        display: 'grid',
-        gridTemplateColumns: LIST_GRID_COLS,
-        gap: '10px',
-        alignItems: 'center',
-        padding: '8px 12px',
-        borderBottom: '1px solid var(--studio-border)',
-        fontSize: '12px',
-        fontWeight: 600,
-        color: 'var(--studio-text-muted)',
-        flexShrink: 0,
-    },
-    listScroll: {
-        flex: 1,
-        minHeight: 0,
-        overflowY: 'auto',
-        position: 'relative',
-    },
-    listRow: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        width: '100%',
-        height: '56px',
-        display: 'grid',
-        gridTemplateColumns: LIST_GRID_COLS,
-        gap: '10px',
-        alignItems: 'center',
-        padding: '0 12px',
-        borderBottom: '1px solid var(--studio-border)',
-    },
-    ellipsisCell: {
-        minWidth: 0,
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        whiteSpace: 'nowrap',
-    },
-});
 
 export interface ModEntry {
     folder_name: string;
@@ -239,6 +61,7 @@ export interface ModEntry {
     switch_count: number;
     size_mb: number;
     preview: { rootId: string; relativePath: string } | null;
+    previewFull?: { rootId: string; relativePath: string } | null;
     export_state?: string;
     export_stale_reason?: string;
     export_severity?: string;
@@ -252,14 +75,10 @@ function ExportStaleBadge({ entry, t }: { entry: ModEntry; t: (key: string, fall
     return (
         <span
             title={`${entry.export_stale_reason || ''}${entry.exported_at ? ` · exported ${entry.exported_at}` : ''}`}
+            className="lib-cover-pill"
             style={{
                 background: critical ? 'rgba(185, 28, 28, 0.92)' : 'rgba(180, 83, 9, 0.92)',
                 color: '#FFF7ED',
-                borderRadius: 6,
-                padding: '2px 7px',
-                fontSize: 11,
-                fontWeight: 600,
-                whiteSpace: 'nowrap',
             }}
         >
             {critical ? t('library.exportStaleCritical', '需重建') : t('library.exportStaleInfo', '建议重建')}
@@ -279,9 +98,11 @@ interface ScanResult {
 type StatusFilter = 'all' | 'active' | 'archived';
 type SortMode = 'active' | 'name' | 'size' | 'switches';
 
-const CARD_MIN_WIDTH = 228;
-const CARD_ROW_HEIGHT = 272;
-const LIST_ROW_HEIGHT = 56;
+const GRID_GAP = 12;
+const CARD_TARGET_WIDTH = 208;
+const CARD_BODY_HEIGHT = 118;
+const GRID_ROW_PADDING = 14;
+const LIST_ROW_HEIGHT = 58;
 
 async function openLocalPath(path: string): Promise<void> {
     if (!path.trim()) return;
@@ -320,8 +141,7 @@ function recomputeScanSummary(base: ScanResult, entries: ModEntry[]): ScanResult
 }
 
 export function LibraryPage() {
-    const styles = useStyles();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const navigate = useNavigate();
     const settings = useAppStore((s) => s.settings);
     const updateSettings = useAppStore((s) => s.updateSettings);
@@ -349,9 +169,10 @@ export function LibraryPage() {
     const [importOpen, setImportOpen] = useState(false);
     const [importPath, setImportPath] = useState('');
     const [busy, setBusy] = useState(false);
-    const scrollRef = useRef<HTMLDivElement>(null);
+
+    const [gridEl, setGridEl] = useState<HTMLDivElement | null>(null);
     const listScrollRef = useRef<HTMLDivElement>(null);
-    const [columns, setColumns] = useState(4);
+    const [gridLayout, setGridLayout] = useState({ columns: 4, coverHeight: 168 });
 
     const refresh = useCallback(
         (force = false) => {
@@ -369,7 +190,6 @@ export function LibraryPage() {
         refresh(false);
     }, [refresh]);
 
-    // Apply backend-pushed snapshot directly without triggering a redundant round-trip rescan!
     useEffect(() => {
         return onNotification('mods.changed', (payload) => {
             const data = payload as Partial<ScanResult> | undefined;
@@ -382,15 +202,25 @@ export function LibraryPage() {
         });
     }, [refresh]);
 
+    // Callback-ref driven ResizeObserver guarantees measurement even after async scan mounts the grid.
     useEffect(() => {
-        const el = scrollRef.current;
-        if (!el || viewMode !== 'grid') return;
-        const updateCols = () => setColumns(Math.max(2, Math.min(6, Math.floor(el.clientWidth / CARD_MIN_WIDTH))));
-        updateCols();
-        const observer = new ResizeObserver(updateCols);
-        observer.observe(el);
+        if (!gridEl || viewMode !== 'grid') return undefined;
+        const measure = () => {
+            const width = Math.max(320, gridEl.clientWidth - 6);
+            const nextCols = Math.max(2, Math.floor((width + GRID_GAP) / (CARD_TARGET_WIDTH + GRID_GAP)));
+            const cardW = (width - GRID_GAP * (nextCols - 1)) / nextCols;
+            const nextCoverH = Math.round(Math.max(150, Math.min(206, cardW * 0.76)));
+            setGridLayout((prev) =>
+                prev.columns === nextCols && prev.coverHeight === nextCoverH
+                    ? prev
+                    : { columns: nextCols, coverHeight: nextCoverH },
+            );
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(gridEl);
         return () => observer.disconnect();
-    }, [viewMode, showCharRail]);
+    }, [gridEl, viewMode]);
 
     const runImport = async () => {
         const trimmed = importPath.trim().replace(/^"|"$/g, '');
@@ -471,38 +301,59 @@ export function LibraryPage() {
             if (e.active) cur.hasActive = true;
             map.set(e.char_display, cur);
         }
-        const all = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+        const all = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], i18n.language));
         const q = charSearch.trim().toLowerCase();
         if (!q) return all;
         return all.filter(([name]) => name.toLowerCase().includes(q));
-    }, [scan, charSearch]);
+    }, [scan, charSearch, i18n.language]);
 
-    const filtered = useMemo(() => {
+    const scopedByCharAndQuery = useMemo(() => {
         let entries = scan?.entries ?? [];
         if (charFilter) entries = entries.filter((e) => e.char_display === charFilter);
-        if (statusFilter === 'active') entries = entries.filter((e) => e.active);
-        else if (statusFilter === 'archived') entries = entries.filter((e) => !e.active);
-
         const q = query.trim().toLowerCase();
         if (q) {
             entries = entries.filter(
                 (e) => e.folder_name.toLowerCase().includes(q) || e.char_display.toLowerCase().includes(q),
             );
         }
+        return entries;
+    }, [scan, charFilter, query]);
+
+    const statusCounts = useMemo(() => {
+        let active = 0;
+        for (const e of scopedByCharAndQuery) {
+            if (e.active) active++;
+        }
+        return {
+            all: scopedByCharAndQuery.length,
+            active,
+            archived: scopedByCharAndQuery.length - active,
+        };
+    }, [scopedByCharAndQuery]);
+
+    const filtered = useMemo(() => {
+        let entries = scopedByCharAndQuery;
+        if (statusFilter === 'active') entries = entries.filter((e) => e.active);
+        else if (statusFilter === 'archived') entries = entries.filter((e) => !e.active);
 
         const sorted = [...entries];
         sorted.sort((a, b) => {
             if (sortMode === 'active') {
                 if (a.active !== b.active) return a.active ? -1 : 1;
-                const ch = a.char_display.localeCompare(b.char_display);
-                return ch !== 0 ? ch : a.folder_name.localeCompare(b.folder_name);
+                const ch = a.char_display.localeCompare(b.char_display, i18n.language);
+                return ch !== 0 ? ch : a.folder_name.localeCompare(b.folder_name, i18n.language);
             }
             if (sortMode === 'size') return b.size_mb - a.size_mb;
-            if (sortMode === 'switches') return b.switch_count - a.switch_count || a.folder_name.localeCompare(b.folder_name);
-            return a.folder_name.localeCompare(b.folder_name);
+            if (sortMode === 'switches') {
+                return b.switch_count - a.switch_count || a.folder_name.localeCompare(b.folder_name, i18n.language);
+            }
+            return a.folder_name.localeCompare(b.folder_name, i18n.language);
         });
         return sorted;
-    }, [scan, query, charFilter, statusFilter, sortMode]);
+    }, [scopedByCharAndQuery, statusFilter, sortMode, i18n.language]);
+
+    const { columns, coverHeight } = gridLayout;
+    const rowHeight = coverHeight + CARD_BODY_HEIGHT + GRID_ROW_PADDING;
 
     const rows = useMemo(() => {
         const result: ModEntry[][] = [];
@@ -514,10 +365,14 @@ export function LibraryPage() {
 
     const gridVirtualizer = useVirtualizer({
         count: rows.length,
-        getScrollElement: () => scrollRef.current,
-        estimateSize: () => CARD_ROW_HEIGHT,
+        getScrollElement: () => gridEl,
+        estimateSize: () => rowHeight,
         overscan: 4,
     });
+
+    useEffect(() => {
+        gridVirtualizer.measure();
+    }, [rowHeight, columns, gridVirtualizer]);
 
     const listVirtualizer = useVirtualizer({
         count: filtered.length,
@@ -525,6 +380,14 @@ export function LibraryPage() {
         estimateSize: () => LIST_ROW_HEIGHT,
         overscan: 10,
     });
+
+    const hasActiveFilters = Boolean(query.trim() || charFilter || statusFilter !== 'all');
+    const resetFilters = () => {
+        setQuery('');
+        setCharFilter('');
+        setCharSearch('');
+        setStatusFilter('all');
+    };
 
     const act = async (method: string, entry: ModEntry, extra: Record<string, unknown> = {}) => {
         const key = entry.folder_name;
@@ -613,8 +476,10 @@ export function LibraryPage() {
                 badge={
                     scan ? (
                         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                            <StatusPill tone="info">
-                                {filtered.length} / {scan.entries.length}
+                            <StatusPill tone="neutral">
+                                {filtered.length === scan.entries.length
+                                    ? scan.entries.length
+                                    : `${filtered.length} / ${scan.entries.length}`}
                             </StatusPill>
                             <StatusPill tone={scan.active_count > 0 ? 'success' : 'neutral'}>
                                 {t('library.activeCount', '激活中')} {scan.active_count}
@@ -635,10 +500,13 @@ export function LibraryPage() {
                         <Button size="small" icon={<ConvertIcon size={14} />} disabled={busy} onClick={() => void runEfmiBatch()}>
                             {t('library.efmiBatch', '批量转换 EFMI')}
                         </Button>
-                        <Button size="small" onClick={() => setShowCharRail((v) => !v)}>
-                            {showCharRail ? t('library.hideChars', '收起角色') : t('library.showChars', '展开角色')}
-                        </Button>
-                        <Button size="small" icon={<RefreshIcon size={14} />} onClick={() => refresh(true)} disabled={scanning} />
+                        <Button
+                            size="small"
+                            icon={<RefreshIcon size={14} className={scanning ? 'lib-spin' : undefined} />}
+                            onClick={() => refresh(true)}
+                            disabled={scanning}
+                            title={t('deps.probe', '刷新')}
+                        />
                         <Button
                             size="small"
                             appearance="primary"
@@ -663,7 +531,18 @@ export function LibraryPage() {
             ) : null}
 
             {/* Unified Filter Toolbar */}
-            <div className={styles.toolbar}>
+            <div className="lib-toolbar">
+                <button
+                    type="button"
+                    className="lib-rail-toggle"
+                    aria-pressed={showCharRail}
+                    title={showCharRail ? t('library.hideChars', '收起角色') : t('library.showChars', '展开角色')}
+                    aria-label={showCharRail ? t('library.hideChars', '收起角色') : t('library.showChars', '展开角色')}
+                    onClick={() => setShowCharRail((v) => !v)}
+                >
+                    <SidebarToggleIcon size={15} />
+                </button>
+
                 <div className="studio-seg-group" role="group">
                     {(['all', 'active', 'archived'] as const).map((st) => {
                         const label =
@@ -679,20 +558,41 @@ export function LibraryPage() {
                                 className={`studio-seg-btn ${statusFilter === st ? 'studio-seg-btn-active' : ''}`}
                                 onClick={() => setStatusFilter(st)}
                             >
-                                {label}
+                                <span>{label}</span>
+                                <span className="lib-seg-count">{statusCounts[st]}</span>
                             </button>
                         );
                     })}
                 </div>
 
-                <Input
-                    size="small"
-                    contentBefore={<SearchIcon size={13} />}
-                    placeholder={t('library.search', '搜索模组…')}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    style={{ flex: '1 1 200px', minWidth: 180, maxWidth: 340 }}
-                />
+                <label className="lib-search-box">
+                    <SearchIcon size={13} className="lib-search-icon" />
+                    <input
+                        type="text"
+                        aria-label={t('library.search', '搜索模组…')}
+                        placeholder={t('library.search', '搜索模组…')}
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Escape' && query) {
+                                e.preventDefault();
+                                setQuery('');
+                            }
+                        }}
+                    />
+                    {query ? (
+                        <button
+                            type="button"
+                            className="lib-search-clear"
+                            aria-label={t('common.clear', '清除')}
+                            onClick={() => setQuery('')}
+                        >
+                            <CloseIcon size={12} />
+                        </button>
+                    ) : null}
+                </label>
+
+                <div className="lib-toolbar-spacer" />
 
                 <StudioSelect
                     size="small"
@@ -706,8 +606,6 @@ export function LibraryPage() {
                         { value: 'switches', label: t('library.sortSwitches', '按键最多') },
                     ]}
                 />
-
-                <div style={{ flex: 1 }} />
 
                 <div className="studio-seg-group" role="group">
                     <button
@@ -775,83 +673,99 @@ export function LibraryPage() {
             ) : null}
 
             {/* Split Workspace: Left Character Rail + Right Virtualized Content */}
-            <div className={styles.split}>
+            <div className="lib-split">
                 {showCharRail ? (
-                    <aside className={styles.charRail}>
-                        <Input
-                            size="small"
-                            contentBefore={<SearchIcon size={12} />}
-                            placeholder={t('library.searchChar', '筛选角色…')}
-                            value={charSearch}
-                            onChange={(e) => setCharSearch(e.target.value)}
-                            style={{ flexShrink: 0 }}
-                        />
-                        <div className={styles.charList}>
+                    <aside className="lib-char-rail">
+                        <label className="lib-char-search">
+                            <SearchIcon size={12} className="lib-search-icon" />
+                            <input
+                                type="text"
+                                aria-label={t('library.searchChar', '筛选角色…')}
+                                placeholder={t('library.searchChar', '筛选角色…')}
+                                value={charSearch}
+                                onChange={(e) => setCharSearch(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Escape' && charSearch) {
+                                        e.preventDefault();
+                                        setCharSearch('');
+                                    }
+                                }}
+                            />
+                            {charSearch ? (
+                                <button
+                                    type="button"
+                                    className="lib-search-clear"
+                                    aria-label={t('common.clear', '清除')}
+                                    onClick={() => setCharSearch('')}
+                                >
+                                    <CloseIcon size={11} />
+                                </button>
+                            ) : null}
+                        </label>
+                        <div className="lib-char-list">
                             <button
                                 type="button"
-                                className={`studio-rail-btn ${charFilter === '' ? 'studio-rail-btn-active' : ''}`}
+                                className="lib-char-item"
+                                aria-pressed={charFilter === ''}
                                 onClick={() => setCharFilter('')}
                             >
-                                <span style={{ flex: 1 }}>{t('library.allChars', '全部角色')}</span>
-                                <span style={{ fontSize: 11, color: 'var(--studio-text-muted)' }}>
-                                    {scan?.entries.length ?? 0}
+                                <span className="lib-char-item-main">
+                                    <span className="lib-char-item-name">{t('library.allChars', '全部角色')}</span>
                                 </span>
+                                <span className="lib-char-count">{scan?.entries.length ?? 0}</span>
                             </button>
                             {charStats.map(([name, info]) => (
                                 <button
                                     key={name}
                                     type="button"
-                                    className={`studio-rail-btn ${charFilter === name ? 'studio-rail-btn-active' : ''}`}
+                                    className="lib-char-item"
+                                    title={name}
+                                    aria-pressed={charFilter === name}
                                     onClick={() => setCharFilter(name)}
                                 >
-                                    {info.hasActive ? (
-                                        <span
-                                            style={{
-                                                width: 7,
-                                                height: 7,
-                                                borderRadius: '50%',
-                                                backgroundColor: '#22C55E',
-                                                flexShrink: 0,
-                                            }}
-                                        />
-                                    ) : null}
-                                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {name}
+                                    <span className="lib-char-item-main">
+                                        {info.hasActive ? <span className="lib-char-dot" aria-hidden="true" /> : null}
+                                        <span className="lib-char-item-name">{name}</span>
                                     </span>
-                                    <span style={{ fontSize: 11, color: 'var(--studio-text-muted)' }}>{info.count}</span>
+                                    <span className="lib-char-count">{info.count}</span>
                                 </button>
                             ))}
                         </div>
                     </aside>
                 ) : null}
 
-                <div className={styles.rightCol}>
+                <div className="lib-right-col">
                     {scan == null ? (
                         <div style={{ padding: 56, textAlign: 'center' }}>
                             <Spinner />
                         </div>
                     ) : filtered.length === 0 ? (
-                        <StudioCard padding="40px 20px" style={{ textAlign: 'center' }}>
+                        <StudioCard padding="0" className="lib-empty-card">
                             <Text size={300} style={{ color: 'var(--studio-text-muted)' }}>
                                 {t('library.emptyFilter', '没有符合当前筛选条件的模组')}
                             </Text>
+                            {hasActiveFilters ? (
+                                <Button size="small" onClick={resetFilters}>
+                                    {t('library.clearFilters', '重置筛选')}
+                                </Button>
+                            ) : null}
                         </StudioCard>
                     ) : viewMode === 'grid' ? (
-                        <div className={styles.scrollArea} ref={scrollRef}>
+                        <div className="lib-scroll-area" ref={setGridEl}>
                             <div style={{ height: gridVirtualizer.getTotalSize(), position: 'relative' }}>
                                 {gridVirtualizer.getVirtualItems().map((vRow) => {
                                     const rowEntries = rows[vRow.index];
                                     return (
                                         <div
                                             key={vRow.key}
-                                            className={styles.gridRow}
-                                            style={{ transform: `translateY(${vRow.start}px)`, height: CARD_ROW_HEIGHT }}
+                                            className="lib-grid-row"
+                                            style={{ transform: `translateY(${vRow.start}px)`, height: rowHeight }}
                                         >
                                             {rowEntries.map((entry) => (
                                                 <ModCard
                                                     key={entry.folder_name}
                                                     entry={entry}
-                                                    styles={styles}
+                                                    coverHeight={coverHeight}
                                                     selected={selectedFolder === entry.folder_name}
                                                     pending={Boolean(pendingFolders[entry.folder_name])}
                                                     onSelect={() => setSelectedFolder(entry.folder_name)}
@@ -876,8 +790,8 @@ export function LibraryPage() {
                             </div>
                         </div>
                     ) : (
-                        <StudioCard padding="0" className={styles.listCard}>
-                            <div className={styles.listHeader}>
+                        <StudioCard padding="0" className="lib-list-card">
+                            <div className="lib-list-header">
                                 <span>{t('library.colPreview', '预览')}</span>
                                 <span>{t('workspace.character', '角色')}</span>
                                 <span>{t('library.colName', '模组名称')}</span>
@@ -886,22 +800,25 @@ export function LibraryPage() {
                                 <span>{t('library.colSize', '大小')}</span>
                                 <span>{t('home.colAction', '操作')}</span>
                             </div>
-                            <div className={styles.listScroll} ref={listScrollRef}>
+                            <div className="lib-list-scroll" ref={listScrollRef}>
                                 <div style={{ height: listVirtualizer.getTotalSize(), position: 'relative' }}>
                                     {listVirtualizer.getVirtualItems().map((vRow) => {
                                         const entry = filtered[vRow.index];
                                         const previewUrl = entry.preview
                                             ? studioFileUrl(entry.preview.rootId, entry.preview.relativePath)
                                             : null;
+                                        const fullUrl = entry.previewFull
+                                            ? studioFileUrl(entry.previewFull.rootId, entry.previewFull.relativePath)
+                                            : previewUrl;
                                         const pending = Boolean(pendingFolders[entry.folder_name]);
                                         return (
                                             <div
                                                 key={entry.folder_name}
-                                                className={styles.listRow}
+                                                className="lib-list-row"
                                                 style={{
                                                     transform: `translateY(${vRow.start}px)`,
                                                     backgroundColor: entry.active
-                                                        ? 'rgba(34, 197, 94, 0.06)'
+                                                        ? 'rgba(16, 185, 129, 0.06)'
                                                         : vRow.index % 2 === 1
                                                           ? 'var(--studio-card-subtle)'
                                                           : undefined,
@@ -910,13 +827,13 @@ export function LibraryPage() {
                                                 <div>
                                                     <ListThumb
                                                         url={previewUrl}
-                                                        onClick={() => previewUrl && setLightbox({ title: entry.folder_name, url: previewUrl })}
+                                                        onClick={() => fullUrl && setLightbox({ title: entry.folder_name, url: fullUrl })}
                                                     />
                                                 </div>
-                                                <div className={styles.ellipsisCell} title={entry.char_display}>
+                                                <div className="lib-ellipsis" title={entry.char_display}>
                                                     <span style={{ fontSize: 12.5 }}>{entry.char_display}</span>
                                                 </div>
-                                                <div className={styles.ellipsisCell} title={entry.folder_name}>
+                                                <div className="lib-ellipsis" title={entry.folder_name}>
                                                     <span style={{ fontSize: 12.5, fontWeight: 600 }}>{entry.folder_name}</span>
                                                 </div>
                                                 <div style={{ display: 'flex', gap: 4, alignItems: 'center', minWidth: 0 }}>
@@ -928,55 +845,67 @@ export function LibraryPage() {
                                                               : t('library.archived', '已归档')}
                                                     </StatusPill>
                                                 </div>
-                                                <div style={{ fontSize: 12 }}>{entry.switch_count || '—'}</div>
-                                                <div style={{ fontSize: 12 }}>{entry.size_mb.toFixed(1)} MB</div>
+                                                <div className="lib-tabular" style={{ fontSize: 12 }}>
+                                                    {entry.switch_count || '—'}
+                                                </div>
+                                                <div className="lib-tabular" style={{ fontSize: 12 }}>
+                                                    {entry.size_mb.toFixed(1)} MB
+                                                </div>
                                                 <div style={{ display: 'flex', gap: 5, alignItems: 'center', whiteSpace: 'nowrap' }}>
-                                                    {entry.active ? (
-                                                        <Button
-                                                            size="small"
-                                                            disabled={pending}
-                                                            onClick={() => void act('library.deactivate', entry)}
-                                                            style={{ minWidth: 64, whiteSpace: 'nowrap' }}
-                                                        >
-                                                            {pending ? <Spinner size="extra-tiny" /> : t('library.deactivate', '停用')}
-                                                        </Button>
-                                                    ) : (
-                                                        <Button
-                                                            size="small"
-                                                            appearance="primary"
-                                                            disabled={pending}
-                                                            onClick={() => void act('library.activate', entry)}
-                                                            style={{ minWidth: 64, whiteSpace: 'nowrap' }}
-                                                        >
-                                                            {pending ? <Spinner size="extra-tiny" /> : t('library.activate', '激活')}
-                                                        </Button>
-                                                    )}
-                                                    <Button
-                                                        size="small"
-                                                        icon={<ViewerIcon size={13} />}
+                                                    <button
+                                                        type="button"
+                                                        className="lib-toggle-btn"
+                                                        data-active={entry.active}
+                                                        disabled={pending}
+                                                        style={{ flex: 'none', minWidth: 66 }}
+                                                        onClick={() => void act(entry.active ? 'library.deactivate' : 'library.activate', entry)}
+                                                    >
+                                                        {pending ? (
+                                                            <Spinner size="extra-tiny" />
+                                                        ) : entry.active ? (
+                                                            t('library.deactivate', '停用')
+                                                        ) : (
+                                                            t('library.activate', '激活')
+                                                        )}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="lib-icon-action"
                                                         onClick={() => openInViewer(entry)}
                                                         title={t('library.preview3d', '在 3D 查看器中打开')}
-                                                    />
-                                                    <Button
-                                                        size="small"
-                                                        icon={<KeyIcon size={13} />}
+                                                        aria-label={t('library.preview3d', '在 3D 查看器中打开')}
+                                                    >
+                                                        <ViewerIcon size={14} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="lib-icon-action"
                                                         disabled={entry.switch_count <= 0}
                                                         onClick={() => setKeybindTarget(entry)}
                                                         title={t('library.keybinds', '键位')}
-                                                    />
-                                                    <Button
-                                                        size="small"
-                                                        icon={<ExternalLinkIcon size={13} />}
+                                                        aria-label={t('library.keybinds', '键位')}
+                                                    >
+                                                        <KeyIcon size={14} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="lib-icon-action"
                                                         disabled={!entry.path}
                                                         onClick={() => void openLocalPath(entry.path || '')}
                                                         title={t('library.openDir', '打开目录')}
-                                                    />
-                                                    <Button
-                                                        size="small"
-                                                        icon={<TrashIcon size={13} />}
+                                                        aria-label={t('library.openDir', '打开目录')}
+                                                    >
+                                                        <ExternalLinkIcon size={14} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="lib-icon-action"
                                                         onClick={() => setDeleteTarget(entry)}
                                                         title={t('library.deleteTitle', '删除')}
-                                                    />
+                                                        aria-label={t('library.deleteTitle', '删除')}
+                                                    >
+                                                        <TrashIcon size={14} />
+                                                    </button>
                                                 </div>
                                             </div>
                                         );
@@ -1018,7 +947,7 @@ export function LibraryPage() {
             </Dialog>
 
             <Dialog open={lightbox != null} onOpenChange={(_, d) => !d.open && setLightbox(null)}>
-                <DialogSurface style={{ maxWidth: 860, width: '90vw' }}>
+                <DialogSurface style={{ maxWidth: 880, width: '90vw' }}>
                     <DialogBody>
                         <DialogTitle>{lightbox?.title}</DialogTitle>
                         <DialogContent style={{ textAlign: 'center' }}>
@@ -1026,7 +955,7 @@ export function LibraryPage() {
                                 <img
                                     src={lightbox.url}
                                     alt={lightbox.title}
-                                    style={{ maxWidth: '100%', maxHeight: '70vh', borderRadius: 8 }}
+                                    style={{ maxWidth: '100%', maxHeight: '72vh', borderRadius: 10 }}
                                 />
                             ) : null}
                         </DialogContent>
@@ -1051,18 +980,18 @@ function ListThumb({ url, onClick }: { url: string | null; onClick: () => void }
         return (
             <div
                 style={{
-                    width: 38,
-                    height: 38,
-                    borderRadius: 6,
+                    width: 42,
+                    height: 42,
+                    borderRadius: 7,
                     backgroundColor: 'var(--studio-card-subtle)',
+                    border: '1px solid var(--studio-border)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     color: 'var(--studio-text-muted)',
-                    fontSize: 11,
                 }}
             >
-                —
+                <FolderIcon size={16} />
             </div>
         );
     }
@@ -1074,9 +1003,10 @@ function ListThumb({ url, onClick }: { url: string | null; onClick: () => void }
             onError={() => setErr(true)}
             onClick={onClick}
             style={{
-                width: 38,
-                height: 38,
-                borderRadius: 6,
+                width: 42,
+                height: 42,
+                borderRadius: 7,
+                border: '1px solid var(--studio-border)',
                 objectFit: 'cover',
                 objectPosition: '50% 18%',
                 cursor: 'pointer',
@@ -1088,7 +1018,7 @@ function ListThumb({ url, onClick }: { url: string | null; onClick: () => void }
 
 function ModCard({
     entry,
-    styles,
+    coverHeight,
     selected,
     pending,
     onSelect,
@@ -1102,7 +1032,7 @@ function ModCard({
     onLightbox,
 }: {
     entry: ModEntry;
-    styles: Record<string, string>;
+    coverHeight: number;
     selected: boolean;
     pending: boolean;
     onSelect: () => void;
@@ -1118,31 +1048,30 @@ function ModCard({
     const { t } = useTranslation();
     const [imgError, setImgError] = useState(false);
     const previewUrl = entry.preview && !imgError ? studioFileUrl(entry.preview.rootId, entry.preview.relativePath) : null;
-
-    const border = selected
-        ? '2px solid #3B82F6'
-        : entry.active
-          ? '1.5px solid #22C55E'
-          : '1px solid var(--studio-border)';
+    const fullUrl = entry.previewFull && !imgError
+        ? studioFileUrl(entry.previewFull.rootId, entry.previewFull.relativePath)
+        : previewUrl;
 
     return (
         <div
-            className="studio-mod-card"
-            style={{ flex: '1 1 0', minWidth: 0, border }}
+            className="lib-card"
+            data-active={entry.active}
+            data-selected={selected}
             onClick={onSelect}
         >
             <div
-                className={styles.cover}
+                className="lib-cover"
+                style={{ height: coverHeight }}
                 onClick={(e) => {
-                    if (previewUrl) {
+                    if (fullUrl) {
                         e.stopPropagation();
-                        onLightbox(previewUrl);
+                        onLightbox(fullUrl);
                     }
                 }}
             >
                 {previewUrl ? (
                     <img
-                        className={`${styles.previewImg} studio-cover-img`}
+                        className="lib-cover-img"
                         src={previewUrl}
                         loading="lazy"
                         decoding="async"
@@ -1150,47 +1079,17 @@ function ModCard({
                         alt=""
                     />
                 ) : (
-                    <div
-                        style={{
-                            width: '100%',
-                            height: '100%',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            color: 'var(--studio-text-muted)',
-                            fontSize: 12,
-                        }}
-                    >
-                        {t('library.noPreview', '暂无预览图')}
+                    <div className="lib-cover-empty">
+                        <FolderIcon size={24} />
+                        <span>{t('library.noPreview', '暂无预览图')}</span>
                     </div>
                 )}
-                <div className={styles.coverScrim} />
-                <div className={styles.coverTop}>
-                    <span
-                        style={{
-                            background: 'rgba(15, 23, 42, 0.78)',
-                            backdropFilter: 'blur(6px)',
-                            color: '#F8FAFC',
-                            borderRadius: 6,
-                            padding: '2px 7px',
-                            fontSize: 11,
-                            fontWeight: 600,
-                        }}
-                    >
-                        {entry.char_display}
-                    </span>
-                    <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                <div className="lib-cover-top">
+                    <span className="lib-cover-pill lib-cover-pill-char">{entry.char_display}</span>
+                    <div className="lib-cover-badges">
                         {entry.active ? (
-                            <span
-                                style={{
-                                    background: 'rgba(21, 128, 61, 0.92)',
-                                    color: '#ECFDF5',
-                                    borderRadius: 6,
-                                    padding: '2px 7px',
-                                    fontSize: 11,
-                                    fontWeight: 600,
-                                }}
-                            >
+                            <span className="lib-cover-pill lib-cover-pill-active">
+                                <span className="lib-cover-active-dot" aria-hidden="true" />
                                 {t('library.active', '已激活')}
                             </span>
                         ) : null}
@@ -1198,59 +1097,69 @@ function ModCard({
                     </div>
                 </div>
                 {previewUrl ? (
-                    <span className={`${styles.coverHoverBadge} studio-cover-hover`}>
-                        {t('library.quickPreview', '点击放大')}
-                    </span>
+                    <span className="lib-cover-zoom">{t('library.quickPreview', '点击放大')}</span>
                 ) : null}
             </div>
 
-            <div className={styles.cardBody}>
-                <div className={styles.cardTitle} title={entry.folder_name}>
+            <div className="lib-card-body">
+                <div className="lib-card-title" title={entry.folder_name}>
                     {entry.folder_name}
                 </div>
-                <Text size={100} style={{ color: 'var(--studio-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {entry.size_mb.toFixed(1)} MB
-                    {entry.switch_count > 0 ? ` · ${entry.switch_count} ${t('library.keybinds', '键位')}` : ''}
-                    {!entry.active && entry.in_mods ? ` · ${t('library.inMods', '已安装')}` : ''}
-                </Text>
+                <div className="lib-card-meta">
+                    <span>{entry.size_mb.toFixed(1)} MB</span>
+                    {entry.switch_count > 0 ? (
+                        <span>· {entry.switch_count} {t('library.keybinds', '键位')}</span>
+                    ) : null}
+                    {!entry.active && entry.in_mods ? (
+                        <span>· {t('library.inMods', '已安装')}</span>
+                    ) : null}
+                </div>
 
-                <div className={styles.cardActions} onClick={(e) => e.stopPropagation()}>
-                    {entry.active ? (
-                        <Button
-                            size="small"
-                            disabled={pending}
-                            style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap' }}
-                            onClick={onDeactivate}
-                        >
-                            {pending ? <Spinner size="extra-tiny" /> : t('library.deactivate', '停用')}
-                        </Button>
-                    ) : (
-                        <Button
-                            size="small"
-                            appearance="primary"
-                            disabled={pending}
-                            style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap' }}
-                            onClick={onActivate}
-                        >
-                            {pending ? <Spinner size="extra-tiny" /> : t('library.activate', '激活')}
-                        </Button>
-                    )}
-                    <Button
-                        size="small"
-                        icon={<ViewerIcon size={14} />}
+                <div className="lib-card-actions" onClick={(e) => e.stopPropagation()}>
+                    <button
+                        type="button"
+                        className="lib-toggle-btn"
+                        data-active={entry.active}
+                        disabled={pending}
+                        onClick={entry.active ? onDeactivate : onActivate}
+                    >
+                        {pending ? (
+                            <Spinner size="extra-tiny" />
+                        ) : entry.active ? (
+                            t('library.deactivate', '停用')
+                        ) : (
+                            t('library.activate', '激活')
+                        )}
+                    </button>
+                    <button
+                        type="button"
+                        className="lib-icon-action"
                         onClick={onPreview3d}
                         title={t('library.preview3d', '在 3D 查看器中打开')}
-                    />
-                    <Button
-                        size="small"
-                        icon={<KeyIcon size={14} />}
+                        aria-label={t('library.preview3d', '在 3D 查看器中打开')}
+                    >
+                        <ViewerIcon size={14} />
+                    </button>
+                    <button
+                        type="button"
+                        className="lib-icon-action"
                         disabled={entry.switch_count <= 0}
                         onClick={onKeybind}
                         title={t('library.keybinds', '键位')}
-                    />
+                        aria-label={t('library.keybinds', '键位')}
+                    >
+                        <KeyIcon size={14} />
+                    </button>
                     <Menu>
                         <MenuTrigger disableButtonEnhancement>
-                            <Button size="small">⋯</Button>
+                            <button
+                                type="button"
+                                className="lib-icon-action"
+                                aria-label={t('common.more', '更多')}
+                                title={t('common.more', '更多')}
+                            >
+                                ⋯
+                            </button>
                         </MenuTrigger>
                         <MenuPopover>
                             <MenuList>
