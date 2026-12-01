@@ -1,4 +1,6 @@
-﻿# Endfield EFF Studio v1.0.7
+﻿# Endfield EFF Studio for Linux
+
+ 这是一个将原工具迁移到Linux平台的尝试。
 
 **中文** | [English](README.md)
 

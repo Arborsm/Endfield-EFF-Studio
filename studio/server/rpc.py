@@ -10,6 +10,9 @@ Protocol rules (see docs/studio-tauri-rewrite-plan.md section 3.1):
 """
 from __future__ import annotations
 
+import os
+import traceback
+
 import json
 from typing import Any, BinaryIO, Callable, Dict, Iterator, Mapping, Optional
 
@@ -141,5 +144,13 @@ def dispatch(methods: Mapping[str, MethodHandler], request: Any) -> Optional[Dic
     except JsonRpcError as exc:
         return respond(error=exc)
     except Exception as exc:  # noqa: BLE001 - top-level guard, reported to caller
+        debug_file = os.environ.get('STUDIO_DEBUG_TRACEBACK_FILE')
+        if debug_file:
+            try:
+                with open(debug_file, 'a', encoding='utf-8') as stream:
+                    stream.write(f'\n[{method}]\n')
+                    traceback.print_exc(file=stream)
+            except OSError:
+                pass
         return respond(error=JsonRpcError(INTERNAL_ERROR, f'internal error: {exc}'))
     return respond(result=result)

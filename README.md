@@ -1,4 +1,6 @@
-# Endfield EFF Studio v1.0.7
+# Endfield EFF Studio For Linux
+
+This is an attempt to migrate the tool to Linux platform.
 
 **English** | [中文文档](README.zh-CN.md)
 

@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### 变更
+- **合并 upstream v1.0.9**：引入查看器 DDS 贴图/分阶段加载、pythonnet 进程内资产导出、NPC/设施导出与骨骼修复。Linux 侧保留 Wine 边界：`viewer_index` 在 Windows 使用 pythonnet 进程内导出，非 Windows 仍走 Wine 的 AnimeStudio CLI；`viewer_facilities`/`viewer_npcs` 在非 Windows 给出明确「需要 Windows」提示；前端 vitest 仅收集 `src/**/*.test.ts`（上游 `e2e/pathshape.check.test.ts` 依赖本机绝对路径）。
+
 ### 新增
 - **Linux 导出流程**：EFMI→EFF 转换不再要求 Windows 宿主——CLI 编排、`bone_slots` 与非 Blender 阶段在 Linux 原生运行，Blender 5.2 Windows 便携版、AnimeStudio 与 `texconv.exe` 通过 Wine 执行。新增 `studio/platform_compat.py` 统一宿主/Wine 边界（PE 探测、按前缀解析盘符与 `Z:\` 路径互转、JSON job 文件的路径转换、子进程环境变量转换、无显示器时的 `xvfb-run` 包装）。可用 `EFMI2EFF_DEPS_DIR` 直接复用 Windows 工具链，详情见 `docs/linux.md`。
 
@@ -19,6 +22,22 @@
 - **跨平台路径**：data root / launcher 配置 / EFF 资源目录改用 XDG 位置（Windows 仍优先 `%APPDATA%`/`%LOCALAPPDATA%`），插件目录与 AnimStudio/Blender 探测在 Linux 下可用。
 - **依赖探测**：Blender 校验改用跨平台执行器，Wine 下自动放宽超时；原生 Linux Blender 会被明确拒绝并给出原因，而不是在导出阶段崩溃。
 - **测试基线**：新增根 `conftest.py` 与 `tests/__init__.py`，修复 `tests._bootstrap` 收集失败，`scripts/research` 下的 bpy 专用脚本不再被收集。
+
+## [1.0.9] - 2026-12-01
+
+### 新增
+- **查看器支持 DDS 压缩贴图**：BC1–BC7 压缩格式直接解码渲染，模组包里带 .dds 贴图的材质不再丢图。
+- **查看器分阶段加载提示**：加载模组包时按"读取信息 / 解码网格 / 加载贴图材质"三个阶段显示实时进度，替代单一转圈。
+- **NPC/资产导出进程化**：官方资产导出改由 pythonnet 进程内执行，不再中转 PowerShell 脚本桥，导出更快且报错可见。
+
+### 修复
+- **已入库的禁用模组包可在查看器打开**：模组库存档包（`mod.ini.off`）此前无法加载；部件现在携带源资产标识，角色包可正确挂接随从/武器骨骼。
+- **查看器骨骼修复**：重建 skeleton rest world 矩阵、装饰物按 hide 窗口门控、道具材质装配修正。
+- **EFMI 大 INI 检测漏判**：模组扫描不再截断 16 KiB——超大 mod.ini 的 mod 此前会被判成非 EFMI 而跳过。
+- **资产索引扫描**：prefab 目录前缀单次正则匹配+去重，索引扫描更快且不重复。
+
+### 移除
+- 旧版 PySide 桌面 GUI（`studio/gui`）及其打包管线——界面已完全由 Tauri 桌面端承载；nightly 构建同步切换到 Tauri 打包脚本。
 
 ## [1.0.8] - 2026-11-30
 

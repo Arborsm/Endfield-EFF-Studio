@@ -97,6 +97,7 @@ export interface StageOptions {
 }
 
 export interface EffSceneHandle {
+    renderer: THREE.WebGLRenderer;
     setPartVisible: (name: string, visible: boolean) => void;
     setMorphInfluence: (name: string, value: number) => void;
     resetMorphs: () => void;
@@ -190,19 +191,23 @@ export function EffScene({
     onReady,
     onStats,
     onPlayback,
+    onProgressFrame,
 }: {
     parts: ScenePart[];
     materials: THREE.Material[];
     onReady: (handle: EffSceneHandle) => void;
     onStats?: (stats: PerfStats) => void;
     onPlayback?: (state: PlaybackState) => void;
+    onProgressFrame?: (time: number, duration: number) => void;
 }) {
     const [orbit, setOrbit] = useState<StudioCamera | null>(null);
     const mountRef = useRef<HTMLDivElement>(null);
     const onStatsRef = useRef(onStats);
     const onPlaybackRef = useRef(onPlayback);
+    const onProgressFrameRef = useRef(onProgressFrame);
     onStatsRef.current = onStats;
     onPlaybackRef.current = onPlayback;
+    onProgressFrameRef.current = onProgressFrame;
 
     const stateRef = useRef<{
         scene: THREE.Scene;
@@ -216,6 +221,7 @@ export function EffScene({
         eyeOverlays: Map<string, THREE.Mesh>;
         partVisibility: Map<string, boolean>;
         skeletonRootRef?: THREE.Bone;
+        skeletonRoots?: Set<THREE.Bone>;
         companionSkeletonRootRef?: THREE.Bone;
         faceAxes: {
             bone: THREE.Bone;
@@ -620,6 +626,10 @@ export function EffScene({
                     cpuTotal = cpuSamples = gpuTotal = gpuSamples = 0;
                 }
 
+                // The timeline slider and clip progress bar need per-frame DOM
+                // updates to feel continuous; the React state push stays throttled
+                // because it re-renders the whole clip list.
+                onProgressFrameRef.current?.(playback.currentTime, playback.duration);
                 if (onPlaybackRef.current && now - lastPlaybackPush > 66) {
                     lastPlaybackPush = now;
                     onPlaybackRef.current(playback);
@@ -630,6 +640,7 @@ export function EffScene({
         tick();
 
         onReady({
+            renderer,
             setPartVisible: (name, visible) => {
                 const st = stateRef.current;
                 if (!st) return;
@@ -907,8 +918,10 @@ export function EffScene({
         st.partVisibility.clear();
         st.faceRig?.dispose();
         st.faceRig = null;
+        if (st.skeletonRoots) for (const root of st.skeletonRoots) root.removeFromParent();
         st.skeletonRootRef?.removeFromParent();
         st.companionSkeletonRootRef?.removeFromParent();
+        st.skeletonRoots = new Set();
         st.skeletonRootRef = undefined;
         st.companionSkeletonRootRef = undefined;
         st.faceAxes = null;
@@ -944,6 +957,7 @@ export function EffScene({
                     if (root.parent) root.parent.remove(root);
                     st.scene.add(root);
                     addedSkeletonRoots.add(root);
+                    st.skeletonRoots?.add(root);
                     if ((part.packageIndex ?? 0) === 0) {
                         st.skeletonRootRef ??= root;
                     } else {

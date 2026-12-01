@@ -114,7 +114,7 @@ export const DEFAULT_SHADING_CONFIG: EffShadingConfig = {
     lightYaw: -19,
     lightPitch: 32,
     wireframe: false,
-    maxTextureSize: 2048,
+    maxTextureSize: 0,
 };
 
 /** Default liino lighting fallback from nahida efmi_lighting.json (GPL-3.0). */
@@ -230,6 +230,8 @@ uniform sampler2D materialMap;
 uniform sampler2D highlightMap;
 uniform sampler2D emissionMap;
 uniform sampler2D shadowLutMap;
+uniform float shadowLutSize;
+uniform float shadowLutInvertV;
 uniform sampler2D specRampMap;
 uniform sampler2D lineMap;
 uniform sampler2D matcapMap;
@@ -259,6 +261,12 @@ uniform float alphaTestCutoff;
 uniform float roleOpacity;
 uniform bool blendDiffuseAlpha;
 uniform vec4 baseColor;
+uniform float useAvatarCustomize;
+uniform vec4 customizeBaseColor;
+uniform vec4 customizeBaseTintColor;
+uniform vec4 customizeAddTintColor;
+uniform vec4 hairBaseTintColor;
+uniform vec4 hairAddTintColor;
 uniform float bumpScale;
 uniform float matShadowBrightness;
 uniform float matShadowSaturation;
@@ -354,13 +362,15 @@ vec3 finishDisplay(vec3 hdrLinear) {
 }
 
 vec3 sampleShadowLut3D(vec3 srgbCol) {
-    vec3 c = clamp(srgbCol, vec3(0.0), vec3(1.0)) * 31.0;
+    float n = shadowLutSize;
+    vec3 c = clamp(srgbCol, vec3(0.0), vec3(1.0)) * (n - 1.0);
     float b0 = floor(c.b);
-    float b1 = min(b0 + 1.0, 31.0);
+    float b1 = min(b0 + 1.0, n - 1.0);
     float bf = c.b - b0;
-    float u0 = (b0 * 32.0 + c.r + 0.5) / 1024.0;
-    float u1 = (b1 * 32.0 + c.r + 0.5) / 1024.0;
-    float vCoord = (c.g + 0.5) / 32.0;
+    float u0 = (b0 * n + c.r + 0.5) / (n * n);
+    float u1 = (b1 * n + c.r + 0.5) / (n * n);
+    float vCoord = (c.g + 0.5) / n;
+    if (shadowLutInvertV > 0.5) vCoord = 1.0 - vCoord;
     vec3 s0 = texture2D(shadowLutMap, vec2(u0, vCoord)).rgb;
     vec3 s1 = texture2D(shadowLutMap, vec2(u1, vCoord)).rgb;
     return srgbToLinear3(mix(s0, s1, bf));
@@ -554,6 +564,21 @@ void main() {
 
     float diffuseAlpha = c.a;
     vec3 albedo = useDiffuse > 0.5 ? (diffuseSrgb > 0.5 ? srgbToLinear3(c.rgb) : c.rgb) : vec3(0.75);
+    if (useAvatarCustomize > 0.5) {
+        // NPC customization textures are not albedo atlases. R carries the
+        // grayscale detail/ambient occlusion; G and B select the base-tint and
+        // add-tint regions. Hair uses the same detail texture with hair tint
+        // colours instead of region masks.
+        vec3 detail = srgbToLinear3(vec3(c.r));
+        if (roleHair > 0.5 || roleHairt > 0.5) {
+            vec3 hairTint = mix(hairAddTintColor.rgb, hairBaseTintColor.rgb, clamp(c.r * 1.35, 0.0, 1.0));
+            albedo = detail * hairTint;
+        } else {
+            vec3 tint = mix(customizeBaseColor.rgb, customizeBaseTintColor.rgb, clamp(c.g, 0.0, 1.0));
+            tint = mix(tint, customizeAddTintColor.rgb, clamp(c.b, 0.0, 1.0));
+            albedo = detail * tint;
+        }
+    }
     albedo *= baseColor.rgb;
     if (useFurMap > 0.5) {
         vec3 furTex = srgbToLinear3(texture2D(furMap, vUv).rgb);
@@ -858,6 +883,7 @@ export interface EffToonMaterialOptions {
     outlineMask?: THREE.Texture | null;
     emissionMap?: THREE.Texture | null;
     shadowLut?: THREE.Texture | null;
+    shadowLutInvertV?: boolean;
     specRamp?: THREE.Texture | null;
     lineMap?: THREE.Texture | null;
     lineMapScale?: [number, number];
@@ -871,6 +897,12 @@ export interface EffToonMaterialOptions {
     role: ToonRole;
     lighting: EffLighting;
     baseColor?: [number, number, number, number];
+    avatarCustomize?: boolean;
+    customizeBaseColor?: [number, number, number, number];
+    customizeBaseTintColor?: [number, number, number, number];
+    customizeAddTintColor?: [number, number, number, number];
+    hairBaseTintColor?: [number, number, number, number];
+    hairAddTintColor?: [number, number, number, number];
     useEmission?: boolean;
     emissionColor?: [number, number, number, number];
     emissionBrightness?: number;
@@ -932,6 +964,11 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
     const isTransparent = opts.transparent ?? (opts.role === 'hairt');
     const hasEmission = Boolean(opts.emissionMap) && opts.useEmission !== false;
     const bc = unityColor4ToLinear(opts.baseColor ?? [1, 1, 1, 1]);
+    const customBase = unityColor4ToLinear(opts.customizeBaseColor ?? [1, 1, 1, 1]);
+    const customBaseTint = unityColor4ToLinear(opts.customizeBaseTintColor ?? [1, 1, 1, 1]);
+    const customAddTint = unityColor4ToLinear(opts.customizeAddTintColor ?? [1, 1, 1, 1]);
+    const hairBaseTint = unityColor4ToLinear(opts.hairBaseTintColor ?? [1, 1, 1, 1]);
+    const hairAddTint = unityColor4ToLinear(opts.hairAddTintColor ?? [1, 1, 1, 1]);
     const ec = unityColor4ToLinear(opts.emissionColor ?? [1, 1, 1, 1]);
     const sdfRim = unityColor4ToLinear(opts.sdfRimColor ?? [0.637, 0.376, 0.296, 1]);
     const eyeHi = opts.eyeHighlightColor ?? [1, 1, 1, 1];
@@ -966,6 +1003,8 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
             highlightMap: { value: opts.highlightMap ?? null },
             emissionMap: { value: opts.emissionMap ?? null },
             shadowLutMap: { value: opts.shadowLut ?? null },
+            shadowLutSize: { value: (opts.shadowLut?.image as {height?: number} | undefined)?.height || 32 },
+            shadowLutInvertV: { value: Number(opts.shadowLutInvertV === true) },
             specRampMap: { value: opts.specRamp ?? null },
             lineMap: { value: opts.lineMap ?? null },
             matcapMap: { value: opts.matcap ?? null },
@@ -997,6 +1036,12 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
             stockingDryColor: { value: new THREE.Vector3().fromArray(unityColor4ToLinear(opts.stockingDryColor ?? [1, 1, 1, 1])) },
             stockingRange: { value: new THREE.Vector2(opts.stockingMin ?? 0, opts.stockingMax ?? 0.9) },
             baseColor: { value: new THREE.Vector4(bc[0], bc[1], bc[2], bc[3]) },
+            useAvatarCustomize: { value: opts.avatarCustomize ? 1 : 0 },
+            customizeBaseColor: { value: new THREE.Vector4(...customBase) },
+            customizeBaseTintColor: { value: new THREE.Vector4(...customBaseTint) },
+            customizeAddTintColor: { value: new THREE.Vector4(...customAddTint) },
+            hairBaseTintColor: { value: new THREE.Vector4(...hairBaseTint) },
+            hairAddTintColor: { value: new THREE.Vector4(...hairAddTint) },
             bumpScale: { value: opts.bumpScale ?? 1.0 },
             matShadowBrightness: { value: opts.shadowBrightness ?? 1.0 },
             matShadowSaturation: { value: opts.shadowSaturation ?? 1.0 },

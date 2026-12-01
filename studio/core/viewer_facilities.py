@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import re
 import struct
-import subprocess
 from tempfile import TemporaryDirectory
 
 
@@ -104,6 +103,12 @@ def write_facility_package(directory: Path, config: AssetReference, device: str,
                 fields.append(f"texture_{field}.{slot}={env[key]['X']},{env[key]['Y']}")
         for key, value in props.get('m_Floats', {}).items():
             fields.append(f'float.{key}={value}')
+        for key, value in props.get('m_Ints', {}).items():
+            fields.append(f'int.{key}={value}')
+        for key, value in props.get('m_Colors', {}).items():
+            fields.append(
+                f"value4.{key}={value.get('r', 0)},{value.get('g', 0)},{value.get('b', 0)},{value.get('a', 0)}"
+            )
         path.write_text('\n'.join(fields) + '\n', encoding='utf-8')
         sections.append(f'[Material{name}]\npath=materials/{name}.mat')
     references = []
@@ -148,12 +153,8 @@ def export_facility(directory: Path, config: AssetReference, tool: Path,
         scratch = Path(temporary)
 
         def extract(entries: list[dict], destination: Path) -> None:
-            manifest = scratch / 'requests.json'
-            manifest.write_text(json.dumps(entries), encoding='utf-8')
-            subprocess.run(['pwsh', '-NoProfile', '-File', str(Path(__file__).with_name('export_facility_assets.ps1')),
-                            '-Manifest', str(manifest), '-ToolDirectory', str(tool.parent),
-                            '-GameDirectory', str(game), '-Workspace', str(workspace),
-                            '-Destination', str(destination)], check=True, stdout=subprocess.DEVNULL, timeout=300)
+            from studio.core.endfield_exporter import endfield_exporter, extract_entries
+            extract_entries(endfield_exporter(tool.parent, game, workspace), entries, destination)
 
         extract([dict(kind='MonoBehaviour', name=device, bundle=config.bundle, output='building.json')], scratch)
         building = json.loads((scratch / 'building.json').read_text(encoding='utf-8-sig'))
@@ -174,6 +175,7 @@ def export_facility(directory: Path, config: AssetReference, tool: Path,
                 key = f"mat_{pointer['m_PathID']}"
                 slots.append(key)
                 material_requests[key] = dict(kind='Material', name=Path(asset.path).stem,
+                                              pathId=str(pointer['m_PathID']),
                                               bundle=asset.bundle, output=key + '.json')
             renderers.append((mesh, slots))
         extract(list(material_requests.values()), scratch)

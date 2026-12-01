@@ -88,20 +88,27 @@ WEAPON_ORDER = {key: index for index, key in enumerate(
 
 @lru_cache(maxsize=3)
 def _paths(index: Path, mtime: int, size: int) -> dict[str, str]:
-    pattern = re.compile(re.escape(_PREFIX.encode()) + rb'([a-z0-9_/.-]{1,300}\.prefab)\x0aGameObject')
+    categories = {prefix.encode('ascii'): category for prefix, category in _GROUPS.items()}
+    prefixes = b'|'.join(re.escape(prefix) for prefix in categories)
+    # Check the catalog directory before matching the original bounded relative path.
+    pattern = re.compile(re.escape(_PREFIX.encode()) + rb'(?=(' + prefixes + rb'))'
+                         + rb'([a-z0-9_/.-]{1,300}\.prefab)\x0aGameObject')
     paths = {}
+    seen = set()
     with index.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
         if not data[:25].startswith((b'\x13EFF_END_FIELD_INDEX\x03\x00\x00\x00',
                                      b'\x14EIEM_END_FIELD_INDEX\x03\x00\x00\x00')):
             raise ValueError('Unsupported AnimeStudio index')
         for match in pattern.finditer(data):
-            relative = match[1].decode('ascii')
-            for prefix, category in _GROUPS.items():
-                if relative.startswith(prefix):
-                    if category == 'weapon' and Path(relative).stem in PROP_ORDER:
-                        category = 'prop'
-                    paths[_PREFIX + relative] = category
-                    break
+            raw_path = match[2]
+            if raw_path in seen:
+                continue
+            seen.add(raw_path)
+            relative = raw_path.decode('ascii')
+            category = categories[match[1]]
+            if category == 'weapon' and Path(relative).stem in PROP_ORDER:
+                category = 'prop'
+            paths[_PREFIX + relative] = category
     from studio.core.viewer_facilities import building_configs
     for name, config in building_configs(index).items():
         if name in FACILITY_ORDER:
@@ -131,7 +138,16 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
             return target
         from studio.deps.resolver import DependencyResolver
         resolver = DependencyResolver(root, interactive=False, allow_download=False)
-        resolver.log = lambda message: print(message, file=sys.stderr, flush=True)
+
+        def log_dependency_resolution(message: str) -> None:
+            try:
+                print(message, file=sys.stderr, flush=True)
+            except OSError:
+                # Tauri desktop sidecars may run without a writable console/stderr
+                # handle. Dependency diagnostics must never abort a valid export.
+                pass
+
+        resolver.log = log_dependency_resolution
         exe = resolver.resolve_animestudio()
         game = resolver.resolve_game_dir(configured=configured_game)
         workspace = resolve_deps_dir(root) / 'animestudio-workspace'
@@ -145,13 +161,22 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
                 ready.rename(target)
             return target
         with TemporaryDirectory(prefix='eff-') as tmp, TemporaryDirectory(dir=target.parent) as publish:
-            from studio import platform_compat as pc
-            command, child_env = pc.tool_command(
-                exe, ['--export-eff-prefab', game, workspace, prefab, tmp], needs_display=True,
-            )
-            subprocess.run(command, check=True, env=child_env,
-                           stdout=subprocess.DEVNULL, timeout=600)
             result = Path(tmp) / Path(prefab).with_suffix('.eff')
+            from studio import platform_compat as pc
+            if pc.NATIVE_WINDOWS:
+                # pythonnet loads AnimeStudio's Windows assemblies and its native
+                # ACL helper in-process; that only works on Windows.
+                from studio.core.endfield_exporter import endfield_exporter
+                exporter = endfield_exporter(Path(exe).parent, Path(game), workspace)
+                exporter.export_prefab_package(prefab, result)
+            else:
+                # Linux/macOS keep the Wine boundary: the AnimeStudio CLI runs
+                # under Wine and writes the package into the staging directory.
+                command, child_env = pc.tool_command(
+                    exe, ['--export-eff-prefab', game, workspace, prefab, tmp], needs_display=True,
+                )
+                subprocess.run(command, check=True, env=child_env,
+                               stdout=subprocess.DEVNULL, timeout=600)
             if not (result / 'mod.ini').is_file():
                 raise ValueError(f'AnimeStudio produced no EFF package for {prefab}')
             ready = Path(publish) / 'package'

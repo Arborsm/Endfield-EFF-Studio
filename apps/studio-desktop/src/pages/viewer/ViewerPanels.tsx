@@ -152,7 +152,7 @@ export function ViewerPanels({
     useCameraTracks,onCameraTracks,potential,onPotential,hasPotential,
 
 
-    selectedClip, progress,
+    selectedClip,
     autoPlayDefaultClip,
     onToggleAutoPlayDefaultClip,
     matchedCharacter,
@@ -223,7 +223,7 @@ export function ViewerPanels({
     autoPlayDefaultClip: boolean;
     onToggleAutoPlayDefaultClip: (val: boolean) => void;
     matchedCharacter: string;
-    selectedClip: string; progress: number;
+    selectedClip: string;
     loadingClipFile: string;
     clipStatus: string;
     onSelectAndPlayClip: (clipFile: string) => void;
@@ -460,9 +460,9 @@ export function ViewerPanels({
                         <SectionTitle>{t('viewer.shading.texResolution', '贴图清晰度')}</SectionTitle>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
                             {[
-                                { val: 2048, label: '2K 快速' },
-                                { val: 4096, label: '4K 高清' },
-                                { val: 0, label: '原图' },
+                                { val: 0, label: '原画质' },
+                                { val: 4096, label: '最高 4K' },
+                                { val: 2048, label: '省显存（2K）' },
                             ].map((opt) => (
                                 <Button
                                     key={opt.val}
@@ -889,7 +889,6 @@ export function ViewerPanels({
                                                                   aria-pressed={active}
                                                                   onClick={() => onSelectAndPlayClip(item.file)}
                                                                   title={item.name}
-                                                                  style={{'--wf-progress': (100 * progress) + '%'} as React.CSSProperties}
                                                               >
                                                                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M3 2.4c0-.6.6-.9 1.1-.6l9 5.5c.5.3.5 1 0 1.3l-9 5.5c-.5.3-1.1 0-1.1-.6z"/></svg>
                                                                   <div style={{ flex: 1, minWidth: 0 }}>

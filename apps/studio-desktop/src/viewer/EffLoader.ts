@@ -51,6 +51,7 @@ export function computeSmoothedOutlineNormals(
         return out;
     }
     const buckets = new Map<string, [number, number, number]>();
+    const vertexBuckets = new Array<[number, number, number]>(count);
     for (let i = 0; i < count; i++) {
         const px = Math.round(positions[i * 3 + 0] * 10000);
         const py = Math.round(positions[i * 3 + 1] * 10000);
@@ -64,12 +65,10 @@ export function computeSmoothedOutlineNormals(
         acc[0] += normals[i * 3 + 0];
         acc[1] += normals[i * 3 + 1];
         acc[2] += normals[i * 3 + 2];
+        vertexBuckets[i] = acc;
     }
     for (let i = 0; i < count; i++) {
-        const px = Math.round(positions[i * 3 + 0] * 10000);
-        const py = Math.round(positions[i * 3 + 1] * 10000);
-        const pz = Math.round(positions[i * 3 + 2] * 10000);
-        const acc = buckets.get(`${px},${py},${pz}`)!;
+        const acc = vertexBuckets[i];
         const len = Math.hypot(acc[0], acc[1], acc[2]);
         if (len > 1e-6) {
             out[i * 3 + 0] = acc[0] / len;

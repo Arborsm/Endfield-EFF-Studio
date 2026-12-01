@@ -507,8 +507,18 @@ def list_character_clips(data_root: Path, resource_root: Path | None, character_
     ids = {str(item['n']) for item in assets}
     links = {}
     for source in (deco, fx):
+        hide_table = source.get('hide', {}) or {}
         for file, configs in source.get('clips', {}).items():
-            enabled = {n: cfg for n, cfg in configs.items() if n in ids and cfg.get('shows', True)}
+            hide_windows = hide_table.get(file, {}) if isinstance(hide_table, dict) else {}
+            enabled = {}
+            for n, cfg in configs.items():
+                if n not in ids or not cfg.get('shows', True):
+                    continue
+                merged = dict(cfg)
+                windows = hide_windows.get(n) or hide_windows.get(str(n))
+                if windows:
+                    merged['hide'] = windows
+                enabled[n] = merged
             if enabled:
                 links.setdefault(file, {}).update(enabled)
     descriptors = {str(it['n']): it for it in assets}
@@ -518,8 +528,24 @@ def list_character_clips(data_root: Path, resource_root: Path | None, character_
         descriptors['menu-weapon'] = dict(kind='static', assetKind='models', file=weapon_file,
                                            mount=primary['fight'], scale=primary.get('scale', 1))
         for state, definition in (menu_data or {}).get('states', {}).items():
-            if state.startswith('Weapon.') and definition.get('clip'):
-                links.setdefault(definition['clip'], {})['menu-weapon'] = dict(shows=True)
+            # Weapon.* states are the weapon showcase itself; *.FromWeapon are the
+            # holstering transitions back to overview/equip/skill where the weapon
+            # is still in hand at the start of the animation. Both need the prop.
+            if (state.startswith('Weapon.') or state.endswith('.FromWeapon')) and definition.get('clip'):
+                entry = dict(shows=True)
+                if state.endswith('.FromWeapon'):
+                    # The dissipate effect pinned to the weapon bone marks when the
+                    # weapon should vanish mid-transition; without an end the prop
+                    # stays visible for the whole clip instead of disappearing once
+                    # the holstering move finishes.
+                    fx_items = {str(it.get('n')): it for it in fx.get('items', [])}
+                    fx_cues = (fx.get('clips') or {}).get(definition['clip'], {}) or {}
+                    ends = [cue.get('end') for n, cue in fx_cues.items()
+                            if str((fx_items.get(str(n)) or {}).get('mount') or '').startswith('wep')
+                            and cue.get('end')]
+                    if ends:
+                        entry['end'] = max(ends)
+                links.setdefault(definition['clip'], {})['menu-weapon'] = entry
     for row in moves.get('rows', []):
         for part in row.get('parts', []):
             for index, cue in enumerate((part.get('events') or {}).get('effects', [])):

@@ -154,7 +154,6 @@ export function bakeClipForSkeleton(
         else unresolved.push(name);
     }
 
-    const effWorld = new THREE.Matrix4();
     const local = new THREE.Matrix4();
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
@@ -258,36 +257,33 @@ export function bakeClipForSkeleton(
         const node = sourceNodes.get(name);
         return node ? [{node, name: 'wf_mount_' + name, p: [] as number[], q: [] as number[], s: [] as number[]}] : [];
     });
+    // Parents precede children in allBones. Keep each bone's sampled world
+    // matrix alive across frames so its children can read it directly.
+    const identity = new THREE.Matrix4();
+    const frameWorlds = new Map<THREE.Bone, THREE.Matrix4>();
+    const drivenLocals = new Map<THREE.Bone, THREE.Matrix4>();
+    const poseBones = allBones.map(bone => {
+        const world = new THREE.Matrix4();
+        const parentWorld = frameWorlds.get(bone.parent as THREE.Bone) ?? identity;
+        frameWorlds.set(bone, world);
+        const source = sourceNodes.get(bone.name);
+        const adapter = boneAdapters.get(bone);
+        const driven = source && adapter ? { source, adapter, local: new THREE.Matrix4() } : undefined;
+        if (driven) drivenLocals.set(bone, driven.local);
+        return { world, parentWorld, driven, rest: restLocalMatrix.get(bone) ?? identity };
+    });
     for (let f = 0; f < frameCount; f++) {
         const t = Math.min(clip.duration, f / fps);
         times.push(t);
         mixer.setTime(t);
         nodes.updateMatrixWorld(true);
 
-        const effWorlds = new Map<THREE.Bone, THREE.Matrix4>();
-        for (const bone of targetBones) {
-            const glbNode = sourceNodes.get(bone.name);
-            const adapter = boneAdapters.get(bone);
-            if (!glbNode || !adapter) continue;
-            effWorld.copy(glbNode.matrixWorld).multiply(adapter);
-            effWorlds.set(bone, effWorld.clone());
-        }
-
-        const frameWorlds = new Map<THREE.Bone, THREE.Matrix4>();
-        const drivenLocals = new Map<THREE.Bone, THREE.Matrix4>();
-        for (const bone of allBones) {
-            const parent = bone.parent as THREE.Bone | null;
-            const parentWorld = parent && (parent as THREE.Bone).isBone
-                ? frameWorlds.get(parent) ?? new THREE.Matrix4()
-                : new THREE.Matrix4();
-            const drivenWorld = effWorlds.get(bone);
-            if (drivenWorld) {
-                const drivenLocal = parentWorld.clone().invert().multiply(drivenWorld);
-                drivenLocals.set(bone, drivenLocal);
-                frameWorlds.set(bone, drivenWorld.clone());
+        for (const { world, parentWorld, driven, rest } of poseBones) {
+            if (driven) {
+                world.multiplyMatrices(driven.source.matrixWorld, driven.adapter);
+                driven.local.copy(parentWorld).invert().multiply(world);
             } else {
-                const rest = restLocalMatrix.get(bone) ?? new THREE.Matrix4();
-                frameWorlds.set(bone, parentWorld.clone().multiply(rest));
+                world.multiplyMatrices(parentWorld, rest);
             }
         }
 
