@@ -111,6 +111,20 @@ class BinaryDecodeTests(unittest.TestCase):
         np.testing.assert_array_equal(indices[:, 0], [7, 8])
         np.testing.assert_allclose(weights[:, 0], [1.0, 1.0])
 
+    def test_decode_blend_stride32_float_weights_u32_indices(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'blend.buf'
+            rows = np.zeros((2, 32), dtype=np.uint8)
+            rows[:, :16] = np.array([[0.75, 0.25, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]],
+                                    dtype='<f4').view(np.uint8).reshape(2, 16)
+            rows[:, 16:32] = np.array([[10, 11, 24, 8], [3, 0, 0, 0]],
+                                      dtype='<u4').view(np.uint8).reshape(2, 16)
+            rows.tofile(path)
+            weights, indices, mode = emr.decode_blend(path, 32)
+        self.assertEqual(mode, 'float32x4+u32index4')
+        np.testing.assert_allclose(weights, [[0.75, 0.25, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]])
+        np.testing.assert_array_equal(indices, [[10, 11, 24, 8], [3, 0, 0, 0]])
+
     def test_compact_range_reindexes_only_used_vertices(self):
         positions = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [9, 9, 9]], dtype=np.float32)
         uv = positions[:, :2].copy()
