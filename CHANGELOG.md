@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- **`this = null` 形式的 IBSkip**：NeonQos 等新 Mod 用 `TextureOverride_IB_<hash>` + `this = null`（而不是 `handling = skip`）隐藏官方网格——例如陈的官方尾巴 `S_actor_chen_cloth_02`。此前只认 `handling = skip`，官方尾巴一直残留，`$swapkey7` 关掉 Mod 尾巴后仍有一撮毛。现在两种写法都识别，重新转换会生成 `[ReplaceS_actor_chen_cloth_02_lod0] handling=skip`（含 LOD1–3）。
+
 - **Blend 步长 32 的蒙皮解码**：较新的 EFMI 导出（如 ChenQianyu/NeonQos）把 `vb2` 写成「4 个 float32 权重 + 4 个 u32 局部骨骼索引」，`decode_blend` 抛 `unsupported Blend stride 32` 后整个 component 被跳过——NeonQos 的裙子（`Replace S_actor_chen_cloth_03`）因此完全没有导出，游戏里残留的官方裙子看起来位置偏下。现已支持该布局（`float32x4+u32index4`）并补回归测试。
 
 ## [1.0.11-LinuxV1] - 2026-12-01

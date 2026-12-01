@@ -81,7 +81,7 @@
 
 - 重建便携目录时保留 `dependencies/`、`inputs/`、`outputs/`、`work/`、`cache/` 等用户数据（`--clean-data` 才会清空）。
 - 新增 Linux 启动器、native-tools 离线种子、`.deb` 打包能力。
-- 测试基线：Python `pytest`（当前 329 passed / 3 skipped）、前端 vitest（`src/**/*.test.ts`）、Tauri 构建；新增条件解析、骨骼调色板、键位、原生工具安装、Wine 设置等回归测试。
+- 测试基线：Python `pytest`（当前 330 passed / 3 skipped）、前端 vitest（`src/**/*.test.ts`）、Tauri 构建；新增条件解析、骨骼调色板、键位、原生工具安装、Wine 设置等回归测试。
 
 ---
 
