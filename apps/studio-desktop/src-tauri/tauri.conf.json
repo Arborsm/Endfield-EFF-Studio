@@ -1,7 +1,7 @@
 {
     "$schema": "https://schema.tauri.app/config/2",
     "productName": "Endfield-EFF-Studio",
-    "version": "1.0.11-LinuxV1",
+    "version": "1.0.11",
     "identifier": "com.endfield.eff-studio",
     "build": {
         "frontendDist": "../dist",
@@ -30,11 +30,6 @@
     "bundle": {
         "active": true,
         "targets": "all",
-        "icon": [
-            "icons/32x32.png",
-            "icons/128x128.png",
-            "icons/128x128@2x.png",
-            "icons/icon.ico"
-        ]
+        "icon": ["icons/icon.ico"]
     }
 }

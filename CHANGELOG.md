@@ -2,28 +2,6 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
-## [Unreleased]
-
-## [1.0.11-LinuxV1] - 2026-12-01
-
-合并上游 **v1.0.10 / v1.0.11** 的 Linux 移植版：桌面端（Tauri + WebKitGTK）与转换 CLI 仍可在 Linux 运行，Blender / AnimeStudio / `texconv.exe` 通过 Wine 调用。
-
-### 新增（随上游 v1.0.10 / v1.0.11）
-- **体型/形态滑条**：EFMI 形态变量导出为 Format 3 `[Control*]` 控件声明与 Part 的 `shape.<通道>` 绑定，compute pass 的稀疏 shape 增量按频率图解包为 dense 形变，多帧通道经 `[Parameter*]`/`[Binding*]` 程序绑定；查看器滑条按部件实时驱动 morph。
-- **compute 换色/肤色预烘焙**：身体 UV 叠层、投影贴花、染色等 compute 叠层在 Blender 启动前按面板取值组合预烘焙漫反射 DDS。
-- **纯贴图替换 Mod**：`TextureOverride`（`this = ref Resource*` / 单层 `$object_detected` 守卫）按 CRC32C 匹配官方 BC7/BC5 纹理并反查材质槽，只换贴图的部件连同原版网格导出。
-- **新转换目标**：庄方宜大招形态（`zhuangfangyi_ult`）与祀首领形态（`si_boss`，首个敌人目标，支持 mapped-bone compute pass）。
-- **EFMI 面板开关解析重写**：整数加一上限回绕、`if/elif/else` 逐态闭环、复位标志 + 双选择器笛卡尔积、同段显隐覆盖与有效空态；`$pass`/`$lod_level`/`vs` 等内部变量不再泄漏为用户开关；面板材质 setter 全链路追踪（直接采样、自包含采样器、命名空间贴图别名、清空/组件 id 分发）。
-- **几何与贴图细节**：法线/切线无损保留（bit 30 八面体打包 + baseline CRC）、嵌套/委托 draw 追踪、EFMITTL alpha 烘焙免 Pillow、直通与条件跳过部件保留原版网格。
-- **查看器与桌面端**：目录式模组包选择器、HiDPI 缩略图与 Mod 库卡片重构、全局拖放进度卡片与失败原因、更多 EFMI Mod 识别。
-- **上游 v1.0.11**：冻结发行版优先加载磁盘 `studio/` 源码树，修复 `No module named 'studio.pipeline.efmi.boss_palettes'`。
-
-### 修复（Linux 移植保留）
-- 此前 Linux 分支的转换修复全部保留并继续通过回归测试：RabbitFX 命名槽贴图、`VK_*` 键位翻译、颜色默认/替代分支、透传 `handling=skip`、复合条件 DNF 解析、CrossIB 提供方骨骼调色板、多值派发别名、draw 条件拼接优先级。
-- 条件解析适配上游新增的 3 元组开关别名（`[变量, 可见值, 值域]`）、`joint`/`draw_type`/`shader_pass` 守卫与面板循环域；DNF 入口改为 `switch_condition_alternatives()`，同时保留上游 `simple_swapkey_condition()` / `draw_switch_conditions()` 接口供工作台与查看器复用。
-- RabbitFX / EFMITTL 命名槽统一走 `_record_texture()`，同时写入组件级与逐 draw 贴图引用（上游新增的同名分支与本修复合并）。
-- 合并冲突处理：`bone_slots` 同时输出 Linux 分支的 `pass_through_conditions`/`switch_variables` 与上游的 `texture_only_passthrough`/`vanilla_fallback_conditions`；`parser` 同时执行 shader 变体去重与面板循环域补全；`switches` 采用上游 `effkeys`/`switch_states` 实现。
-
 ## [1.0.11] - 2026-12-01
 
 ### 修复
@@ -55,33 +33,6 @@
 - **开关默认热键扩容**：源热键缺失或冲突时的回退序列从裸 F4–F24 扩为修饰键组合优先（CTRL+SHIFT/CTRL+ALT/SHIFT+ALT + 数字/字母、CTRL/SHIFT+F 键），裸 F 键殿后；F9–F12、Insert、Home、End、Esc、PrintScreen、Alt+F4 列为系统保留键不再自动分配，热键耗尽时明确报错而非重复占用 F4。
 - **开关标签自动清理**：`ui_show_`/`zfgui_show_`/`draw_component*`/`swapvar_` 等机器前缀自动剥离，标签按 58 UTF-8 字节截断并去重；工作台检视面板同时显示清理后标签与原始变量名。
 
-## [1.0.9-LinuxV1] - 2026-12-01
-
-首个 Linux 移植发布：便携目录 + `.zip`，桌面端与 CLI 均可在 Linux 运行，转换工具链通过 Wine 调用。相比上游 v1.0.9 的完整变更见下。
-
-### 变更
-- **合并 upstream v1.0.9**：引入查看器 DDS 贴图/分阶段加载、pythonnet 进程内资产导出、NPC/设施导出与骨骼修复。Linux 侧保留 Wine 边界：`viewer_index` 在 Windows 使用 pythonnet 进程内导出，非 Windows 仍走 Wine 的 AnimeStudio CLI；`viewer_facilities`/`viewer_npcs` 在非 Windows 给出明确「需要 Windows」提示；前端 vitest 仅收集 `src/**/*.test.ts`（上游 `e2e/pathshape.check.test.ts` 依赖本机绝对路径）。
-
-### 新增
-- **Linux 导出流程**：EFMI→EFF 转换不再要求 Windows 宿主——CLI 编排、`bone_slots` 与非 Blender 阶段在 Linux 原生运行，Blender 5.2 Windows 便携版、AnimeStudio 与 `texconv.exe` 通过 Wine 执行。新增 `studio/platform_compat.py` 统一宿主/Wine 边界（PE 探测、按前缀解析盘符与 `Z:\` 路径互转、JSON job 文件的路径转换、子进程环境变量转换、无显示器时的 `xvfb-run` 包装）。可用 `EFMI2EFF_DEPS_DIR` 直接复用 Windows 工具链，详情见 `docs/linux.md`。
-
-- **Linux 桌面端**：Tauri 2 桌面应用在 Linux 上可构建运行——新增 GTK3 原生文件/目录选择器（`tauri-plugin-dialog`，替换后端 PowerShell 选择器）、`xdg-open`/`FileManager1` 文件管理器定位、WebKitGTK 的 `studiofs://localhost` 协议 URL、Linux 目标三元组 sidecar 发现与 `.venv/bin/python` 开发启动；新增 `packaging/build_tauri_release.sh` 与跨平台 `studio-backend.spec`，可冻结 `studio_backend`/`efmi2eff-cli` 并打包便携目录或 `.deb`。
-
-### 修复
-- **Wine 前缀可配置（按 .NET 10 判定）**：依赖页新增「Wine 运行环境」卡片，可浏览/手填/一键改回自动探测，并显示前缀是否有效、检测到的 .NET 运行时。AnimeStudio 是 `net10.0-windows`，只认 **.NET 10 桌面运行时**，因此卡片以 `.NET 10` 为就绪条件（单独列出 `Microsoft.NETCore.App`/`Microsoft.WindowsDesktop.App` 的 10.x 版本），只有 .NET Framework 4.x / Wine Mono / .NET 6、8 会标为「缺少 .NET 10」并给出安装提示。设为 `wine_prefix`（另支持 `wine_binary`）后立即导出 `EFMI_WINE_PREFIX`/`EFMI_WINE`，后续转换与依赖安装任务直接继承，进程内 Wine 调用（依赖探测、texconv 预览）也即时生效，无需重启。
-- **共享工具改为宿主侧安装**：不再依赖 Blender 里插件的单次 `urlopen` 下载——Studio 先在宿主下载 `EFF_Shared_Native_Tools_*.zip`，支持 **HTTP Range 断点续传**、失败退避重试（默认 6 次）、下载期间输出百分比、大小 + SHA256 校验，按插件布局解压并写 `tools/current.json` 收据；插件随后直接认定已安装，不会再下载。插件内下载保留为兜底。另支持离线/CI 安装：`EFMI2EFF_NATIVE_TOOLS_ARCHIVE` + `EFMI2EFF_NATIVE_TOOLS_SHA256`，或用 `EFMI2EFF_NATIVE_TOOLS_MANIFEST` 指向本地/镜像清单；`packaging/build_tauri_release.sh --seed-native-tools <zip>` 可把工具包随发布分发，启动器会自动导出这两个变量，首次安装无需联网。离线且已有可用安装时直接跳过。
-- **共享工具安装可观测/可取消/可复用**：`install-shared-tools` 期间轮询插件的 staging 压缩包并输出 `[PROGRESS]` 百分比（此前 92 MB 下载全程无进度，界面像卡死）；启动下载前清理超过 1 小时的 `.eff-native-tools-*` 残留；下载 90 秒无进展时提示改用 `EFMI2EFF_DEPS_DIR`；重复点击安装会复用同一个运行中的 job（不再排队多个 Blender 撞 `install.lock`）；取消/关闭时按进程组结束 Wine/Blender 子进程（此前只杀 CLI，下载继续跑）；若其他 Studio 数据根已有可用的 nativepack，则直接复用并跳过下载（`deps.list` 显示 `reused` 与来源路径）。
-- **Linux 便携目录**：新增 `Endfield-EFF-Studio.sh` 启动器（自动填充 `EFMI2EFF_DEPS_DIR`/`WINEPREFIX`）；`packaging/build_tauri_release.sh` 重建到已有目录时保留 `dependencies/`、`inputs/`、`outputs/`、`work/` 等用户数据（`--clean-data` 才清空），此前会连同已下载的工具链一起删除。
-- **Linux 桌面端细节**：`viewer_index` 的官方源导出改走 Wine 桥；查看器 texconv 预览改走 Wine；XXMI/EFMI 模组目录会扫描 Wine 前缀里的 `AppData`（含 `importer_folder` 路径换算）；设施（建筑）预览在 Linux 上给出明确不支持提示而不是崩溃。
-- **RabbitFX/EFMITTL 贴图丢失**：较新 EFMI/XXMI 包用 `Resource\RabbitFx\Diffuse = ref …` 这类命名槽绑定服装贴图（而非 `ps-t*`），raw XXMI 解析路径此前完全忽略它们，导致此类 mod 转换出 0 材质 0 贴图。现在命名槽与 `ps-t*` 一并采集。
-- **EFMI 开关键位、颜色变体与透传部件**：`VK_UP`/`VK_DOWN`/`VK_LEFT` 等虚拟键名此前未翻译成 EFF 键名，校验失败后回退成 `SHIFT+3/4/5`；颜色切换只记录了 `$color == 0` 分支，默认分支（`ResourceDiffuse`）缺失使整组变体被跳过，既没有 KeySwitch 也少导出 `DiffuseB.dds`；`if $mask == 1` 包裹的透传原版 draw 被一律当作无条件重绘，默认本应隐藏的原版部件残留叠模。现在新增 `studio/pipeline/efmi/keymap.py` 统一键名（含 `VK_*` 别名与组合键拆分），颜色解析同时记录默认/替代分支，透传 draw 按默认值输出 `handling=skip`，并新增 `switches_unmapped` 报告字段列出 EFF 无法表达的开关（如只能切换原生 renderer 的 `$mask`）。同时 `[Constants]` 的默认值扫描会跳过 `;` 注释行，作者禁用的 `global persist`（JK 的 `; global persist $UP = 1`）不再把初始状态从 0 改成 1。
-- **菜单型多值开关别名**：`$draw_a = ($var == 0) || ($var == 1) || ($var == 2)` 这类按取值分组的派发别名此前被拆成凭空发明的 `*_alt` 开关，真实按键只能切换子变体，主体部件会在多个不兼容变体间混用（Arcane/Bunny 的胸部组出现裸胸+束腰残块）。现在单变量的 `==` 值组保留在真实开关变量上并按值拆分 Part，多变量 `&&`/`!=` 组合仍走合成开关。
-- **开关部件可见性（叠模/穿模）**：EFMI 条件里的 `&&` 链、多重括号和 `||` 此前只要不是单个简单比较就整条丢弃，部件于是在所有开关状态都可见——JK 的两份右脚鞋一直叠加在默认鞋上，角色运动时互相穿插。现在条件按布尔表达式解析（含括号、NOT、DNF 拆分），作者从不写入的常量变量（如 `$hb`）按默认值折叠，永远为假的分支不再导出；互斥的 `$a == 0 || $a == 2` 会拆成多个 Part 以保持每个开关状态与原版一致。同时，`if ps == <shader>` 的自定义着色器分支与普通 draw 使用同一段 IB 且其余条件相同时只保留普通分支（EFF 无 shader hash 判定），JK 因此少了 3 份重复几何的 z-fighting。默认可见性判断也改为三值逻辑：运行时变量/未声明变量视为未知，只有确定不成立时才隐藏。
-- **多条件拼接的运算优先级（靴腿穿模）**：单个 draw 带多条条件时，`efmi_conditions` 此前用 `' && '.join(...)` 直接拼接，`vs == 202 || vs == 203 && $dispatch` 会被 EFF 解析成 `vs == 202 || (vs == 203 && $dispatch)`，而 `vs`（着色器判定）在 EFF 里并不存在、恒为未知，整条表达式因此对 `$dispatch` 不再有约束——鞋子的两组变体在所有开关状态下一起可见，正常走路时靴子与小腿互相穿插（Arcane/Bunny）。现在导出前用 `combine_conditions()` 给每个条件加括号并统一用 `&&` 连接，别名开关的取值要求不会再被 OR 分支吞掉。
-- **CrossIB 骨骼调色板**：raw XXMI/CrossIB mod（如 Ardelia）会在其它组件的 `TextureOverride` 段里借用 IB/VB 绘制（`if vs == 202 || vs == 203`），其 Blend 权重索引属于**提供方**组件的骨骼调色板。此前按消费方的 `bone_index_offset` 处理，导致腿部/衣摆几何被绑到头部/手臂骨——Studio 预览（不做蒙皮）正常，游戏内一摆姿势就崩坏。新增 `studio/pipeline/efmi/bone_offsets.py::resolve_draw_bone_offset()`，按 VB2 资源名（`Component<N>_VB2`、`LOD0.<hash>_`、raw `Resource_<hash>_<count>_Blend`）解析提供方调色板；合并骨架 mod 不受影响。
-- **跨平台路径**：data root / launcher 配置 / EFF 资源目录改用 XDG 位置（Windows 仍优先 `%APPDATA%`/`%LOCALAPPDATA%`），插件目录与 AnimStudio/Blender 探测在 Linux 下可用。
-- **依赖探测**：Blender 校验改用跨平台执行器，Wine 下自动放宽超时；原生 Linux Blender 会被明确拒绝并给出原因，而不是在导出阶段崩溃。
-- **测试基线**：新增根 `conftest.py` 与 `tests/__init__.py`，修复 `tests._bootstrap` 收集失败，`scripts/research` 下的 bpy 专用脚本不再被收集。
 ## [1.0.9] - 2026-12-01
 
 ### 新增
