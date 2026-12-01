@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import mmap
+import os
 import struct
 import sys
 import zlib
@@ -459,6 +460,11 @@ def generic_npc_entries(root: Path, configured_game: str | None, language: str =
 
 def export_npc(directory: Path, npc_id: str, tool: Path, game: Path, workspace: Path) -> None:
     """Build one assembled NPC package entirely from local game/runtime data."""
+    if os.name != 'nt':
+        raise RuntimeError(
+            'NPC viewer package export requires Windows (pythonnet + the AnimeStudio .NET '
+            'assemblies); character prefab export still works on Linux through Wine'
+        )
     directory.mkdir(parents=True, exist_ok=True)
     index = workspace / 'index/endfield_assets.eidx'
     rows = _npc_index_rows(index)

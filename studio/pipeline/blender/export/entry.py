@@ -11,7 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 from studio.pipeline.blender.runtime import ensure_eff_addon
 from studio.i18n import tr
 from studio.deps.resolver import DependencyResolver
-from studio.pipeline.blender.export.conditions import _is_static_component_wrapper, draw_switch_conditions
+from studio.pipeline.blender.export.conditions import (
+    _is_static_component_wrapper, draw_switch_conditions, switch_condition_alternatives,
+)
 from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT, bake_ttl_diffuse, ensure_eff_supported_texture, material_texture_overrides
 from studio.pipeline.blender.export.materials import material_slot_for_object, transfer_author_channels
 from studio.pipeline.blender.export.bones import json_prop, object_bone_source_catalog, official_slot_donor
@@ -86,27 +88,86 @@ if use_efmi_color_switches:
 # Determine which UI-driven toggle variables (variables without a [Key*] section in INI)
 # represent genuine user-toggleable outfit components vs static per-component wrappers.
 
+try:
+    dynamic_variables=set(json.loads(bpy.context.scene.get('efmi_dynamic_variables_json','[]') or '[]'))
+except Exception:
+    dynamic_variables=set()
+
+switch_domains={}
+for switch_variable,switch_info in (key_swaps or {}).items():
+    try:
+        values=[int(v) for v in (switch_info.get('values') or []) if isinstance(v,(int,float))]
+    except Exception:
+        values=[]
+    if values:
+        switch_domains[str(switch_variable)]=values
+
 switchable={}
+always_hidden=set()
+alternatives_by_object={}
 if use_efmi_switches:
     comp_obj_counts={}
     for obj in all_reconstructed:
         cid_o=int(obj['efmi_component'])
         comp_obj_counts[cid_o]=comp_obj_counts.get(cid_o,0)+1
+
+    for obj in list(all_reconstructed):
+        alternatives=switch_condition_alternatives(
+            obj,toggle_aliases,switch_domains,efmi_defaults,dynamic_variables)
+        if alternatives is None:
+            continue
+        if alternatives==[]:
+            # Every branch is blocked by a constant that the author never writes
+            # (e.g. `$shoe == 1 && $hb == 1` with `$hb = 0`): the draw can never
+            # run in EFMI either.
+            always_hidden.add(obj.name)
+            print('CONDITION_ALWAYS_HIDDEN',obj.name,obj.get('efmi_conditions',''))
+            continue
+        alternatives_by_object[obj.name]=alternatives
+
+    # A disjunction over switch values (`$shoe == 0 || $shoe == 2`) cannot be
+    # expressed by one EFF switch state; clone the object once per alternative.
+    additions=[]
+    for obj in list(all_reconstructed):
+        alternatives=alternatives_by_object.get(obj.name) or []
+        if len(alternatives)<=1:
+            continue
+        for index,alternative in enumerate(alternatives[1:],1):
+            dup=obj.copy()
+            dup.data=obj.data.copy()
+            dup.name=(obj.name+'__alt'+str(index))[:60]
+            collection=obj.users_collection[0] if obj.users_collection else bpy.context.scene.collection
+            collection.objects.link(dup)
+            dup.hide_render=False
+            try: dup.hide_set(False)
+            except Exception: pass
+            alternatives_by_object[dup.name]=[alternative]
+            additions.append(dup)
+    all_reconstructed.extend(additions)
+    print('CONDITION_OR_SPLITS',len(additions))
+
     cand_by_var={}
-    cand_cond={}
     for obj in all_reconstructed:
-        conditions=draw_switch_conditions(obj,toggle_aliases,key_swaps)
-        cand_cond[obj.name]=conditions
-        for condition in conditions:
-            cand_by_var.setdefault(condition[0],[]).append(obj)
+        for alternative in (alternatives_by_object.get(obj.name) or []):
+            for variable,_value in alternative:
+                cand_by_var.setdefault(variable,[]).append(obj)
     for obj in all_reconstructed:
-        cond=cand_cond.get(obj.name)
-        if not cond: continue
-        if all(not _is_static_component_wrapper(var, cand_by_var[var], comp_obj_counts, key_swaps) for var,_ in cond):
-            switchable[obj.name]=cond
+        alternatives=alternatives_by_object.get(obj.name)
+        if not alternatives: continue
+        assignment=alternatives[0]
+        usable=False
+        for variable,_value in assignment:
+            if variable in key_swaps or not _is_static_component_wrapper(
+                    variable, cand_by_var.get(variable,[]), comp_obj_counts, key_swaps):
+                usable=True
+                break
+        if usable and assignment:
+            switchable[obj.name]=assignment
 
 reconstructed=[]
 for obj in all_reconstructed:
+    if obj.name in always_hidden:
+        continue
     if not obj.get('hidden_by_default_key_state',False):
         reconstructed.append(obj)
     elif use_efmi_switches and obj.name in switchable:
@@ -534,6 +595,20 @@ switch_info=create_efmi_switch_collections(
     switch_overrides, addon.validate_switch_key, out.name,
 ) if use_efmi_switches else []
 
+# Key-swap variables that gate exported components but produced no [KeySwitchN]:
+# typically a switch whose only components redraw native geometry (EFF cannot
+# toggle a native renderer), so the user can see why the key is missing.
+switch_variables={str(item.get('variable')) for item in switch_info if isinstance(item,dict)}
+used_switch_variables=set()
+for component_entry in components.values():
+    used_switch_variables.update(component_entry.get('switch_variables') or [])
+switches_unmapped=sorted(
+    variable for variable in key_swaps
+    if variable in used_switch_variables and variable not in switch_variables
+)
+if switches_unmapped:
+    print('SWITCHES_UNMAPPED',switches_unmapped,'(components draw native geometry only or were filtered)')
+
 # Sanitize any unmapped vertex groups (groups not present in the shared armature,
 # e.g. out-of-palette LOD1 or legacy slot indices) so EFF export_skin_binding
 # never fails on stray unmapped groups.
@@ -681,7 +756,7 @@ from studio.pipeline.efmi.packed_shapes import bind_interpolated_channels
 from EFF_Blender import eiem_format
 interpolated = {name for obj in bound for name in json_prop(obj, 'efmi_interpolated_channels', [])}
 bind_interpolated_channels(out, interpolated, eiem_format.read_format3_mesh_resource)
-report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'transcoded_dds':_TRANSCODED_REPORT,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'skipped_unmapped_components':skipped_unmapped_components,'degenerate_triangles_repaired':degenerate_triangle_reports,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
+report={'bone_slot_map':str(map_path),'bindings':bindings,'material_assignments':material_reports,'transcoded_dds':_TRANSCODED_REPORT,'channel_transfers':channel_transfer_reports,'auto_ttl_donor':auto_ttl_donor_info,'skipped_unmodified_targets':skipped_unmodified_targets,'skipped_unmapped_components':skipped_unmapped_components,'degenerate_triangles_repaired':degenerate_triangle_reports,'hidden_targets':[o.name for o in hidden_targets],'switches':switch_info,'switches_unmapped':switches_unmapped,'export':{k:result.get(k) for k in ('meshes','materials','textures','effects','exportSeconds')},'lod_levels':lod_levels,'efmi_materials':use_efmi_materials,'efmi_switches':use_efmi_switches,'output':str(out)}
 if report_path:
     report_path.parent.mkdir(parents=True,exist_ok=True)
     report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')

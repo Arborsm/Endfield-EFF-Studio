@@ -25,7 +25,7 @@ EXPECTED_METHODS = {
     'app.launcherState', 'app.setLauncherDataRoot', 'app.pickDirectory', 'app.pickFile', 'app.pickSaveFile', 'app.openPath', 'fs.roots',
     'settings.get', 'settings.set',
     'env.probe',
-    'deps.list', 'deps.install', 'deps.cancel',
+    'deps.list', 'deps.install', 'deps.cancel', 'deps.wineStatus',
     'chars.list', 'chars.detect',
     'efmi.detectDirs', 'efmi.scan', 'efmi.inspect', 'efmi.convert', 'efmi.preparePaths',
     'profile.get', 'profile.save',

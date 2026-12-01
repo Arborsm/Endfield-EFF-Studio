@@ -66,6 +66,9 @@ class ComponentDef:
     # so the vanilla mesh is redrawn as-is with only texture overrides. Such
     # components must NOT be treated as hidden replacements.
     cpu_posed: bool = False
+    # Active condition stack of every pass-through (placeholder) draw, e.g.
+    # ``[('$mask == 1',)]``. An empty tuple means unconditional redraw.
+    pass_through_conditions: list[tuple[str, ...]] = field(default_factory=list)
     texture_only_passthrough: bool = False
     vanilla_fallback_conditions: list[str] = field(default_factory=list)
     degenerate_draw_count: int = 0
@@ -86,6 +89,10 @@ class ParsedMod:
     # Primary + secondary INI sections (shape key shaders/pools live in sibling
     # files like KatModular/ShapekeyCtrl.ini); `sections` keeps primary-only.
     all_sections: list[IniSection] = field(default_factory=list)
+    # Variables written by command lists at runtime (mod_enabled, lod_level,
+    # per-draw dispatch flags...). Their declared default is not a constant, so
+    # visibility translation must not fold them.
+    dynamic_variables: set[str] = field(default_factory=set)
 
     def section(self, name: str) -> IniSection | None:
         for section in self.sections:

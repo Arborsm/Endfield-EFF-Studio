@@ -7,6 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from studio import platform_compat as pc
 from studio.core.characters import list_characters
 from studio.core.effres import EffresError, read_material_resource, read_mesh_resource_meta
 from studio.core.warfarin_clips import (
@@ -922,18 +923,15 @@ def register(registry: dict) -> None:
             if not texconv:
                 raise invalid_params('texconv.exe not found; install shared tools from the deps page')
             with tempfile.TemporaryDirectory(dir=cache_dir) as tmp_dir:
-                cmd = [str(texconv)]
+                args = []
                 if flip_y:
-                    cmd.append('-vflip')
-                cmd += ['-o', tmp_dir, '-ft', 'png', '-y', str(src)]
-                cp = subprocess.run(
-                    cmd,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
-                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-                )
+                    args.append('-vflip')
+                args += ['-o', tmp_dir, '-ft', 'png', '-y', str(src)]
+                # texconv.exe is a Windows PE: on Linux it runs through Wine.
+                cp = pc.run_tool(texconv, args, timeout=120, capture=True)
                 produced = Path(tmp_dir) / (src.stem + '.png')
                 if cp.returncode != 0 or not produced.is_file():
-                    raise invalid_params(f'texconv failed for {rel}: {cp.stdout.decode("utf-8", "replace")[-160:]}')
+                    raise invalid_params(f'texconv failed for {rel}: {(cp.stdout or "").strip()[-160:]}')
                 tmp_out = cache_dir / f'{key}.{os.getpid()}.tmp.png'
                 resized_ok = False
                 if max_size > 0:

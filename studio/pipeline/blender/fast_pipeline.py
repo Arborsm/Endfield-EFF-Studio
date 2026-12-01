@@ -172,6 +172,7 @@ def _reconstruct_into_scene(mod_root: Path, preview_dir: Path, manifest_path: Pa
     scene['efmi_reconstruction_source'] = str(mod_root)
     scene['efmi_key_swaps_json'] = json.dumps(parsed.key_swaps, ensure_ascii=False, separators=(',', ':'))
     scene['efmi_defaults_json'] = json.dumps(parsed.defaults, ensure_ascii=False, separators=(',', ':'))
+    scene['efmi_dynamic_variables_json'] = json.dumps(sorted(getattr(parsed, 'dynamic_variables', set()) or ()), ensure_ascii=False, separators=(',', ':'))
     scene['efmi_resources_json'] = json.dumps(manifest['resources'], ensure_ascii=False, separators=(',', ':'))
     scene['efmi_failed_components_json'] = json.dumps(sorted(failed_cids), separators=(',', ':'))
     scene['efmi_toggle_aliases_json'] = json.dumps(getattr(parsed, 'toggle_aliases', {}) or {}, ensure_ascii=False, separators=(',', ':'))

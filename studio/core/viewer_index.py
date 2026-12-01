@@ -5,6 +5,7 @@ import mmap
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -160,10 +161,22 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
                 ready.rename(target)
             return target
         with TemporaryDirectory(prefix='eff-') as tmp, TemporaryDirectory(dir=target.parent) as publish:
-            from studio.core.endfield_exporter import endfield_exporter
-            exporter = endfield_exporter(Path(exe).parent, Path(game), workspace)
             result = Path(tmp) / Path(prefab).with_suffix('.eff')
-            exporter.export_prefab_package(prefab, result)
+            from studio import platform_compat as pc
+            if pc.NATIVE_WINDOWS:
+                # pythonnet loads AnimeStudio's Windows assemblies and its native
+                # ACL helper in-process; that only works on Windows.
+                from studio.core.endfield_exporter import endfield_exporter
+                exporter = endfield_exporter(Path(exe).parent, Path(game), workspace)
+                exporter.export_prefab_package(prefab, result)
+            else:
+                # Linux/macOS keep the Wine boundary: the AnimeStudio CLI runs
+                # under Wine and writes the package into the staging directory.
+                command, child_env = pc.tool_command(
+                    exe, ['--export-eff-prefab', game, workspace, prefab, tmp], needs_display=True,
+                )
+                subprocess.run(command, check=True, env=child_env,
+                               stdout=subprocess.DEVNULL, timeout=600)
             if not (result / 'mod.ini').is_file():
                 raise ValueError(f'AnimeStudio produced no EFF package for {prefab}')
             ready = Path(publish) / 'package'

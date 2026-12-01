@@ -45,6 +45,7 @@ def _add_eiem_format_paths():
 _add_eiem_format_paths()
 import eiem_format
 import studio.pipeline.efmi.parser as emr
+from studio.pipeline.efmi.switch_state import condition_variables, pass_through_visible
 
 argv=sys.argv[1:]
 if len(argv) >= 3:
@@ -139,6 +140,13 @@ for cid,off,count in range_items:
         resource=parsed.resources.get(resource_name)
         if resource and resource.normalized_filename:
             textures[kind]={'resource':resource_name,'path':resource.normalized_filename}
+    pass_stacks=[list(stack) for stack in getattr(comp,'pass_through_conditions',())]
+    switch_vars=set(getattr(parsed,'key_swaps',{}) or {})
+    used_vars=set()
+    for draw in comp.draws:
+        used_vars |= condition_variables(draw.conditions)
+    for stack in pass_stacks:
+        used_vars |= condition_variables(stack)
     entry={
         'offset':off,'count':count,'mesh':mesh['file'],'matched_lod':mesh['lod'],
         'official_name':mesh['name'],
@@ -147,6 +155,11 @@ for cid,off,count in range_items:
         'matched_submesh':sub,'material_slot':material_slot,
         'textures':textures,
         'cpu_posed':bool(getattr(comp,'cpu_posed',False)),
+        'pass_through_conditions':pass_stacks,
+        'pass_through_visible':pass_through_visible(
+            pass_stacks, getattr(parsed,'defaults',{}) or {}, switch_vars,
+        ),
+        'switch_variables':sorted(used_vars),
         'texture_only_passthrough':comp.texture_only_passthrough,
         'vanilla_fallback_conditions':list(getattr(comp,'vanilla_fallback_conditions',()) or []),
         'palette_count':len(paths),'palette_matches_count':len(paths)==count,

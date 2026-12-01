@@ -1,7 +1,6 @@
 """EFF switch collection construction for reconstructed EFMI exports."""
 import bpy, json, re
 
-
 from studio.core.effkeys import allocate_switch_key, allocate_switch_label, switch_order
 from studio.pipeline.efmi.switch_states import intersect_switch_conditions, switch_states
 

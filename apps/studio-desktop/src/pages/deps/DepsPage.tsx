@@ -31,6 +31,9 @@ import {
 } from '../../components/Icons';
 
 const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+// Wine only exists on non-Windows hosts; the Windows build keeps its native
+// toolchain and must not show the Wine runtime card.
+const IS_WINDOWS_HOST = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
 
 const useStyles = makeStyles({
     stack: {
@@ -115,6 +118,31 @@ interface UpdateCheckReport {
 }
 
 type DepsInfo = Record<string, DepEntry>;
+
+interface WineStatus {
+    prefix?: string;
+    source?: string;
+    valid?: boolean;
+    wine?: string;
+    wineSource?: string;
+    dotnetFramework?: string;
+    dotnetFrameworkVersions?: string[];
+    dotnetMono?: boolean;
+    dotnetCore?: boolean;
+    dotnetCoreVersions?: string[];
+    dotnetDesktopVersions?: string[];
+    dotnetVersions?: string[];
+    requiredDotnetMajor?: number;
+    dotnet10?: boolean;
+    dotnet10Version?: string;
+    dotnet10DesktopVersion?: string;
+    dotnetExe?: string;
+    hasDotnet?: boolean;
+    dotnetRecommended?: boolean;
+    configured?: string;
+    configuredBinary?: string;
+    summary?: string;
+}
 
 interface DepActionSpec {
     action: string;
@@ -292,6 +320,7 @@ export function DepsPage() {
     const activeEcosystem = useAppStore((s) => s.activeEcosystem);
     const [tab, setTab] = useState<EcosystemId>(activeEcosystem);
     const [deps, setDeps] = useState<DepsInfo | null>(null);
+    const [wine, setWine] = useState<WineStatus | null>(null);
     const [runtimes, setRuntimes] = useState<EcosystemStatusSnapshot | null>(null);
     const [updateReport, setUpdateReport] = useState<UpdateCheckReport | null>(null);
     const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -309,6 +338,12 @@ export function DepsPage() {
             .catch(() => setRuntimes(null));
     }, []);
 
+    const refreshWine = useCallback(() => {
+        call<{ wine: WineStatus }>('deps.wineStatus')
+            .then((result) => setWine(result.wine))
+            .catch(() => setWine(null));
+    }, []);
+
     const checkUpdates = useCallback((force: boolean) => {
         setCheckingUpdates(true);
         call<UpdateCheckReport>('app.checkUpdates', { force })
@@ -320,7 +355,8 @@ export function DepsPage() {
     useEffect(() => {
         probe();
         checkUpdates(false);
-    }, [probe, checkUpdates]);
+        refreshWine();
+    }, [probe, checkUpdates, refreshWine]);
 
     const updatesByKey: Record<string, ModuleUpdateInfo> = {};
     for (const m of updateReport?.modules ?? []) {
@@ -464,8 +500,34 @@ export function DepsPage() {
         if (typeof patch.language === 'string') {
             await call('app.setLanguage', { language: toBackendLanguage(patch.language) }).catch(() => undefined);
         }
+        if ('wine_prefix' in patch || 'wine_binary' in patch) {
+            refreshWine();
+        }
         if (Object.keys(patch).some((k) => k.endsWith('_dir') || k.endsWith('_path'))) {
             probe();
+        }
+    };
+
+    const saveWinePrefix = async (value: string) => {
+        const clean = value.trim().replace(/^"|"$/g, '');
+        updateSettings({ wine_prefix: clean });
+        await call('settings.set', { patch: { wine_prefix: clean || null } }).catch(() => undefined);
+        setEditingKey(null);
+        refreshWine();
+        probe();
+    };
+
+    const browseWinePrefix = async () => {
+        const current = String(settings.wine_prefix || wine?.prefix || '');
+        try {
+            const picked = await call<{ path: string }>('app.pickDirectory', {
+                title: t('deps.wine.title', 'Wine 运行环境'),
+                initialDir: current,
+            });
+            if (picked.path) await saveWinePrefix(picked.path);
+        } catch {
+            setEditingKey('wine_prefix');
+            setPathDraft(current);
         }
     };
 
@@ -870,6 +932,110 @@ export function DepsPage() {
                         {renderEcoPathsCard('bem')}
                     </>
                 )}
+
+                {/* Wine runtime card (non-Windows hosts only) */}
+                {!IS_WINDOWS_HOST ? (
+                <StudioCard padding="14px 16px" style={{ marginTop: 4 }}>
+                    <div className={styles.cardTop}>
+                        <Text weight="semibold" size={400}>
+                            {t('deps.wine.title', 'Wine 运行环境')}
+                        </Text>
+                        {wine == null ? (
+                            <Spinner size="extra-small" />
+                        ) : !wine.valid ? (
+                            <StatusPill tone="warning">{t('deps.wine.badge.invalid', '前缀无效')}</StatusPill>
+                        ) : wine.dotnet10 ? (
+                            <StatusPill tone="success">{t('deps.wine.badge.ready', '前缀就绪')}</StatusPill>
+                        ) : (
+                            <StatusPill tone="warning">{t('deps.wine.badge.noDotnet10', '缺少 .NET 10')}</StatusPill>
+                        )}
+                        <div style={{ flex: 1 }} />
+                        <Button size="small" appearance="subtle" icon={<FolderIcon size={13} />} onClick={() => void browseWinePrefix()}>
+                            {t('deps.browse', '浏览…')}
+                        </Button>
+                        <Button
+                            size="small"
+                            appearance="subtle"
+                            onClick={() => {
+                                setEditingKey(editingKey === 'wine_prefix' ? null : 'wine_prefix');
+                                setPathDraft(String(settings.wine_prefix || wine?.prefix || ''));
+                            }}
+                        >
+                            {t('deps.customPath', '自定义路径')}
+                        </Button>
+                        <Button size="small" appearance="subtle" onClick={() => void patchSetting({ wine_prefix: null })}>
+                            {t('deps.wine.useAuto', '自动检测')}
+                        </Button>
+                        <Button size="small" appearance="subtle" icon={<RefreshIcon size={13} />} onClick={refreshWine}>
+                            {t('deps.wine.refresh', '重新检测')}
+                        </Button>
+                    </div>
+                    <Text
+                        size={200}
+                        style={{ color: 'var(--studio-text-muted)', wordBreak: 'break-all', display: 'block', marginTop: 5 }}
+                    >
+                        {wine
+                            ? `${wine.prefix || '—'}${
+                                  wine.configured
+                                      ? '  (' + t('deps.wine.source.settings', '来自设置') + ')'
+                                      : wine.source === 'auto'
+                                        ? '  (' + t('deps.wine.source.auto', '自动探测') + ')'
+                                        : '  (' + t('deps.wine.source.env', '环境变量 {{key}}', { key: wine.source }) + ')'
+                              }`
+                            : '—'}
+                    </Text>
+                    <Text size={200} style={{ color: 'var(--studio-text-muted)', display: 'block', marginTop: 3 }}>
+                        {wine?.dotnet10
+                            ? t('deps.wine.dotnet10Ready', '已检测到 .NET {{version}}（Windows Desktop 运行时）', {
+                                  version: wine.dotnet10Version,
+                              })
+                            : wine?.dotnetVersions?.length
+                              ? t('deps.wine.dotnet10Other', '未检测到 .NET 10（当前运行时：{{versions}}）', {
+                                    versions: wine.dotnetVersions.join(', '),
+                                })
+                              : wine?.dotnetFramework
+                                ? t('deps.wine.dotnetFrameworkOnly', '未检测到 .NET 10（仅有 .NET Framework {{version}}）', {
+                                      version: wine.dotnetFramework,
+                                  })
+                                : wine?.dotnetMono
+                                  ? t('deps.wine.dotnetMono10', '仅检测到 Wine Mono，未检测到 .NET 10')
+                                  : t('deps.wine.dotnet10Missing', '未检测到 .NET 10 — AnimeStudio 需要 .NET 10 桌面运行时')}
+                    </Text>
+                    {wine && wine.valid && !wine.dotnet10 ? (
+                        <Text size={200} style={{ color: 'var(--studio-text-muted)', display: 'block', marginTop: 3 }}>
+                            {t(
+                                'deps.wine.hint10',
+                                'AnimeStudio 基于 net10.0-windows，需要 .NET 10 桌面运行时：请选择已安装 .NET 10 的前缀（游戏前缀通常已带），或在当前前缀安装 windowsdesktop-runtime 10.0 后重新检测。',
+                            )}
+                        </Text>
+                    ) : null}
+                    {wine?.wine ? (
+                        <Text size={200} style={{ color: 'var(--studio-text-muted)', wordBreak: 'break-all', display: 'block', marginTop: 3 }}>
+                            {t('deps.wine.binary', 'Wine 命令')}: {wine.wine}
+                        </Text>
+                    ) : null}
+                    {editingKey === 'wine_prefix' ? (
+                        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
+                            <Input
+                                size="small"
+                                style={{ flex: 1 }}
+                                value={pathDraft}
+                                placeholder="/home/user/Games/endfield"
+                                onChange={(e) => setPathDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') void saveWinePrefix(pathDraft);
+                                }}
+                            />
+                            <Button size="small" appearance="primary" onClick={() => void saveWinePrefix(pathDraft)}>
+                                {t('common.confirm')}
+                            </Button>
+                            <Button size="small" onClick={() => setEditingKey(null)}>
+                                {t('common.cancel')}
+                            </Button>
+                        </div>
+                    ) : null}
+                </StudioCard>
+                ) : null}
 
                 {/* Shared Studio Preferences Card */}
                 <StudioCard padding="14px 16px" style={{ marginTop: 4 }}>

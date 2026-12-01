@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from studio.pipeline.efmi.keymap import split_key_chord
+
 EFF_SPECIAL_KEYS = {
     'INSERT', 'DELETE', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN',
     'LEFT', 'RIGHT', 'UP', 'DOWN', 'SPACE', 'ENTER', 'ESC',
@@ -18,9 +20,15 @@ EFF_SPECIAL_KEYS = {
 }
 
 
+def normalize_switch_chord(raw: str) -> str:
+    """Normalize EFMI/d3dx spellings (``ALT LEFT``, ``VK_UP``) to ``ALT+LEFT``/``UP``."""
+    modifiers, key = split_key_chord(raw)
+    return '+'.join(modifiers + [key]) if key else ''
+
+
 def validate_eff_key(raw: str) -> str | None:
     """Validate and normalize a hotkey string using EFF_Blender's exact vocabulary."""
-    parts = [p.strip().upper() for p in re.split(r'[\s+]+', str(raw or '').strip()) if p.strip()]
+    parts = [p.strip().upper() for p in re.split(r'[\s+]+', normalize_switch_chord(raw) or '') if p.strip()]
     if not parts:
         return None
     modifiers = parts[:-1]
@@ -113,6 +121,7 @@ FALLBACK_SWITCH_KEYS = (
 
 
 def allocate_switch_key(raw, used, validate):
+    raw = normalize_switch_chord(raw) or raw
     for candidate in (raw, *FALLBACK_SWITCH_KEYS):
         if not candidate:
             continue

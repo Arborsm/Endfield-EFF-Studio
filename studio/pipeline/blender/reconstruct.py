@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from studio.pipeline.efmi.bone_offsets import resolve_draw_bone_offset  # noqa: E402
+from studio.pipeline.blender.export.conditions import combine_conditions  # noqa: E402
 from studio.pipeline.efmi.deformers import extract_linear_delta, scan_linear_shape_keys  # noqa: E402
 from studio.pipeline.efmi.parser import (  # noqa: E402
     parse_mod,
@@ -105,7 +107,7 @@ def set_custom_props(obj, draw, comp, blend_mode: str, unique_vertices: int):
     obj['efmi_mesh_name'] = draw.mesh_name
     obj['efmi_draw_first'] = draw.first
     obj['efmi_draw_count'] = draw.count
-    obj['efmi_conditions'] = ' && '.join(draw.conditions)
+    obj['efmi_conditions'] = combine_conditions(draw.conditions)
     obj['efmi_ttl_draw'] = draw.ttl
     if draw.ttl_alpha is not None:
         obj['efmi_ttl_alpha'] = draw.ttl_alpha
@@ -399,21 +401,9 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
     blend_indices = compact['blend_indices']
     effective_bone_offset = int(comp.bone_index_offset or 0)
     if parsed is not None and not getattr(parsed, 'has_merged_skeleton', True):
-        vb2_name = str((draw.resources or {}).get('vb2') or comp.resources.get('vb2') or '')
-        m_vb2 = re.search(r'Component(\d+)_VB2', vb2_name, re.IGNORECASE)
-        if m_vb2:
-            src_cid = int(m_vb2.group(1))
-            src_comp = parsed.components.get(src_cid)
-            if src_comp is not None:
-                effective_bone_offset = int(src_comp.bone_index_offset or 0)
-        else:
-            m_hash = re.search(r'LOD0\.([0-9a-f]{8})_', vb2_name, re.IGNORECASE)
-            if m_hash:
-                src_hash = m_hash.group(1).lower()
-                for src_comp in parsed.components.values():
-                    if (src_comp.hash or '').lower() == src_hash:
-                        effective_bone_offset = int(src_comp.bone_index_offset or 0)
-                        break
+        # Cross-IB draws borrow another component's blend buffer; their weights
+        # index that provider's palette, not the consumer's palette.
+        effective_bone_offset = resolve_draw_bone_offset(comp, draw, parsed.components)
     if effective_bone_offset:
         blend_indices = blend_indices.astype(np.uint32) + effective_bone_offset
     add_vertex_groups(obj, compact['weights'], blend_indices)
@@ -428,7 +418,8 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
         if len(matched) == 1:
             obj['efmi_baked_diffuse_variants_json'] = json.dumps(diffuse_variants[next(iter(matched))])
     collection.objects.link(obj)
-    if not default_condition_visible(draw.conditions, defaults):
+    dynamic_variables = set(getattr(parsed, 'dynamic_variables', set()) or ()) if parsed is not None else set()
+    if not default_condition_visible(draw.conditions, defaults, dynamic_variables):
         obj.hide_set(True)
         obj['hidden_by_default_key_state'] = True
 
@@ -554,6 +545,7 @@ def main():
     scene['efmi_reconstruction_source'] = str(mod_root)
     scene['efmi_key_swaps_json'] = json.dumps(parsed.key_swaps, ensure_ascii=False, separators=(',', ':'))
     scene['efmi_defaults_json'] = json.dumps(parsed.defaults, ensure_ascii=False, separators=(',', ':'))
+    scene['efmi_dynamic_variables_json'] = json.dumps(sorted(getattr(parsed, 'dynamic_variables', set()) or ()), ensure_ascii=False, separators=(',', ':'))
     scene['efmi_resources_json'] = json.dumps(manifest['resources'], ensure_ascii=False, separators=(',', ':'))
     scene['efmi_failed_components_json'] = json.dumps(sorted(failed_cids), separators=(',', ':'))
     scene['efmi_toggle_aliases_json'] = json.dumps(getattr(parsed, 'toggle_aliases', {}) or {}, ensure_ascii=False, separators=(',', ':'))

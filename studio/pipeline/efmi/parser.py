@@ -40,7 +40,7 @@ from studio.pipeline.efmi.buffers import (  # noqa: E402,F401
     decode_texcoords,
     load_mesh_buffers,
 )
-from studio.pipeline.efmi.visibility import default_condition_visible  # noqa: E402,F401
+from studio.pipeline.efmi.visibility import collect_dynamic_variables, default_condition_visible  # noqa: E402,F401
 from studio.pipeline.efmi.summary import parsed_mod_summary, write_summary  # noqa: E402,F401
 from studio.pipeline.efmi.texture_heuristics import TextureKindInference  # noqa: E402,F401
 from studio.pipeline.efmi.key_swaps import collect_key_swaps  # noqa: E402,F401
@@ -49,6 +49,7 @@ from studio.pipeline.efmi.component_scan import build_section_map, discover_comp
 from studio.pipeline.efmi.raw_crossib import parse_raw_crossib_components  # noqa: E402,F401
 from studio.pipeline.efmi.command_parser import (  # noqa: E402,F401
     TextureHelperTracer,
+    drop_shader_variant_draws,
     harvest_variable_dispatch_textures,
     replay_external_draws,
     collect_component_draws,
@@ -269,6 +270,13 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
 
     filter_non_color_pass_draws(components)
 
+    dropped_shader_variants = drop_shader_variant_draws(components)
+    if dropped_shader_variants:
+        print('SHADER_VARIANT_DRAWS_DROPPED', dropped_shader_variants,
+              '(custom-shader branch shares its geometry with the plain draw)')
+
+    dynamic_variables = collect_dynamic_variables(all_sections)
+
     from studio.pipeline.efmi.panel_cycles import panel_cycle_domains
     panel_domains = {name.casefold(): limits for name, limits in panel_cycle_domains(all_sections).items()}
     draw_variables = {name for component in components.values() for draw in component.draws
@@ -281,4 +289,5 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     return ParsedMod(root=root, ini_path=ini_path, pre_kv=pre_kv, sections=sections,
                      resources=resources, components=components, defaults=defaults,
                      key_swaps=key_swaps, has_merged_skeleton=has_merged_skeleton,
-                     toggle_aliases=toggle_aliases, all_sections=all_sections)
+                     toggle_aliases=toggle_aliases, all_sections=all_sections,
+                     dynamic_variables=dynamic_variables)

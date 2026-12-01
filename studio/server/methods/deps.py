@@ -5,6 +5,7 @@ import sys
 import threading
 from pathlib import Path
 
+from studio.deps import wine as wine_status_module
 from studio.deps.resolver import DependencyResolver
 from studio.server.context import ServerContext
 from studio.server.rpc import invalid_params
@@ -75,7 +76,7 @@ _INFLIGHT_BY_CTX: dict[int, dict[str, str]] = {}
 def _deps_cli_command(ctx: ServerContext, action: str) -> list[str]:
     if getattr(sys, 'frozen', False):
         exe_dir = Path(sys.executable).resolve().parent
-        for name in ('efmi2eff-cli.exe', 'efmi-converter-cli.exe'):
+        for name in ('efmi2eff-cli.exe', 'efmi-converter-cli.exe', 'efmi2eff-cli', 'efmi-converter-cli'):
             candidate = exe_dir / name
             if candidate.is_file():
                 return [str(candidate), '--deps-action', action]
@@ -168,9 +169,22 @@ def register(registry: dict) -> None:
         job_id = str((params or {}).get('jobId') or '')
         return {'cancelled': ctx.jobs.cancel(job_id)}
 
+    def deps_wine_status(ctx: ServerContext, params):
+        """Report the effective Wine prefix and the .NET runtimes inside it."""
+        prefix = None
+        if isinstance(params, dict):
+            prefix = params.get('prefix') or None
+        settings = ctx.settings()
+        status = wine_status_module.wine_status(prefix or settings.get('wine_prefix') or None)
+        status['configured'] = str(settings.get('wine_prefix') or '')
+        status['configuredBinary'] = str(settings.get('wine_binary') or '')
+        status['summary'] = wine_status_module.describe(status)
+        return {'wine': status}
+
     registry['deps.list'] = deps_list
     registry['deps.install'] = deps_install
     registry['deps.cancel'] = deps_cancel
+    registry['deps.wineStatus'] = deps_wine_status
 
 
 def _start_cli_job(ctx: ServerContext, action: str, params: dict, *, extra_args: list[str] | None = None):

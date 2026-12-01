@@ -8,6 +8,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
+import {
+    NATIVE_PICKERS,
+    pickDirectory,
+    pickFile,
+    pickSaveFile,
+    type PickerOptions,
+} from '../native/pickers';
+
 export interface JsonRpcErrorObject {
     code: number;
     message: string;
@@ -90,10 +98,25 @@ function handleMessage(message: RpcMessage): void {
     }
 }
 
+/**
+ * `app.pick*` is a shell concern, not a backend one: on Linux/macOS the Tauri
+ * dialog plugin answers it directly (see `native/pickers.ts`), everywhere else
+ * the request goes to the Python backend exactly as before.
+ */
+const HOST_PICKERS: Record<string, (options: PickerOptions) => Promise<unknown>> = {
+    'app.pickDirectory': pickDirectory,
+    'app.pickFile': pickFile,
+    'app.pickSaveFile': pickSaveFile,
+};
+
 /** Call a JSON-RPC method and await its result. */
 export async function call<T = unknown>(method: string, params?: unknown): Promise<T> {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
         throw new Error('backend unavailable outside Tauri host');
+    }
+    const hostPicker = HOST_PICKERS[method];
+    if (NATIVE_PICKERS && hostPicker) {
+        return (await hostPicker((params ?? {}) as PickerOptions)) as T;
     }
     await initRpc();
     const id = nextId++;

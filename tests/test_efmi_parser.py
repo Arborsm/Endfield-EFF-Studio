@@ -51,6 +51,22 @@ class IniAndExpressionTests(unittest.TestCase):
         emr.apply_command_defaults([section], 'CommandListInit', defaults)
         self.assertEqual(defaults['$out'], 20)
 
+    def test_constants_defaults_ignore_commented_globals(self):
+        # JK declares `; global persist $UP = 1` inside [Constants]: a disabled
+        # declaration must leave the d3dx default (0) in place.
+        section = emr.IniSection(
+            'Constants',
+            lines=[
+                '; global persist $UP = 1',
+                '  global persist $shoe = 0',
+                'global $flag = 1',
+            ],
+        )
+        defaults, _aliases = emr.collect_defaults_and_toggle_aliases({}, [section])
+        self.assertNotIn('$UP', defaults)
+        self.assertEqual(defaults['$shoe'], 0)
+        self.assertEqual(defaults['$flag'], 1)
+
     def test_default_condition_visible(self):
         defaults = {'$hidden': 0, '$shown': 1, '$mode': 2}
         self.assertFalse(emr.default_condition_visible(['$hidden == 1'], defaults))

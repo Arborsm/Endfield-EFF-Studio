@@ -2,9 +2,11 @@
 from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
+from studio import platform_compat as pc
 from studio.paths import DATA_ROOT_ENV, app_root, data_root, export_data_root_env, resolve_deps_dir
 from studio.deps.constants import ANIMESTUDIO_VERSION, BLENDER_VERSION, EFF_ADDON_VERSION
 from studio.deps.index import run_index_update_streamed
+from studio.deps import native_tools
 from studio.deps.progress import _ensure_utf8_stdio, emit_progress
 from studio.deps.resolver import DependencyResolver
 from studio.i18n import tr
@@ -36,6 +38,8 @@ def _cli_main(argv=None):
     if getattr(args, "data_root", None):
         os.environ[DATA_ROOT_ENV] = str(Path(args.data_root).expanduser().resolve())
     root = export_data_root_env()
+    from studio.core.settings import apply_wine_environment
+    apply_wine_environment()
     res_root = app_root()
     resolver = DependencyResolver(root, interactive=not args.yes, assume_yes=args.yes, allow_download=True)
 
@@ -98,12 +102,60 @@ def _cli_main(argv=None):
         blender = resolver.resolve_blender(args.blender)
         addon_parent = resolver.resolve_eff_addon(args.eff_addon)
         os.environ['BLENDER_USER_SCRIPTS'] = str(addon_parent.parent if addon_parent.name.lower() == 'addons' else addon_parent)
-        os.environ['EFF_RESOURCE_ROOT'] = str(resolver.eff_resource_root())
+        eff_root = resolver.eff_resource_root()
+        os.environ['EFF_RESOURCE_ROOT'] = str(eff_root)
+        # A nativepack that another Studio data root already downloaded is used
+        # as-is: the addon honours EFF_NATIVE_TOOLS_DIR and never re-downloads.
+        existing = resolver.find_eff_native_tools()
+        if existing is not None and resolver.native_tools_are_reused(existing):
+            os.environ['EFF_NATIVE_TOOLS_DIR'] = str(existing)
+            print(f'[deps] reusing shared native tools from {existing}', flush=True)
+            emit_progress(
+                stage='shared_tools',
+                name=tr('deps.progress.shared_tools_reused'),
+                name_key='deps.progress.shared_tools_reused',
+                params={'path': str(existing)},
+                percent=100,
+            )
+            print('READY shared_tools', existing, flush=True)
+            return 0
         emit_progress(stage='shared_tools', name=tr('deps.progress.preparing_shared_tools'), percent=-1)
-        cmd = [str(blender), '-b', '--factory-startup', '-noaudio', '--python', str(res_root / 'studio' / 'pipeline' / 'blender' / 'prepare_shared_tools.py')]
-        cp = subprocess.run(cmd, cwd=root)
+        tools_root = eff_root / 'tools'
+        native_tools.cleanup_staging(tools_root)
+        try:
+            installed = native_tools.install_native_tools(
+                tools_root,
+                emit=emit_progress,
+                name=tr('deps.progress.shared_tools_package'),
+                log=lambda line: print(line, flush=True),
+            )
+        except native_tools.NativeToolsError as exc:
+            installed = None
+            print(f'[deps] host-side shared-tools install failed ({exc}); trying the EFF_Blender installer', flush=True)
+        if installed is not None:
+            emit_progress(stage='shared_tools', name=tr('deps.progress.shared_tools_ready'), percent=100)
+            print('READY shared_tools', installed, flush=True)
+            return 0
+        # Fallback: the addon installs the package itself inside Blender. It has
+        # no resume and no progress, so watch its staging archive for a percentage.
+        bridge = pc.BlenderBridge(blender)
+        if not bridge.export_capable:
+            raise SystemExit(pc.export_backend_error(blender))
+        cmd, child_env = bridge.command(
+            res_root / 'studio' / 'pipeline' / 'blender' / 'prepare_shared_tools.py', [], factory=True, cwd=root,
+        )
+        with native_tools.DownloadProgress(
+            tools_root,
+            emit_progress,
+            name=tr('deps.progress.shared_tools_package'),
+            on_stall=lambda: print(
+                f'[deps] {tr("deps.warnings.shared_tools_download_stalled")}', flush=True,
+            ),
+        ):
+            cp = subprocess.run(cmd, cwd=root, env=child_env)
         if cp.returncode:
             raise SystemExit(cp.returncode)
+        native_tools.cleanup_staging(tools_root)
         emit_progress(stage='shared_tools', name=tr('deps.progress.shared_tools_ready'), percent=100)
         print('READY shared_tools', resolver.find_eff_native_tools(), flush=True)
         return 0
@@ -118,9 +170,13 @@ def _cli_main(argv=None):
             raise SystemExit(tr('deps.errors.no_prebuilt_index'))
         archive, version = dl
         emit_progress(stage='index', name=tr('deps.progress.importing_prebuilt_index', version=version), percent=-1)
+        import_cmd, import_env = pc.tool_command(
+            animestudio, ['--import-eff-index', game, ws, archive], cwd=root, needs_display=True,
+        )
         cp = subprocess.run(
-            [str(animestudio), '--import-eff-index', str(game), str(ws), str(archive)],
-            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
+            import_cmd,
+            cwd=root, env=import_env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
         )
         if cp.stdout:
             print(cp.stdout, end='', flush=True)
@@ -143,9 +199,13 @@ def _cli_main(argv=None):
         ws = (resolve_deps_dir(root) / 'animestudio-workspace').resolve()
         ws.mkdir(parents=True, exist_ok=True)
         emit_progress(stage='index', name=tr('deps.progress.importing_local_index', name=Path(args.index_file).name), percent=-1)
+        import_cmd, import_env = pc.tool_command(
+            animestudio, ['--import-eff-index', game, ws, Path(args.index_file).resolve()], cwd=root, needs_display=True,
+        )
         cp = subprocess.run(
-            [str(animestudio), '--import-eff-index', str(game), str(ws), str(Path(args.index_file).resolve())],
-            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
+            import_cmd,
+            cwd=root, env=import_env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
         )
         if cp.stdout:
             print(cp.stdout, end='', flush=True)
