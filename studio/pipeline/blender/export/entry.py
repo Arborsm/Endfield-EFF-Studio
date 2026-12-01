@@ -225,7 +225,7 @@ for ef in reconstructed:
     entry=components[cid]
     authored_metadata={
         key: ef.data[key]
-        for key in ('author_uv_dimensions_json', 'eiem_uv_dimensions_json', 'author_uv_slots_json', 'eiem_blend_shapes_json')
+        for key in ('author_uv_dimensions_json', 'eiem_uv_dimensions_json', 'author_uv_slots_json', 'eiem_blend_shapes_json', 'eiem_normal_baseline_crc')
         if key in ef.data
     }
     for key in list(ef.data.keys()):

@@ -509,3 +509,48 @@ ps-t70 = ref Resource\MatNS\CurrentD
             (['$color == 0'], {'Diffuse': 'ResourceBaseD'}),
             (['$color == 1'], {'Diffuse': 'ResourceAltD'}),
         ])
+
+    def test_draw_section_scope_variable_dispatches_texture_overrides(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(r"""
+[Constants]
+global $texture_scope = 0
+[TextureOverride_EntryPoint_LOD0.aaaaaaaa_12_0]
+hash = aaaaaaaa
+match_index_count = 12
+$\EFMIv1\component_id = 0
+CommandList\EFMIv1\Callback_Component_DrawCustom = ref CommandList_Draw_LOD0.aaaaaaaa_12_0
+[TextureOverride_EntryPoint_LOD0.bbbbbbbb_24_0]
+hash = bbbbbbbb
+match_index_count = 24
+$\EFMIv1\component_id = 1
+CommandList\EFMIv1\Callback_Component_DrawCustom = ref CommandList_Draw_LOD0.bbbbbbbb_24_0
+[CommandList_Draw_LOD0.aaaaaaaa_12_0]
+$texture_scope = 1
+drawindexed = 12, 0, 0
+$texture_scope = 0
+[CommandList_Draw_LOD0.bbbbbbbb_24_0]
+$texture_scope = 2
+drawindexed = 24, 0, 0
+$texture_scope = 0
+[Resource_Texture_11111111]
+filename = Textures/aaaaaaaa-12-0-DiffuseMap.dds
+[TextureOverride_11111111]
+hash = 11111111
+if $texture_scope == 1
+    this = Resource_Texture_11111111
+endif
+[Resource_Texture_22222222]
+filename = Textures/bbbbbbbb-24-0-DiffuseMap.dds
+[TextureOverride_22222222]
+hash = 22222222
+if $texture_scope == 2
+    this = Resource_Texture_22222222
+endif
+""")
+            parsed = parse_mod(root)
+        self.assertEqual(parsed.components[0].texture_refs, {'Diffuse': 'Resource_Texture_11111111'})
+        self.assertEqual(parsed.components[1].texture_refs, {'Diffuse': 'Resource_Texture_22222222'})
+        self.assertEqual(parsed.components[0].draws[0].conditions, [])
+        self.assertEqual(parsed.components[1].draws[0].conditions, [])

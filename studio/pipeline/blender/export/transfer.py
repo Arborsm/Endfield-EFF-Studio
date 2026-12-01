@@ -1,5 +1,27 @@
 """Mesh transfer and pre-export preparation helpers for EFMI exports."""
 from pathlib import Path
+import zlib
+
+
+def normal_state_crc(mesh) -> str:
+    """Fingerprint Blender's evaluated corner normals matching EFF_Blender's normal_state_crc."""
+    import numpy as np
+    count = min(len(mesh.loops), len(mesh.corner_normals))
+    indices = np.empty(len(mesh.loops), dtype=np.int32)
+    normals = np.empty(len(mesh.corner_normals) * 3, dtype=np.float32)
+    mesh.loops.foreach_get('vertex_index', indices)
+    mesh.corner_normals.foreach_get('vector', normals)
+    records = np.empty(count, dtype=[('vertex', '<u4'), ('normal', '<f4', (3,))])
+    records['vertex'] = indices[:count]
+    records['normal'] = normals.reshape(-1, 3)[:count]
+    return '%08x' % (zlib.crc32(records) & 0xFFFFFFFF)
+
+
+def record_normal_baseline(mesh) -> str:
+    """Store EFF_Blender's lossless-normal baseline CRC so SourceNormal is preserved on export."""
+    crc = normal_state_crc(mesh)
+    mesh['eiem_normal_baseline_crc'] = crc
+    return crc
 
 
 def filter_unmodified_targets(bound, target_token, find_official, switchable, coverage_by_obj, overrides_by_obj):
@@ -174,6 +196,7 @@ def repair_degenerate_triangles(objects):
                 uv_layer.data.foreach_set('uv',uv.reshape(-1))
             if pos_fixed:
                 mesh.vertices.foreach_set('co',pos.reshape(-1))
+                mesh.update()
         # Zero / non-finite custom normals leave the corner unrecoverable in
         # upstream tangent generation (`normal_length == 0`). Replace them with
         # the face normal, preserving every other authored split normal.
@@ -197,9 +220,16 @@ def repair_degenerate_triangles(objects):
                     loop_poly[lstart[pi]:lstart[pi]+ltot[pi]]=pi
                 cn[bad_n]=pn[loop_poly[bad_n]]
                 mesh.normals_split_custom_set([tuple(v) for v in cn])
+                mesh.update()
                 normal_fixed=int(bad_n.sum())
         if not (uv_fixed or pos_fixed or normal_fixed):
             continue
+        if (pos_fixed and not normal_fixed
+                and mesh.get('eiem_normal_baseline_crc')
+                and mesh.attributes.get('SourceNormal') is not None):
+            # Position nudging on sliver triangles can perturb Blender's evaluated
+            # corner normals; refresh the baseline CRC so authored SourceNormal stays intact.
+            record_normal_baseline(mesh)
         reports.append({'object':obj.name,'uv_triangles_repaired':uv_fixed,'position_triangles_repaired':pos_fixed,'normals_repaired':normal_fixed})
         print('DEGENERATE_TRIANGLES_REPAIRED',obj.name,'uv=%d position=%d normals=%d'%(uv_fixed,pos_fixed,normal_fixed))
     return reports

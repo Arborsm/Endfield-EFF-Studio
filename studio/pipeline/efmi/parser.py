@@ -256,6 +256,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     from studio.pipeline.efmi.material_setters import harvest_component_id_texture_overrides
     harvest_component_id_texture_overrides(
         all_sections, section_map, resources, components, infer_texture_kind, defaults, key_swaps,
+        draw_sections=draw_sections, draw_section_to_cids=draw_section_to_cids,
     )
 
     harvest_fallback_component_textures(

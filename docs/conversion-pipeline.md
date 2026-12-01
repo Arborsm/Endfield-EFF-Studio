@@ -40,7 +40,8 @@
 - EFMI buffer 的 position/normal 已是游戏 Unity 左手系；导入 Blender 时必须做 X 镜像，导出后才会和官方 `.mesh` 对齐；
 - UV 需要按 Blender/EFF 方向翻转 `v = 1 - v`；
 - Blender 5.2 已移除 `mesh.create_normals_split()`；custom normals 必须用 `mesh.normals_split_custom_set_from_vertices()` 写入；
-- `studio/pipeline/blender/reconstruct.py` 会在重建阶段自动清洗退化法线、剔除零面积 3D 退化三角形、并对零面积塌陷 UV0 三角形做极小偏移，防止上游 `EFF_Blender` 切线/法线校验崩溃；`studio/pipeline/blender/export/transfer.py::repair_degenerate_triangles` 再在导出前兜底——对仍残留的退化 UV0 三角形按 loop 做 1e-4 UV 偏移、对零面积 3D 三角形做 1e-5 顶点偏移（如 SnowShine/YV 的 UV0 三角化退化会让上游 MikkTSpace 产生零切线并报 `cannot generate a usable tangent`）。
+- 当 VB0 包含打包切线帧（bit 30 标记）时，`studio/pipeline/efmi/buffers.py::sanitize_authored_tangents` 先对每顶点 `SourceNormal` 与 `Tangent` 做 Gram-Schmidt 正交归一化（平行退化切线清零由上游按 UV0 重算），`reconstruct.py` 写入 `Tangent`/`TangentSign`/`SourceNormal` 后立即记录与 `EFF_Blender` 完全同布局（`<I3f` zlib CRC32）的 `eiem_normal_baseline_crc`（`transfer_author_channels` 迁移官方帧后同步更新），使上游 `write_mesh` 命中 `preserve_normals=True` 并无损保留原始八面体法线与切线，避免 Blender `corner_normals` 重编码/细长三角缩放触发 `pack_frames` 精度超限（`tangent_error > 0.015`）；
+- `studio/pipeline/blender/reconstruct.py` 会在重建阶段自动清洗退化法线、剔除零面积 3D 退化三角形、并对零面积塌陷 UV0 三角形做极小偏移，防止上游 `EFF_Blender` 切线/法线校验崩溃；`studio/pipeline/blender/export/transfer.py::repair_degenerate_triangles` 再在导出前兜底——对仍残留的退化 UV0 三角形按 loop 做 1e-4 UV 偏移、对零面积 3D 三角形做 1e-5 顶点偏移后调用 `mesh.update()`（若未改动法线且存在 `SourceNormal`，同步刷新 `eiem_normal_baseline_crc` 保持无损法线路径）。
 
 如果 custom normals 写入失败，Blender 会退化为面法线/自动法线，EFF exporter 会把三角形 corner 全部拆成独立顶点，游戏里表现为硬边、低模四边形。庄方宜脸部修复前导出约 11538 顶点，修复后约 2263 顶点。
 

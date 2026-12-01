@@ -102,6 +102,32 @@ def decode_packed_tangents(encoded: np.ndarray, normals: np.ndarray) -> np.ndarr
     return result
 
 
+def sanitize_authored_tangents(normals: np.ndarray, frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Orthonormalize authored tangent frames against normals for packed-frame encoding."""
+    n = np.asarray(normals, dtype=np.float64)
+    n_len = np.linalg.norm(n, axis=1)
+    good_n = np.isfinite(n_len) & (n_len > 1e-6)
+    n_unit = np.zeros_like(n)
+    n_unit[good_n] = n[good_n] / n_len[good_n, None]
+    n_unit[~good_n] = (0.0, 0.0, 1.0)
+
+    f = np.asarray(frames, dtype=np.float64)
+    t = f[:, :3]
+    sign = f[:, 3]
+    t_ortho = t - np.sum(t * n_unit, axis=1, keepdims=True) * n_unit
+    t_len = np.linalg.norm(t_ortho, axis=1)
+    good_t = (
+        np.isfinite(t_len)
+        & (t_len > 1e-5)
+        & np.isfinite(sign)
+        & (np.abs(sign) > 1e-6)
+    )
+    out_frames = np.zeros((len(f), 4), dtype=np.float32)
+    out_frames[good_t, :3] = (t_ortho[good_t] / t_len[good_t, None]).astype(np.float32)
+    out_frames[good_t, 3] = np.where(sign[good_t] > 0.0, 1.0, -1.0).astype(np.float32)
+    return n_unit.astype(np.float32), out_frames
+
+
 def decode_blend(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray, str]:
     rows = read_structured(path, stride)
     if stride == 24:

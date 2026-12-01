@@ -376,16 +376,22 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
         obj['normal_import_warning'] = str(exc)
 
     if 'tangents' in buffers:
+        from studio.pipeline.efmi.buffers import sanitize_authored_tangents
+        from studio.pipeline.blender.export.transfer import record_normal_baseline
         frames = buffers['tangents'][src_ids].copy()
         if np.any(frames[:, 3]):
             frames[:, 0] *= -1
-            for name, kind, field, values in (
-                ('Tangent', 'FLOAT_VECTOR', 'vector', frames[:, :3]),
-                ('TangentSign', 'FLOAT', 'value', frames[:, 3]),
-                ('SourceNormal', 'FLOAT_VECTOR', 'vector', normals),
-            ):
-                attr = mesh.attributes.new(name=name, type=kind, domain='POINT')
-                attr.data.foreach_set(field, np.ascontiguousarray(values).ravel())
+            src_n = n_arr if 'n_arr' in locals() else normals
+            clean_n, clean_frames = sanitize_authored_tangents(src_n, frames)
+            if np.any(clean_frames[:, 3]):
+                for name, kind, field, values in (
+                    ('Tangent', 'FLOAT_VECTOR', 'vector', clean_frames[:, :3]),
+                    ('TangentSign', 'FLOAT', 'value', clean_frames[:, 3]),
+                    ('SourceNormal', 'FLOAT_VECTOR', 'vector', clean_n),
+                ):
+                    attr = mesh.attributes.new(name=name, type=kind, domain='POINT')
+                    attr.data.foreach_set(field, np.ascontiguousarray(values).ravel())
+                record_normal_baseline(mesh)
 
     if material:
         obj.data.materials.append(material)

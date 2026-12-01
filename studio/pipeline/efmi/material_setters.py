@@ -611,6 +611,49 @@ def _merge_material_branches(guards, exits):
 _COMP_ID_COND_RE = re.compile(r'\$\\EFMIv1\\component_id\s*==\s*(\d+)', re.I)
 _THIS_RES_RE = re.compile(r'^this\s*=\s*(?:ref(?:erence)?\s+)?(Resource[^\s;]+)', re.I)
 _RUN_CMD_RE = re.compile(r'^run\s*=\s*(CommandList[^\s;]+)', re.I)
+_SCOPE_ASSIGN_RE = re.compile(r'^(\$[\\\w]+)\s*=\s*(-?\d+)$')
+_VAR_EQ_INT_RE = re.compile(r'(\$[\\\w]+)\s*==\s*(-?\d+)')
+
+
+def _component_scope_var_map(draw_sections, draw_section_to_cids, section_map, key_swaps):
+    """Map non-switch draw-section scope variables (e.g. `$texture_scope = 1`) to unique component IDs."""
+    if not draw_section_to_cids:
+        return {}
+    switch_vars = {k.casefold() for k in (key_swaps or ())}
+    by_name = ({s.name.casefold(): s for s in draw_sections}
+               if isinstance(draw_sections, list)
+               else {k.casefold(): v for k, v in (draw_sections or {}).items()})
+    candidates: dict[tuple[str, int], set[int]] = {}
+    for sec_name, cids in draw_section_to_cids.items():
+        if len(cids) != 1:
+            continue
+        cid = next(iter(cids))
+        sec = by_name.get(sec_name.casefold()) or section_map.get(sec_name.casefold())
+        if sec is None:
+            continue
+        depth = 0
+        for raw in sec.lines:
+            line = raw.partition(';')[0].strip()
+            if not line:
+                continue
+            low = line.lower()
+            if low.startswith('if '):
+                depth += 1
+                continue
+            if low == 'endif' and depth > 0:
+                depth -= 1
+                continue
+            if depth > 0:
+                continue
+            m = _SCOPE_ASSIGN_RE.match(line)
+            if not m:
+                continue
+            var_cf = m.group(1).casefold()
+            val = int(m.group(2))
+            if val == 0 or var_cf in switch_vars or var_cf.startswith('$\\efmiv1\\'):
+                continue
+            candidates.setdefault((var_cf, val), set()).add(cid)
+    return {key: next(iter(cids)) for key, cids in candidates.items() if len(cids) == 1}
 
 
 def _kind_from_section_suffix(section_name: str) -> str | None:
@@ -624,7 +667,7 @@ def _kind_from_section_suffix(section_name: str) -> str | None:
     return None
 
 
-def _collect_this_assignments(lines, section_name, resources, infer_texture_kind, var_lookup):
+def _collect_this_assignments(lines, section_name, resources, infer_texture_kind, var_lookup, scope_vars=None):
     """Collect (kind, var_or_none, val_or_none, res_name) from a TextureOverride or helper."""
     out = []
     stack = []
@@ -665,7 +708,7 @@ def _collect_this_assignments(lines, section_name, resources, infer_texture_kind
             if _COMP_ID_COND_RE.search(cond):
                 continue
             vars_in = [v.casefold() for v in re.findall(r'\$[\\\w]+', cond)]
-            if all(v in _PASS_STATE_VARS for v in vars_in):
+            if vars_in and all(v in _PASS_STATE_VARS or (scope_vars and v in scope_vars) for v in vars_in):
                 continue
             eq = re.fullmatch(r'(\$[\\\w]+)\s*==\s*(-?\d+)', cond)
             if eq and eq[1].casefold() in var_lookup and switch_cond is None:
@@ -684,11 +727,15 @@ def _collect_this_assignments(lines, section_name, resources, infer_texture_kind
 
 def harvest_component_id_texture_overrides(
     sections, section_map, resources, components, infer_texture_kind, defaults, key_swaps,
+    draw_sections=None, draw_section_to_cids=None,
 ):
-    """Harvest [TextureOverride*] sections that dispatch `this = Resource...` by `component_id`."""
+    """Harvest [TextureOverride*] sections that dispatch `this = Resource...` by `component_id` or draw-section scope variable."""
     var_lookup = {k.casefold(): k for k in defaults}
     for k in key_swaps:
         var_lookup[k.casefold()] = k
+
+    scope_map = _component_scope_var_map(draw_sections, draw_section_to_cids, section_map, key_swaps)
+    scope_vars = {var_cf for var_cf, _ in scope_map}
 
     unconditional: dict[tuple[int, str], str] = {}
     conditional: dict[tuple[int, str, str], dict[int, str]] = {}
@@ -718,6 +765,12 @@ def harvest_component_id_texture_overrides(
             for cond in stack:
                 for cm in _COMP_ID_COND_RE.finditer(cond):
                     cids.append(int(cm.group(1)))
+            if not cids and scope_map:
+                for cond in stack:
+                    for vm in _VAR_EQ_INT_RE.finditer(cond):
+                        mapped = scope_map.get((vm.group(1).casefold(), int(vm.group(2))))
+                        if mapped is not None:
+                            cids.append(mapped)
             if not cids:
                 continue
             cid = cids[-1]
@@ -729,12 +782,12 @@ def harvest_component_id_texture_overrides(
                 if target is None:
                     continue
                 items = _collect_this_assignments(
-                    target.lines, target.name, resources, infer_texture_kind, var_lookup,
+                    target.lines, target.name, resources, infer_texture_kind, var_lookup, scope_vars,
                 )
             elif _THIS_RES_RE.match(line):
                 items = _collect_this_assignments(
                     [*(f'if {c}' for c in stack if c), line, *('endif' for c in stack if c)],
-                    section.name, resources, infer_texture_kind, var_lookup,
+                    section.name, resources, infer_texture_kind, var_lookup, scope_vars,
                 )
             else:
                 continue
