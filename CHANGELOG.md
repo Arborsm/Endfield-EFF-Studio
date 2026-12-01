@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- **查看器保存的 `state.ini` 格式错误**：`viewer.saveState` 写出的是裸 `$var=value`，缺少 EFF 运行时的 `[Values]` 段；EFF 加载时报 `CONTROL-STATE-GAP … invalid state section/assignment usingDefaults=1`，开关状态不会恢复。现在写 `; EFF runtime preferences` 头 + `[Values]`，已安装的 JK/Ardelia 状态文件也已就地修复。
+
 - **纯贴图切换开关（`this = ResourceX` 选择器）**：Ember/Nude 这类 Mod 用 `[TextureOverride_<hash>]` + `if $acc == N / this = Resource_*` 按开关整体换贴图，开关既不门控 draw 也不在 `CommandListProcessToggles` 里，转换后 `$acc/$nails/$face/$hair` 四个 KeySwitch 直接消失，只能看到一张贴图。现在 `texture_hash.resolve_texture_sections()` 会解析这类选择器并在导出后按值克隆材质与 Part、用 `[KeySwitch]` 门控（默认值留在原 Part，其余值生成 `__<变量><值>` 变体并登记到同一 `[Replace]`），默认值也使用对应的贴图分支而不是固定第一张。
 
 - **`this = null` 形式的 IBSkip**：NeonQos 等新 Mod 用 `TextureOverride_IB_<hash>` + `this = null`（而不是 `handling = skip`）隐藏官方网格——例如陈的官方尾巴 `S_actor_chen_cloth_02`。此前只认 `handling = skip`，官方尾巴一直残留，`$swapkey7` 关掉 Mod 尾巴后仍有一撮毛。现在两种写法都识别，重新转换会生成 `[ReplaceS_actor_chen_cloth_02_lod0] handling=skip`（含 LOD1–3）。

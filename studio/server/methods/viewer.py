@@ -1023,7 +1023,10 @@ def register(registry: dict) -> None:
         if resolve_package_ini(pkg_dir) is None:
             raise invalid_params(f'mod.ini not found in {pkg_dir}')
         state_path = pkg_dir / 'state.ini'
-        lines = []
+        # EFF reads saved controls from a ``[Values]`` section; a bare
+        # ``$name=value`` file is reported as "invalid state section/assignment"
+        # and the runtime falls back to defaults.
+        lines = ['; EFF runtime preferences, not Mod actions', f'; EFF Mod ID: {pkg_dir.name}', '[Values]']
         for k, v in sorted(variables.items(), key=lambda kv: _natural_key(kv[0])):
             name = k if str(k).startswith('$') else f'${k}'
             lines.append(f'{name}={v}')
