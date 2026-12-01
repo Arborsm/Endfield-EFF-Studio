@@ -30,15 +30,19 @@ class ApplyWineEnvironmentTests(unittest.TestCase):
         self.addCleanup(core_settings._APPLIED_ENV.clear)
 
     def test_settings_set_and_clear_the_environment(self) -> None:
+        # Path values are exported in host form (`Path` normalization), so the
+        # POSIX-shaped inputs below compare against their host-normalized form.
+        prefix_value = str(Path('/tmp/prefix a'))
+        binary_value = str(Path('/usr/bin/wine-stable'))
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('EFMI_WINE_PREFIX', None)
             os.environ.pop('EFMI_WINE', None)
             core_settings.apply_wine_environment({'wine_prefix': '/tmp/prefix a'})
-            self.assertEqual(os.environ['EFMI_WINE_PREFIX'], '/tmp/prefix a')
+            self.assertEqual(os.environ['EFMI_WINE_PREFIX'], prefix_value)
             core_settings.apply_wine_environment({'wine_prefix': '/tmp/prefix a',
                                                  'wine_binary': '/usr/bin/wine-stable'})
-            self.assertEqual(os.environ['EFMI_WINE'], '/usr/bin/wine-stable')
-            self.assertEqual(os.environ['EFMI_WINE_PREFIX'], '/tmp/prefix a')
+            self.assertEqual(os.environ['EFMI_WINE'], binary_value)
+            self.assertEqual(os.environ['EFMI_WINE_PREFIX'], prefix_value)
             core_settings.apply_wine_environment({})
             self.assertNotIn('EFMI_WINE_PREFIX', os.environ)
             self.assertNotIn('EFMI_WINE', os.environ)
@@ -49,10 +53,17 @@ class ApplyWineEnvironmentTests(unittest.TestCase):
             self.assertEqual(os.environ['EFMI_WINE_PREFIX'], '/launcher/prefix')
 
     def test_expands_home(self) -> None:
-        with mock.patch.dict(os.environ, {'HOME': '/home/tester'}, clear=False):
+        # `~` expands through HOME on POSIX and USERPROFILE on Windows.
+        if os.name == 'nt':
+            home_env = {'USERPROFILE': r'C:\Users\tester'}
+            expected = r'C:\Users\tester\Games\endfield'
+        else:
+            home_env = {'HOME': '/home/tester'}
+            expected = '/home/tester/Games/endfield'
+        with mock.patch.dict(os.environ, home_env, clear=False):
             core_settings._APPLIED_ENV.clear()
             core_settings.apply_wine_environment({'wine_prefix': '~/Games/endfield'})
-            self.assertEqual(os.environ['EFMI_WINE_PREFIX'], '/home/tester/Games/endfield')
+            self.assertEqual(os.environ['EFMI_WINE_PREFIX'], expected)
 
 
 class WineStatusTests(unittest.TestCase):
@@ -91,7 +102,7 @@ class WineStatusTests(unittest.TestCase):
         self.assertFalse(status['dotnet10'])
         self.assertFalse(status['dotnetRecommended'])
         self.assertIn('no .NET 10', wine_module.describe(status))
-        self.assertEqual(status['wine'], '/usr/bin/wine-stable')
+        self.assertEqual(Path(status['wine']), Path('/usr/bin/wine-stable'))
 
     def test_reports_dotnet10_desktop_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -252,9 +252,14 @@ class ResolverReuseTests(unittest.TestCase):
             _make_eff_resources(legacy / 'dependencies', digest='9' * 64)
             current = base / 'current'
             current.mkdir()
+            # EFF_RESOURCE_ROOT must point at the fixture: without it the
+            # resolver reads the real host settings (`%LOCALAPPDATA%/EFF` on
+            # Windows) and the test result depends on the machine it runs on.
+            empty_root = str(current / 'dependencies' / 'eff-resources')
             with mock.patch.dict(os.environ, {
                 'EFMI2EFF_DEPS_DIR': str(current / 'dependencies'),
                 'EFF_NATIVE_TOOLS_DIR': '',
+                'EFF_RESOURCE_ROOT': empty_root,
             }):
                 resolver = self._resolver(base)
                 with mock.patch.object(native_tools, 'legacy_toolchains',
@@ -265,6 +270,7 @@ class ResolverReuseTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {
                 'EFMI2EFF_DEPS_DIR': str(current / 'dependencies'),
                 'EFF_NATIVE_TOOLS_DIR': '',
+                'EFF_RESOURCE_ROOT': empty_root,
             }):
                 self.assertTrue(resolver.native_tools_are_reused(found))
 
@@ -276,12 +282,14 @@ class ResolverReuseTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {
                 'EFMI2EFF_DEPS_DIR': str(deps),
                 'EFF_NATIVE_TOOLS_DIR': '',
+                'EFF_RESOURCE_ROOT': str(resources),
             }):
                 resolver = self._resolver(base)
-                found = resolver.find_eff_native_tools()
-            self.assertIsNotNone(found)
-            self.assertFalse(resolver.native_tools_are_reused(found))
-            self.assertEqual(found, (resources / 'tools' / ('8' * 64)).resolve())
+                with mock.patch.object(native_tools, 'legacy_toolchains', return_value=[]):
+                    found = resolver.find_eff_native_tools()
+                self.assertIsNotNone(found)
+                self.assertFalse(resolver.native_tools_are_reused(found))
+                self.assertEqual(found, (resources / 'tools' / ('8' * 64)).resolve())
 
 
 @unittest.skipIf(os.name == 'nt', 'POSIX process-group cancellation')
