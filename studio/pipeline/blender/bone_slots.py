@@ -175,6 +175,7 @@ for cid,off,count in range_items:
         'textures':textures,
         'cpu_posed':bool(getattr(comp,'cpu_posed',False)),
         'texture_only_passthrough':comp.texture_only_passthrough,
+        'vanilla_fallback_conditions':list(getattr(comp,'vanilla_fallback_conditions',()) or []),
         'palette_count':len(paths),'palette_matches_count':len(paths)==count,
         'slots':{}
     }

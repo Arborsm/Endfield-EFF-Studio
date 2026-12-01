@@ -459,9 +459,9 @@ export function ViewerPage() {
                 continue;
             }
             try {
-                visibility[partName] = evaluateVisibility(part.visible, vars);
+                visibility[partName] = part.defaultVisible !== false && evaluateVisibility(part.visible, vars);
             } catch {
-                visibility[partName] = true;
+                visibility[partName] = part.defaultVisible !== false;
             }
         }
         setPartVisibility(visibility);

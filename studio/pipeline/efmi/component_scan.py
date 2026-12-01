@@ -219,10 +219,16 @@ def discover_component_entrypoints(sections: list[IniSection]) -> tuple[dict[int
         commands = [line.partition(';')[0].strip().casefold() for line in section.lines]
         runs = [line.split('=', 1)[1].strip() for line in commands
                 if re.match(r'^(?:(?:pre|post)\s+)?run\s*=', line)]
-        texture_only = bool(runs) and all(run == r'commandlist\efmiv1\overridetextures' for run in runs)
+        texture_only = all(
+            run == r'commandlist\efmiv1\overridetextures'
+            or run.startswith('commandlist\\rabbitfx\\')
+            for run in runs
+        )
         intercepts_geometry = any(re.match(
             r'^(?:(?:pre|post)\s+)?(?:handling|draw\w*|ib|vb\d+)\s*=', line
-        ) for line in commands)
+        ) for line in commands) or any(
+            re.fullmatch(r'this\s*=\s*null', line) for line in commands
+        )
         passthrough = texture_only and not intercepts_geometry
         if previous_tier is None or tier < previous_tier:
             comp.texture_only_passthrough = passthrough

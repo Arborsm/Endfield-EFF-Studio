@@ -310,7 +310,7 @@ mod 贴图常沿用官方命名，该表是分类器的第一优先级依据；`
 
 计算着色器的有效绑定要在实际执行的 `Dispatch` 处读取。调用方和辅助命令可设置叠层与透明度，着色器段本身可绑定底图和输出，并在派发后清空槽位。比较命名空间变量时忽略大小写，生成材质条件时沿用源 INI 声明的拼写，避免同一变量形成重复开关。
 
-只调用 `CommandList\EFMIv1\OverrideTextures` 且没有几何拦截指令的入口保留原版绘制。仅凭没有替换 draw，不能推导出该组件应隐藏。
+只调用 `CommandList\EFMIv1\OverrideTextures` / `CommandList\RabbitFX\*` 或仅做 `$object_detected = 1` 探测、且不含 `handling = skip` / 几何绘制指令的入口均属于直通组件（`texture_only_passthrough`），保留原版网格绘制并对其应用已解析的贴图覆盖，不能仅凭没有替换 draw 就隐藏该组件。对于 Raw CrossIB 中将 `handling = skip` 写在条件分支内（如 `if $gui03_ears == 0: handling = skip` 或 `if $swapkey3 == 0: handling = skip`）的入口，补集状态仍绘制原版网格，导出器自动为补集状态补齐原版网格副本（含 `else` 分支贴图）；`CommandList*Init*` 中绑定的中性默认资源别名（如 `ResourceColorAtlasActive = ref Resource-...-DiffuseMap`）也会在 `ps-t*` 贴图类型推断时穿透还原。
 
 主 INI 的 `TextureOverride` 可通过 `this = Resource*` 或 `this = ref Resource*` 替换纹理。当前支持无条件赋值和单层 `if $object_detected` 守卫。对已验证的 BC7 sRGB、BC7 线性和 BC5 线性官方纹理，从 manifest 指向的压缩流读取 mip 0，与 D3D11 纹理描述符依次计算 CRC32C，据此匹配官方材质引用。遇到同一哈希的冲突绑定、其他条件分支或未命中的哈希时，保留诊断信息。
 

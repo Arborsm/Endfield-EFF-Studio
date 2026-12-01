@@ -115,9 +115,56 @@ def parse_raw_crossib_components(
         raw_tex_re = re.compile(r'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*(?:ref\s+)?(Resource\S+)', re.IGNORECASE)
 
         run_command = re.compile(r'^run\s*=\s*(CommandList[^\s;]+)', re.I)
+        skip_line_re = re.compile(r'^handling\s*=\s*skip$', re.I)
+        alias_assign_re = re.compile(r'^(Resource[^\s=;]+)\s*=\s*(?:ref(?:erence)?\s+)?(Resource[^\s;]+)$', re.I)
+
+        # Resolve init-time / default resource aliases (e.g. `[CommandListColorInitialize]`
+        # binding `ResourceColorAtlasActive = ref Resource-2e5d9294-0-DiffuseMap` for neutral
+        # recolor sliders) so direct `ps-t* = ResourceColorAtlasActive` resolves to the file-backed DDS.
+        default_resource_aliases: dict[str, str] = {}
+        for sec in sections:
+            if not sec.name.casefold().startswith('commandlist'):
+                continue
+            is_init_sec = 'init' in sec.name.casefold()
+            cond_stack: list[str] = []
+            for raw in sec.lines:
+                line = raw.partition(';')[0].strip()
+                if not line:
+                    continue
+                low = line.lower()
+                if low.startswith('if '):
+                    cond_stack.append(line[3:].strip())
+                    continue
+                if low.startswith(('elif ', 'else if ')):
+                    if cond_stack:
+                        cond_stack[-1] = line.split(' ', 1)[1].strip()
+                    continue
+                if low == 'else':
+                    if cond_stack:
+                        cond_stack[-1] = ''
+                    continue
+                if low == 'endif':
+                    if cond_stack:
+                        cond_stack.pop()
+                    continue
+                in_init_guard = is_init_sec or any('_initialized' in c.lower() and '== 0' in c for c in cond_stack)
+                if not in_init_guard:
+                    continue
+                am = alias_assign_re.match(line)
+                if not am:
+                    continue
+                alias_name, target_name = am.group(1), am.group(2)
+                alias_res = resources.get(alias_name)
+                target_res = resources.get(target_name)
+                if (target_res and target_res.normalized_filename
+                        and alias_name != target_name
+                        and (alias_res is None
+                             or not alias_res.normalized_filename
+                             or alias_res.normalized_filename == target_res.normalized_filename)):
+                    default_resource_aliases.setdefault(alias_name, target_name)
 
         def _raw_section_match(section: IniSection) -> tuple[str | None, int | None] | None:
-            """Identify a raw texture-override section that directly owns draws."""
+            """Identify a raw texture-override section that directly owns draws or skips an IB."""
             m = raw_section_re.fullmatch(section.name)
             if m:
                 return m.group(1), int(m.group(2))
@@ -127,13 +174,14 @@ def parse_raw_crossib_components(
                     return m.group(1), int(section.kv.get('match_index_count', ''))
                 except ValueError:
                     return m.group(1), None
-            # Hand-authored sections (e.g. TextureOverrideUpper_LOD0) carry their
-            # hash / match_index_count as keys instead of encoding them in the name.
+            # Hand-authored sections (e.g. TextureOverrideUpper_LOD0 or conditional-skip
+            # cape overrides like TextureOverride_11) carry hash / match_index_count as keys.
             if (section.name.startswith('TextureOverride')
                     and 'VertexLimitRaise' not in section.name
                     and (any(raw_draw_probe_re.search(raw) for raw in section.lines)
                          or ('hash' in section.kv and 'match_index_count' in section.kv
-                             and any(run_command.match(line.strip()) for line in section.lines)))):
+                             and (any(run_command.match(line.strip()) for line in section.lines)
+                                  or any(skip_line_re.match(line.partition(';')[0].strip()) for line in section.lines))))):
                 try:
                     count = int(section.kv.get('match_index_count', ''))
                 except ValueError:
@@ -142,16 +190,18 @@ def parse_raw_crossib_components(
             return None
 
         def raw_texture_kind(resource_name: str, slot_tok: str = '') -> str | None:
-            for candidate in (resource_name, slot_tok):
+            res_obj = resources.get(resource_name)
+            fname = res_obj.normalized_filename if res_obj and res_obj.normalized_filename else ''
+            for candidate in (resource_name, fname, slot_tok):
                 lowered = candidate.lower()
                 if not lowered:
                     continue
-                if 'diffuse' in lowered or lowered.endswith(('_d', '-d')):
+                if 'diffuse' in lowered or lowered.endswith(('_d', '-d', '_d.dds', '-d.dds')):
                     return 'Diffuse'
-                if 'lightmap' in lowered or lowered.endswith(('_l', '_mor', '-mor')):
-                    return 'LightMap'
-                if 'normal' in lowered or lowered.endswith(('_n', '-n')):
+                if 'normal' in lowered or 'bc5_unorm' in lowered or lowered.endswith(('_n', '-n', '_n.dds', '-n.dds')):
                     return 'NormalMap'
+                if 'lightmap' in lowered or 'bc7_unorm' in lowered or lowered.endswith(('_l', '_mor', '-mor', '_p.dds')):
+                    return 'LightMap'
                 if 'mask' in lowered:
                     return 'Mask'
                 if 'fxmap' in lowered:
@@ -186,6 +236,15 @@ def parse_raw_crossib_components(
                 pass
 
             seen_raw_draws: set[tuple] = set()
+            skip_conditions: list[tuple[str, ...]] = []
+
+            def _is_non_switch_guard(cond: str) -> bool:
+                low = cond.strip().lower()
+                if re.fullmatch(r'\(?\s*draw_type\s*==\s*\d+(?:\s*\|\|\s*draw_type\s*==\s*\d+)*\s*\)?', low):
+                    return True
+                if re.search(r'(?:\bvs\b|\bps\b|\$lod_level\b|\$pass\b)', low):
+                    return True
+                return False
 
             def _walk_raw_section(
                 sec: IniSection,
@@ -279,6 +338,11 @@ def parse_raw_crossib_components(
                                     choices[slot] = (variable, {value: arm[slot] for value, arm in cases.items()})
                             continue
 
+                        if skip_line_re.match(stripped.partition(';')[0].strip()):
+                            user_conds = tuple(c for c in condition_stack if not _is_non_switch_guard(c))
+                            skip_conditions.append(user_conds)
+                            continue
+
                         bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource[^\s,]+)', stripped)
                         if bind:
                             bkey, bres = bind.group(1), bind.group(2)
@@ -352,7 +416,14 @@ def parse_raw_crossib_components(
                             resource_name = tex.group(2)
                             if slot_tok.lower().startswith('ps-t') and slot_tok[4:].isdigit() and int(slot_tok[4:]) >= 60:
                                 continue
+                            if resource_name not in resources or not resources[resource_name].normalized_filename:
+                                resource_name = default_resource_aliases.get(resource_name, resource_name)
                             kind = raw_texture_kind(resource_name, slot_tok)
+                            if kind is None and resource_name in default_resource_aliases:
+                                alias_target = default_resource_aliases[resource_name]
+                                kind = raw_texture_kind(alias_target, slot_tok)
+                                if kind:
+                                    resource_name = alias_target
                             if kind and resource_name in resources and resources[resource_name].normalized_filename:
                                 # Check if this texture assignment is inside a toggle branch (e.g. `if $swapkey10 == 1` / `else`)
                                 branch_visible = default_condition_visible(condition_stack[-1:], defaults) if condition_stack else True
@@ -360,7 +431,7 @@ def parse_raw_crossib_components(
                                     current_raw_tex[kind] = resource_name
                                 if frame_stack and (branch_visible or kind not in frame_stack[-1][2]):
                                     frame_stack[-1][2][kind] = resource_name
-                                if not any('$' in c for c in condition_stack):
+                                if not any('$' in c for c in condition_stack) or (not comp.draws and skip_conditions):
                                     comp.texture_refs.setdefault(kind, resource_name)
                                 if kind == 'Diffuse' and condition_stack:
                                     top_c = condition_stack[-1].strip()
@@ -441,9 +512,16 @@ def parse_raw_crossib_components(
 
             _walk_raw_section(section, [], {}, {}, [], set())
             comp.draws = collapse_instancing_pairs(comp.draws)
+            if skip_conditions and () not in skip_conditions:
+                # Every `handling = skip` in this section is gated on a switch condition;
+                # in the complement states the game still draws the untouched vanilla mesh.
+                unique_skips = sorted(set(skip_conditions))
+                if len(unique_skips) == 1 and len(unique_skips[0]) == 1:
+                    comp.vanilla_fallback_conditions = [f'!({unique_skips[0][0]})']
             # A matched native draw can call only state/texture helpers. Such
             # calls do not own replacement geometry or consume a skeleton slot.
-            if not comp.draws and not any(raw_draw_probe_re.search(raw) for raw in section.lines) and not (
-                raw_section_re.fullmatch(section.name) or raw_ib_re.fullmatch(section.name)
-            ):
+            if (not comp.draws
+                    and not skip_conditions
+                    and not any(raw_draw_probe_re.search(raw) for raw in section.lines)
+                    and not (raw_section_re.fullmatch(section.name) or raw_ib_re.fullmatch(section.name))):
                 del components[cid]

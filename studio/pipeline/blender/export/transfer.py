@@ -120,6 +120,8 @@ def collect_hidden_targets(mapped_cids, recon_cids, components, failed_cids, fin
     for cid in sorted(mapped_cids-recon_cids):
         if components[cid].get('texture_only_passthrough'):
             continue
+        if components[cid].get('vanilla_fallback_conditions'):
+            continue
         if components[cid].get('cpu_posed'):
             print('CPU_POSED_PASSTHROUGH', cid, Path(components[cid]['mesh']).stem, '(kept visible, texture overrides not yet applied)')
             continue

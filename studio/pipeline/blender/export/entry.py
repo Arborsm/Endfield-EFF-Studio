@@ -482,6 +482,53 @@ hairt_pair_additions=restore_vanilla_hairt_passes(
 )
 bound.extend(hairt_pair_additions)
 
+# When a raw TextureOverride guards `handling = skip` inside a switch branch (e.g.
+# `if $gui03_ears == 0: handling = skip` on hair, or `if $swapkey3 == 0: handling = skip`
+# on a cape), the complement switch states still draw the untouched vanilla mesh in-game.
+# Emit a cloned official mesh bound to those complement switch conditions so default/other
+# states do not disappear (e.g. bald head) and conditional-skip parts hide when skipped.
+if use_efmi_switches:
+    for cid, comp_entry in sorted(components.items()):
+        fallback_conds = comp_entry.get('vanilla_fallback_conditions') or []
+        if not fallback_conds:
+            continue
+        off = official_by_component.get(cid)
+        if off is None:
+            continue
+        dup = off.copy()
+        dup.data = off.data.copy()
+        dup.name = f'C{cid}_vanilla_fallback_{off.name}'[:60]
+        link_col = off.users_collection[0] if off.users_collection else bpy.context.scene.collection
+        link_col.objects.link(dup)
+        dup['efmi_component'] = cid
+        dup['efmi_conditions'] = ' && '.join(fallback_conds)
+        cond = draw_switch_conditions(dup, toggle_aliases, key_swaps)
+        if not cond:
+            bpy.data.objects.remove(dup, do_unlink=True)
+            continue
+        if cid not in recon_cids and use_efmi_materials and comp_entry.get('textures'):
+            slot_idx = int(comp_entry.get('material_slot', 0))
+            if slot_idx < len(dup.data.materials) and dup.data.materials[slot_idx] is not None:
+                src_m = dup.data.materials[slot_idx]
+                mat_spec, mat_warn = material_texture_overrides(comp_entry, src_m, mod_root, out)
+                if mat_spec:
+                    clone_m = src_m.copy()
+                    clone_m.name = (src_m.name + '_EFMI_C' + str(cid))[:60]
+                    for prop, path in mat_spec.items():
+                        clone_m['eiem_texture.' + prop] = path
+                    dup.data.materials[slot_idx] = clone_m
+                    material_reports.append({
+                        'object': dup.name, 'component': cid, 'material_slot': slot_idx,
+                        'source_material': src_m.name, 'exported_material': clone_m.name,
+                        'texture_overrides': mat_spec, 'ttl_transparent': False, 'warnings': mat_warn,
+                    })
+        dup.hide_render = False
+        try: dup.hide_set(False)
+        except Exception: pass
+        switchable[dup.name] = cond
+        bound.append(dup)
+        print('VANILLA_FALLBACK_ADDED', dup.name, 'cid=%d' % cid, 'cond=%s' % (cond,))
+
 switch_info=create_efmi_switch_collections(
     bound, switchable, use_efmi_color_switches, key_swaps, efmi_defaults,
     switch_overrides, addon.validate_switch_key, out.name,
@@ -505,9 +552,9 @@ degenerate_triangle_reports=repair_degenerate_triangles(bound)
 failed_cids=set(int(x) for x in json_prop(bpy.context.scene,'efmi_failed_components_json',[]) if isinstance(x,(int,float)))
 hidden_targets=collect_hidden_targets(mapped_cids, recon_cids, components, failed_cids, find_official)
 passthrough_objects = []
+occupied = {official_by_component[int(obj['efmi_component'])] for obj in bound}
+occupied.update(hidden_targets)
 if use_efmi_materials and slot_map.get('texture_sections'):
-    occupied = {official_by_component[int(obj['efmi_component'])] for obj in bound}
-    occupied.update(hidden_targets)
     for obj in sorted(bpy.context.scene.objects, key=lambda item: item.name):
         if obj.type != 'MESH' or obj in occupied or 'efmi_component' in obj:
             continue
@@ -535,6 +582,33 @@ if use_efmi_materials and slot_map.get('texture_sections'):
                                          texture_overrides=overrides, warnings=warnings, passthrough=True))
         if modified:
             passthrough_objects.append(obj)
+if use_efmi_materials:
+    passthrough_seen = set(passthrough_objects)
+    for cid, comp_entry in sorted(components.items()):
+        if cid in recon_cids or not comp_entry.get('texture_only_passthrough') or not comp_entry.get('textures'):
+            continue
+        obj = official_by_component.get(cid)
+        if obj is None or obj in occupied or obj in passthrough_seen:
+            continue
+        slot_idx = int(comp_entry.get('material_slot', 0))
+        if slot_idx >= len(obj.material_slots) or obj.material_slots[slot_idx].material is None:
+            continue
+        source = obj.material_slots[slot_idx].material
+        overrides, warnings = material_texture_overrides(comp_entry, source, mod_root, out)
+        if not overrides:
+            continue
+        clone = source.copy()
+        clone.name = (source.name + '_EFMI_C' + str(cid))[:60]
+        for prop, path in overrides.items():
+            clone['eiem_texture.' + prop] = path
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+        obj.data.materials[slot_idx] = clone
+        passthrough_objects.append(obj)
+        passthrough_seen.add(obj)
+        material_reports.append(dict(object=obj.name, component=cid, material_slot=slot_idx,
+                                     source_material=source.name, exported_material=clone.name,
+                                     texture_overrides=overrides, warnings=warnings, passthrough=True))
 export_objects=bound+hidden_targets+passthrough_objects
 for obj in bound:
     if not obj.data.shape_keys:

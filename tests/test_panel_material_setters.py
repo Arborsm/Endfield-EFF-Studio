@@ -554,3 +554,114 @@ endif
         self.assertEqual(parsed.components[1].texture_refs, {'Diffuse': 'Resource_Texture_22222222'})
         self.assertEqual(parsed.components[0].draws[0].conditions, [])
         self.assertEqual(parsed.components[1].draws[0].conditions, [])
+
+    def test_detection_only_and_rabbitfx_overrides_stay_passthrough(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(r"""
+[TextureOverride_Component0]
+hash = 11111111
+match_index_count = 12
+$object_detected = 1
+[TextureOverride_Component1]
+hash = 22222222
+match_index_count = 24
+$object_detected = 1
+run = CommandList\EFMIv1\OverrideTextures
+Resource\RabbitFX\Diffuse = ResourceFaceD
+run = CommandList\RabbitFX\SetTextures
+[TextureOverride_Component2]
+hash = 33333333
+match_index_count = 36
+handling = skip
+[ResourceFaceD]
+filename = face.dds
+""")
+            parsed = parse_mod(root)
+        self.assertTrue(parsed.components[0].texture_only_passthrough)
+        self.assertTrue(parsed.components[1].texture_only_passthrough)
+        self.assertFalse(parsed.components[2].texture_only_passthrough)
+
+    def test_raw_crossib_init_alias_and_conditional_skip_vanilla_fallback(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(r"""
+[Constants]
+global persist $gui03_ears = 1
+global persist $swapkey3 = 0
+global $color_initialized = 0
+[KeyEars]
+key = E
+type = cycle
+$gui03_ears = 0,1
+[Resource-11111111-0-DiffuseMap]
+filename = Texture/1.dds
+[ResourceColorAtlasActive]
+[Resource-pifeng]
+filename = Texture/cape-DiffuseMap.dds
+[ResourceColorCapeActive]
+[CommandListColorInitialize]
+if $color_initialized == 0
+    ResourceColorAtlasActive = ref Resource-11111111-0-DiffuseMap
+    ResourceColorCapeActive = ref Resource-pifeng
+    $color_initialized = 1
+endif
+[TextureOverride_11111111_12_0]
+hash = 11111111
+match_index_count = 12
+handling = skip
+run = CommandListColorInitialize
+ps-t14 = ResourceColorAtlasActive
+drawindexedinstanced = 12,INSTANCE_COUNT,0,0,FIRST_INSTANCE
+[TextureOverrideGUI03_C1_LOD0]
+hash = 22222222
+match_index_count = 24
+if $gui03_ears == 0
+handling = skip
+run = CommandListGUI03_C1_LOD0
+endif
+[CommandListGUI03_C1_LOD0]
+drawindexedinstanced = 24,INSTANCE_COUNT,0,0,FIRST_INSTANCE
+[TextureOverride_Cape]
+hash = 33333333
+match_index_count = 36
+if $swapkey3 == 0
+    handling = skip
+else
+    ps-t16 = ResourceColorCapeActive
+endif
+""")
+            parsed = parse_mod(root)
+        by_hash = {c.hash: c for c in parsed.components.values()}
+        self.assertEqual(by_hash['11111111'].draws[0].texture_refs.get('Diffuse'), 'Resource-11111111-0-DiffuseMap')
+        self.assertEqual(by_hash['22222222'].vanilla_fallback_conditions, ['!($gui03_ears == 0)'])
+        self.assertEqual(by_hash['33333333'].vanilla_fallback_conditions, ['!($swapkey3 == 0)'])
+        self.assertEqual(by_hash['33333333'].texture_refs.get('Diffuse'), 'Resource-pifeng')
+
+    def test_viewer_hides_replaced_skill_and_vfx_parts_by_default(self):
+        from studio.server.methods.viewer import describe_package
+        with TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            (pkg / 'mod.ini').write_text(r"""
+[Mod]
+id = skill-test
+format = 3
+[Mesh_PartBody]
+path = meshes/body.effres
+[Mesh_PartJet]
+path = meshes/jet.effres
+[PartBody]
+mesh = Mesh_PartBody
+[PartJet]
+mesh = Mesh_PartJet
+visible = ($switch_1 == 0)
+[ReplaceBody]
+target.asset = S_actor_liino_body_01_lod0
+parts = PartBody
+[ReplaceSkill]
+target.asset = S_actor_liino_skill_01_lod0
+parts = PartJet
+""")
+            desc = describe_package(pkg)
+        self.assertNotIn('defaultVisible', desc['parts']['Body'])
+        self.assertIs(desc['parts']['Jet']['defaultVisible'], False)

@@ -65,6 +65,7 @@ class ComponentDef:
     # components must NOT be treated as hidden replacements.
     cpu_posed: bool = False
     texture_only_passthrough: bool = False
+    vanilla_fallback_conditions: list[str] = field(default_factory=list)
 
 
 @dataclass
