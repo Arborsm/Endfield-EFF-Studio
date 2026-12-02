@@ -1,4 +1,4 @@
-﻿# EFMI/XXMI 输入格式说明
+# EFMI/XXMI 输入格式说明
 
 本文档记录当前转换器依赖的输入格式事实，只覆盖本仓库样例已经验证过的部分。不要把它当成完整 EFMI 规范。
 
@@ -329,3 +329,13 @@ The SiBoss compute pass reads each mapping row as one global author joint follow
 直接采样材质命令（如 `CommandListSetTexturesComponent*`、`CommandListSkinSlots` / `CommandListClothSlots`）可先采样 `Resource*Diffuse/NormalMap/LightMap` 或短角色名 `ResourceCurrentD/N/M` 并在同一命令末尾将其清零；解析器在调用点先采样再清零，忽略仅含渲染 Pass/着色器状态变量（如 `$pass`、`$lod_level`、`vs`）的外层守卫，并在赋予非文件备份资源时清空该槽位防止跨绘制泄漏。对于在同段内先按命名空间/叶名开关变量赋值 `ResourceCurrentD/L/N`（含跨命名空间别名 `Resource\<ns>\CurrentD/L/N` 与一级选择辅助命令 `run = CommandList\<ns>\Choose*`）再绑定 `ps-t*` 的自包含材质命令（如 `CommandListBind_*`），解析器直接内联提取其多色材质选择并在非纹理辅助命令（如姿态/交互绑定）间保持生效，直至遇到恢复/清零命令；内部渲染变量 `$pass` 不导出为用户开关。
 
 对于按 `$\EFMIv1\component_id == N` 或绘制段内唯一组件作用域变量（如 `$texture_scope = 1/2`）分发 `this = Resource*` / `run = CommandListMaterial_*` 的 `[TextureOverride*]`，解析器直接按目标组件号回收静态贴图及开关多色变体（不将非开关作用域变量误导为用户开关）。对于动态分发的编号 `[TextureOverride<N>]`（`post run = CommandListD<N>`），同一 `component_id` 出现多个 LOD 入口时保留 `match_index_count` 更高的高模入口，避免 LOD1 覆盖 LOD0 哈希与索引计数指纹。
+
+### 通用 3DMigoto / EFMI 语义与扩展能力（2026-12 验证）
+
+- **大小写不敏感键值与 `condition = 0` 占位热键**：非 `$` 前缀的普通 INI 配置项键名（如 `Key = 9`、`Type = cycle`、`Condition = 0`、`Handling = skip`、`Hash = ...`）统一按小写归一化解析；`$var` 变量名与 `data = "..."` 字符串保留原始大小写。当 `[Key*]` 段声明 `condition = 0` 时，保留其 `$var` 循环值域供面板开关导出，但清空物理热键绑定（`key = ''`），避免禁用热键占位抢占真实按键。
+- **`persist` 状态变量与运行时守卫严格分离**：`[Constants]` 中声明为 `persist` 的变量、整数/浮点按键循环变量（`key_swaps`、`float_key_swaps`）以及 2D 面板开关变量一律归入用户状态（`persist_variables`），绝不进入运行时瞬态变量集 `dynamic_variables`；仅渲染 Pass、LOD 与在场检测标志（如 `$pass`、`$lod_level`、`$lod_detected`、`$mesh_lod`、`$object_detected`、`$slot_active`、`vs`）视为运行时状态。
+- **`if / elif / else / endif` 先前分支取反累积与结构化材质变体**：`command_parser.py` 与 `raw_crossib.py` 均通过 `BranchTracker` 在 `elif` / `else if` / `else` 分支自动累积前序分支取反（`!(A) && B`、`!(A) && !(B)`）。不含 `drawindexed` 的用户开关条件块（含单变量与 `$a == X && $b == Y` 多变量合取、`else` 值域补集）若在各分支绑定不同贴图资源（跨 `Diffuse`、`NormalMap`、`LightMap`、`HighLightMap`、`Emissive` 等任意槽位），一律按结构识别为材质变体写入 `DrawRange.color_bindings`，仅将默认态命中的分支合入后续基础材质并在 `endif` 严格还原进入块前的贴图/缓冲快照。包含绘制调用的条件块在 `endif` 始终还原 `saved_tex`，并跟踪 `ps-t<N> = null` 与 `Resource*Backup*` 槽位备份恢复，确保局部 `ps-t*` / `RabbitFX` 绑定绝不污染组件级 `ComponentDef.texture_refs` 或前后相邻的原皮透传绘制。
+- **动态裁剪遮罩（`cutout_refs`）与浮点 TTL 透明度表达式**：绘制作用域内绑定到 `ps-t61` / `ps-t116` / `ResourceCutoutSelected` / `FXMap` 的裁剪遮罩按激活条件栈记录到 `DrawRange.cutout_refs`。`$\EFMITTL\alpha` 同时计算默认值 `ttl_alpha`（支持引用 `persist` 浮点变量如 `$stocking_opacity / 0.3`、`$gauze_op * 10.2`）并保留原始代数表达式 `ttl_alpha_expr`；浮点循环值域独立记录在 `ParsedMod.float_key_swaps`。
+- **`res` / `reference` 引用语法、不透明像素统计与官方哈希材质槽优先**：资源与槽位绑定全面接受 `ref` / `res` / `reference` 前缀。`ps-t*` 优先按资源名、官方后缀、文件名与 DDS 像素特征（`infer_texture_kind`，其中 `HighLightMap` 优先于 `LightMap`，`GlowMap`/`glow` 映射至 `Emissive`）判定槽位，再回退到槽号映射；支持 `.dds`/`.png`/`.jpg` 尺寸头解析。`BC7-sRGB` 采样仅在不透明纹素（`alpha > 16/255`）上统计亮度与非零占比，避免透明背景的稀疏 UV 贴图被误判为 `Emissive` 或丢弃；`[TextureOverride_Texture*]` 组件回退收集优先服从官方 `.texture-hashes.json` + `.mat` 权威槽位，排除 `_ParallaxTex` 等非基础材质槽与全黑零发光转储。`resolve_texture_sections` 放行任意纯运行时作用域守卫（如 `if $slot_active == 1`），并将用户开关控制的哈希贴图替换提取至 `ParsedMod.conditional_texture_overrides`。
+- **静态无骨骼网格（`bones_count == 0`）、LOD 别名入口、跨命名空间形变与开关驱动形态键**：`load_mesh_buffers` 支持缺失 `vb2` 或 `vb2` 复用 `vb0` 的静态网格（返回 `(N, 0)` 权重/索引与 `blend_mode = 'static'`）；纯 `handling = skip` 的子网格覆盖标记 `ComponentDef.ib_skip_only = True`（如武器瞄具/配件隐藏）；叠加型 `CustomShader_*Emissive*` 同区间发光重绘自动折叠至主绘制的 `Emissive` 槽位。存在显式 `[TextureOverride_EntryPoint_*]` 时自动跳过未被引用的孤立 `CommandList_Draw_ComponentN`，并将指向已注册 LOD0 绘制段的 `_LOD1+` 入口标记为 LOD 别名。`packed_shapes.py` 与外部命名空间控制器查找支持跨 INI `$\Namespace\var` 插值形变；`deformers.py::scan_shape_controls` 提取 `ShapeControlSpec`（保留 `> 1.0` 滑条上限与 `[Present]` 开关驱动形态键映射 `driver_var` / `driver_values`）；严格同源同域同步翻转的冗余开关变量自动合一并继承面板行标签。
+

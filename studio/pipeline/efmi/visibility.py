@@ -2,42 +2,79 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterable
+from collections.abc import Mapping
 import re
-from typing import Iterable
-
 
 _RUNTIME_VAR_RE = re.compile(
-    r'^\$(?:slot_pass|efmi_guard_\w+_pass|velo_\w+_pass|lod_level|mod_enabled|object_detected)$',
+    r'^\$(?:slot_pass|efmi_guard_\w+_pass|velo_\w+_pass|lod_level|lod_detected|'
+    r'mesh_lod|slot_active|mod_enabled|object_detected|wardrobe_character_detected|'
+    r'component_\d+_detected|pass|\\efmiv\d+\\\w+)$',
     re.IGNORECASE,
 )
+_VAR_TOKEN_RE = re.compile(r'\$[\\\w]+')
 
 
-def _three_valued(expr: str, defaults: dict[str, int], dynamic: set[str]) -> bool | None:
+def is_runtime_scope_variable(name: str) -> bool:
+    """Return True if ``name`` is an ephemeral framework/render-pass state flag."""
+    return bool(_RUNTIME_VAR_RE.fullmatch(str(name or '').strip()))
+
+
+def _three_valued(
+    expr: str,
+    defaults: Mapping[str, int | float],
+    dynamic_cf: set[str],
+    defaults_cf: dict[str, int | float],
+) -> bool | None:
     """Evaluate a condition with ``True``/``False``/``None`` (unknown) semantics."""
-    source = re.sub(r'\$(\w+)', lambda match: 'v_' + match.group(1), expr)
+    var_table: dict[str, str] = {}
+
+    def _replace_var(match: re.Match[str]) -> str:
+        token = f'__efmi_v{len(var_table)}__'
+        var_table[token] = match.group(0)
+        return token
+
+    source = _VAR_TOKEN_RE.sub(_replace_var, str(expr or ''))
     source = source.replace('&&', ' and ').replace('||', ' or ')
     source = re.sub(r'(?<![=!<>])!(?!=)', ' not ', source)
     try:
-        # `!` at the start expands to a leading space, which is an
-        # IndentationError in eval mode — strip before parsing.
         tree = ast.parse(source.strip(), mode='eval')
     except SyntaxError:
         return None
 
-    def variable_value(name: str):
-        if name in dynamic or _RUNTIME_VAR_RE.fullmatch(name):
+    def variable_value(name: str) -> int | float | None:
+        low = name.casefold()
+        if low in dynamic_cf or _RUNTIME_VAR_RE.fullmatch(name):
             return None
-        return defaults.get(name)
+        if name in defaults:
+            return defaults[name]
+        if low in defaults_cf:
+            return defaults_cf[low]
+        if '\\' in name:
+            leaf = '$' + name.rsplit('\\', 1)[-1]
+            leaf_cf = leaf.casefold()
+            if leaf_cf in dynamic_cf:
+                return None
+            if leaf in defaults:
+                return defaults[leaf]
+            if leaf_cf in defaults_cf:
+                return defaults_cf[leaf_cf]
+        return None
 
-    def walk(node):
+    def walk(node: ast.AST) -> int | float | bool | None:
         if isinstance(node, ast.Expression):
             return walk(node.body)
         if isinstance(node, ast.Constant):
-            return node.value if isinstance(node.value, (int, float, bool)) else None
+            return (
+                node.value
+                if isinstance(node.value, (int, float, bool))
+                else None
+            )
         if isinstance(node, ast.Name):
-            if not node.id.startswith('v_'):
-                return None  # `ps` / `vs` render-pass predicates
-            return variable_value('$' + node.id[2:])
+            raw_var = var_table.get(node.id)
+            if raw_var is None:
+                return None  # `ps` / `vs` / `DRAW_TYPE` render-pass predicates
+            return variable_value(raw_var)
         if isinstance(node, ast.UnaryOp):
             value = walk(node.operand)
             if value is None:
@@ -50,12 +87,12 @@ def _three_valued(expr: str, defaults: dict[str, int], dynamic: set[str]) -> boo
                 return +value
             return None
         if isinstance(node, ast.BoolOp):
-            # Bare variables/arithmetic evaluate to numbers; coerce them in
-            # boolean positions so int 0/1 is not mistaken for "unknown".
             values = []
             for operand in node.values:
                 operand_value = walk(operand)
-                values.append(None if operand_value is None else bool(operand_value))
+                values.append(
+                    None if operand_value is None else bool(operand_value)
+                )
             if isinstance(node.op, ast.And):
                 if any(value is False for value in values):
                     return False
@@ -67,11 +104,18 @@ def _three_valued(expr: str, defaults: dict[str, int], dynamic: set[str]) -> boo
             left, right = walk(node.left), walk(node.right)
             if left is None or right is None:
                 return None
-            operations = {ast.Add: lambda: left + right, ast.Sub: lambda: left - right,
-                          ast.Mult: lambda: left * right, ast.Div: lambda: left / right,
-                          ast.Mod: lambda: left % right}
-            operation = operations.get(type(node.op))
-            return operation() if operation else None
+            try:
+                operations = {
+                    ast.Add: lambda: left + right,
+                    ast.Sub: lambda: left - right,
+                    ast.Mult: lambda: left * right,
+                    ast.Div: lambda: left / right,
+                    ast.Mod: lambda: left % right,
+                }
+                operation = operations.get(type(node.op))
+                return operation() if operation else None
+            except ZeroDivisionError:
+                return None
         if isinstance(node, ast.Compare):
             left = walk(node.left)
             if left is None:
@@ -101,40 +145,100 @@ def _three_valued(expr: str, defaults: dict[str, int], dynamic: set[str]) -> boo
         return None
 
     result = walk(tree)
-    # A bare `$variable` or arithmetic expression evaluates to a number; in
-    # this tri-state context any non-zero value means the condition holds.
     return None if result is None else bool(result)
 
 
-def default_condition_visible(conditions: Iterable[str], defaults: dict[str, int],
-                              dynamic: set[str] | None = None) -> bool:
+def default_condition_visible(
+    conditions: Iterable[str],
+    defaults: Mapping[str, int | float],
+    dynamic: set[str] | None = None,
+) -> bool:
     """Evaluate default-state visibility for EFMI draw conditions.
 
-    Runtime pass guards (`$lod_level`, `ps`/`vs`), variables written by command
-    lists, and undeclared variables are treated as unknown rather than guessed;
-    a condition is only reported invisible when it is definitely false.
+    Runtime pass guards (``$lod_level``, ``$mesh_lod``, ``ps``/``vs``),
+    ephemeral runtime variables, and undeclared variables are treated as unknown
+    rather than guessed; a condition is only reported invisible when it is
+    definitely false at default state.
     """
-    dynamic = set(dynamic or ())
+    dynamic_cf = {str(v).casefold() for v in (dynamic or ())}
+    defaults_cf = {str(k).casefold(): v for k, v in (defaults or {}).items()}
     for condition in conditions:
-        state = _three_valued(str(condition), defaults, dynamic)
+        state = _three_valued(str(condition), defaults, dynamic_cf, defaults_cf)
         if state is False:
             return False
     return True
 
 
-def collect_dynamic_variables(sections) -> set[str]:
-    """Return ``$variables`` written by command lists (runtime state)."""
+def collect_dynamic_variables(
+    sections: Iterable[object],
+    *,
+    persist_variables: Iterable[str] | None = None,
+    switch_variables: Iterable[str] | None = None,
+) -> set[str]:
+    """Return ephemeral runtime ``$variables`` written by command lists.
+
+    When ``persist_variables`` or ``switch_variables`` are supplied (as in
+    ``parse_mod()``), user-persisted ``[Constants]`` variables and discrete or
+    float switch/panel variables are excluded so GUI click handlers and menu
+    panels never masquerade as unknown render-pass temporaries. Variables
+    explicitly reset per frame via ``post $var = 0`` in ``[Present]`` always
+    remain dynamic.
+    """
+    protected_cf: set[str] = set()
+    for group in (persist_variables, switch_variables):
+        for name in group or ():
+            s = str(name)
+            protected_cf.add(s.casefold())
+            if '\\' in s:
+                protected_cf.add(('$' + s.rsplit('\\', 1)[-1]).casefold())
+
+    post_reset_cf: set[str] = set()
     dynamic: set[str] = set()
     for section in sections:
-        name = str(getattr(section, 'name', '') or '').lower()
-        # Key/KeySwap value lists (`$x = 0,1`) are declarations, not writes.
-        if name.startswith('key') or name.startswith('keyswap'):
+        sec_name = str(getattr(section, 'name', '') or '').lower()
+        if sec_name.startswith('key') or sec_name.startswith('keyswap'):
             continue
+        is_present = sec_name == 'present'
+        is_process_toggles = sec_name == 'commandlistprocesstoggles'
+        sec_ns = str(getattr(section, 'namespace', '') or '').strip('\\')
         for raw in getattr(section, 'lines', ()) or ():
-            stripped = str(raw).strip()
-            if not stripped or stripped.startswith(';'):
+            stripped = str(raw).partition(';')[0].strip()
+            if not stripped:
                 continue
-            match = re.match(r'(\$[\\\w]+)\s*=\s*', stripped)
-            if match:
-                dynamic.add(match.group(1))
+            if is_present:
+                post_m = re.match(
+                    r'^post\s+(\$[\\\w]+)\s*=\s*0(?:\.0+)?\s*$',
+                    stripped,
+                    re.IGNORECASE,
+                )
+                if post_m:
+                    post_reset_cf.add(post_m.group(1).casefold())
+                    dynamic.add(post_m.group(1))
+                    continue
+            if is_process_toggles and protected_cf:
+                # CommandListProcessToggles computes deterministic boolean
+                # aliases already folded into defaults and toggle_aliases.
+                continue
+            match = re.match(r'^(\$[\\\w]+)\s*=(?!=)', stripped)
+            if not match:
+                continue
+            var = match.group(1)
+            var_cf = var.casefold()
+            leaf_cf = (
+                ('$' + var.rsplit('\\', 1)[-1]).casefold()
+                if '\\' in var
+                else var_cf
+            )
+            ns_cf = (
+                f'$\\{sec_ns}\\{var[1:]}'.casefold()
+                if (sec_ns and '\\' not in var)
+                else ''
+            )
+            if var_cf not in post_reset_cf and (
+                var_cf in protected_cf
+                or leaf_cf in protected_cf
+                or (ns_cf and ns_cf in protected_cf)
+            ):
+                continue
+            dynamic.add(var)
     return dynamic

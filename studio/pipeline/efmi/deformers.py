@@ -1,29 +1,15 @@
-"""EFMI compute-deformer parsing: pose palettes (t112) and sparse shape keys.
-
-Byte layouts reverse-engineered by nahida-desktop (GPL-3.0,
-internal/tools/model_viewer/efmi_armature.go, shape.go); reimplemented here
-from those format facts:
-
-- Pose buffer t112: 56 bytes per bone record — float3 scale, float3 translation,
-  float4 real quaternion, float4 dual quaternion. Records are frame-major:
-  ``record = frame * bone_count + bone``. All components sharing a deformer must
-  agree on the frame count or the merge is abandoned.
-- Shape keys: ``PoolShapeKeyBatchConfigs`` is exactly 560 bytes ((2+33)*16);
-  uint32 at byte 32 is ``batchStart``; bytes 48..48+128*4 form the per-key range
-  table (127 keys plus a sentinel). ``PoolShapeKeyVertexIds`` is uint32 vertex
-  indices (stride 4); ``PoolShapeKeyVertexOffsets`` is float16 xyz triplets
-  (6 bytes per entry, so ``len(deltas) == len(ids) / 4 * 6``). Key entries index
-  both arrays at ``batchStart + table[key]`` .. ``batchStart + table[key+1]``.
-- Keys are driven by ``(sin($var+offset)+1)/2`` accumulator expressions in the
-  INI run sections (``$shapekeyid`` / ``$shapekeyvalue``).
-"""
+"""EFMI compute-deformer parsing: pose palettes (t112), shape keys, and control specs."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
 import struct
-from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
+
+from studio.pipeline.efmi.command_parser import BranchTracker
+from studio.pipeline.efmi.expressions import eval_condition_default
 
 POSE_STRIDE = 56
 POSE_FLOATS = 14  # s(3) t(3) qr(4) qd(4)
@@ -34,11 +20,7 @@ SHAPE_BATCH_START_OFFSET = 2 * 16  # byte 32
 
 
 def decode_pose_frames(data: bytes, bone_count: int) -> np.ndarray:
-    """Decode a t112 pose buffer to ``(n_frames, bone_count, 14)`` float32.
-
-    Raises ValueError when the buffer size is inconsistent with the bone count —
-    nahida abandons the whole deformer merge in that case, and so do we.
-    """
+    """Decode a t112 pose buffer to ``(n_frames, bone_count, 14)`` float32."""
     if bone_count <= 0:
         raise ValueError(f'pose bone_count must be positive, got {bone_count}')
     frame_bytes = bone_count * POSE_STRIDE
@@ -47,7 +29,9 @@ def decode_pose_frames(data: bytes, bone_count: int) -> np.ndarray:
             f'pose buffer {len(data)} bytes is not a whole number of {frame_bytes}-byte frames'
         )
     frames = len(data) // frame_bytes
-    arr = np.frombuffer(data, dtype='<f4').reshape(frames, bone_count, POSE_FLOATS)
+    arr = np.frombuffer(data, dtype='<f4').reshape(
+        frames, bone_count, POSE_FLOATS
+    )
     return arr.copy()
 
 
@@ -62,32 +46,35 @@ def pose_frame_counts_equal(lengths: list[int], bone_counts: list[int]) -> bool:
 
 
 def parse_shape_key_config(data: bytes) -> tuple[int, np.ndarray]:
-    """Parse a PoolShapeKeyBatchConfigs blob. Returns (batch_start, table u32[128])."""
+    """Parse a PoolShapeKeyBatchConfigs blob into ``(batch_start, table u32[128])``."""
     if len(data) != SHAPE_CONFIG_BYTES:
-        raise ValueError(f'shape key config must be {SHAPE_CONFIG_BYTES} bytes, got {len(data)}')
+        raise ValueError(
+            f'shape key config must be {SHAPE_CONFIG_BYTES} bytes, got {len(data)}'
+        )
     batch_start = struct.unpack_from('<I', data, SHAPE_BATCH_START_OFFSET)[0]
-    table = np.frombuffer(data, dtype='<u4', count=128, offset=SHAPE_RANGE_TABLE_OFFSET).copy()
+    table = np.frombuffer(
+        data, dtype='<u4', count=128, offset=SHAPE_RANGE_TABLE_OFFSET
+    ).copy()
     return batch_start, table
 
 
 @dataclass
 class ShapeKeyDelta:
+    """One extracted sparse shape key's vertex IDs and additive float32 deltas."""
+
     key_id: int
-    vertex_ids: np.ndarray  # u32[n] indices into the component base positions
-    xyz: np.ndarray  # float32[n, 3] additive offsets applied before skinning
+    vertex_ids: np.ndarray
+    xyz: np.ndarray
 
     @property
     def count(self) -> int:
         return len(self.vertex_ids)
 
 
-def extract_shape_key_delta(config_data: bytes, ids_data: bytes, deltas_data: bytes,
-                            key_id: int) -> ShapeKeyDelta | None:
-    """Extract one shape key's sparse deltas. Returns None for empty/invalid keys.
-
-    Enforces nahida's validation invariants: ids stride 4, deltas stride 2 per
-    component with exactly 6 bytes per id entry.
-    """
+def extract_shape_key_delta(
+    config_data: bytes, ids_data: bytes, deltas_data: bytes, key_id: int
+) -> ShapeKeyDelta | None:
+    """Extract one shape key's sparse deltas. Returns None for empty/invalid keys."""
     if key_id < 0 or key_id >= SHAPE_KEY_LIMIT:
         return None
     if len(ids_data) % 4 or len(deltas_data) != len(ids_data) // 4 * 6:
@@ -109,7 +96,9 @@ def extract_shape_key_delta(config_data: bytes, ids_data: bytes, deltas_data: by
     return ShapeKeyDelta(key_id=key_id, vertex_ids=ids, xyz=xyz)
 
 
-def apply_shape_key(positions: np.ndarray, delta: ShapeKeyDelta, weight: float = 1.0) -> np.ndarray:
+def apply_shape_key(
+    positions: np.ndarray, delta: ShapeKeyDelta, weight: float = 1.0
+) -> np.ndarray:
     """Apply a sparse delta to base positions (the pre-skinning morph step)."""
     out = positions.copy()
     valid = delta.vertex_ids < len(out)
@@ -127,6 +116,7 @@ _POOL_RE = re.compile(r'^(Pool\w+)\[', re.IGNORECASE)
 @dataclass
 class ShapeKeyPass:
     """One INI-declared shape key pass: a key of one component driven by a variable."""
+
     component: str
     key_id: int
     variable: str
@@ -138,14 +128,7 @@ class ShapeKeyPass:
 
 
 def scan_shape_key_passes(sections) -> list[ShapeKeyPass]:
-    """Scan parsed INI sections for EFMI shape key declarations.
-
-    Mirrors nahida's collectModelViewerEFMIShapeComponents + detectModelViewerEFMIShapePasses:
-    pool resources bind per ``$componentid``; run sections carrying ``$shapekeyid`` and a
-    sine ``$shapekeyvalue`` define the animation passes.
-    """
-    # Pass 1: gather pool bindings per component across all sections first —
-    # binding sections and consuming run sections may appear in any file order.
+    """Scan parsed INI sections for EFMI shape key declarations."""
     pools: dict[str, dict[str, str]] = {}
     for section in sections:
         component = ''
@@ -189,61 +172,63 @@ def scan_shape_key_passes(sections) -> list[ShapeKeyPass]:
                 continue
         if value_match and component and key_id >= 0:
             sign = -1.0 if value_match.group(2) == '-' else 1.0
-            offset = sign * float(value_match.group(3)) if value_match.group(3) else 0.0
+            offset = (
+                sign * float(value_match.group(3))
+                if value_match.group(3)
+                else 0.0
+            )
             comp_pools = pools.get(component, {})
-            passes.append(ShapeKeyPass(
-                component=component,
-                key_id=key_id,
-                variable=value_match.group(1),
-                offset=offset,
-                configs_resource=comp_pools.get('poolshapekeybatchconfigs', ''),
-                ids_resource=comp_pools.get('poolshapekeyvertexids', ''),
-                deltas_resource=comp_pools.get('poolshapekeyvertexoffsets', ''),
-                positions_resource=comp_pools.get('poolvertexpositions', ''),
-            ))
+            passes.append(
+                ShapeKeyPass(
+                    component=component,
+                    key_id=key_id,
+                    variable=value_match.group(1),
+                    offset=offset,
+                    configs_resource=comp_pools.get(
+                        'poolshapekeybatchconfigs', ''
+                    ),
+                    ids_resource=comp_pools.get('poolshapekeyvertexids', ''),
+                    deltas_resource=comp_pools.get(
+                        'poolshapekeyvertexoffsets', ''
+                    ),
+                    positions_resource=comp_pools.get(
+                        'poolvertexpositions', ''
+                    ),
+                )
+            )
     return passes
 
 
-# ---------------------------------------------------------------------------
-# GIMI-style linear shape keys (KatTheDev/KatModular framework).
-# Unlike the native EFMI sparse system, blend buffers are full VB0-isomorphic
-# vertex buffers (stride 16: float3 position + packed normal) holding morph
-# TARGET positions. The compute shader accumulates weighted deltas:
-#   out.position = base + sum((skN - base) * WN)
-# with WN = x88..x94 = $<var> [* $shapeKeyLimit]. Validated against the Fangyi
-# sample (archive 2226991E, Fangyi/KatModular, AdvShapeKey.hlsl).
-# ---------------------------------------------------------------------------
-
 LINEAR_SHADER_TOKENS = ('advshapekey', 'position_shape_linear')
-_BLEND_FILE_RE = re.compile(r'Component(\d+)_VB0(?:_([A-Za-z0-9]+))?\.buf$', re.IGNORECASE)
+_BLEND_FILE_RE = re.compile(
+    r'Component(\d+)_VB0(?:_([A-Za-z0-9]+))?\.buf$', re.IGNORECASE
+)
 _LIMIT_RE = re.compile(r'\*\s*\$?\\?\w*\\?shapekeylimit', re.IGNORECASE)
 
 
 @dataclass
 class LinearShapeKey:
     """One GIMI-style linear morph target bound to a component VB0."""
+
     component: int | None
-    part: str  # semantic name from filename (BOOBS/ASS/...) or 'base'
-    variable: str  # driver variable, last segment after namespace
-    exaggerated: bool  # True when weight = var * shapeKeyLimit (range beyond 1.0)
-    weight_index: int  # x88..x94 -> 88..94
+    part: str
+    variable: str
+    exaggerated: bool
+    weight_index: int
     blend_resource: str
     blend_filename: str
     base_resource: str
     base_filename: str
-    multi_key: bool  # AdvShapeKey (multi) vs position_shape_linear (single)
+    multi_key: bool
 
 
 def scan_linear_shape_keys(sections, resources: dict) -> list[LinearShapeKey]:
-    """Scan parsed INI sections + resource defs for GIMI-style linear shape keys.
-
-    `resources` maps resource name -> ResourceDef (needs `.filename`). Returns one
-    entry per (blend target, weight slot) pair. Slots cs-t51..t57 pair with weights
-    x88..x94 in order; cs-t50 identifies the base VB0 resource.
-    """
+    """Scan parsed INI sections + resource defs for GIMI-style linear shape keys."""
     out: list[LinearShapeKey] = []
     for section in sections:
-        name = getattr(section, 'name', '') or getattr(section, 'header', '') or ''
+        name = (
+            getattr(section, 'name', '') or getattr(section, 'header', '') or ''
+        )
         if not name.lower().startswith('customshader'):
             continue
         lines = getattr(section, 'lines', []) or []
@@ -275,13 +260,16 @@ def scan_linear_shape_keys(sections, resources: dict) -> list[LinearShapeKey]:
                 elif right.startswith('$'):
                     varname = right.lstrip('$').split()[0]
                 if varname and 'shapekeylimit' not in varname.lower():
-                    weights[int(wm.group(1))] = (varname, bool(_LIMIT_RE.search(right)))
+                    weights[int(wm.group(1))] = (
+                        varname,
+                        bool(_LIMIT_RE.search(right)),
+                    )
                 continue
             bm = re.fullmatch(r'cs-t(5[0-7])', lkey)
             if bm:
-                res = re.sub(r'^(copy|ref)\s+', '', right).strip()
-                # Sections end with `cs-t5x = null` cleanup lines; keep the first
-                # non-null binding (the operative one at Dispatch time).
+                res = re.sub(
+                    r'^(?:copy|ref|res|reference)\s+', '', right, flags=re.I
+                ).strip()
                 if res.lower() == 'null':
                     continue
                 slot = int(bm.group(1))
@@ -299,33 +287,325 @@ def scan_linear_shape_keys(sections, resources: dict) -> list[LinearShapeKey]:
             component = int(fm.group(1)) if fm else None
             part = (fm.group(2) or 'base') if fm else res_name
             base_rd = resources.get(base_res)
-            out.append(LinearShapeKey(
-                component=component,
-                part=part,
-                variable=variable,
-                exaggerated=exaggerated,
-                weight_index=weight_index,
-                blend_resource=res_name,
-                blend_filename=filename,
-                base_resource=base_res,
-                base_filename=(getattr(base_rd, 'filename', '') or '') if base_rd else '',
-                multi_key=multi,
-            ))
+            out.append(
+                LinearShapeKey(
+                    component=component,
+                    part=part,
+                    variable=variable,
+                    exaggerated=exaggerated,
+                    weight_index=weight_index,
+                    blend_resource=res_name,
+                    blend_filename=filename,
+                    base_resource=base_res,
+                    base_filename=(
+                        (getattr(base_rd, 'filename', '') or '')
+                        if base_rd
+                        else ''
+                    ),
+                    multi_key=multi,
+                )
+            )
     return out
 
 
-def extract_linear_delta(base_vb0_path, blend_path, stride: int = 16) -> np.ndarray:
-    """Dense per-vertex position delta: blend - base, both stride-16 VB0 layouts.
-
-    Raises ValueError on size mismatch — the shader indexes both buffers by the
-    same thread id, so vertex counts must agree exactly.
-    """
+def extract_linear_delta(
+    base_vb0_path, blend_path, stride: int = 16
+) -> np.ndarray:
+    """Dense per-vertex position delta: ``blend - base``, both stride-16 VB0 layouts."""
     base = np.fromfile(str(base_vb0_path), dtype=np.uint8)
     blend = np.fromfile(str(blend_path), dtype=np.uint8)
     if len(base) != len(blend):
-        raise ValueError(f'blend/base size mismatch: {len(blend)} vs {len(base)}')
+        raise ValueError(
+            f'blend/base size mismatch: {len(blend)} vs {len(base)}'
+        )
     if len(base) % stride:
-        raise ValueError(f'vb0 size {len(base)} not divisible by stride {stride}')
+        raise ValueError(
+            f'vb0 size {len(base)} not divisible by stride {stride}'
+        )
     base_pos = base.reshape(-1, stride)[:, :12].copy().view('<f4').reshape(-1, 3)
-    blend_pos = blend.reshape(-1, stride)[:, :12].copy().view('<f4').reshape(-1, 3)
+    blend_pos = (
+        blend.reshape(-1, stride)[:, :12].copy().view('<f4').reshape(-1, 3)
+    )
     return (blend_pos - base_pos).astype(np.float32)
+
+
+@dataclass
+class ShapeControlSpec:
+    """Metadata for an EFMI shape-key weight control or switch-driven binding."""
+
+    variable: str
+    label: str = ''
+    min_value: float = 0.0
+    max_value: float = 1.0
+    default_value: float = 0.0
+    driver_var: str | None = None
+    driver_values: dict[int, float] | None = None
+
+
+_FLOAT_LIT = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?'
+_SLIDER_MUL_RE = re.compile(
+    rf'^(\$[\\\w]+)\s*=\s*\$[\\\w]*selectedvalue\w*\s*\*\s*({_FLOAT_LIT})$',
+    re.IGNORECASE,
+)
+_SLIDER_DIV_RE = re.compile(
+    rf'^\$current_slider_value\s*=\s*(\$[\\\w]+)\s*/\s*({_FLOAT_LIT})$',
+    re.IGNORECASE,
+)
+_CONST_FLOAT_ASSIGN_RE = re.compile(rf'^(\$[\\\w]+)\s*=\s*({_FLOAT_LIT})$')
+_INTERP_Z88_RE = re.compile(
+    r'^z88\s*=\s*(\$[\\\w]+)\s*\*\s*(\d+)\s*-\s*(\d+)$', re.IGNORECASE
+)
+_LABEL_COMMENT_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_ -]{0,48}$')
+
+
+def _lookup_default(
+    var: str, defaults_cf: dict[str, int | float]
+) -> float:
+    low = var.casefold()
+    if low in defaults_cf:
+        val = float(defaults_cf[low])
+        return 0.0 if val <= -999.0 else val
+    if '\\' in low:
+        leaf = '$' + low.rsplit('\\', 1)[-1]
+        if leaf in defaults_cf:
+            val = float(defaults_cf[leaf])
+            return 0.0 if val <= -999.0 else val
+    return 0.0
+
+
+def scan_shape_controls(
+    sections: list[Any],
+    defaults: dict[str, int | float] | None = None,
+    key_swaps: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, ShapeControlSpec]:
+    """Scan INI sections for shape-key control ranges, labels, and switch drivers."""
+    defaults_map = defaults or {}
+    defaults_cf = {k.casefold(): v for k, v in defaults_map.items()}
+    limit_default = 2.0
+    for k, v in defaults_cf.items():
+        if k.endswith('shapekeylimit') and float(v) > 0:
+            limit_default = float(v)
+            break
+
+    specs: dict[str, ShapeControlSpec] = {}
+    by_cf: dict[str, ShapeControlSpec] = {}
+
+    def _ensure_spec(
+        var: str, label: str = '', max_val: float = 1.0
+    ) -> ShapeControlSpec:
+        cf = var.casefold()
+        spec = by_cf.get(cf)
+        if spec is None:
+            default_val = _lookup_default(var, defaults_cf)
+            clean_label = label or var.lstrip('$').rsplit('\\', 1)[-1]
+            spec = ShapeControlSpec(
+                variable=var,
+                label=clean_label,
+                min_value=0.0,
+                max_value=max(1.0, max_val),
+                default_value=default_val,
+            )
+            specs[var] = spec
+            by_cf[cf] = spec
+        else:
+            if label and (
+                not spec.label
+                or spec.label.casefold()
+                == spec.variable.lstrip('$').rsplit('\\', 1)[-1].casefold()
+            ):
+                spec.label = label
+            if max_val > spec.max_value:
+                spec.max_value = max_val
+        return spec
+
+    # 1. Discover shape variables from packed, linear, and interpolated compute shaders.
+    for section in sections:
+        sec_name = getattr(section, 'name', '') or ''
+        if not sec_name.lower().startswith('customshader'):
+            continue
+        lines = getattr(section, 'lines', []) or []
+        pre_dispatch: list[str] = []
+        has_packed = {'cs-t51': False, 'cs-t52': False, 'cs-t53': False, 'cs-u5': False}
+        cs_val = ''
+        for raw in lines:
+            code = raw.partition(';')[0].strip()
+            low = code.lower()
+            if low.startswith('dispatch'):
+                break
+            pre_dispatch.append(raw)
+            if '=' in code:
+                lk, rk = (p.strip() for p in code.split('=', 1))
+                lkl = lk.lower()
+                if lkl in has_packed and rk.lower() != 'null':
+                    has_packed[lkl] = True
+                elif lkl == 'cs':
+                    cs_val = rk.lower().replace('\\', '/')
+            im = _INTERP_Z88_RE.match(code)
+            if im:
+                _ensure_spec(im.group(1))
+
+        if all(has_packed.values()):
+            for idx, raw in enumerate(pre_dispatch):
+                code, sep, comment = raw.partition(';')
+                code = code.strip()
+                m = re.fullmatch(r'x\d+\s*=\s*(\$[\\\w]+)', code, re.I)
+                if not m:
+                    continue
+                var = m.group(1)
+                lbl = comment.strip() if sep else ''
+                if not lbl and idx + 1 < len(pre_dispatch):
+                    nxt = pre_dispatch[idx + 1].strip()
+                    if nxt.startswith(';'):
+                        cand = nxt.lstrip(';').strip()
+                        if _LABEL_COMMENT_RE.fullmatch(cand):
+                            lbl = cand
+                _ensure_spec(var, label=lbl)
+        elif any(tok in cs_val for tok in LINEAR_SHADER_TOKENS):
+            for raw in pre_dispatch:
+                code = raw.partition(';')[0].strip()
+                if '=' not in code:
+                    continue
+                lk, rk = (p.strip() for p in code.split('=', 1))
+                if not re.fullmatch(r'x(8[8-9]|9[0-4])', lk.lower()):
+                    continue
+                vm = re.search(r'(\$[\\\w]+)', rk)
+                if not vm or 'shapekeylimit' in vm.group(1).lower():
+                    continue
+                exag = bool(_LIMIT_RE.search(rk))
+                _ensure_spec(
+                    vm.group(1),
+                    max_val=(limit_default if exag else 1.0),
+                )
+
+    if not specs:
+        return specs
+
+    # 2. Inspect GUI slider setter sections for scale multipliers > 1.0
+    #    (e.g. `$nipple_big_weight = $watchSelectedValue * 2`).
+    slider_driven_cf: set[str] = set()
+    for section in sections:
+        sec_name = getattr(section, 'name', '') or ''
+        if not sec_name.lower().startswith('commandlist'):
+            continue
+        for raw in section.lines:
+            code = raw.partition(';')[0].strip()
+            if not code:
+                continue
+            mm = _SLIDER_MUL_RE.match(code)
+            if mm and mm.group(1).casefold() in by_cf:
+                scale = float(mm.group(2))
+                if scale > 0:
+                    spec = by_cf[mm.group(1).casefold()]
+                    spec.max_value = max(spec.max_value, scale)
+                slider_driven_cf.add(mm.group(1).casefold())
+                continue
+            dm = _SLIDER_DIV_RE.match(code)
+            if dm and dm.group(1).casefold() in by_cf:
+                scale = float(dm.group(2))
+                if scale > 0:
+                    spec = by_cf[dm.group(1).casefold()]
+                    spec.max_value = max(spec.max_value, scale)
+                slider_driven_cf.add(dm.group(1).casefold())
+                continue
+            if 'watchselectedvalue' in code.lower():
+                lhs = code.split('=', 1)[0].strip().casefold()
+                if lhs in by_cf:
+                    slider_driven_cf.add(lhs)
+
+    # 3. Detect deterministic switch-driven shape weights in `[Present]`
+    #    (e.g. `if $jacket_mode == 0 -> $no_suit_weight = 0.0 else -> 1.0`).
+    switch_domains: dict[str, tuple[str, list[int]]] = {}
+    for k, meta in (key_swaps or {}).items():
+        vals = [
+            int(v)
+            for v in (meta.get('values') or ())
+            if isinstance(v, (int, float))
+        ]
+        if vals:
+            switch_domains[k.casefold()] = (k, sorted(set(vals)))
+
+    if switch_domains:
+        present_writes: dict[str, list[tuple[list[str], float]]] = {}
+        for section in sections:
+            if (getattr(section, 'name', '') or '').casefold() != 'present':
+                continue
+            tracker = BranchTracker()
+            for raw in section.lines:
+                code = raw.partition(';')[0].strip()
+                if not code:
+                    continue
+                low = code.lower()
+                if low.startswith('if '):
+                    tracker.push_if(code[3:].strip())
+                    continue
+                if low.startswith('elif '):
+                    tracker.next_elif(code[5:].strip())
+                    continue
+                if low.startswith('else if '):
+                    tracker.next_elif(code[8:].strip())
+                    continue
+                if low == 'else':
+                    tracker.next_else()
+                    continue
+                if low == 'endif':
+                    tracker.pop_endif()
+                    continue
+                cm = _CONST_FLOAT_ASSIGN_RE.match(code)
+                if (
+                    cm
+                    and tracker.conditions
+                    and cm.group(1).casefold() in by_cf
+                    and cm.group(1).casefold() not in slider_driven_cf
+                ):
+                    present_writes.setdefault(
+                        cm.group(1).casefold(), []
+                    ).append((tracker.conditions, float(cm.group(2))))
+
+        for shape_cf, branches_list in present_writes.items():
+            if len(branches_list) < 2:
+                continue
+            used_switches: set[str] = set()
+            valid = True
+            for cond_stack, _val in branches_list:
+                for c in cond_stack:
+                    for v in re.findall(r'\$[\\\w]+', c):
+                        vcf = v.casefold()
+                        if vcf in switch_domains:
+                            used_switches.add(vcf)
+                        else:
+                            valid = False
+                            break
+                    if not valid:
+                        break
+                if not valid:
+                    break
+            if not valid or len(used_switches) != 1:
+                continue
+            drv_cf = next(iter(used_switches))
+            drv_canon, domain_vals = switch_domains[drv_cf]
+            table: dict[int, float] = {}
+            complete = True
+            for state_val in domain_vals:
+                env = {drv_canon: state_val}
+                matched_val: float | None = None
+                for cond_stack, rhs_val in branches_list:
+                    if all(
+                        eval_condition_default(c, env) is True
+                        for c in cond_stack
+                    ):
+                        matched_val = rhs_val
+                if matched_val is None:
+                    complete = False
+                    break
+                table[state_val] = matched_val
+            if complete and len(set(table.values())) >= 2:
+                spec = by_cf[shape_cf]
+                spec.driver_var = drv_canon
+                spec.driver_values = table
+                drv_default = int(_lookup_default(drv_canon, defaults_cf))
+                if drv_default in table:
+                    spec.default_value = table[drv_default]
+                spec.min_value = min(spec.min_value, min(table.values()))
+                spec.max_value = max(spec.max_value, max(table.values()))
+
+    return specs

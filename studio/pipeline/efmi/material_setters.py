@@ -1,7 +1,11 @@
 """File-backed KatFXMatcap Clear/Set material bindings at indexed draw sites."""
-import re
-from dataclasses import dataclass, field, replace
+from __future__ import annotations
+
+from dataclasses import dataclass
+from dataclasses import field
+from dataclasses import replace
 from itertools import product
+import re
 
 from studio.pipeline.efmi.component_scan import resolve_section_name
 
@@ -55,7 +59,7 @@ def _read_setter(section, resources):
     textures = {}
     kinds = {'diffuse': 'Diffuse', 'normalmap': 'NormalMap', 'lightmap': 'LightMap'}
     for line in body[:-1]:
-        bind = re.fullmatch(r'Resource\\KatFXMatcap\\(Diffuse|NormalMap|LightMap)\s*=\s*(?:ref(?:erence)?\s+)?(Resource[\\\w]+)', line, re.I)
+        bind = re.fullmatch(r'Resource\\KatFXMatcap\\(Diffuse|NormalMap|LightMap)\s*=\s*(?:(?:ref|res|reference)\s+)?(Resource[\\\w]+)', line, re.I)
         if not bind:
             return None
         resource = resources.get(bind[2])
@@ -78,7 +82,7 @@ def guarded_texture_draw_sites(sections, resources):
         if len(commands) != 3 or commands[2].casefold() != 'endif':
             continue
         guard = re.fullmatch(r'if\s+(\$\w+)', commands[0], re.I)
-        alias = re.fullmatch(r'this\s*=\s*ref(?:erence)?\s+(Resource\w+)', commands[1], re.I)
+        alias = re.fullmatch(r'this\s*=\s*(?:ref|res|reference)\s+(Resource\w+)', commands[1], re.I)
         if guard and alias:
             name = alias[1].casefold()
             role = next((value for key, value in roles.items() if name.endswith(key)), None)
@@ -110,7 +114,7 @@ def guarded_texture_draw_sites(sections, resources):
                     flags[name] = rhs.strip() == '1'
                 elif name in aliases:
                     selected.pop(name, None)
-                    source = re.fullmatch(r'ref(?:erence)?\s+(Resource\w+)', rhs.strip(), re.I)
+                    source = re.fullmatch(r'(?:ref|res|reference)\s+(Resource\w+)', rhs.strip(), re.I)
                     if source and source[1] in resources and resources[source[1]].normalized_filename:
                         selected[name] = source[1]
     return sites
@@ -126,14 +130,14 @@ def committed_alias_sites(sections, section_map, resources, defaults, key_swaps)
         sampled = set()
         for raw in section.lines:
             line = raw.partition(';')[0].strip()
-            copy = re.fullmatch(r'(Resource\w+)\s*=\s*ref(?:erence)?\s+(Resource\w+)', line, re.I)
+            copy = re.fullmatch(r'(Resource\w+)\s*=\s*(?:ref|res|reference)\s+(Resource\w+)', line, re.I)
             if copy:
                 copies[copy[1].casefold()] = copy[2].casefold()
             call = re.fullmatch(r'run\s*=\s*(CommandList\S+)', line, re.I)
             target = resolve_section_name(section_map, call[1]) if call else None
             if target and copies:
                 for statement in target.lines:
-                    bind = re.fullmatch(r'ps-t\d+\s*=\s*(?:ref(?:erence)?\s+)?(Resource\w+)',
+                    bind = re.fullmatch(r'ps-t\d+\s*=\s*(?:(?:ref|res|reference)\s+)?(Resource\w+)',
                                         statement.partition(';')[0].strip(), re.I)
                     if bind:
                         sampled.add(bind[1].casefold())
@@ -163,7 +167,7 @@ def committed_alias_sites(sections, section_map, resources, defaults, key_swaps)
                 stack[-1] = ''
             elif line.casefold() == 'endif' and stack:
                 stack.pop()
-            assign = re.fullmatch(r'(Resource\w+)\s*=\s*ref(?:erence)?\s+(Resource\w+)', line, re.I)
+            assign = re.fullmatch(r'(Resource\w+)\s*=\s*(?:ref|res|reference)\s+(Resource\w+)', line, re.I)
             if assign and assign[2] in resources and resources[assign[2]].normalized_filename:
                 pending.setdefault(assign[1].casefold(), []).append((tuple(stack), assign[2]))
             call = re.fullmatch(r'run\s*=\s*(CommandList\S+)', line, re.I)
@@ -219,7 +223,7 @@ def _delegated_material(section, section_map, resources):
     for line in lines[1:]:
         if re.match(r'(?:if|elif|else|endif)\b', line, re.I):
             return None
-        assign = re.fullmatch(r'(Resource[DNL])\s*=\s*ref\s+(Resource\w+)', line, re.I)
+        assign = re.fullmatch(r'(Resource[DNL])\s*=\s*(?:ref|res|reference)\s+(Resource\w+)', line, re.I)
         if assign:
             resource = resources.get(assign[2])
             if not resource or not resource.normalized_filename:
@@ -233,7 +237,7 @@ def _delegated_material(section, section_map, resources):
             statement = raw.partition(';')[0].strip()
             if re.match(r'(?:if|elif|else|endif)\b', statement, re.I):
                 break
-            slot = re.fullmatch(r'ps-t\d+\s*=\s*(?:ref\s+)?(Resource[DNL])', statement, re.I)
+            slot = re.fullmatch(r'ps-t\d+\s*=\s*(?:(?:ref|res|reference)\s+)?(Resource[DNL])', statement, re.I)
             if slot and slot[1].casefold() in staged:
                 alias = slot[1].casefold()
                 textures[roles[alias]] = staged[alias]
@@ -267,7 +271,7 @@ def direct_sampler_sites(sections, section_map, resources, key_swaps):
     for section in sections:
         for raw in section.lines:
             statement = raw.partition(';')[0].strip()
-            bind = re.fullmatch(r'ps-t\d+\s*=\s*(?:ref(?:erence)?\s+)?(Resource\w+)', statement, re.I)
+            bind = re.fullmatch(r'ps-t\d+\s*=\s*(?:(?:ref|res|reference)\s+)?(Resource\w+)', statement, re.I)
             if bind:
                 role = _staged_alias_role(bind[1])
                 if role:
@@ -305,7 +309,7 @@ def direct_sampler_sites(sections, section_map, resources, key_swaps):
                 else:
                     pending.setdefault(alias, []).append((tuple(tuple(frame) for frame in stack), None))
                 continue
-            assign = re.fullmatch(r'(Resource\w+)\s*=\s*ref(?:erence)?\s+(Resource\w+)', line, re.I)
+            assign = re.fullmatch(r'(Resource\w+)\s*=\s*(?:ref|res|reference)\s+(Resource\w+)', line, re.I)
             if assign and assign[1].casefold() in aliases:
                 alias = assign[1].casefold()
                 resource = resources.get(assign[2])
@@ -334,7 +338,16 @@ def direct_sampler_sites(sections, section_map, resources, key_swaps):
     return sites
 
 
-_PASS_STATE_VARS = frozenset({'$pass', '$lod_level', '$object_detected', '$mod_enabled', '$active'})
+_PASS_STATE_VARS = frozenset({
+    '$pass',
+    '$lod_level',
+    '$lod_detected',
+    '$mesh_lod',
+    '$object_detected',
+    '$mod_enabled',
+    '$slot_active',
+    '$active',
+})
 
 
 def _resolve_var(name: str, variables: dict[str, str]) -> str | None:
@@ -450,7 +463,7 @@ def _self_contained_sampler_setter(section, section_map, resources, defaults, ke
     mapping = {}
     for raw in section.lines:
         statement = raw.partition(';')[0].strip()
-        bind = re.fullmatch(r'ps-t\d+\s*=\s*(?:ref(?:erence)?\s+)?(Resource[\\\w]+)', statement, re.I)
+        bind = re.fullmatch(r'ps-t\d+\s*=\s*(?:(?:ref|res|reference)\s+)?(Resource[\\\w]+)', statement, re.I)
         if bind:
             role = _staged_alias_role(bind[1])
             if role:
@@ -481,7 +494,7 @@ def _self_contained_sampler_setter(section, section_map, resources, defaults, ke
             if line.lower() == 'endif' and stack:
                 stack.pop()
                 continue
-            assign = re.fullmatch(r'(Resource[\\\w]+)\s*=\s*ref(?:erence)?\s+(Resource[\\\w]+)', line, re.I)
+            assign = re.fullmatch(r'(Resource[\\\w]+)\s*=\s*(?:ref|res|reference)\s+(Resource[\\\w]+)', line, re.I)
             if assign:
                 alias = _match_mapping_alias(assign[1], mapping, section_ns)
                 if alias is not None:
@@ -519,7 +532,7 @@ def _is_texture_reset_section(section) -> bool:
             continue
         if re.fullmatch(r'run\s*=\s*CommandList\\KatFXMatcap\\Clear', line, re.I):
             return True
-        if re.fullmatch(r'ps-t\d+\s*=\s*(?:ref(?:erence)?\s+)?Resource(?:Saved|Backup)\w*', line, re.I):
+        if re.fullmatch(r'ps-t\d+\s*=\s*(?:(?:ref|res|reference)\s+)?Resource(?:Saved|Backup)\w*', line, re.I):
             return True
         reset = re.fullmatch(r'(Resource[\\\w]+)\s*=\s*null', line, re.I)
         if reset and _staged_alias_role(reset[1]):
@@ -710,7 +723,7 @@ def _merge_material_branches(guards, exits):
 
 
 _COMP_ID_COND_RE = re.compile(r'\$\\EFMIv1\\component_id\s*==\s*(\d+)', re.I)
-_THIS_RES_RE = re.compile(r'^this\s*=\s*(?:ref(?:erence)?\s+)?(Resource[^\s;]+)', re.I)
+_THIS_RES_RE = re.compile(r'^this\s*=\s*(?:(?:ref|res|reference)\s+)?(Resource[^\s;]+)', re.I)
 _RUN_CMD_RE = re.compile(r'^run\s*=\s*(CommandList[^\s;]+)', re.I)
 _SCOPE_ASSIGN_RE = re.compile(r'^(\$[\\\w]+)\s*=\s*(-?\d+)$')
 _VAR_EQ_INT_RE = re.compile(r'(\$[\\\w]+)\s*==\s*(-?\d+)')

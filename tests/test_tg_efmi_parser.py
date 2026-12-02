@@ -1,0 +1,746 @@
+"""Comprehensive unit tests for EFMI / 3DMigoto / XXMI semantic engine (Subsystem B)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+import zlib
+
+import numpy as np
+
+from studio.pipeline.efmi import ConditionExpr
+from studio.pipeline.efmi import ModComponent
+from studio.pipeline.efmi import ModDraw
+from studio.pipeline.efmi import ModModel
+from studio.pipeline.efmi import ShapeControlSpec
+from studio.pipeline.efmi import parse_mod
+from studio.pipeline.efmi import scan_shape_controls
+from studio.pipeline.efmi.buffers import compact_range
+from studio.pipeline.efmi.buffers import load_mesh_buffers
+from studio.pipeline.efmi.packed_shapes import interpolated_draw_shapes
+from studio.pipeline.efmi.packed_shapes import packed_draw_shapes
+from studio.pipeline.efmi.texture_hash import extract_conditional_texture_overrides
+from studio.pipeline.efmi.texture_hash import resolve_texture_sections
+from studio.pipeline.efmi.texture_hash import texture2d_hash
+from studio.pipeline.efmi.texture_heuristics import TextureKindInference
+
+
+def _write_minimal_png(path: Path, width: int, height: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ihdr = struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)
+    chunk = (
+        struct.pack('>I', 13)
+        + b'IHDR'
+        + ihdr
+        + struct.pack('>I', zlib.crc32(b'IHDR' + ihdr) & 0xFFFFFFFF)
+    )
+    iend = (
+        struct.pack('>I', 0)
+        + b'IEND'
+        + struct.pack('>I', zlib.crc32(b'IEND') & 0xFFFFFFFF)
+    )
+    path.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk + iend)
+
+
+def _write_minimal_jpeg(path: Path, width: int, height: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sof0 = b'\xff\xc0' + struct.pack('>HBHHB', 11, 8, height, width, 1) + b'\x01\x11\x00'
+    path.write_bytes(b'\xff\xd8' + sof0 + b'\xff\xd9')
+
+
+def _write_dummy_dds(
+    path: Path, width: int = 64, height: int = 64, dxgi_fmt: int = 99
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    hdr = bytearray(148)
+    hdr[:4] = b'DDS '
+    hdr[4:8] = struct.pack('<I', 124)
+    hdr[12:16] = struct.pack('<I', height)
+    hdr[16:20] = struct.pack('<I', width)
+    hdr[84:88] = b'DX10'
+    hdr[128:132] = struct.pack('<I', dxgi_fmt)
+    path.write_bytes(bytes(hdr))
+
+
+class TgEfmiParserTests(unittest.TestCase):
+    """Unit tests covering general EFMI/3DMigoto semantic parsing and contracts."""
+
+    def test_case_insensitive_ini_keys_and_condition_zero_dummy_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_dummy_dds(root / 'Textures' / 'glow.dds')
+            (root / 'mod.ini').write_text(
+                '[KeyGlow]\n'
+                'Condition = $object_detected == 1\n'
+                'Key = 9\n'
+                'Type = cycle\n'
+                '$glowToggle = 0,1\n'
+                '\n'
+                '[KeyDummyGui]\n'
+                '; Horn toggle\n'
+                'Condition = 0\n'
+                'Key = 1\n'
+                'Type = cycle\n'
+                '$horn_mode = 0,1\n'
+                '\n'
+                '[KeyOpacity]\n'
+                'condition = $object_detected\n'
+                'key = ctrl alt ,\n'
+                'type = cycle\n'
+                '$stocking_opacity = 1,0.85,0.7,0.55,0.4\n'
+                '\n'
+                '[KeyMouseDrag]\n'
+                'key = VK_LBUTTON\n'
+                'type = hold\n'
+                '$hold = 1\n'
+                '\n'
+                '[Constants]\n'
+                'global $object_detected = 0\n'
+                'global persist $glowToggle = 0\n'
+                'global persist $horn_mode = 0\n'
+                'global persist $stocking_opacity = 0.7\n'
+                '\n'
+                '[TextureOverride_EntryPoint_Component0]\n'
+                'Hash = 11223344\n'
+                'Match_Index_Count = 36\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component0\n'
+                '\n'
+                '[CommandList_Draw_Component0]\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'vb1 = ref Resource_VB1\n'
+                'vb2 = ref Resource_VB2\n'
+                'if $glowToggle == 0\n'
+                '    Resource\\RabbitFX\\GlowMap = res Resource_Glow\n'
+                'endif\n'
+                'if $horn_mode == 0\n'
+                '    drawindexed = 36, 0, 0\n'
+                'endif\n'
+                '\n'
+                '[Resource_Glow]\n'
+                'Filename = Textures/glow.dds\n'
+                '[Resource_IB]\n'
+                'filename = Meshes/ib.buf\n'
+                '[Resource_VB0]\n'
+                'filename = Meshes/vb0.buf\n'
+                '[Resource_VB1]\n'
+                'filename = Meshes/vb1.buf\n'
+                '[Resource_VB2]\n'
+                'filename = Meshes/vb2.buf\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+        self.assertIsInstance(parsed, ModModel)
+        self.assertIn('$glowToggle', parsed.key_swaps)
+        self.assertEqual(parsed.key_swaps['$glowToggle']['key'], '9')
+        self.assertIn('$horn_mode', parsed.key_swaps)
+        self.assertEqual(parsed.key_swaps['$horn_mode']['key'], '')
+        self.assertEqual(parsed.key_swaps['$horn_mode']['values'], [0, 1])
+        self.assertEqual(parsed.key_swaps['$horn_mode'].get('label'), 'Horn toggle')
+        self.assertNotIn('$hold', parsed.key_swaps)
+        self.assertNotIn('$stocking_opacity', parsed.key_swaps)
+        self.assertEqual(
+            parsed.float_key_swaps['$stocking_opacity'],
+            (1.0, 0.85, 0.7, 0.55, 0.4),
+        )
+        self.assertEqual(
+            parsed.persist_variables,
+            {'$glowToggle', '$horn_mode', '$stocking_opacity'},
+        )
+        self.assertTrue(
+            parsed.persist_variables.isdisjoint(parsed.dynamic_variables)
+        )
+        draw = parsed.components[0].draws[0]
+        self.assertIsInstance(draw, ModDraw)
+        self.assertEqual(draw.texture_refs.get('Emissive'), 'Resource_Glow')
+        self.assertEqual(
+            dict(draw.color_bindings),
+            {
+                '$glowToggle == 0': {'Emissive': 'Resource_Glow'},
+                '$glowToggle == 1': {'Emissive': ''},
+            },
+        )
+        # Verify legacy ConditionExpr `.get('variable')` compatibility for server inspect.
+        first_key = next(iter(draw.color_bindings))
+        self.assertIsInstance(first_key, ConditionExpr)
+        self.assertEqual(first_key.get('variable'), '$glowToggle')
+        self.assertEqual(first_key.get('value'), 0)
+
+    def test_elif_else_negation_dedup_orphan_skip_and_lod1_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(
+                '[Constants]\n'
+                'global persist $mode_a = 0\n'
+                'global persist $mode_b = 0\n'
+                'global $lod_level = 0\n'
+                '\n'
+                '[KeyA]\n'
+                'key = 6\n'
+                'type = cycle\n'
+                '$mode_a = 0,1,2\n'
+                '[KeyB]\n'
+                'key = 7\n'
+                'type = cycle\n'
+                '$mode_b = 0,1\n'
+                '\n'
+                '[TextureOverride_EntryPoint_Component0]\n'
+                'hash = aaaaaaaa\n'
+                'match_index_count = 300\n'
+                '$\\EFMIv1\\component_id = 0\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component0\n'
+                '\n'
+                '[TextureOverride_EntryPoint_Component1_LOD1]\n'
+                'hash = bbbbbbbb\n'
+                'match_index_count = 150\n'
+                '$\\EFMIv1\\component_id = 1\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component0\n'
+                '\n'
+                '[CommandList_Draw_Component0]\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'vb1 = ref Resource_VB1\n'
+                'vb2 = ref Resource_VB2\n'
+                'if $mode_a == 0\n'
+                '    ; Draw provider Component 0 BodyA\n'
+                '    drawindexed = 30, 0, 0\n'
+                'elif $mode_a == 1 || $mode_b == 1\n'
+                '    ; Draw Component 0 BodyB\n'
+                '    drawindexed = 30, 30, 0\n'
+                'else\n'
+                '    ; Draw Component 0 BodyC\n'
+                '    drawindexed = 30, 60, 0\n'
+                'endif\n'
+                '\n'
+                '[CommandList_Draw_Component0]\n'
+                'drawindexed = 30, 0, 0\n'
+                '\n'
+                '[CommandList_Draw_Component99]\n'
+                'drawindexed = 30, 0, 0\n'
+                '\n'
+                '[Resource_IB]\n'
+                'filename = ib.buf\n'
+                '[Resource_VB0]\n'
+                'filename = vb0.buf\n'
+                '[Resource_VB1]\n'
+                'filename = vb1.buf\n'
+                '[Resource_VB2]\n'
+                'filename = vb2.buf\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+        self.assertNotIn(99, parsed.components)
+        self.assertIn(1, parsed.components)
+        self.assertIsInstance(parsed.components[1], ModComponent)
+        self.assertEqual(parsed.components[1].draws, [])
+        self.assertTrue(parsed.components[1].texture_only_passthrough)
+
+        draws = parsed.components[0].draws
+        self.assertEqual(len(draws), 3)
+        self.assertEqual(draws[0].mesh_name, 'BodyA')
+        self.assertEqual(draws[0].conditions, ['$mode_a == 0'])
+        self.assertEqual(
+            draws[1].conditions,
+            ['!($mode_a == 0) && ($mode_a == 1 || $mode_b == 1)'],
+        )
+        self.assertEqual(
+            draws[2].conditions,
+            ['!($mode_a == 0) && !($mode_a == 1 || $mode_b == 1)'],
+        )
+
+    def test_structural_compound_color_bindings_scoped_backups_and_cutouts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for fn in (
+                'd0.dds', 'd1.dds', 'd2.dds', 'd3.dds',
+                'body.dds', 'cut1.dds', 'cut2.dds',
+            ):
+                _write_dummy_dds(root / 'Textures' / fn)
+            for fn in ('n0.dds', 'n1.dds'):
+                _write_dummy_dds(root / 'Textures' / fn, dxgi_fmt=83)
+            (root / 'mod.ini').write_text(
+                '[Constants]\n'
+                'global persist $cloth = 0\n'
+                'global persist $sock = 0\n'
+                '[KeyCloth]\n'
+                'key = 7\n'
+                'type = cycle\n'
+                '$cloth = 0,1\n'
+                '[KeySock]\n'
+                'key = 8\n'
+                'type = cycle\n'
+                '$sock = 0,1\n'
+                '\n'
+                '[TextureOverride_EntryPoint_Component0]\n'
+                'hash = 12345678\n'
+                'match_index_count = 90\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component0\n'
+                '\n'
+                '[CommandListTexturesBegin]\n'
+                'ResourceSlotBackup16 = reference ps-t16\n'
+                'ps-t16 = ref Resource_Body\n'
+                '\n'
+                '[CommandListTexturesEnd]\n'
+                'ps-t16 = reference ResourceSlotBackup16\n'
+                '\n'
+                '[CommandListCutoutBegin]\n'
+                'if $cloth == 0\n'
+                '    ResourceCutoutSelected = ref ResourceFXMap_Cut1\n'
+                'else\n'
+                '    ResourceCutoutSelected = ref ResourceFXMap_Cut2\n'
+                'endif\n'
+                'ps-t116 = ref ResourceCutoutSelected\n'
+                '\n'
+                '[CommandListCutoutEnd]\n'
+                'ps-t116 = null\n'
+                'ResourceCutoutSelected = null\n'
+                '\n'
+                '[CommandList_Draw_Component0]\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'vb1 = ref Resource_VB1\n'
+                'vb2 = ref Resource_VB2\n'
+                '; Vanilla hair draw before TexturesBegin\n'
+                'drawindexed = 30, 0, 0\n'
+                'run = CommandListTexturesBegin\n'
+                'run = CommandListCutoutBegin\n'
+                'drawindexed = 30, 30, 0\n'
+                'run = CommandListCutoutEnd\n'
+                'run = CommandListTexturesEnd\n'
+                '; Vanilla accessory draw after TexturesEnd\n'
+                'drawindexed = 30, 60, 0\n'
+                'if $cloth == 0 && $sock == 0\n'
+                '    ps-t16 = Resource_D0\n'
+                '    ps-t18 = Resource_N0\n'
+                'elif $cloth == 1 && $sock == 0\n'
+                '    ps-t16 = Resource_D1\n'
+                '    ps-t18 = Resource_N0\n'
+                'elif $cloth == 0 && $sock == 1\n'
+                '    ps-t16 = Resource_D2\n'
+                '    ps-t18 = Resource_N1\n'
+                'elif $cloth == 1 && $sock == 1\n'
+                '    ps-t16 = Resource_D3\n'
+                '    ps-t18 = Resource_N1\n'
+                'endif\n'
+                '; Comment between color block and draw must NOT wipe color_bindings\n'
+                '; Draw Component 0 Outfit\n'
+                'drawindexed = 30, 90, 0\n'
+                '\n'
+                '[ResourceSlotBackup16]\n'
+                '[ResourceCutoutSelected]\n'
+                '[Resource_Body]\n'
+                'filename = Textures/body.dds\n'
+                '[ResourceFXMap_Cut1]\n'
+                'filename = Textures/cut1.dds\n'
+                '[ResourceFXMap_Cut2]\n'
+                'filename = Textures/cut2.dds\n'
+                '[Resource_D0]\n'
+                'filename = Textures/d0.dds\n'
+                '[Resource_D1]\n'
+                'filename = Textures/d1.dds\n'
+                '[Resource_D2]\n'
+                'filename = Textures/d2.dds\n'
+                '[Resource_D3]\n'
+                'filename = Textures/d3.dds\n'
+                '[Resource_N0]\n'
+                'filename = Textures/n0.dds\n'
+                '[Resource_N1]\n'
+                'filename = Textures/n1.dds\n'
+                '[Resource_IB]\n'
+                'filename = ib.buf\n'
+                '[Resource_VB0]\n'
+                'filename = vb0.buf\n'
+                '[Resource_VB1]\n'
+                'filename = vb1.buf\n'
+                '[Resource_VB2]\n'
+                'filename = vb2.buf\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+        comp = parsed.components[0]
+        self.assertEqual(comp.texture_refs, {})
+        self.assertEqual(len(comp.draws), 4)
+        # Draw 0 & Draw 2 are vanilla draws before/after scoped backup/restore.
+        self.assertEqual(comp.draws[0].texture_refs, {})
+        self.assertEqual(comp.draws[0].cutout_refs, [])
+        self.assertEqual(comp.draws[1].texture_refs, {'Diffuse': 'Resource_Body'})
+        self.assertEqual(
+            comp.draws[1].cutout_refs,
+            [
+                (('$cloth == 0',), 'ResourceFXMap_Cut1'),
+                (('$cloth == 1',), 'ResourceFXMap_Cut2'),
+            ],
+        )
+        self.assertEqual(comp.draws[2].texture_refs, {})
+        self.assertEqual(comp.draws[2].cutout_refs, [])
+        # Draw 3 gets default (0,0) textures AND exact 4-arm exhaustive color_bindings (no dead 5th arm).
+        self.assertEqual(
+            comp.draws[3].texture_refs,
+            {'Diffuse': 'Resource_D0', 'NormalMap': 'Resource_N0'},
+        )
+        self.assertEqual(len(comp.draws[3].color_bindings), 4)
+        self.assertEqual(
+            comp.draws[3].color_bindings['$cloth == 1 && $sock == 1'],
+            {'Diffuse': 'Resource_D3', 'NormalMap': 'Resource_N1'},
+        )
+
+    def test_static_weapon_buffers_mesh_lod_emissive_fold_and_ib_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_dummy_dds(root / 'Textures' / 'diff.dds')
+            _write_dummy_dds(root / 'Textures' / 'diff_maxpot.dds')
+            _write_dummy_dds(root / 'Textures' / 'em.dds')
+            _write_dummy_dds(root / 'Textures' / 'em_maxpot.dds')
+            (root / 'Meshes').mkdir()
+            # 3 vertices, stride 40 (pos3 + norm3 + tan4 float32), stride 8 UV, R16 IB
+            vb0_data = np.zeros((3, 10), dtype='<f4')
+            vb0_data[:, 5] = 1.0
+            vb0_data[:, 6] = 1.0
+            vb0_data[:, 9] = 1.0
+            (root / 'Meshes' / 'vb0.buf').write_bytes(vb0_data.tobytes())
+            vb1_data = np.zeros((3, 2), dtype='<f4')
+            (root / 'Meshes' / 'vb1.buf').write_bytes(vb1_data.tobytes())
+            ib_data = np.array([0, 1, 2, 0, 2, 1], dtype='<u2')
+            (root / 'Meshes' / 'ib.buf').write_bytes(ib_data.tobytes())
+
+            (root / 'Wedge.ini').write_text(
+                '[Constants]\n'
+                'global $bones_count = 0\n'
+                'global $mesh_lod = 0\n'
+                'global $mod_enabled = 0\n'
+                'global $object_detected = 0\n'
+                '\n'
+                '[TextureOverride_EntryPoint_Component0]\n'
+                'hash = b12f268d\n'
+                'match_index_count = 6\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component0\n'
+                '\n'
+                '[TextureOverride_ComponentSight]\n'
+                'hash = 65e0164b\n'
+                'match_index_count = 60\n'
+                'if $object_detected && $mod_enabled\n'
+                '    handling = skip\n'
+                'endif\n'
+                '\n'
+                '[Filter_Diffuse_P0]\n'
+                'match_format = BC7_UNORM_SRGB\n'
+                '[Filter_Diffuse_MaxPot]\n'
+                'match_format = BC7_UNORM_SRGB\n'
+                '\n'
+                '[CommandList_Draw_Component0]\n'
+                'local $is_maxpot = 0\n'
+                'if $mesh_lod == 0\n'
+                '    ib = ref Resource_IB\n'
+                '    vb0 = ref Resource_VB0\n'
+                '    vb2 = ref Resource_VB0\n'
+                '    vb1 = ref Resource_VB1\n'
+                'elif $mesh_lod == 1\n'
+                '    ib = ref Resource_IB_LOD1\n'
+                'endif\n'
+                'ps-t[Filter_Diffuse_P0] = ref Resource_Diff\n'
+                'ps-t[Filter_Diffuse_MaxPot] = ref Resource_Diff_MaxPot\n'
+                'if $mesh_lod == 0\n'
+                '    drawindexed = 6, 0, 0\n'
+                'elif $mesh_lod == 1\n'
+                '    drawindexed = 3, 0, 0\n'
+                'endif\n'
+                'if $is_maxpot == 1\n'
+                '    run = CustomShader_ArtfulEmissive_MaxPot\n'
+                'else\n'
+                '    run = CustomShader_ArtfulEmissive\n'
+                'endif\n'
+                '\n'
+                '[CustomShader_ArtfulEmissive]\n'
+                'blend[0] = ADD ONE ONE\n'
+                'ps-t62 = ref Resource_Em\n'
+                'if $mesh_lod == 0\n'
+                '    drawindexed = 6, 0, 0\n'
+                'endif\n'
+                '\n'
+                '[CustomShader_ArtfulEmissive_MaxPot]\n'
+                'blend[0] = ADD ONE ONE\n'
+                'ps-t62 = ref Resource_Em_MaxPot\n'
+                'if $mesh_lod == 0\n'
+                '    drawindexed = 6, 0, 0\n'
+                'endif\n'
+                '\n'
+                '[Resource_Diff]\n'
+                'filename = Textures/diff.dds\n'
+                '[Resource_Diff_MaxPot]\n'
+                'filename = Textures/diff_maxpot.dds\n'
+                '[Resource_Em]\n'
+                'filename = Textures/em.dds\n'
+                '[Resource_Em_MaxPot]\n'
+                'filename = Textures/em_maxpot.dds\n'
+                '[Resource_IB]\n'
+                'format = DXGI_FORMAT_R16_UINT\n'
+                'stride = 6\n'
+                'filename = Meshes/ib.buf\n'
+                '[Resource_VB0]\n'
+                'stride = 40\n'
+                'filename = Meshes/vb0.buf\n'
+                '[Resource_VB1]\n'
+                'stride = 8\n'
+                'filename = Meshes/vb1.buf\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+            c0 = parsed.components[0]
+            self.assertNotIn('$mesh_lod', parsed.key_swaps)
+            self.assertEqual(len(c0.draws), 1)
+            self.assertEqual(
+                c0.draws[0].texture_refs,
+                {'Diffuse': 'Resource_Diff', 'Emissive': 'Resource_Em'},
+            )
+            skip_comps = [c for c in parsed.components.values() if c.ib_skip_only]
+            self.assertEqual(len(skip_comps), 1)
+            self.assertEqual(skip_comps[0].match_index_count, 60)
+
+            bufs = load_mesh_buffers(root, parsed, c0.resources)
+            self.assertEqual(bufs['blend_mode'], 'static')
+            self.assertEqual(bufs['weights'].shape, (3, 0))
+            compacted = compact_range(
+                bufs['positions'],
+                bufs['uv'],
+                bufs['normals'],
+                bufs['weights'],
+                bufs['blend_indices'],
+                bufs['ib'],
+                0,
+                6,
+            )
+            self.assertEqual(compacted['weights'].shape, (3, 0))
+
+    def test_texture_hash_runtime_guards_and_conditional_overrides(self) -> None:
+        mip = bytes(range(16))
+        digest_static = texture2d_hash(mip, 4, 4, 1, 99)
+        mip2 = bytes(reversed(range(16)))
+        digest_cond = texture2d_hash(mip2, 4, 4, 1, 99)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'mod'
+            pkg = Path(tmp) / 'pkg'
+            _write_dummy_dds(root / 'Textures' / 'slot_tex.dds')
+            _write_dummy_dds(root / 'Textures' / 'hair_alt.dds')
+            (root / 'mod.ini').write_text(
+                '[Constants]\n'
+                'global $slot_active = 0\n'
+                'global persist $bem_hair = 1\n'
+                '[KeyHair]\n'
+                'key = Alt 2\n'
+                'type = cycle\n'
+                '$bem_hair = 0,1\n'
+                f'[TextureOverride_StaticSlot]\n'
+                f'hash = {digest_static}\n'
+                'if $slot_active == 1\n'
+                '    this = res Resource_SlotTex\n'
+                'endif\n'
+                f'[TextureOverride_HairSwitch]\n'
+                f'hash = {digest_cond}\n'
+                'if $slot_active == 1\n'
+                '    if $bem_hair == 1\n'
+                '        this = Resource_HairAlt\n'
+                '    endif\n'
+                'endif\n'
+                '[Resource_SlotTex]\n'
+                'filename = Textures/slot_tex.dds\n'
+                '[Resource_HairAlt]\n'
+                'filename = Textures/hair_alt.dds\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+            (pkg / 'source' / 'streams').mkdir(parents=True)
+            (pkg / 'source' / 'streams' / 's.bytes').write_bytes(mip + mip2)
+            manifest = {
+                'resources': [
+                    {
+                        'type': 'Texture2D',
+                        'authorSection': 'TextureSlotStatic',
+                        'details': {
+                            'format': 'BC7',
+                            'colorSpace': 1,
+                            'width': 4,
+                            'height': 4,
+                            'mipCount': 1,
+                            'stream': {'path': 's', 'offset': 0, 'size': 16},
+                        },
+                    },
+                    {
+                        'type': 'Texture2D',
+                        'authorSection': 'TextureHair',
+                        'details': {
+                            'format': 'BC7',
+                            'colorSpace': 1,
+                            'width': 4,
+                            'height': 4,
+                            'mipCount': 1,
+                            'stream': {'path': 's', 'offset': 16, 'size': 16},
+                        },
+                    },
+                ]
+            }
+            (pkg / 'source' / 'manifest.json').write_text(
+                json.dumps(manifest), encoding='utf-8'
+            )
+
+            resolved, warnings = resolve_texture_sections(parsed, pkg)
+            self.assertEqual(resolved, {'TextureSlotStatic': 'Textures/slot_tex.dds'})
+            self.assertEqual(len(warnings), 1)
+            self.assertEqual(len(parsed.conditional_texture_overrides), 1)
+            ov = parsed.conditional_texture_overrides[0]
+            self.assertEqual(ov['hash'], digest_cond)
+            self.assertEqual(ov['conditions'], ('$bem_hair == 1',))
+            self.assertEqual(ov['resource'], 'Resource_HairAlt')
+
+    def test_cross_namespace_morphs_shape_controls_ttl_expr_and_image_dims(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            mod_a = parent / 'ModA'
+            mod_b = parent / 'ModB'
+            mod_a.mkdir()
+            mod_b.mkdir()
+            _write_minimal_png(mod_b / 'Textures' / 'mask.png', 256, 128)
+            _write_minimal_jpeg(mod_b / 'Textures' / 'light.jpg', 1024, 512)
+
+            # Shared namespace controller in sibling ModA
+            (mod_a / 'controller.ini').write_text(
+                'namespace = SharedMenu\n'
+                '[Constants]\n'
+                'global persist $swapvar_toggle_morph = 0\n'
+                '[CommandListMenuClick]\n'
+                'if $clicked == 1\n'
+                '    if $swapvar_toggle_morph == 0\n'
+                '        $swapvar_toggle_morph = 1\n'
+                '    else\n'
+                '        $swapvar_toggle_morph = 0\n'
+                '    endif\n'
+                'endif\n',
+                encoding='utf-8',
+            )
+
+            # 2-knot interpolated morph in ModB referencing $\SharedMenu\swapvar_toggle_morph
+            (mod_b / 'morph.hlsl').write_text(
+                'StructuredBuffer<V> key_from:register(t50);\n'
+                'StructuredBuffer<V> key_to:register(t51);\n'
+                '// lerp(a.position,b.position,f) IniParams[88].z\n',
+                encoding='utf-8',
+            )
+            base_v = np.zeros((2, 4), dtype='<f4')
+            mid_v = np.array([[1, 0, 0, 0], [0, 1, 0, 0]], dtype='<f4')
+            end_v = np.array([[2, 0, 0, 0], [0, 2, 0, 0]], dtype='<f4')
+            (mod_b / 'b0.buf').write_bytes(base_v.tobytes())
+            (mod_b / 'b1.buf').write_bytes(mid_v.tobytes())
+            (mod_b / 'b2.buf').write_bytes(end_v.tobytes())
+
+            (mod_b / 'mod.ini').write_text(
+                '[Constants]\n'
+                'global persist $jacket_mode = 1\n'
+                'global persist $no_suit_weight = 0\n'
+                'global persist $nipple_big_weight = 0.5\n'
+                'global persist $opacity = 0.7\n'
+                '[KeyJacket]\n'
+                'condition = 0\n'
+                'key = 1\n'
+                'type = cycle\n'
+                '$jacket_mode = 0,1\n'
+                '[Present]\n'
+                'if $jacket_mode == 0\n'
+                '    $no_suit_weight = 0.0\n'
+                'else\n'
+                '    $no_suit_weight = 1.0\n'
+                'endif\n'
+                '[CommandListSetSlider]\n'
+                '$current_slider_value = $nipple_big_weight / 2\n'
+                'if $holdSlider == 1\n'
+                '    $nipple_big_weight = $watchSelectedValue * 2\n'
+                'endif\n'
+                '[CustomShaderPacked]\n'
+                'x100 = $nipple_big_weight\n'
+                '; Nipple_big\n'
+                'x101 = $no_suit_weight\n'
+                '; No_Suit\n'
+                'cs-t51 = copy Resource_B0\n'
+                'cs-t52 = copy Resource_B0\n'
+                'cs-t53 = copy Resource_B0\n'
+                'cs-u5 = copy Resource_B0\n'
+                'Dispatch = 1, 1, 1\n'
+                '[CustomShaderInterp]\n'
+                'cs = morph.hlsl\n'
+                'cs-t50 = ref Resource_B0\n'
+                'cs-t51 = ref Resource_B1\n'
+                'z88 = $\\SharedMenu\\swapvar_toggle_morph * 2 - 0\n'
+                'cs-t50 = ref Resource_B1\n'
+                'cs-t51 = ref Resource_B2\n'
+                'z88 = $\\SharedMenu\\swapvar_toggle_morph * 2 - 1\n'
+                'dispatch = 1, 1, 1\n'
+                '[TextureOverride_EntryPoint_Component0]\n'
+                'hash = cafebabe\n'
+                'match_index_count = 6\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component0\n'
+                '[CommandList_Draw_Component0]\n'
+                'ib = ref Resource_B0\n'
+                'vb0 = ref Resource_B0\n'
+                'vb1 = ref Resource_B0\n'
+                'vb2 = ref Resource_B0\n'
+                'if $\\SharedMenu\\swapvar_toggle_morph == 0\n'
+                '    Resource\\EFMITTL\\Mask = ref Resource_Mask\n'
+                '    $\\EFMITTL\\first = 0\n'
+                '    $\\EFMITTL\\count = 6\n'
+                '    $\\EFMITTL\\alpha = $opacity / 0.35\n'
+                '    run = CommandList\\EFMITTL\\Draw\n'
+                'endif\n'
+                '[Resource_B0]\n'
+                'stride = 16\n'
+                'filename = b0.buf\n'
+                '[Resource_B1]\n'
+                'stride = 16\n'
+                'filename = b1.buf\n'
+                '[Resource_B2]\n'
+                'stride = 16\n'
+                'filename = b2.buf\n'
+                '[Resource_Mask]\n'
+                'filename = Textures/mask.png\n'
+                '[Resource_Light]\n'
+                'filename = Textures/light.jpg\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(mod_b)
+            shapes = list(
+                interpolated_draw_shapes(
+                    mod_b, parsed.all_sections, parsed.resources
+                )
+            )
+            ti = TextureKindInference(mod_b, parsed.resources)
+            png_wh = ti.dds_dims(mod_b / 'Textures' / 'mask.png')
+            jpg_wh = ti.dds_dims(mod_b / 'Textures' / 'light.jpg')
+
+        self.assertEqual(png_wh, (256, 128))
+        self.assertEqual(jpg_wh, (1024, 512))
+        self.assertEqual(len(shapes), 2)
+        self.assertEqual(shapes[0][1][0], 'swapvar_toggle_morph@50')
+        self.assertEqual(shapes[0][1][1], 'swapvar_toggle_morph')
+        self.assertEqual(shapes[1][1][0], 'swapvar_toggle_morph@100')
+        self.assertIn(r'$\SharedMenu\swapvar_toggle_morph', parsed.key_swaps)
+
+        draw = parsed.components[0].draws[0]
+        self.assertTrue(draw.ttl)
+        self.assertAlmostEqual(draw.ttl_alpha or 0.0, 2.0)
+        self.assertEqual(draw.ttl_alpha_expr, '$opacity / 0.35')
+        self.assertEqual(draw.texture_refs.get('Mask'), 'Resource_Mask')
+
+        sc = parsed.shape_controls
+        self.assertIsInstance(sc['$nipple_big_weight'], ShapeControlSpec)
+        self.assertEqual(sc['$nipple_big_weight'].max_value, 2.0)
+        self.assertEqual(sc['$nipple_big_weight'].label, 'Nipple_big')
+        self.assertEqual(sc['$no_suit_weight'].driver_var, '$jacket_mode')
+        self.assertEqual(sc['$no_suit_weight'].driver_values, {0: 0.0, 1: 1.0})
+
+
+if __name__ == '__main__':
+    unittest.main()
