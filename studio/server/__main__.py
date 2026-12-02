@@ -15,10 +15,11 @@ serialized through the context write lock.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 from studio.paths import DATA_ROOT_ENV, export_data_root_env
 from studio.server import rpc
@@ -26,7 +27,7 @@ from studio.server.context import ServerContext
 from studio.server.methods import build_registry
 
 
-def parse_args(argv=None) -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog='studio.server')
     frozen = getattr(sys, 'frozen', False)
     parser.add_argument(
@@ -56,38 +57,30 @@ def _prewarm_native_imports() -> None:
     """
     try:
         import numpy  # noqa: F401
-    except Exception:
+    except ImportError:
         pass
     try:
         import studio.pipeline.efmi.parser  # noqa: F401
-    except Exception:
+    except ImportError:
         pass
 
 
-def _run_texopt_worker(argv) -> int:
-    """Frozen-build escape hatch: the onefile backend doubles as the texopt
-    job process because PyInstaller executables cannot spawn ``python -m``.
-    Everything after ``--texopt-worker`` is forwarded to the texopt CLI."""
+def _run_texopt_worker(argv: list[str]) -> int:
+    """Frozen-build escape hatch for running texture optimization as a worker process."""
     idx = argv.index('--texopt-worker')
-    forwarded = argv[idx + 1:]
+    forwarded = argv[idx + 1 :]
     _prewarm_native_imports()
-    import sys as _sys
-    from studio.cli.texopt import main as texopt_main
-    old_argv = _sys.argv
-    try:
-        _sys.argv = ['texopt'] + forwarded
-        return texopt_main()
-    finally:
-        _sys.argv = old_argv
+    from studio.core.texture_optimizer import run_texopt_cli
+    return run_texopt_cli(forwarded)
 
 
-def _run_bem_convert_worker(argv) -> int:
-    """Frozen-build escape hatch for the pure-Python BEM conversion CLI worker."""
+def _run_bem_convert_worker(argv: list[str]) -> int:
+    """Frozen-build escape hatch for the pure-Python BEM conversion worker."""
     idx = argv.index('--bem-convert-worker')
-    forwarded = argv[idx + 1:]
+    forwarded = argv[idx + 1 :]
     _prewarm_native_imports()
-    from studio.cli.convert_bem import main as bem_main
-    return bem_main(forwarded)
+    from studio.ecosystems.bem.worker import run_bem_convert_cli
+    return run_bem_convert_cli(forwarded)
 
 
 def _isolate_protocol_stdout():
@@ -97,7 +90,6 @@ def _isolate_protocol_stdout():
     is redirected to stderr so it can never interleave with or corrupt a JSON-RPC
     line on the protocol pipe.
     """
-    import os
     try:
         stdout_fd = sys.stdout.fileno()
         stderr_fd = sys.stderr.fileno()
@@ -105,16 +97,15 @@ def _isolate_protocol_stdout():
         os.dup2(stderr_fd, stdout_fd)
         sys.stdout = sys.stderr
         return os.fdopen(proto_fd, 'wb')
-    except Exception:
+    except (AttributeError, OSError, ValueError):
         proto = getattr(sys.stdout, 'buffer', sys.stdout)
         sys.stdout = sys.stderr
         return proto
 
 
-def main(argv=None) -> int:
+def main(argv: list[str] | None = None) -> int:
     if argv is None:
-        import sys as _sys
-        argv = _sys.argv[1:]
+        argv = sys.argv[1:]
     if '--texopt-worker' in argv:
         return _run_texopt_worker(list(argv))
     if '--bem-convert-worker' in argv:
@@ -132,14 +123,12 @@ def main(argv=None) -> int:
         data_root = detect_data_root()
 
     if args.lang:
-        import os
         os.environ['EFMI2EFF_LANG'] = args.lang
         from studio.i18n import set_language
         set_language(args.lang)
 
     # Children spawned by jobs must resolve the same data root even when
     # they cannot re-derive this process layout (Blender embedded Python).
-    import os
     os.environ[DATA_ROOT_ENV] = str(data_root)
     export_data_root_env()
     from studio.core.settings import apply_wine_environment
@@ -150,7 +139,6 @@ def main(argv=None) -> int:
     ctx = ServerContext(resource_root, data_root, proto_stdout)
     ctx.roots.register('resource', resource_root)
     ctx.roots.register('data', data_root)
-    # Well-known data subroots used by the frontend without extra roundtrips.
     for sub_id, rel in (
         ('character-sources', ('inputs', 'eff-character-sources')),
         ('outputs', ('outputs',)),
@@ -161,25 +149,24 @@ def main(argv=None) -> int:
             ctx.roots.register(sub_id, candidate)
 
     handlers = build_registry()
-    methods = {
-        name: _bind(ctx, fn)
-        for name, fn in handlers.items()
-    }
+    methods = {name: _bind(ctx, fn) for name, fn in handlers.items()}
 
     # The root announcement must be the first frame on stdout.
     ctx.emit_roots()
 
     # Keep lightweight handshake/metadata RPCs on a dedicated fast lane so
     # startup scans or network checks never delay backend readiness.
-    fast_methods = frozenset({
-        'app.info',
-        'app.launcherState',
-        'app.setLanguage',
-        'fs.roots',
-        'settings.get',
-        'queue.list',
-        'job.status',
-    })
+    fast_methods = frozenset(
+        {
+            'app.info',
+            'app.launcherState',
+            'app.setLanguage',
+            'fs.roots',
+            'settings.get',
+            'queue.list',
+            'job.status',
+        }
+    )
     fast_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='rpc-fast')
     executor = ThreadPoolExecutor(max_workers=10, thread_name_prefix='rpc')
     in_flight: list[threading.Event] = []
@@ -207,8 +194,6 @@ def main(argv=None) -> int:
             if ctx.shutdown_event.is_set():
                 break
             if _is_shutdown_request(message):
-                # Answer synchronously so the client reliably receives the
-                # response before the process exits.
                 response = rpc.dispatch(methods, message)
                 if response is not None:
                     ctx.write(response)
@@ -226,11 +211,16 @@ def main(argv=None) -> int:
 def _bind(ctx: ServerContext, fn):
     def bound(params):
         return fn(ctx, params)
+
     return bound
 
 
 def _is_shutdown_request(message) -> bool:
-    return isinstance(message, dict) and message.get('method') == 'app.shutdown' and 'id' in message
+    return (
+        isinstance(message, dict)
+        and message.get('method') == 'app.shutdown'
+        and 'id' in message
+    )
 
 
 if __name__ == '__main__':

@@ -92,7 +92,7 @@ def resolve_game_dir(ctx: Any, explicit: str | None = None) -> Path | None:
             p = Path(str(detected['path']))
             if p.is_dir():
                 return p.resolve()
-    except Exception:
+    except (OSError, ValueError, RuntimeError):
         pass
     return None
 
@@ -121,7 +121,7 @@ def make_thumbnail(ctx: Any, src: Path) -> Path | None:
             img.thumbnail((720, 720), Image.Resampling.LANCZOS)
             img.convert('RGB').save(dest, 'JPEG', quality=90, optimize=True)
         return dest
-    except Exception:
+    except (OSError, ValueError, RuntimeError):
         return None
 
 
@@ -146,5 +146,5 @@ def make_thumbnail_from_bytes(ctx: Any, cache_key: str, raw_bytes: bytes) -> Pat
             img.thumbnail((720, 720), Image.Resampling.LANCZOS)
             img.convert('RGB').save(dest, 'JPEG', quality=90, optimize=True)
         return dest
-    except Exception:
+    except (OSError, ValueError, RuntimeError):
         return None

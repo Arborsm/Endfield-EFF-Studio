@@ -24,7 +24,7 @@ def load_settings(path: Path | None = None) -> dict[str, Any]:
         if path.is_file():
             data = json.loads(path.read_text(encoding='utf-8-sig'))
             return data if isinstance(data, dict) else {}
-    except Exception:
+    except (OSError, ValueError, TypeError):
         pass
     return {}
 

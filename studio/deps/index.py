@@ -1,6 +1,12 @@
 """Endfield asset index download/update helpers."""
+from __future__ import annotations
+
+import os
 from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+import re
+import subprocess
+import time
+import urllib.error
 
 from studio import platform_compat as pc
 from studio.deps.progress import emit_progress
@@ -92,7 +98,7 @@ class IndexMixin:
         api = os.environ.get('EFMI_EFF_RELEASES_API') or 'https://api.github.com/repos/ssice-a/EFF/releases?per_page=10'
         try:
             releases = self.fetch_json(api)
-        except Exception as exc:
+        except (OSError, urllib.error.URLError, ValueError) as exc:
             self.log(f'cannot check EFF index releases: {exc}')
             return None
         for release in releases:
@@ -112,7 +118,7 @@ class IndexMixin:
             return None
         try:
             catalog = self.fetch_json(catalog_url)
-        except Exception as exc:
+        except (OSError, urllib.error.URLError, ValueError) as exc:
             self.log(f'cannot read EFF index catalog: {exc}')
             return None
         indexes = catalog.get('Indexes') or catalog.get('indexes') or []

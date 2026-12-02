@@ -114,7 +114,7 @@ def _parse_binary_header_and_table(fh) -> tuple[BemHeader, dict[str, Any], list[
         raise BemFormatError('truncated BEM manifest')
     try:
         manifest = json.loads(manifest_raw.decode('utf-8'))
-    except Exception as exc:
+    except (UnicodeDecodeError, ValueError) as exc:
         raise BemFormatError(f'invalid BEM manifest JSON: {exc}') from exc
     if not isinstance(manifest, dict):
         raise BemFormatError('BEM manifest must be a JSON object')
@@ -258,7 +258,7 @@ def read_bem_summary(path: Path, *, include_preview_bytes: bool = False) -> dict
                 raw = read_bem_payload(p, preview_pid)
                 if raw.startswith(b'\x89PNG\r\n\x1a\n'):
                     preview_bytes = raw
-            except Exception:
+            except (BemFormatError, OSError, KeyError, zipfile.BadZipFile):
                 preview_bytes = None
 
     try:

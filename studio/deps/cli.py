@@ -1,19 +1,24 @@
 """Dependency-manager command line interface."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
 from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+import subprocess
 
 from studio import platform_compat as pc
-from studio.paths import DATA_ROOT_ENV, app_root, data_root, export_data_root_env, resolve_deps_dir
-from studio.deps.constants import ANIMESTUDIO_VERSION, BLENDER_VERSION, EFF_ADDON_VERSION
-from studio.deps.index import run_index_update_streamed
 from studio.deps import native_tools
-from studio.deps.progress import _ensure_utf8_stdio, emit_progress
+from studio.deps.index import run_index_update_streamed
+from studio.deps.progress import emit_progress, ensure_utf8_stdio
 from studio.deps.resolver import DependencyResolver
 from studio.i18n import tr
+from studio.paths import DATA_ROOT_ENV, app_root, export_data_root_env, resolve_deps_dir
 
 
-def _cli_main(argv=None):
-    _ensure_utf8_stdio()
+def cli_main(argv: list[str] | None = None) -> int:
+    """Probe or install Studio toolchain dependencies from CLI flags."""
+    ensure_utf8_stdio()
     ap = argparse.ArgumentParser(description='Probe or install converter dependencies with structured progress')
     ap.add_argument('--action', required=True, choices=[
         'probe', 'install-all', 'install-blender', 'install-addon', 'update-addon',
@@ -73,7 +78,7 @@ def _cli_main(argv=None):
                 step_argv += ['--index-file', args.index_file]
             if getattr(args, 'data_root', None):
                 step_argv += ['--data-root', args.data_root]
-            rc = _cli_main(step_argv)
+            rc = cli_main(step_argv)
             if rc:
                 return rc
         emit_progress(stage='install_all', name='All requested dependencies ready', percent=100)
@@ -259,3 +264,5 @@ def _cli_main(argv=None):
         print('READY be_runtime', tag, dst, flush=True)
         return 0
     return 0
+
+_cli_main = cli_main

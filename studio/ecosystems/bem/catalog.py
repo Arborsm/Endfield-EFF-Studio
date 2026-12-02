@@ -55,7 +55,7 @@ def load_catalogs(data_root: Path, resource_root: Path | None = None, explicit: 
         for p in sorted(cdir.glob('*.json')):
             try:
                 doc = json.loads(p.read_text(encoding='utf-8-sig'))
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 continue
             if not isinstance(doc, dict):
                 continue

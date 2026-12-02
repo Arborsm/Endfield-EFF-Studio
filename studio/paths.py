@@ -100,7 +100,7 @@ def resolve_deps_dir(fallback_root: Path | None = None) -> Path:
             custom = str(data.get('dependencies_dir') or '').strip()
             if custom:
                 return Path(custom).expanduser().resolve()
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError):
         pass
     base = Path(fallback_root).resolve() if fallback_root else data_root()
     return (base / 'dependencies').resolve()
@@ -115,7 +115,7 @@ def read_launcher_config() -> dict:
             data = json.loads(path.read_text(encoding='utf-8-sig'))
             if isinstance(data, dict):
                 return data
-        except Exception:
+        except (OSError, ValueError, TypeError):
             continue
     return {}
 

@@ -113,7 +113,7 @@ def _compare_revisions(repo: str, base: str, head: str, timeout: float = 8.0) ->
     try:
         data = _github_json(f'https://api.github.com/repos/{repo}/compare/{base}...{head}', timeout)
         return str(data.get('status') or '')
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError):
         return ''
 
 
@@ -121,7 +121,7 @@ def _load_cache(cache_path: Path) -> dict[str, Any]:
     try:
         if cache_path.is_file():
             return json.loads(cache_path.read_text(encoding='utf-8-sig'))
-    except Exception:
+    except (OSError, ValueError, TypeError):
         pass
     return {}
 
@@ -130,7 +130,7 @@ def _save_cache(cache_path: Path, data: dict[str, Any]) -> None:
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    except Exception:
+    except (OSError, TypeError, ValueError):
         pass
 
 
@@ -173,7 +173,7 @@ def check_all_updates(
             for fut, key in futs.items():
                 try:
                     remote_results[key] = fut.result()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - Broad catch: isolate per-repo ThreadPoolExecutor worker failure
                     old = (cached.get('repos') or {}).get(key)
                     if old and old.get('ok'):
                         remote_results[key] = dict(old, stale=True, error=str(exc))

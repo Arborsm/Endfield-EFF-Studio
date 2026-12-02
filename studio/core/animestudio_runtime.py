@@ -1,9 +1,10 @@
-﻿"""In-process AnimeStudio/.NET interop for local Endfield asset extraction."""
+"""In-process AnimeStudio/.NET interop for local Endfield asset extraction."""
 from __future__ import annotations
 
 import ctypes
-import threading
 from pathlib import Path
+import struct
+import threading
 
 _RUNTIME = None
 _RUNTIME_LOCK = threading.RLock()
@@ -21,7 +22,7 @@ class DecodedClip(ctypes.Structure):
 class AnimeStudioRuntime:
     """Lazy singleton wrapping pythonnet coreclr and the native ACL library."""
 
-    def __init__(self, tool_dir: Path):
+    def __init__(self, tool_dir: Path) -> None:
         self.tool_dir = Path(tool_dir)
         self.bin_dir = self.tool_dir / 'bin'
         if not self.bin_dir.is_dir() and (self.tool_dir.parent / 'bin').is_dir():
@@ -31,8 +32,8 @@ class AnimeStudioRuntime:
             raise FileNotFoundError(f'missing AnimeStudio runtimeconfig: {runtime_config}')
         from pythonnet import load
         load(runtime='coreclr', runtime_config=str(runtime_config))
-        from System.Reflection import Assembly
         from System import Enum
+        from System.Reflection import Assembly
         self.Assembly = Assembly
         self.Enum = Enum
         self.core_assembly = Assembly.LoadFrom(str(self.bin_dir / 'AnimeStudio.dll'))
@@ -41,7 +42,12 @@ class AnimeStudioRuntime:
         self.AnimeStudio = AnimeStudio
         self.archive_type = self.gui_assembly.GetType('AnimeStudio.GUI.EndfieldVfsArchive', True)
         self.acl = ctypes.CDLL(str(self.bin_dir / 'AnimeStudio.ACL.DB.dll'))
-        self.acl.DecompressTracks.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(DecodedClip)]
+        self.acl.DecompressTracks.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(DecodedClip),
+        ]
         self.acl.DecompressTracks.restype = None
         self.acl.Dispose.argtypes = [ctypes.POINTER(DecodedClip)]
         self.acl.Dispose.restype = None
@@ -59,7 +65,7 @@ class AnimeStudioRuntime:
         manager.Silent = True
         return manager
 
-    def load_files(self, manager, paths: list[str]):
+    def load_files(self, manager, paths: list[str]) -> None:
         from System import Array, String
         manager.LoadFiles(Array[String](list(paths)))
 
@@ -77,7 +83,10 @@ def _aligned_buffer(data: bytes) -> tuple[ctypes.Array, int]:
     return buf, (ctypes.addressof(buf) + 15) & ~15
 
 
-def decompress_acl_tracks(runtime: AnimeStudioRuntime, data: bytes) -> tuple[list[float], list[float]]:
+def decompress_acl_tracks(
+    runtime: AnimeStudioRuntime,
+    data: bytes,
+) -> tuple[list[float], list[float]]:
     """Decode one raw ACL compressed-tracks buffer through the shipped native DB library."""
     data_buf, data_ptr = _aligned_buffer(data)
     db_buf, db_ptr = _aligned_buffer(b'\0')
@@ -86,11 +95,16 @@ def decompress_acl_tracks(runtime: AnimeStudioRuntime, data: bytes) -> tuple[lis
         runtime.acl.DecompressTracks(data_ptr, db_ptr, None, ctypes.byref(decoded))
         if decoded.values_count <= 0 or decoded.times_count <= 0:
             raise ValueError('ACL decode produced no values')
-        value_bytes = ctypes.string_at(ctypes.cast(decoded.values, ctypes.c_void_p), decoded.values_count * 4)
-        time_bytes = ctypes.string_at(ctypes.cast(decoded.times, ctypes.c_void_p), decoded.times_count * 4)
-        import struct
-        values = list(struct.unpack('<%df' % decoded.values_count, value_bytes))
-        times = list(struct.unpack('<%df' % decoded.times_count, time_bytes))
+        value_bytes = ctypes.string_at(
+            ctypes.cast(decoded.values, ctypes.c_void_p),
+            decoded.values_count * 4,
+        )
+        time_bytes = ctypes.string_at(
+            ctypes.cast(decoded.times, ctypes.c_void_p),
+            decoded.times_count * 4,
+        )
+        values = list(struct.unpack(f'<{decoded.values_count}f', value_bytes))
+        times = list(struct.unpack(f'<{decoded.times_count}f', time_bytes))
         runtime.acl.Dispose(ctypes.byref(decoded))
         return values, times
     finally:

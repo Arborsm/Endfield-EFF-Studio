@@ -153,14 +153,14 @@ def detect_be_launcher(ctx: Any | None = None) -> Path | None:
             pass
     # Fallback: query Windows Uninstall registry (handles arbitrary custom install locations).
     try:
-        from studio.deps.eco_installers import _query_windows_uninstall_app
-        reg_loc, _ = _query_windows_uninstall_app(('better endfield', 'betterendfield'))
+        from studio.deps.eco_installers import query_windows_uninstall_app
+        reg_loc, _ = query_windows_uninstall_app(('better endfield', 'betterendfield'))
         if reg_loc and reg_loc.is_dir():
             for exe in exe_names:
                 cand = reg_loc / exe
                 if cand.is_file():
                     return cand.resolve()
-    except Exception:
+    except OSError:
         pass
     return None
 
@@ -223,7 +223,7 @@ def probe_bem_runtime(ctx: Any) -> RuntimeStatus:
         )
         if launcher is None and be_path is not None and be_path.is_file():
             launcher = be_path
-    except Exception:
+    except OSError:
         pass
 
     installed = bool(

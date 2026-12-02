@@ -11,8 +11,8 @@ morphMapping data is exported separately via --export-eff-animations as
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
+import time
 
 from studio.deps.constants import ANIMESTUDIO_VERSION
 
@@ -26,7 +26,7 @@ SOURCE_INFO_NAME = '.eff-source-info.json'
 SOURCE_INFO_FORMAT = 'EFF_CHARACTER_SOURCE/1'
 
 
-def _version_tuple(raw: str) -> tuple[int, ...]:
+def version_tuple(raw: str) -> tuple[int, ...]:
     parts = []
     for piece in str(raw or '').lstrip('v').split('.'):
         digits = ''.join(c for c in piece if c.isdigit())
@@ -59,7 +59,7 @@ def read_source_info(eff_dir: Path) -> dict | None:
     try:
         data = json.loads(marker.read_text(encoding='utf-8-sig'))
         return data if isinstance(data, dict) else None
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return None
 
 
@@ -76,8 +76,8 @@ def source_stale_reason(eff_dir: Path, expected_version: str | None = None) -> s
     info = read_source_info(eff_dir)
     if not info:
         return 'no-version-marker'
-    have = _version_tuple(str(info.get('animestudio_version') or ''))
-    want = _version_tuple(expected_version or MIN_SOURCE_VERSION)
+    have = version_tuple(str(info.get('animestudio_version') or ''))
+    want = version_tuple(expected_version or MIN_SOURCE_VERSION)
     if not have:
         return 'unparseable-version'
     n = max(len(have), len(want))
@@ -118,3 +118,5 @@ def scan_source_tree(src_root: Path, expected_version: str | None = None) -> dic
         'stale': stale,
         'packages': packages,
     }
+
+_version_tuple = version_tuple

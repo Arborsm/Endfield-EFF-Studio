@@ -69,7 +69,7 @@ def detect_xxmi_launcher(ctx: Any | None = None, explicit: str | None = None) ->
                                 pass
                 except OSError:
                     pass
-        except Exception:
+        except (ImportError, OSError):
             pass
 
     for drv in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
@@ -118,7 +118,7 @@ def resolve_efmi_mods_dir(ctx: Any, explicit: str | None = None) -> Path | None:
     return None
 
 
-def _read_xxmi_version(launcher_exe: Path | None) -> str:
+def read_xxmi_version(launcher_exe: Path | None) -> str:
     if launcher_exe is None:
         return ''
     for cfg in (launcher_exe.parent / 'XXMI Launcher Config.json', launcher_exe.parent.parent / 'XXMI Launcher Config.json'):
@@ -128,7 +128,7 @@ def _read_xxmi_version(launcher_exe: Path | None) -> str:
                 ver = ((data.get('Launcher') or {}).get('version') or data.get('version') or '')
                 if ver:
                     return str(ver)
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 pass
     return ''
 
@@ -150,7 +150,7 @@ def probe_efmi_runtime(ctx: Any) -> RuntimeStatus:
         # EFMI has no persistent DLL toggle; injection happens at launch time.
         enabled=launcher is not None,
         toggle_mode='launch_mode',
-        version=_read_xxmi_version(launcher),
+        version=read_xxmi_version(launcher),
         root_path=str(mods_dir or ''),
         restart_required=False,
         warnings=warnings,
@@ -162,3 +162,5 @@ def probe_efmi_runtime(ctx: Any) -> RuntimeStatus:
             'cliArgs': ['--nogui', '--xxmi', 'EFMI'],
         },
     )
+
+_read_xxmi_version = read_xxmi_version

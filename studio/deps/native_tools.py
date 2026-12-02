@@ -355,7 +355,7 @@ class DownloadProgress:
                 if self.on_stall is not None:
                     try:
                         self.on_stall()
-                    except Exception:
+                    except Exception:  # noqa: BLE001 - Broad catch: user stall callback must not crash monitor thread
                         pass
 
 

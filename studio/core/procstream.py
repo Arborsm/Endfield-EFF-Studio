@@ -29,7 +29,7 @@ def parse_progress_line(line: str) -> dict[str, Any] | None:
         return None
     try:
         payload = json.loads(stripped[len(PROGRESS_PREFIX):])
-    except Exception:
+    except (ValueError, TypeError):
         return None
     return payload if isinstance(payload, dict) else None
 
@@ -60,10 +60,10 @@ def kill_process_tree(proc: subprocess.Popen | None) -> None:
                 stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             try:
                 proc.kill()
-            except Exception:
+            except OSError:
                 pass
         return
     import signal
@@ -92,11 +92,11 @@ def kill_process_tree(proc: subprocess.Popen | None) -> None:
             pass
     try:
         proc.terminate()
-    except Exception:
+    except OSError:
         pass
     try:
         proc.kill()
-    except Exception:
+    except OSError:
         pass
 
 

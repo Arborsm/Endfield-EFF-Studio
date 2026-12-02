@@ -1,22 +1,21 @@
 """Local dependency and game installation detection."""
+from __future__ import annotations
+
+import json
+import os
 from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, threading, time, urllib.request, zipfile
+import re
+import subprocess  # noqa: F401 - Re-exported for tests patching studio.deps.detection.subprocess.run
+import threading
 
 from studio import platform_compat as pc
 from studio.deps import native_tools
-from studio.paths import app_root
-from studio.i18n import tr
 from studio.deps.constants import (
-    ANIMESTUDIO_SHA256,
-    ANIMESTUDIO_URL,
     ANIMESTUDIO_VERSION,
-    BLENDER_SHA256,
-    BLENDER_URL,
     BLENDER_VERSION,
-    EFF_ADDON_SHA256,
-    EFF_ADDON_URL,
     EFF_ADDON_VERSION,
 )
+from studio.i18n import tr
 
 
 #: ``Player.log`` lines contain paths like ``C:\Games\...\Endfield_Data``.
@@ -149,7 +148,7 @@ class DetectionMixin:
     def blender_version(path):
         try:
             cp = pc.run_tool(path, ['--version'], timeout=60, capture=True)
-        except Exception:
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
             return None
         match = re.search(r'Blender\s+(\d+)\.(\d+)\.(\d+)', cp.stdout or '')
         return tuple(int(x) for x in match.groups()) if match else None
@@ -176,7 +175,7 @@ class DetectionMixin:
             timeout = 90 if wine_slowed else 20
         try:
             cp = pc.run_tool(exe, args, timeout=timeout, capture=True)
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
             return str(exc)
         output = cp.stdout or ''
         if cp.returncode != 0 or marker not in output:
@@ -209,7 +208,7 @@ class DetectionMixin:
             if path.is_file():
                 data = json.loads(path.read_text(encoding='utf-8'))
                 return data if isinstance(data, dict) else {}
-        except Exception:
+        except (OSError, ValueError, TypeError):
             pass
         return {}
 
@@ -227,7 +226,7 @@ class DetectionMixin:
             tmp = path.with_suffix('.tmp')
             tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
             os.replace(tmp, path)
-        except Exception:
+        except OSError:
             pass
 
     def validate_blender(self, path):
@@ -324,7 +323,7 @@ class DetectionMixin:
             value = data.get('resourceRoot')
             if isinstance(value, str) and value:
                 return Path(value).expanduser().resolve()
-        except Exception:
+        except (OSError, ValueError, TypeError):
             pass
         return (self.deps_dir / 'eff-resources').resolve()
     def find_eff_native_tools(self):
@@ -510,7 +509,7 @@ class DetectionMixin:
                                     pass
                     except OSError:
                         pass
-            except Exception:
+            except (ImportError, OSError):
                 pass
 
         # 3. Epic Games Store manifests
@@ -524,7 +523,7 @@ class DetectionMixin:
                         iloc = mdata.get('InstallLocation')
                         if iloc:
                             _add('Epic Games', iloc)
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         pass
 
         # 3b. Wine prefixes (Linux/macOS): the game is a Windows install living
@@ -659,14 +658,14 @@ class DetectionMixin:
                         a_ver = str(meta.get('tag') or '').lstrip('v')
                         a_rev = str(meta.get('revision') or '')
                         a_channel = str(meta.get('channel') or '')
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         pass
                 build_file = ad / 'eff-build.json'
                 if build_file.is_file():
                     try:
                         build = json.loads(build_file.read_text(encoding='utf-8-sig'))
                         a_rev = a_rev or str(build.get('revision') or '')
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         pass
                 if not a_ver:
                     init_py = ad / '__init__.py'
@@ -675,7 +674,7 @@ class DetectionMixin:
                             m = re.search(r'"version"\s*:\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)', init_py.read_text(encoding='utf-8', errors='ignore')[:2048])
                             if m:
                                 a_ver = f'{m.group(1)}.{m.group(2)}.{m.group(3)}'
-                        except Exception:
+                        except (OSError, ValueError):
                             pass
                 if not a_ver:
                     a_ver = EFF_ADDON_VERSION
@@ -724,7 +723,7 @@ class DetectionMixin:
                 if vf.is_file():
                     try:
                         as_ver = str(json.loads(vf.read_text(encoding='utf-8-sig')).get('tag') or '').lstrip('v')
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         pass
                 if not as_ver:
                     m = re.search(r'v(\d+\.\d+\.\d+)', exe_p.parent.name, re.IGNORECASE)
@@ -760,7 +759,7 @@ class DetectionMixin:
                 if created:
                     bits.append(tr('deps.hint.index_updated_on', date=created))
                 idx_detail = ' · '.join(bits)
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 idx_detail = f'{idx_mb} MB'
         out['eff_index'] = {
             'name': tr('deps.name.eff_index'),
@@ -776,7 +775,7 @@ class DetectionMixin:
         try:
             from studio.paths import resolve_deps_dir
             deps_dir = resolve_deps_dir(self.root)
-        except Exception:
+        except (OSError, ValueError):
             deps_dir = (self.root / 'dependencies').resolve()
         from studio.core.settings import load_settings as _ls
         custom_deps = bool(str((_ls().get('dependencies_dir') or '')).strip())
@@ -793,7 +792,7 @@ class DetectionMixin:
         try:
             from studio.core.source_versions import scan_source_tree
             scan = scan_source_tree(self.root / 'inputs' / 'eff-character-sources')
-        except Exception:
+        except (OSError, ValueError):
             scan = {'total': 0, 'current': 0, 'stale': 0, 'expected_version': ANIMESTUDIO_VERSION, 'packages': []}
         src_ok = bool(scan['total']) and not scan['stale']
         if not scan['total']:
@@ -866,7 +865,7 @@ class DetectionMixin:
                 if ver_file.is_file():
                     try:
                         eff_ver = str(json.loads(ver_file.read_text(encoding='utf-8-sig')).get('tag') or '')
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         pass
                 if not eff_ver:
                     log_f = gpath / 'plugin' / 'eff_log.txt'
@@ -876,7 +875,7 @@ class DetectionMixin:
                             m = re.search(r'\b(v?\d+\.\d+\.\d+)\b', head)
                             if m:
                                 eff_ver = m.group(1) if m.group(1).startswith('v') else 'v' + m.group(1)
-                        except Exception:
+                        except (OSError, ValueError):
                             pass
                 has_proxy = proxy_d3d.is_file() and proxy_d3d.stat().st_size < 1024 * 1024
                 ver_txt = f' {eff_ver}' if eff_ver else ''

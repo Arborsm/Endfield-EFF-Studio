@@ -69,12 +69,12 @@ def register(registry: dict) -> None:
                 explicit_be_launcher=settings.get('be_launcher_path') or None,
                 force=force,
             )
-        except Exception:
+        except (OSError, ValueError, RuntimeError):
             env_info = {}
         from studio.core.update_checker import check_all_updates
         try:
             report = check_all_updates(ctx.data_root, env_info=env_info, force=force)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Broad catch: RPC boundary returns structured update error
             return {'ok': False, 'error': str(exc)[:200]}
         ignored = settings.get('ignored_updates') or []
         report['ignored'] = ignored if isinstance(ignored, list) else []

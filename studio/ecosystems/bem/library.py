@@ -133,7 +133,7 @@ def scan_bem_library(ctx: Any, *, explicit_dir: str | None = None, force: bool =
         minor = 0
         try:
             minor = int(str(summary['format_version']).split('.')[1])
-        except Exception:
+        except (IndexError, ValueError, TypeError, KeyError):
             minor = 0
 
         rec = ModRecord(

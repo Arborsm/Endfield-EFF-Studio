@@ -1,25 +1,20 @@
 """Activate, deactivate, archive, and delete EFF library mods."""
 from __future__ import annotations
 
-from studio.i18n import tr
 import os
-import re
-import shutil
-import subprocess
-import tempfile
-import zipfile
 from pathlib import Path
+import shutil
 from typing import Any
 
-from studio.core.characters import list_characters
+from studio.core.mod_library.importer import unique_dest
 from studio.core.mod_library.scanner import (
     MANAGED_MARKER,
-    _build_char_token_map,
+    build_char_token_map,
     detect_mod_folder_char,
     scan_eff_library,
     set_folder_inis_live,
 )
-from studio.core.mod_library.importer import _unique_dest
+from studio.i18n import tr
 
 def archive_mods_to_library(
     root: Path,
@@ -62,10 +57,10 @@ def archive_mods_to_library(
         try:
             (src / MANAGED_MARKER).unlink(missing_ok=True)
             set_folder_inis_live(src, make_live=False)
-            dst = _unique_dest(lib_dir, name)
+            dst = unique_dest(lib_dir, name)
             shutil.move(str(src), str(dst))
             moved.append(dst.name)
-        except Exception as exc:
+        except (OSError, RuntimeError) as exc:
             failed.append((name, str(exc)))
     return {'moved': moved, 'failed': failed}
 
@@ -87,7 +82,7 @@ def activate_mod_in_library(root: Path, plugin_dir: Path, folder_name: str) -> d
     if not target_dir.is_dir():
         raise RuntimeError(tr('library.errors.mod_not_found', folder=folder_name))
 
-    token_map = _build_char_token_map(root)
+    token_map = build_char_token_map(root)
     target_char = detect_mod_folder_char(root, target_dir, token_map)
 
     # Disable & move other active mods of the same character into mod_library (scanning only mods_dir, never mod_library).
@@ -106,14 +101,14 @@ def activate_mod_in_library(root: Path, plugin_dir: Path, folder_name: str) -> d
             (other_src / MANAGED_MARKER).unlink(missing_ok=True)
             set_folder_inis_live(other_src, make_live=False)
             try:
-                shutil.move(str(other_src), str(_unique_dest(lib_dir, dent.name)))
-            except Exception:
+                shutil.move(str(other_src), str(unique_dest(lib_dir, dent.name)))
+            except (OSError, RuntimeError):
                 pass
             disabled.append(dent.name)
 
     if not in_mods:
         src = lib_dir / folder_name
-        dst = _unique_dest(mods_dir, folder_name)
+        dst = unique_dest(mods_dir, folder_name)
         shutil.move(str(src), str(dst))
         final_dir = dst
     else:
@@ -122,7 +117,7 @@ def activate_mod_in_library(root: Path, plugin_dir: Path, folder_name: str) -> d
     set_folder_inis_live(final_dir, make_live=True)
     try:
         (final_dir / MANAGED_MARKER).write_text('managed=1\n', encoding='utf-8')
-    except Exception:
+    except OSError:
         pass
     return {'activated': final_dir.name, 'disabled': disabled}
 
@@ -136,7 +131,7 @@ def deactivate_mod_to_library(plugin_dir: Path, folder_name: str) -> str:
         raise RuntimeError(tr('library.errors.mods_not_found', folder=folder_name))
     (src / MANAGED_MARKER).unlink(missing_ok=True)
     set_folder_inis_live(src, make_live=False)
-    dst = _unique_dest(lib_dir, folder_name)
+    dst = unique_dest(lib_dir, folder_name)
     shutil.move(str(src), str(dst))
     return dst.name
 

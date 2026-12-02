@@ -108,7 +108,7 @@ def list_characters(root: Path | None = None) -> list[dict[str, Any]]:
                 }
                 by_internal[internal.lower()] = entry
                 ordered.append(entry)
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError):
             pass
 
     # Merge any legacy standalone config/<name>.json files if present
@@ -119,7 +119,7 @@ def list_characters(root: Path | None = None) -> list[dict[str, Any]]:
                 continue
             try:
                 data = json.loads(path.read_text(encoding='utf-8-sig'))
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 continue
             if not isinstance(data, dict) or not (data.get('prefab') or data.get('official_package')):
                 continue
@@ -250,7 +250,7 @@ def load_mod_profile(root: Path | None, mod_dir: Path, explicit_profile: str | N
                 if isinstance(data, dict):
                     merged.update(data)
                     chosen = path
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 continue
     return merged, chosen
 
@@ -323,7 +323,7 @@ def _official_lod0_index_counts(eff_dir: Path) -> set[int]:
                         sub_icount = struct.unpack('<i5I', rec)[2]
                         if sub_icount >= 100:
                             counts.add(int(sub_icount))
-        except Exception:
+        except (OSError, ValueError, struct.error):
             continue
     return counts
 
@@ -377,7 +377,7 @@ def _load_static_fingerprints(res_root: Path) -> dict[str, tuple[frozenset[str],
                     hashes = frozenset(str(h).lower() for h in (payload.get('ib_hashes') or ()) if len(str(h)) == 8)
                     counts = frozenset(int(c) for c in (payload.get('index_counts') or ()) if int(c) >= 100)
                     out[str(internal).lower()] = (hashes, counts)
-        except Exception:
+        except (OSError, ValueError, TypeError):
             pass
     _STATIC_FP_CACHE[key] = out
     return out
@@ -433,7 +433,7 @@ def auto_detect_character(root: Path | None, mod_dir: Path, parsed: Any = None) 
             try:
                 txt = Path(ini_path).read_text(encoding='utf-8', errors='replace')
                 mod_hashes.update(m.lower() for m in _IB_HASH_RE.findall(txt))
-            except Exception:
+            except OSError:
                 pass
     else:
         for ini in inis[:8]:
@@ -441,7 +441,7 @@ def auto_detect_character(root: Path | None, mod_dir: Path, parsed: Any = None) 
                 continue
             try:
                 txt = ini.read_text(encoding='utf-8', errors='replace')
-            except Exception:
+            except OSError:
                 continue
             mod_hashes.update(m.lower() for m in _IB_HASH_RE.findall(txt))
             for m in re.finditer(r'match_index_count\s*=\s*(\d+)', txt, re.IGNORECASE):

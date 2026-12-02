@@ -117,7 +117,7 @@ def register(registry: dict) -> None:
                             if str(e.get('char_display') or '').strip().casefold() == tchar:
                                 try:
                                     adapter.set_mod_enabled(ctx, eid, False, in_active_dir=bool(e.get('in_active_dir', True)))
-                                except Exception as exc:
+                                except (OSError, ValueError, RuntimeError) as exc:
                                     ctx.log_warning('ecosystem.mods.toggle', f'exclusive disable {eco}/{eid}: {exc}')
             return adapter.set_mod_enabled(ctx, mod_id, enabled, in_active_dir=in_active)
         except (ValueError, FileNotFoundError, RuntimeError) as exc:
@@ -203,7 +203,7 @@ def register(registry: dict) -> None:
                     'bytesDone': bytes_done,
                     'bytesTotal': bytes_total,
                 })
-            except Exception:
+            except Exception:  # noqa: BLE001 - Broad catch: progress notification must never abort drop loop
                 pass
 
         for index, raw in enumerate(params['paths'], 1):
@@ -218,7 +218,7 @@ def register(registry: dict) -> None:
 
             try:
                 kind, targets, reason = classify_and_prepare_drop(src_path, staging_root, progress=progress)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - Broad catch: isolate per-path drop classification failure
                 outcomes.append({'path': str(src_path), 'kind': 'error', 'error': str(exc)[:200]})
                 notify(src_path, index, 'error')
                 continue
@@ -228,14 +228,14 @@ def register(registry: dict) -> None:
                 try:
                     res = get_adapter('bem').import_mod(ctx, src_path)
                     outcomes.append({'path': str(src_path), 'kind': kind, 'imported': res.get('imported', [])})
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001 - Broad catch: isolate per-path BEM import failure
                     outcomes.append({'path': str(src_path), 'kind': 'error', 'error': str(exc)[:200]})
             elif kind == 'eff':
                 notify(src_path, index, 'import')
                 try:
                     res = get_adapter('eff').import_mod(ctx, targets[0] if targets else src_path)
                     outcomes.append({'path': str(src_path), 'kind': 'eff', 'imported': res.get('imported', [])})
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001 - Broad catch: isolate per-path EFF import failure
                     outcomes.append({'path': str(src_path), 'kind': 'error', 'error': str(exc)[:200]})
             elif kind == 'efmi':
                 if target_eco == 'efmi':
@@ -243,7 +243,7 @@ def register(registry: dict) -> None:
                     try:
                         res = get_adapter('efmi').import_mod(ctx, src_path)
                         outcomes.append({'path': str(src_path), 'kind': 'efmi_imported', 'imported': res.get('imported', [])})
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:  # noqa: BLE001 - Broad catch: isolate per-path EFMI import failure
                         outcomes.append({'path': str(src_path), 'kind': 'error', 'error': str(exc)[:200]})
                 else:
                     outcomes.append({

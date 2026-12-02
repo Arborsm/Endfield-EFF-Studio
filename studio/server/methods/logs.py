@@ -81,7 +81,7 @@ def _environment_snapshot(ctx: ServerContext) -> dict:
             explicit_animestudio=ctx.settings().get('animestudio_path') or None,
             explicit_addon=ctx.settings().get('eff_addon_path') or None,
         )
-    except Exception as exc:  # noqa: BLE001 - diagnostics must still be written
+    except Exception as exc:  # noqa: BLE001 - Broad catch: diagnostics archive must still be written
         env_info = {'probe_error': str(exc)}
     return {
         'app_name': APP_NAME,

@@ -270,7 +270,7 @@ class SessionQueue:
                     sr = self._staged_root_for(str(item.get('modDir') or ''))
                     if sr is not None:
                         self._cleanup_unreferenced_staging([sr])
-            except Exception as exc:  # noqa: BLE001 - item isolation
+            except Exception as exc:  # noqa: BLE001 - Broad catch: queue item isolation boundary
                 self._set_item(item['queueId'], status='error', error=str(exc))
             self._current_job = None
             self._changed()
@@ -349,7 +349,7 @@ def register(registry: dict) -> None:
                     'bytesDone': bytes_done,
                     'bytesTotal': bytes_total,
                 })
-            except Exception:
+            except Exception:  # noqa: BLE001 - Broad catch: progress notification must never abort ingest loop
                 pass
 
         for index, raw in enumerate(params['paths'], 1):
@@ -364,7 +364,7 @@ def register(registry: dict) -> None:
 
             try:
                 kind, targets, reason = classify_and_prepare_drop(src, staging_root, progress=progress)
-            except Exception as exc:  # noqa: BLE001 - per-path isolation
+            except Exception as exc:  # noqa: BLE001 - Broad catch: per-path isolation
                 unknown.append({'path': str(src), 'name': src.name, 'reason': str(exc)[:160]})
                 notify(src, index, 'error')
                 continue
@@ -376,7 +376,7 @@ def register(registry: dict) -> None:
                     notify(src, index, 'detect')
                     try:
                         det, reason = auto_detect_character(None, dpath)
-                    except Exception:
+                    except (OSError, ValueError, RuntimeError):
                         det, reason = None, ''
                     entry = {
                         **shared_opts,

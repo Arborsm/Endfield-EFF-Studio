@@ -142,7 +142,7 @@ def audit_catalog_vs_eff(bem_path: Path, eff_source_dir: Path) -> dict[str, Any]
             eff_meshes_by_name[mf.stem.casefold()] = leaves
             if mesh_name:
                 eff_meshes_by_name[mesh_name.casefold()] = leaves
-        except Exception:
+        except (OSError, ValueError):
             continue
 
     checked = 0
