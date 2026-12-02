@@ -229,6 +229,12 @@ def extract_entries(exporter: EndfieldExporter, entries: list[dict], destination
                 pass
 
 
+def is_exporter_cached(tool_dir: Path, game_dir: Path, workspace: Path) -> bool:
+    key = f'{Path(tool_dir)}|{Path(game_dir)}|{Path(workspace)}'
+    with _EXPORTER_LOCK:
+        return key in _EXPORTER_CACHE
+
+
 def endfield_exporter(tool_dir: Path, game_dir: Path, workspace: Path) -> EndfieldExporter:
     key = f'{Path(tool_dir)}|{Path(game_dir)}|{Path(workspace)}'
     with _EXPORTER_LOCK:

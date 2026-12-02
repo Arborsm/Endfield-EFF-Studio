@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { FluentProvider, Spinner, Text } from '@fluentui/react-components';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import * as THREE from 'three';
-import { call } from '../../rpc/client';
+import { call, onNotification } from '../../rpc/client';
 import { studioDarkTheme, studioLightTheme } from '../../theme';
 import { useAppStore } from '../../stores/appStore';
 import { loadEffMesh, buildGeometry, buildSkinAttributes, buildMorphTargets, type MeshRef } from '../../viewer/EffLoader';
@@ -181,8 +181,38 @@ export function ViewerPage() {
     const [savingStateIni, setSavingStateIni] = useState(false);
     const [presets, setPresets] = useState<TogglePreset[]>([]);
     const [partVisibility, setPartVisibility] = useState<Record<string, boolean>>({});
-    const [loadProgress, setLoadProgress] = useState<{ phase: '' | 'describe' | 'meshes' | 'materials'; done: number; total: number }>({ phase: '', done: 0, total: 0 });
+    const [loadProgress, setLoadProgress] = useState<{
+        phase: '' | 'vfs' | 'unpack' | 'describe' | 'meshes' | 'materials';
+        detail?: string;
+        done: number;
+        total: number;
+    }>({ phase: '', done: 0, total: 0 });
+    const [loadingTargetName, setLoadingTargetName] = useState('');
+    const [loadElapsedSec, setLoadElapsedSec] = useState(0);
     const [firstRenderMs, setFirstRenderMs] = useState<number | null>(null);
+
+    useEffect(() => {
+        if (!loading) {
+            setLoadElapsedSec(0);
+            return;
+        }
+        const t0 = performance.now();
+        setLoadElapsedSec(0);
+        const timer = window.setInterval(() => {
+            setLoadElapsedSec((performance.now() - t0) / 1000);
+        }, 100);
+        const off = onNotification('viewer.progress', (payload) => {
+            if (!payload || typeof payload !== 'object') return;
+            const p = payload as { stage?: string; detail?: string };
+            if (p.stage === 'vfs' || p.stage === 'unpack' || p.stage === 'describe') {
+                setLoadProgress({ phase: p.stage, detail: p.detail ?? '', done: 0, total: 0 });
+            }
+        });
+        return () => {
+            window.clearInterval(timer);
+            off();
+        };
+    }, [loading]);
 
     const [packages, setPackages] = useState<ViewerPackageItem[]>([]);
     const [loadingPackages, setLoadingPackages] = useState(false);
@@ -504,6 +534,7 @@ export function ViewerPage() {
                 ecosystem?: string;
             },
             texSizeOverride?: number,
+            displayLabel?: string,
         ) => {
             const request = ++packageRequest.current;
             ++clipRequest.current;
@@ -513,7 +544,14 @@ export function ViewerPage() {
             sceneHandle.current?.setCompanionClip(null);
             setModel(null);
             setLoadingClipFile('');
-            setLoadProgress({ phase: 'describe', done: 0, total: 0 });
+            const fallbackLabel = displayLabel
+                || describeParams.npcAssembly
+                || describeParams.folder
+                || (describeParams.prefab ? describeParams.prefab.split('/').pop()?.replace(/_postmodel\.prefab$/i, '').replace(/\.prefab$/i, '') : '')
+                || (describeParams.path ? describeParams.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : '')
+                || '';
+            setLoadingTargetName(fallbackLabel);
+            setLoadProgress({ phase: describeParams.prefab || describeParams.npcAssembly ? 'unpack' : 'describe', detail: fallbackLabel, done: 0, total: 0 });
             setLoading(true);
             setError('');
             setParts([]);
@@ -1228,6 +1266,8 @@ export function ViewerPage() {
                   : item.folderName
                     ? { folder: item.folderName, inMods: item.inMods ?? true }
                     : { path: item.path, ...(item.ecosystem ? { ecosystem: item.ecosystem } : {}) },
+            undefined,
+            item.source === 'official' ? (item.charDisplay || item.name) : item.name,
         ),
     };
 
@@ -1296,11 +1336,17 @@ export function ViewerPage() {
     ];
 
     const loadPct = loadProgress.total > 0 ? Math.min(100, Math.round((loadProgress.done / loadProgress.total) * 100)) : 0;
-    const loadPhaseLabel = loadProgress.phase === 'meshes'
-        ? t('viewer.phaseMeshes', '解码网格 {{done}}/{{total}}', { done: loadProgress.done, total: loadProgress.total })
-        : loadProgress.phase === 'materials'
-            ? t('viewer.phaseMaterials', '加载贴图与材质 {{done}}/{{total}}', { done: loadProgress.done, total: loadProgress.total })
-            : t('viewer.phaseDescribe', '读取模组包信息…');
+    const loadPhaseLabel = loadProgress.phase === 'vfs'
+        ? t('viewer.phaseVfs', '正在初始化本地游戏资源档案（首次约 5 秒）…')
+        : loadProgress.phase === 'unpack'
+            ? (loadProgress.detail
+                ? t('viewer.phaseUnpackDetail', '正在从游戏解包 {{name}}…', { name: loadProgress.detail })
+                : t('viewer.phaseUnpack', '正在从游戏解包模型与贴图…'))
+            : loadProgress.phase === 'meshes'
+                ? t('viewer.phaseMeshes', '解码网格 {{done}}/{{total}}', { done: loadProgress.done, total: loadProgress.total })
+                : loadProgress.phase === 'materials'
+                    ? t('viewer.phaseMaterials', '加载贴图与材质 {{done}}/{{total}}', { done: loadProgress.done, total: loadProgress.total })
+                    : t('viewer.phaseDescribe', '读取模组包信息…');
 
     return (
         <div ref={viewport} className="wf-viewport" data-hud={showHud} data-axes={showAxes}
@@ -1358,23 +1404,31 @@ export function ViewerPage() {
                             zIndex: 30,
                         }}
                     >
-                        <div className={pillCls} style={{ borderRadius: 12, padding: '12px 18px', display: 'flex', alignItems: 'center', gap: 12, minWidth: 300, pointerEvents: 'auto' }}>
-                            <Spinner size="small" />
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1 }}>
-                                <Text size={200}>{loadPhaseLabel}</Text>
-                                <div className="wf-loadbar" data-indeterminate={loadProgress.total === 0}>
-                                    <div style={{ width: `${loadPct}%` }} />
-                                </div>
+                        <div className={pillCls + ' wf-load-card'}>
+                            <div className="wf-load-head">
+                                <Spinner size="tiny" />
+                                <span className="wf-load-title" title={loadingTargetName}>
+                                    {loadingTargetName || t('viewer.loadingPkg', '加载模型')}
+                                </span>
+                                {loadElapsedSec >= 0.5 ? (
+                                    <span className="wf-load-elapsed">{loadElapsedSec.toFixed(1)}s</span>
+                                ) : null}
+                                <button
+                                    type="button"
+                                    className="wf-load-cancel"
+                                    onClick={cancelLoading}
+                                    title={t('viewer.cancelLoad', '取消')}
+                                >
+                                    {t('viewer.cancelLoad', '取消')}
+                                </button>
                             </div>
-                            <button
-                                type="button"
-                                className="wf-icon-btn wf-labeled"
-                                onClick={cancelLoading}
-                                title={t('viewer.cancelLoad', '取消')}
-                                style={{ fontSize: 12, padding: '4px 10px', flexShrink: 0 }}
-                            >
-                                <span>{t('viewer.cancelLoad', '取消')}</span>
-                            </button>
+                            <div className="wf-loadbar" data-indeterminate={loadProgress.total === 0}>
+                                <div style={{ width: `${loadPct}%` }} />
+                            </div>
+                            <div className="wf-load-meta">
+                                <span title={loadPhaseLabel}>{loadPhaseLabel}</span>
+                                {loadProgress.total > 0 ? <span>{loadPct}%</span> : null}
+                            </div>
                         </div>
                     </div>
                 ) : null}

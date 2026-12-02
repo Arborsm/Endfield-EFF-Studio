@@ -262,13 +262,14 @@ def _adopt_legacy_package(root: Path, prefab: str, target: Path) -> bool:
     return False
 
 
-def export_package(root: Path, prefab: str, configured_game: str | None) -> Path:
+def export_package(root: Path, prefab: str, configured_game: str | None, on_stage=None) -> Path:
     if prefab not in prefab_catalog(root):
         raise ValueError('Prefab is absent from the local AnimeStudio index')
     target = package_path(root, prefab)
     # Fast lock-free check: already-unpacked packages must never block behind another prefab export.
     if is_valid_official_package(target):
         return target
+    stem = Path(prefab).stem.removesuffix('_postmodel')
     with _export_lock:
         if _adopt_legacy_package(root, prefab, target):
             return target
@@ -292,6 +293,8 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
         workspace = resolve_deps_dir(root) / 'animestudio-workspace'
         target.parent.mkdir(parents=True, exist_ok=True)
         if prefab_catalog(root)[prefab] == 'facility':
+            if on_stage:
+                on_stage('unpack', stem)
             from studio.core.viewer_facilities import building_configs, export_facility
             config = building_configs(workspace / 'index/endfield_assets.eidx')[Path(prefab).stem]
             with TemporaryDirectory(dir=target.parent) as publish:
@@ -305,10 +308,16 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
             if pc.NATIVE_WINDOWS:
                 # pythonnet loads AnimeStudio's Windows assemblies and its native
                 # ACL helper in-process; that only works on Windows.
-                from studio.core.endfield_exporter import endfield_exporter
+                from studio.core.endfield_exporter import endfield_exporter, is_exporter_cached
+                if on_stage and not is_exporter_cached(Path(exe).parent, Path(game), workspace):
+                    on_stage('vfs', stem)
                 exporter = endfield_exporter(Path(exe).parent, Path(game), workspace)
+                if on_stage:
+                    on_stage('unpack', stem)
                 exporter.export_prefab_package(prefab, result)
             else:
+                if on_stage:
+                    on_stage('unpack', stem)
                 # Linux/macOS keep the Wine boundary: the AnimeStudio CLI runs
                 # under Wine and writes the package into the staging directory.
                 command, child_env = pc.tool_command(

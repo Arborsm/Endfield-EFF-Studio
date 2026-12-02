@@ -783,12 +783,25 @@ def register(registry: dict) -> None:
                     from studio.ecosystems.efmi.viewer import describe_efmi_for_viewer
                     return describe_efmi_for_viewer(ctx, candidate)
 
+        def _emit_progress(stage: str, detail: str = '') -> None:
+            try:
+                ctx.notify('viewer.progress', {'stage': stage, 'detail': detail})
+            except Exception:
+                pass
+
         if params.get('npcAssembly'):
+            npc_id = str(params['npcAssembly'])
+            _emit_progress('unpack', npc_id)
             from studio.core.viewer_npcs import export_package
-            pkg_dir = export_package(ctx.data_root, str(params['npcAssembly']), ctx.settings().get('game_dir'))
+            pkg_dir = export_package(ctx.data_root, npc_id, ctx.settings().get('game_dir'))
         elif params.get('prefab'):
             from studio.core.viewer_index import export_package
-            pkg_dir = export_package(ctx.data_root, str(params['prefab']), ctx.settings().get('game_dir'))
+            pkg_dir = export_package(
+                ctx.data_root,
+                str(params['prefab']),
+                ctx.settings().get('game_dir'),
+                on_stage=_emit_progress,
+            )
         elif raw_path:
             pkg_dir = Path(raw_path)
         else:
@@ -802,6 +815,7 @@ def register(registry: dict) -> None:
         pkg_dir = pkg_dir.resolve()
         if not pkg_dir.is_dir():
             raise invalid_params(f'package directory not found: {pkg_dir}')
+        _emit_progress('describe', pkg_dir.name)
         model = describe_package(pkg_dir)
         model.setdefault('ecosystem', 'official' if (params.get('prefab') or params.get('npcAssembly') or pkg_dir.name.endswith('.eff')) else 'eff')
         model.setdefault('capabilities', {'animation': True, 'expressions': True, 'saveState': model['ecosystem'] == 'eff'})
