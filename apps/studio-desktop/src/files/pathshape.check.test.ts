@@ -1,8 +1,23 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { decodeEffMesh } from '../viewer/effmesh';
 import { parseEffSkeleton, rebuildSkeleton } from '../viewer/skeleton';
+
+interface NodeFsModule {
+  existsSync(path: string): boolean;
+  readFileSync(path: string): Uint8Array<ArrayBuffer>;
+  readdirSync(path: string): string[];
+}
+
+interface NodePathModule {
+  join(...paths: string[]): string;
+}
+
+const nodeFsSpecifier = 'node:fs';
+const nodePathSpecifier = 'node:path';
+const { existsSync, readFileSync, readdirSync } = (await import(
+  /* @vite-ignore */ nodeFsSpecifier
+)) as NodeFsModule;
+const { join } = (await import(/* @vite-ignore */ nodePathSpecifier)) as NodePathModule;
 
 const ROOT = 'E:/Arbor/efmi-to-eff-analysis';
 const OLD_DIR = join(

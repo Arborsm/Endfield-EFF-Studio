@@ -38,6 +38,8 @@ try:
         + collect_submodules('studio.ecosystems')
         + collect_submodules('studio.i18n')
     )
+    if os.path.isdir(os.path.join(ROOT, 'studio', 'viewer')):
+        _extra_hidden += collect_submodules('studio.viewer')
 except ImportError:
     pass
 
