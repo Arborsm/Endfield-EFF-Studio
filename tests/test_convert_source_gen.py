@@ -1,13 +1,14 @@
+"""Regression tests for official EFF source generation and frozen studio package paths."""
 import os
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
 
 import _bootstrap  # noqa: F401
 
 
 class GenerateEffSourceTest(unittest.TestCase):
-    def test_default_workspace_resolves_without_NAME_error(self):
+    def test_default_workspace_resolves_without_name_error(self):
         """Regression: the implicit animestudio-workspace fallback used a bare
         ``DATA`` global that only exists inside convert.main(), so source
         generation crashed with `name 'DATA' is not defined` whenever a mod

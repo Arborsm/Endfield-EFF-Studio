@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tests._bootstrap import *  # noqa: F401,F403  (ensures repo root on sys.path)
+from tests import _bootstrap  # noqa: F401
 
 from studio.pipeline.efmi.texture_heuristics import official_suffix_role
 from studio.pipeline.efmi.texture_pixels import (

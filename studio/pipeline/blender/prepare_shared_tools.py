@@ -1,11 +1,26 @@
 """Prepare EFF shared native tools through the addon's own updater."""
-import sys
+from __future__ import annotations
+
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from studio.pipeline.blender.runtime import ensure_eff_addon
+import sys
 
-ensure_eff_addon()
-import EFF_Blender.eiem_shared_resources as shared
+ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-path = shared.ensure_native_tools()
-print('EFF_SHARED_TOOLS', path)
+from studio.pipeline.blender.runtime import ensure_eff_addon  # noqa: E402
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Ensure EFF_Blender's shared native tools are installed and print their path."""
+    del argv
+    ensure_eff_addon()
+    import EFF_Blender.eiem_shared_resources as shared
+
+    path = shared.ensure_native_tools()
+    print('EFF_SHARED_TOOLS', path)
+    return 0
+
+
+if __name__ == '__main__':
+    main()

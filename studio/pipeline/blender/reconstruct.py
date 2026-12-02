@@ -1,41 +1,50 @@
-"""Blender-side reconstruction runner for the Zhuangfangyi EFMI sample.
+"""Blender-side reconstruction runner for EFMI mods.
 
 Run with:
-blender -b --factory-startup -noaudio --python blender_reconstruct.py -- <mod_root> <output_blend> <preview_dir> <manifest_json>
+blender -b --factory-startup -noaudio --python studio/pipeline/blender/reconstruct.py -- <mod_root> <output_blend> <preview_dir> <manifest_json> [diffuse_manifest]
 """
 from __future__ import annotations
 
 import json
 import math
 from pathlib import Path
-import re
 import sys
 import time
-import traceback
 
-import bpy
+try:
+    import bpy
+except ImportError:  # pragma: no cover - imported outside Blender
+    bpy = None  # type: ignore[assignment]
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from studio.pipeline.efmi.bone_offsets import resolve_draw_bone_offset  # noqa: E402
 from studio.pipeline.blender.export.conditions import combine_conditions  # noqa: E402
+from studio.pipeline.efmi.bone_offsets import resolve_draw_bone_offset  # noqa: E402
 from studio.pipeline.efmi.deformers import extract_linear_delta, scan_linear_shape_keys  # noqa: E402
 from studio.pipeline.efmi.parser import (  # noqa: E402
-    parse_mod,
-    load_mesh_buffers,
     compact_range,
     default_condition_visible,
+    load_mesh_buffers,
+    parse_mod,
 )
 
 
-def parse_args():
-    argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
-    if len(argv) < 4:
-        raise SystemExit('usage: blender_reconstruct.py -- <mod_root> <output_blend> <preview_dir> <manifest_json>')
-    return [Path(x) for x in argv[:4]] + [Path(argv[4]) if len(argv)>4 else None]
+def parse_args(argv: list[str] | None = None):
+    if argv is None:
+        args = sys.argv[sys.argv.index('--') + 1 :] if '--' in sys.argv else []
+    else:
+        args = list(argv)
+    if len(args) < 4:
+        raise SystemExit(
+            'usage: studio/pipeline/blender/reconstruct.py -- '
+            '<mod_root> <output_blend> <preview_dir> <manifest_json>'
+        )
+    return [Path(x) for x in args[:4]] + [
+        Path(args[4]) if len(args) > 4 else None
+    ]
 
 
 def reset_scene():
@@ -67,7 +76,7 @@ def load_image(path: Path):
         # Keep the reconstruction self-contained. Preview PNGs are intentionally small.
         try:
             img.pack()
-        except Exception:
+        except RuntimeError:
             pass
         return img
     except Exception as exc:
@@ -487,8 +496,8 @@ def load_draw_shape_keys(mod_root, parsed):
     return by_buffer
 
 
-def main():
-    mod_root, output_blend, preview_dir, manifest_path, diffuse_manifest = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    mod_root, output_blend, preview_dir, manifest_path, diffuse_manifest = parse_args(argv)
     start = time.time()
     scene = reset_scene()
     parsed = parse_mod(mod_root)
@@ -603,6 +612,7 @@ def main():
     print(f'SAVED {output_blend}')
     print(f'MANIFEST {manifest_path}')
     print(f'ELAPSED {manifest["elapsed_seconds"]}s')
+    return 0
 
 
 if __name__ == '__main__':

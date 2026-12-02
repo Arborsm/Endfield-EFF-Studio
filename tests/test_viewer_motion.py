@@ -1,3 +1,4 @@
+"""Unit tests for 3D viewer motion catalog and clip resolution."""
 import unittest
 
 from studio.core.viewer_motion import featured_motion

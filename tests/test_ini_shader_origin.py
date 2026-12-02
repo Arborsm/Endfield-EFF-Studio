@@ -1,3 +1,4 @@
+"""Unit tests for secondary INI path resolution and shader origin tracking."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest

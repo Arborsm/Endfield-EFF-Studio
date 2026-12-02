@@ -1,3 +1,4 @@
+"""Unit tests for EFMI switch condition translation and default visibility."""
 import unittest
 
 import _bootstrap  # noqa: F401
@@ -215,6 +216,35 @@ class SwitchStateVisibilityTests(unittest.TestCase):
 
     def test_unconditional_pass_through_stays_visible(self):
         self.assertTrue(pass_through_visible([['$hb'], []], JK_DEFAULTS, self.SWITCHES))
+
+    def test_switch_state_reexport_and_blender_import_safety(self):
+        import importlib
+
+        from studio.pipeline.efmi import switch_state, switch_states
+
+        for attr in (
+            'condition_variables',
+            'intersect_switch_conditions',
+            'pass_through_visible',
+            'switch_states',
+            'visible_at_defaults',
+        ):
+            self.assertIs(getattr(switch_state, attr), getattr(switch_states, attr))
+
+        for mod_name in (
+            'studio.pipeline.blender.bone_slots',
+            'studio.pipeline.blender.official_attach',
+            'studio.pipeline.blender.bone_names',
+            'studio.pipeline.blender.cloth_weights',
+            'studio.pipeline.blender.physics',
+            'studio.pipeline.blender.prepare_shared_tools',
+            'studio.pipeline.blender.audits.exported_bone_sources',
+            'studio.pipeline.blender.audits.import_geometry',
+            'studio.pipeline.blender.audits.verify_import',
+            'studio.pipeline.blender.export.entry',
+        ):
+            mod = importlib.import_module(mod_name)
+            self.assertTrue(callable(getattr(mod, 'main', None)), mod_name)
 
 
 if __name__ == '__main__':

@@ -53,8 +53,14 @@ class LogExportTests(unittest.TestCase):
             (root / 'work').mkdir(exist_ok=True)
             (root / 'work' / 'gui-settings.json').write_text(json.dumps({'game_dir': str(game)}), encoding='utf-8')
 
-            with mock.patch.dict(os.environ, {DATA_ROOT_ENV: str(root)}), \
-                    mock.patch.object(DependencyResolver, 'probe_all', return_value={'blender': {'ok': True, 'path': 'x'}}):
+            with (
+                mock.patch.dict(os.environ, {DATA_ROOT_ENV: str(root)}),
+                mock.patch.object(
+                    DependencyResolver,
+                    'probe_all',
+                    return_value={'blender': {'ok': True, 'path': 'x'}},
+                ),
+            ):
                 ctx = self._ctx(root)
                 dest = root / 'diag.zip'
                 result = write_diagnostic_zip(ctx, dest, '[job-1] export me\n')
@@ -80,8 +86,10 @@ class LogExportTests(unittest.TestCase):
     def test_diagnostic_zip_records_missing_sources_explicitly(self):
         with tempfile.TemporaryDirectory() as tmp_raw:
             root = Path(tmp_raw)
-            with mock.patch.dict(os.environ, {DATA_ROOT_ENV: str(root)}), \
-                    mock.patch.object(DependencyResolver, 'probe_all', return_value={}):
+            with (
+                mock.patch.dict(os.environ, {DATA_ROOT_ENV: str(root)}),
+                mock.patch.object(DependencyResolver, 'probe_all', return_value={}),
+            ):
                 ctx = self._ctx(root)
                 dest = root / 'diag.zip'
                 write_diagnostic_zip(ctx, dest, '')

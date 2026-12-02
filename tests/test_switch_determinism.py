@@ -1,3 +1,4 @@
+"""Unit tests for deterministic switch key, label, and state ordering."""
 import json
 import os
 from pathlib import Path

@@ -25,27 +25,32 @@ _TRANSCODED_REPORT=[]
 
 
 def _find_texconv():
-    global _TEXCONV_PATH,_TEXCONV_SEARCHED
+    global _TEXCONV_PATH, _TEXCONV_SEARCHED
     if not _TEXCONV_SEARCHED:
-        _TEXCONV_SEARCHED=True
+        _TEXCONV_SEARCHED = True
         try:
-            tools_dir=DependencyResolver(_data_root(),interactive=False,assume_yes=False,allow_download=False).find_eff_native_tools()
-            if tools_dir and (tools_dir/'nativepack'/'texconv.exe').is_file():
-                _TEXCONV_PATH=(tools_dir/'nativepack'/'texconv.exe').resolve()
-        except Exception:
-            _TEXCONV_PATH=None
+            tools_dir = DependencyResolver(
+                _data_root(),
+                interactive=False,
+                assume_yes=False,
+                allow_download=False,
+            ).find_eff_native_tools()
+            if tools_dir and (tools_dir / 'nativepack' / 'texconv.exe').is_file():
+                _TEXCONV_PATH = (tools_dir / 'nativepack' / 'texconv.exe').resolve()
+        except (ImportError, OSError, RuntimeError, ValueError):
+            _TEXCONV_PATH = None
     return _TEXCONV_PATH
 
 
 def _dds_is_eff_supported(path: Path) -> tuple[bool, str]:
     """Return (supported, format_tag) matching EFF_Blender's RGBA8/BC5/BC7 requirement."""
-    if path.suffix.lower()!='.dds':
-        return True,'non-dds'
+    if path.suffix.lower() != '.dds':
+        return True, 'non-dds'
     try:
         with path.open('rb') as stream:
-            hdr=stream.read(148)
-    except Exception:
-        return True,'unreadable'
+            hdr = stream.read(148)
+    except OSError:
+        return True, 'unreadable'
     if len(hdr)<128 or hdr[:4]!=b'DDS ':
         return True,'non-dds'
     pf_flags,fourcc,rgb_bits,r_mask,g_mask,b_mask,a_mask=struct.unpack_from('<I4sIIIII',hdr,80)
@@ -260,9 +265,10 @@ def ensure_eff_supported_texture(path: Path, prop: str, out_dir: Path) -> tuple[
     return str(dest),f'transcoded {path.name} ({fmt_tag} -> {target_fmt})'
 
 
-def material_texture_overrides(entry,source_mat,mod_root,out_dir):
+def material_texture_overrides(entry, source_mat, mod_root, out_dir):
     """Map parsed EFMI texture resources onto cloned EFF material slots."""
-    spec={}; warnings=[]
+    spec = {}
+    warnings = []
     textures=entry.get('textures') or {}
     for kind,info in textures.items():
         rel=str((info or {}).get('path',''))

@@ -18,7 +18,10 @@ import time
 import traceback
 from pathlib import Path
 
-import bpy
+try:
+    import bpy
+except ImportError:  # pragma: no cover - imported outside Blender
+    bpy = None  # type: ignore[assignment]
 import numpy as np
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -341,7 +344,7 @@ def _attach_armature_in_memory() -> None:
             continue
         try:
             obj.hide_set(False)
-        except Exception:
+        except RuntimeError:
             pass
         mod = obj.modifiers.get('EFF Armature') or obj.modifiers.new('EFF Armature', 'ARMATURE')
         mod.object = armature

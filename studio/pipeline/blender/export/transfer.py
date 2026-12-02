@@ -78,8 +78,10 @@ def restore_vanilla_hairt_passes(bound, target_token, find_official, overrides_b
         if obj.name in switchable:
             switchable[dup.name]=switchable[obj.name]
         dup.hide_render=obj.hide_render
-        try: dup.hide_set(False)
-        except Exception: pass
+        try:
+            dup.hide_set(False)
+        except RuntimeError:
+            pass
         hairt_pair_additions.append(dup)
         print('RESTORED_VANILLA_HAIRT_PASS',obj.name,'->',dup.name,slot1_mat.name)
     return hairt_pair_additions
@@ -169,12 +171,15 @@ def repair_degenerate_triangles(objects):
         uv_layer=mesh.uv_layers.get('UV0') if hasattr(mesh.uv_layers,'get') else None
         if uv_layer is None and len(mesh.uv_layers):
             uv_layer=mesh.uv_layers[0]
-        uv=None; uv_det=None
+        uv = None
+        uv_det = None
         if uv_layer is not None:
-            uv=np.empty(len(mesh.loops)*2,dtype=np.float32)
-            uv_layer.data.foreach_get('uv',uv)
-            uv=uv.reshape(-1,2)
-            ua=uv[tri_loops[:,0]]; ub=uv[tri_loops[:,1]]; uc=uv[tri_loops[:,2]]
+            uv = np.empty(len(mesh.loops) * 2, dtype=np.float32)
+            uv_layer.data.foreach_get('uv', uv)
+            uv = uv.reshape(-1, 2)
+            ua = uv[tri_loops[:, 0]]
+            ub = uv[tri_loops[:, 1]]
+            uc = uv[tri_loops[:, 2]]
             uv_det=(ub[:,0]-ua[:,0])*(uc[:,1]-ua[:,1])-(ub[:,1]-ua[:,1])*(uc[:,0]-ua[:,0])
         e1=pos[tri_verts[:,1]]-pos[tri_verts[:,0]]
         e2=pos[tri_verts[:,2]]-pos[tri_verts[:,0]]

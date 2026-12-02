@@ -80,7 +80,7 @@ def _collect_secondary_ini_sections(root: Path, ini_path: Path) -> list[IniSecti
             continue
         try:
             _pk, secs = parse_ini(path)
-        except Exception:
+        except (OSError, UnicodeError, ValueError):
             continue
         try:
             rel_dir = path.parent.relative_to(root)

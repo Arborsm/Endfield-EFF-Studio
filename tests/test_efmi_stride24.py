@@ -1,3 +1,4 @@
+"""Unit tests for stride-24 and custom vertex buffer layout decoding."""
 import struct
 import tempfile
 import unittest

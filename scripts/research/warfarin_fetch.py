@@ -68,7 +68,7 @@ def discover_version() -> str:
         for entry in app_entries + entries:
             try:
                 js = fetch(f'https://studio.warfarin.wiki/{entry}').decode('utf-8', 'ignore')
-            except Exception:
+            except (OSError, urllib.error.URLError):
                 continue
             hit = re.search(r'assets\.warfarin\.wiki/studio/([0-9a-f]{32})', js)
             if hit:
@@ -77,12 +77,12 @@ def discover_version() -> str:
             for chunk in dict.fromkeys(re.findall(r'\.\./(chunks/[A-Za-z0-9_-]+\.js)', js)):
                 try:
                     cjs = fetch(f'https://studio.warfarin.wiki/_app/immutable/{chunk}').decode('utf-8', 'ignore')
-                except Exception:
+                except (OSError, urllib.error.URLError):
                     continue
                 hit = re.search(r'assets\.warfarin\.wiki/studio/([0-9a-f]{32})', cjs)
                 if hit:
                     return hit.group(1)
-    except Exception as exc:
+    except (OSError, urllib.error.URLError) as exc:
         print(f'warn: version discovery failed ({exc}), using fallback', file=sys.stderr)
     return FALLBACK_VERSION
 
@@ -180,7 +180,7 @@ def main() -> int:
             if isinstance(ref, str) and ref.endswith('.json'):
                 try:
                     meta[field] = json.loads(fetch(f'{base}/data/{ref}'))
-                except Exception:
+                except (OSError, urllib.error.URLError, ValueError):
                     pass
         manifest = {
             'key': key,

@@ -1,3 +1,4 @@
+"""Unit tests for character display-name localization catalogs."""
 import json
 import subprocess
 import sys

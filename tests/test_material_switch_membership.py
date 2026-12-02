@@ -1,3 +1,4 @@
+"""Unit tests for draw and colour switch-condition intersection."""
 import unittest
 
 from studio.pipeline.efmi.switch_states import intersect_switch_conditions
