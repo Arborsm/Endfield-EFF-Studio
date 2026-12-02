@@ -1,17 +1,13 @@
 """EFMI/XXMI source-mod directory discovery and scanning."""
 from __future__ import annotations
 
+import json
 import os
-import re
-import shutil
-import subprocess
-import tempfile
-import zipfile
 from pathlib import Path
+import re
 from typing import Any
 
 from studio import platform_compat as pc
-from studio.core.characters import list_characters
 from studio.core.mod_library.scanner import SKIP_EFMI_DIR_TOKENS, SKIP_INI_TOKENS
 
 
@@ -22,8 +18,6 @@ def _wine_xxmi_mod_dirs() -> list[Path]:
     prefix and the configured ``importer_folder`` is a Windows path that has to
     be translated back to the host.
     """
-    import json
-
     results: list[Path] = []
     for _label, prefix in pc.wine_prefix_roots():
         users = prefix / 'drive_c' / 'users'
@@ -48,7 +42,7 @@ def _wine_xxmi_mod_dirs() -> list[Path]:
                         config = json.loads(config_file.read_text(encoding='utf-8-sig', errors='ignore'))
                         importer = ((config.get('Importers') or {}).get('EFMI') or {}).get('Importer') or {}
                         configured = str(importer.get('importer_folder') or '').strip()
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         continue
                     if not configured:
                         continue
@@ -59,7 +53,6 @@ def _wine_xxmi_mod_dirs() -> list[Path]:
 
 def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
     """Auto-detect common EFMI / XXMI Launcher Mods directories via XXMI config, registry, and standard paths."""
-    import json
     cands: list[Path] = []
     env_dir = os.environ.get('EFMI_MODS_DIR')
     if env_dir:
@@ -104,7 +97,7 @@ def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
                                 pass
                 except OSError:
                     pass
-        except Exception:
+        except (ImportError, OSError):
             pass
 
     for xr in xxmi_roots:
@@ -117,7 +110,7 @@ def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
                 if imp_folder:
                     p = Path(imp_folder)
                     cands.append(p / 'Mods' if p.is_absolute() else (xr / p / 'Mods'))
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 pass
         cands.extend([
             xr / 'EFMI' / 'Mods',
@@ -159,7 +152,7 @@ def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
     return found
 
 
-def _looks_like_efmi_character_mod(folder: Path) -> Path | None:
+def looks_like_efmi_character_mod(folder: Path) -> Path | None:
     """Return main INI path if folder looks like an EFMI/XXMI character mod root."""
     return _classify_efmi_folder(folder)[0]
 
@@ -176,7 +169,7 @@ def _classify_efmi_folder(folder: Path) -> tuple[Path | None, bool]:
     def score_ini(ini: Path) -> int:
         try:
             txt = ini.read_text(encoding='utf-8', errors='ignore')
-        except Exception:
+        except OSError:
             return -1
         low = txt.lower()
         # Exclude EFF Format 3 packages
@@ -264,3 +257,5 @@ def scan_efmi_mods_dir(efmi_mods_dir: Path, existing_library_folders: set[str] |
 
     walk(base, 0)
     return results
+
+_looks_like_efmi_character_mod = looks_like_efmi_character_mod

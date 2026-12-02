@@ -1,18 +1,12 @@
 """EFF KeySwitch parsing, validation, and persistence."""
 from __future__ import annotations
 
-from studio.i18n import tr
-import os
-import re
-import shutil
-import subprocess
-import tempfile
-import zipfile
 from pathlib import Path
+import re
 from typing import Any
 
-from studio.core.characters import list_characters
-from studio.core.mod_library.scanner import _find_mod_inis
+from studio.core.mod_library.scanner import find_mod_inis
+from studio.i18n import tr
 
 EFF_RESERVED_KEYS = {'F9', 'F10', 'F11', 'F12', 'INSERT', 'INS', 'HOME', 'END', 'ESCAPE', 'ESC', 'ALT+F4'}
 
@@ -48,7 +42,7 @@ def validate_eff_key_expr(raw: str) -> str | None:
 
 def load_eff_mod_switches(mod_dir: Path) -> dict[str, Any]:
     """Read [KeySwitchN] entries and key_switch_enabled directly from an EFF mod's mod.ini / mod.ini.off."""
-    live, off = _find_mod_inis(Path(mod_dir))
+    live, off = find_mod_inis(Path(mod_dir))
     ini_path = live[0] if live else (off[0] if off else None)
     if ini_path is None:
         return {'ini_path': '', 'key_switch_enabled': True, 'switches': []}

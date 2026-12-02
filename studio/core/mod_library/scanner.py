@@ -1,16 +1,11 @@
 """EFF mod/library scanning and mod.ini live-state helpers."""
 from __future__ import annotations
 
-from studio.i18n import tr
 import json
 import os
-import re
-import shutil
-import subprocess
-import tempfile
-import threading
-import zipfile
 from pathlib import Path
+import re
+import threading
 from typing import Any
 
 from studio.core.characters import list_characters
@@ -31,7 +26,7 @@ SKIP_INI_TOKENS = (
 )
 
 
-def _build_char_token_map(root: Path) -> list[tuple[str, str, str]]:
+def build_char_token_map(root: Path) -> list[tuple[str, str, str]]:
     """Return list of (lowercase_token, char_id, display_name) sorted longest-first."""
     chars = list_characters(root)
     tokens: list[tuple[str, str, str]] = []
@@ -59,11 +54,11 @@ def _build_char_token_map(root: Path) -> list[tuple[str, str, str]]:
     return tokens
 
 
-def _match_char_from_ini(ini_path: Path, token_map: list[tuple[str, str, str]]) -> tuple[str, str, int]:
+def match_char_from_ini(ini_path: Path, token_map: list[tuple[str, str, str]]) -> tuple[str, str, int]:
     """Return (char_id, display_name, switch_count) parsed from a mod.ini / mod.ini.off."""
     try:
         txt = ini_path.read_text(encoding='utf-8', errors='ignore')
-    except Exception:
+    except OSError:
         return 'other', tr('library.other_group'), 0
 
     switch_count = len(re.findall(r'^\[KeySwitch\d+\]', txt, re.M))
@@ -92,7 +87,7 @@ def _match_char_from_ini(ini_path: Path, token_map: list[tuple[str, str, str]]) 
     return 'other', tr('library.other_group'), switch_count
 
 
-def _find_preview_in_dir(folder: Path) -> Path | None:
+def find_preview_in_dir(folder: Path) -> Path | None:
     for name in ('preview.jpg', 'preview.jpeg', 'preview.png', '1.jpg', '1.png', 'cover.jpg', 'cover.png'):
         p = folder / name
         if p.is_file():
@@ -100,7 +95,7 @@ def _find_preview_in_dir(folder: Path) -> Path | None:
     return None
 
 
-def _dir_size_mb(folder: Path) -> float:
+def dir_size_mb(folder: Path) -> float:
     _, _, mb = _scan_folder_fast(folder)
     return mb
 
@@ -138,7 +133,7 @@ def _scan_folder_fast(folder: Path) -> tuple[list[Path], list[Path], float]:
     return live, off, round(total_bytes / (1024 * 1024), 1)
 
 
-def _find_mod_inis(folder: Path) -> tuple[list[Path], list[Path]]:
+def find_mod_inis(folder: Path) -> tuple[list[Path], list[Path]]:
     live, off, _ = _scan_folder_fast(folder)
     return live, off
 
@@ -149,18 +144,18 @@ def detect_mod_folder_char(
     token_map: list[tuple[str, str, str]] | None = None,
 ) -> str:
     """Fast character id detection for a single EFF mod folder."""
-    tmap = token_map if token_map is not None else _build_char_token_map(root)
+    tmap = token_map if token_map is not None else build_char_token_map(root)
     live, off, _ = _scan_folder_fast(folder)
     inis = live or off
     if not inis:
         return 'other'
-    cid, _, _ = _match_char_from_ini(inis[0], tmap)
+    cid, _, _ = match_char_from_ini(inis[0], tmap)
     return cid
 
 
 def set_folder_inis_live(folder: Path, make_live: bool) -> int:
     """Rename all mod.ini <-> mod.ini.off inside folder. Returns count renamed."""
-    live, off = _find_mod_inis(folder)
+    live, off = find_mod_inis(folder)
     targets = off if make_live else live
     changed = 0
     for src in targets:
@@ -175,7 +170,7 @@ def set_folder_inis_live(folder: Path, make_live: bool) -> int:
 MANAGED_MARKER = '.eff_managed'
 
 
-def _load_switcher_selected_folders(plugin_dir: Path) -> set[str]:
+def load_switcher_selected_folders(plugin_dir: Path) -> set[str]:
     """Read active folder names tracked by eff_mod_switcher_state.json (if present)."""
     out: set[str] = set()
     for name in ('eff_mod_switcher_state.json', 'eff_mod_switcher.json'):
@@ -189,7 +184,7 @@ def _load_switcher_selected_folders(plugin_dir: Path) -> set[str]:
                 for v in sel.values():
                     if isinstance(v, str) and v.strip():
                         out.add(v.strip())
-        except Exception:
+        except (OSError, ValueError, TypeError):
             pass
     return out
 
@@ -222,7 +217,7 @@ def scan_eff_library(root: Path, plugin_dir: Path, *, force: bool = False) -> di
     mods_dir = plugin_dir / 'mods'
     lib_dir = plugin_dir / 'mod_library'
     token_map: list[tuple[str, str, str]] | None = None
-    switcher_selected = _load_switcher_selected_folders(plugin_dir)
+    switcher_selected = load_switcher_selected_folders(plugin_dir)
     lang = current_language()
 
     entries: list[dict[str, Any]] = []
@@ -282,13 +277,13 @@ def scan_eff_library(root: Path, plugin_dir: Path, *, force: bool = False) -> di
                 continue
             ini_for_parse = live[0] if live else off[0]
             if token_map is None:
-                token_map = _build_char_token_map(root)
-            char_id, char_disp, sw_cnt = _match_char_from_ini(ini_for_parse, token_map)
-            prev = _find_preview_in_dir(ent)
+                token_map = build_char_token_map(root)
+            char_id, char_disp, sw_cnt = match_char_from_ini(ini_for_parse, token_map)
+            prev = find_preview_in_dir(ent)
             is_managed = bool(in_mods and (marker_mtime_ns > 0 or (bool(live) and dent.name in switcher_selected)))
             try:
                 xp = mod_export_status(ent)
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 xp = {'state': 'unknown', 'reason': '', 'severity': '', 'manifest': None}
             mf = xp.get('manifest') or {}
             record = {
@@ -341,3 +336,10 @@ def scan_eff_library(root: Path, plugin_dir: Path, *, force: bool = False) -> di
         'conflict_chars': list(conflicts.keys()),
         'conflict_count': sum(len(v) - 1 for v in conflicts.values()),
     }
+
+_build_char_token_map = build_char_token_map
+_match_char_from_ini = match_char_from_ini
+_find_preview_in_dir = find_preview_in_dir
+_dir_size_mb = dir_size_mb
+_find_mod_inis = find_mod_inis
+_load_switcher_selected_folders = load_switcher_selected_folders

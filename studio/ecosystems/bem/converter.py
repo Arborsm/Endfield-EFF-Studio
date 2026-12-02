@@ -16,7 +16,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -682,7 +681,7 @@ def convert_efmi_to_bem(
         try:
             for vb0_p, shape_item in packed_draw_shapes(parsed.root, parsed.all_sections or parsed.sections, parsed.resources):
                 shapes_by_vb0.setdefault(vb0_p.resolve(), []).append(shape_item)
-        except Exception:
+        except (OSError, ValueError, KeyError, struct.error):
             shapes_by_vb0 = {}
 
     composable = bool(option_groups) or bool(shapes_by_vb0)
@@ -1033,7 +1032,7 @@ def convert_efmi_to_bem(
             from studio.deps.resolver import DependencyResolver
             res = DependencyResolver(data_root, interactive=False, assume_yes=False, allow_download=False)
             converter_exe, _, _ = res.find_bem_tools(bem_tools_dir)
-        except Exception:
+        except (OSError, ValueError, RuntimeError):
             converter_exe = None
 
     if converter_exe is not None and converter_exe.is_file():

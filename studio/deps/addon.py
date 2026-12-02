@@ -1,22 +1,15 @@
 """EFF_Blender addon installation and update logic."""
+from __future__ import annotations
+
+import json
 from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+import re
+import shutil
+import time
 
 from studio import platform_compat as pc
-from studio.paths import app_root
 from studio.deps.progress import emit_progress
 from studio.i18n import tr
-from studio.deps.constants import (
-    ANIMESTUDIO_SHA256,
-    ANIMESTUDIO_URL,
-    ANIMESTUDIO_VERSION,
-    BLENDER_SHA256,
-    BLENDER_URL,
-    BLENDER_VERSION,
-    EFF_ADDON_SHA256,
-    EFF_ADDON_URL,
-    EFF_ADDON_VERSION,
-)
 
 
 class AddonMixin:
@@ -86,7 +79,7 @@ class AddonMixin:
                 shutil.rmtree(user_addon)
                 shutil.copytree(install_dir, user_addon)
                 self.log(f'mirrored EFF_Blender {tag} -> {user_addon}')
-            except Exception as exc:
+            except OSError as exc:
                 self.log(f'warning: could not mirror EFF_Blender to {user_addon}: {exc}')
         emit_progress(stage='addon', name=tr('deps.progress.eff_addon_updated', tag=tag), percent=100)
         return install_dir, tag

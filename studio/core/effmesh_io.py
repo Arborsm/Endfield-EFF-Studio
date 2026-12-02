@@ -299,7 +299,7 @@ def load_official_skin_index(official_dir: Path) -> dict[str, Any]:
     for mf in mesh_files:
         try:
             meta = read_effmesh_skin_metadata(mf)
-        except Exception:
+        except (OSError, ValueError, struct.error):
             continue
         mname = str(meta['name'] or mf.stem)
         bps: np.ndarray = meta['bindposes']

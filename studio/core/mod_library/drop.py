@@ -1,18 +1,13 @@
 """Drag-and-drop payload classification and temporary extraction."""
 from __future__ import annotations
 
-import os
-import re
-import shutil
-import subprocess
-import tempfile
-import zipfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+import shutil
+import tempfile
 
-from studio.core.characters import list_characters
-from studio.core.mod_library.efmi_scan import _looks_like_efmi_character_mod, scan_efmi_mods_dir
-from studio.core.mod_library.importer import _discover_eff_packages_in_tree, _safe_extract_archive
+from studio.core.mod_library.efmi_scan import looks_like_efmi_character_mod, scan_efmi_mods_dir
+from studio.core.mod_library.importer import discover_eff_packages_in_tree, safe_extract_archive
 
 # progress callback signature: (phase, bytes_done, bytes_total)
 # phase is 'extract' (archive decompression) or 'stage' (copy into staging);
@@ -81,13 +76,13 @@ def classify_and_prepare_drop(src_path: Path, staging_root: Path, progress: Drop
             return 'bem_bundle', [src], ''
 
     if src.is_dir():
-        eff_pkgs = _discover_eff_packages_in_tree(src)
+        eff_pkgs = discover_eff_packages_in_tree(src)
         if eff_pkgs:
             return 'eff', [src], ''
         bem_files = [p for p in sorted(src.glob('*.bem')) if p.is_file()]
         if bem_files:
             return 'bem', bem_files, ''
-        if _looks_like_efmi_character_mod(src) is not None:
+        if looks_like_efmi_character_mod(src) is not None:
             return 'efmi', [src], ''
         nested_efmi = scan_efmi_mods_dir(src, include_disabled=True)
         if nested_efmi:
@@ -104,12 +99,12 @@ def classify_and_prepare_drop(src_path: Path, staging_root: Path, progress: Drop
                 if progress:
                     progress('extract', done, total)
 
-            _safe_extract_archive(src, probe_dir, progress=extract_progress)
-            eff_pkgs = _discover_eff_packages_in_tree(probe_dir)
+            safe_extract_archive(src, probe_dir, progress=extract_progress)
+            eff_pkgs = discover_eff_packages_in_tree(probe_dir)
             if eff_pkgs:
                 return 'eff', [src], ''
             efmi_mods = scan_efmi_mods_dir(probe_dir, include_disabled=True)
-            if not efmi_mods and _looks_like_efmi_character_mod(probe_dir) is not None:
+            if not efmi_mods and looks_like_efmi_character_mod(probe_dir) is not None:
                 efmi_mods = [{'path': str(probe_dir)}]
             if efmi_mods:
                 dest_root = staging_base / src.stem
@@ -125,7 +120,7 @@ def classify_and_prepare_drop(src_path: Path, staging_root: Path, progress: Drop
                     (dest_root / STAGED_MARKER).write_text(str(src), encoding='utf-8')
                 except OSError:
                     pass
-                if _looks_like_efmi_character_mod(dest_root) is not None:
+                if looks_like_efmi_character_mod(dest_root) is not None:
                     return 'efmi', [dest_root], ''
                 found = scan_efmi_mods_dir(dest_root, include_disabled=True)
                 return ('efmi', [Path(x['path']) for x in found], '') if found else ('unknown', [], 'no_mod_in_archive')

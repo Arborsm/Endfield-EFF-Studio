@@ -1,76 +1,28 @@
 """efmi.* methods: directory detection, scanning, inspect, conversion jobs."""
 from __future__ import annotations
 
-import re
-import sys
 from pathlib import Path
+import re
 
 from studio.core.characters import auto_detect_character, load_mod_profile
 from studio.core.mod_library.efmi_scan import detect_efmi_mods_dirs, scan_efmi_mods_dir
+from studio.ecosystems.eff.convert_cmd import (
+    build_convert_command as _build_eff_convert_command,
+    resolve_convert_cli_command,
+)
 from studio.i18n import tr
 from studio.server.context import ServerContext
 from studio.server.rpc import invalid_params
 
-
-def _cli_command(ctx: ServerContext) -> list[str]:
-    if getattr(sys, 'frozen', False):
-        exe_dir = Path(sys.executable).resolve().parent
-        for name in ('efmi2eff-cli.exe', 'efmi-converter-cli.exe', 'efmi2eff-cli', 'efmi-converter-cli'):
-            candidate = exe_dir / name
-            if candidate.is_file():
-                return [str(candidate)]
-    return [sys.executable, str(ctx.resource_root / 'studio' / 'cli' / 'convert.py')]
+_cli_command = resolve_convert_cli_command
 
 
 def build_convert_command(ctx: ServerContext, opts: dict) -> list[str]:
-    """Build the conversion CLI command. Mirrors the legacy GUI builder
-    flag-for-flag; options arrive as structured JSON instead of widgets."""
-    mod_dir = str(opts.get('modDir') or '').strip()
-    if not mod_dir:
-        raise invalid_params('efmi.convert requires "modDir"')
-    cmd = [*_cli_command(ctx), '--mod', mod_dir, '--lods', str(opts.get('lods') or '0,1,2,3'), '--yes', '--non-interactive']
-    if opts.get('character'):
-        cmd += ['--character', str(opts['character'])]
-    if opts.get('eff'):
-        cmd += ['--eff', str(opts['eff'])]
-    if opts.get('out'):
-        cmd += ['--out', str(opts['out'])]
-    install_dir = str(opts.get('installDir') or '').strip()
-    if install_dir:
-        cmd += ['--install', install_dir]
-    settings = ctx.settings()
-    blender = opts.get('blender') or settings.get('blender_path')
-    game = opts.get('game') or settings.get('game_dir')
-    if blender:
-        cmd += ['--blender', str(blender)]
-    if game:
-        cmd += ['--game', str(game)]
-    animestudio = opts.get('animestudio') or settings.get('animestudio_path')
-    eff_addon = opts.get('eff_addon') or settings.get('eff_addon_path')
-    if animestudio:
-        cmd += ['--animestudio', str(animestudio)]
-    if eff_addon:
-        cmd += ['--eff-addon', str(eff_addon)]
-    if opts.get('switches') is False:
-        cmd.append('--no-switches')
-    if opts.get('colors') is False:
-        cmd.append('--no-colors')
-    if opts.get('ttl') is False:
-        cmd.append('--no-ttl')
-    if str(opts.get('physics') or 'off') == 'inherit':
-        cmd += ['--physics', 'inherit']
-    if opts.get('audit'):
-        cmd.append('--audit')
-    max_tex = int(opts.get('maxTextureSize') or 0)
-    if max_tex != 0:
-        cmd += ['--max-texture-size', str(max_tex)]
-    if opts.get('allowDownload') is False:
-        cmd.append('--no-download')
-    if opts.get('profile'):
-        cmd += ['--profile', str(opts['profile'])]
-    if opts.get('dryRun'):
-        cmd.append('--dry-run')
-    return cmd
+    """Build the EFMI -> EFF conversion CLI command, raising JsonRpcError on missing modDir."""
+    try:
+        return _build_eff_convert_command(ctx, opts)
+    except ValueError as exc:
+        raise invalid_params(str(exc)) from exc
 
 
 def _clean_part_name(mesh_name: str, cid: int) -> str:
@@ -86,10 +38,15 @@ def _clean_part_name(mesh_name: str, cid: int) -> str:
 
 def inspect_mod(mod_dir: Path) -> dict:
     """Qt-free port of the legacy ModInspectWorker analysis."""
-    import studio.pipeline.efmi.parser as recon
     from studio.core.effkeys import resolve_default_eff_keys
-    from studio.pipeline.efmi.switch_states import switch_states
+    from studio.pipeline.blender.export.conditions import (
+        _is_static_component_wrapper,
+        combine_conditions,
+        draw_switch_conditions,
+    )
     from studio.pipeline.efmi.compute_diffuse import panel_diffuse_recipes
+    import studio.pipeline.efmi.parser as recon
+    from studio.pipeline.efmi.switch_states import switch_states
 
     parsed = recon.parse_mod(mod_dir)
     diffuse_recipes = panel_diffuse_recipes(parsed)
@@ -100,16 +57,17 @@ def inspect_mod(mod_dir: Path) -> dict:
     var_parts: dict[str, list[str]] = {}
     var_has_ttl: dict[str, bool] = {}
     var_values_seen: dict[str, set[int]] = {}
-    from studio.pipeline.blender.export.conditions import combine_conditions, draw_switch_conditions, _is_static_component_wrapper
 
     candidates = []
-    groups = {}
+    groups: dict[str, list[dict]] = {}
     component_counts = {cid: len(comp.draws) for cid, comp in parsed.components.items()}
 
     for cid, c in parsed.components.items():
         for d in c.draws:
             part = _clean_part_name(d.mesh_name, cid)
-            matched = diffuse_recipes.keys() & {name.casefold() for name in d.runtime_texture_slots.values()}
+            matched = diffuse_recipes.keys() & {
+                name.casefold() for name in d.runtime_texture_slots.values()
+            }
             if len(matched) == 1:
                 for variant in diffuse_recipes[next(iter(matched))]:
                     for variable, value in variant['conditions'].items():
@@ -127,7 +85,7 @@ def inspect_mod(mod_dir: Path) -> dict:
                         lst.append(part)
                     try:
                         var_values_seen.setdefault(var, set()).add(int(cb.get('value', 0)))
-                    except Exception:
+                    except (TypeError, ValueError):
                         pass
             obj = {'efmi_component': cid, 'efmi_conditions': combine_conditions(d.conditions)}
             for condition in draw_switch_conditions(obj, parsed.toggle_aliases, parsed.key_swaps):
@@ -151,7 +109,12 @@ def inspect_mod(mod_dir: Path) -> dict:
     for var in sorted(var_values_seen):
         meta = parsed.key_swaps.get(var, {})
         seen_vars.add(var)
-        vals, default = switch_states(var, meta.get('values') or [], var_values_seen.get(var, ()), parsed.defaults)
+        vals, default = switch_states(
+            var,
+            meta.get('values') or [],
+            var_values_seen.get(var, ()),
+            parsed.defaults,
+        )
         is_color = var in color_vars or 'color' in var.lower()
         parts = var_parts.get(var, [])
         hint_bits = []
@@ -162,30 +125,41 @@ def inspect_mod(mod_dir: Path) -> dict:
         if var_has_ttl.get(var):
             hint_bits.append(tr('workers.inspect.ttl_transparent'))
         if parts:
-            shown = ' / '.join(parts[:2]) + (tr('workers.inspect.parts_more', count=len(parts)) if len(parts) > 2 else '')
+            more = tr('workers.inspect.parts_more', count=len(parts)) if len(parts) > 2 else ''
+            shown = ' / '.join(parts[:2]) + more
             hint_bits.append(shown)
-        switches.append({
-            'variable': var,
-            'source_key': meta.get('key', ''),
-            'values': vals,
-            'default_val': default,
-            'is_color': is_color,
-            'hint': ' · '.join(hint_bits),
-        })
+        switches.append(
+            {
+                'variable': var,
+                'source_key': meta.get('key', ''),
+                'values': vals,
+                'default_val': default,
+                'is_color': is_color,
+                'hint': ' · '.join(hint_bits),
+            }
+        )
 
     for var in sorted(color_vars):
         if var not in seen_vars:
-            vals, default = switch_states(var, [], var_values_seen.get(var, ()), parsed.defaults)
+            vals, default = switch_states(
+                var,
+                [],
+                var_values_seen.get(var, ()),
+                parsed.defaults,
+            )
             parts = var_parts.get(var, [])
             shown = ' / '.join(parts[:2]) if parts else ''
-            switches.append({
-                'variable': var,
-                'source_key': '',
-                'values': vals,
-                'default_val': default,
-                'is_color': True,
-                'hint': tr('workers.inspect.color_levels', count=len(vals)) + (f' · {shown}' if shown else ''),
-            })
+            switches.append(
+                {
+                    'variable': var,
+                    'source_key': '',
+                    'values': vals,
+                    'default_val': default,
+                    'is_color': True,
+                    'hint': tr('workers.inspect.color_levels', count=len(vals))
+                    + (f' · {shown}' if shown else ''),
+                }
+            )
 
     resolve_default_eff_keys(switches)
     det_char, det_reason = auto_detect_character(None, mod_dir, parsed=parsed)
@@ -207,8 +181,10 @@ def inspect_mod(mod_dir: Path) -> dict:
 
 
 def register(registry: dict) -> None:
+    """Register ``efmi.*`` JSON-RPC handlers."""
 
     def efmi_detect_dirs(ctx: ServerContext, params):
+        del params
         return {'dirs': detect_efmi_mods_dirs(ctx.data_root)}
 
     def efmi_scan(ctx: ServerContext, params):
@@ -220,7 +196,11 @@ def register(registry: dict) -> None:
         if not base:
             base = str(ctx.data_root / 'inputs' / 'efmi-mods')
         mods = scan_efmi_mods_dir(Path(str(base)))
-        root_id = ctx.roots.register_dynamic('efmi', str(base)) if Path(str(base)).is_dir() else None
+        root_id = (
+            ctx.roots.register_dynamic('efmi', str(base))
+            if Path(str(base)).is_dir()
+            else None
+        )
         return {'dir': str(base), 'rootId': root_id, 'mods': mods}
 
     def efmi_inspect(ctx: ServerContext, params):
@@ -233,11 +213,13 @@ def register(registry: dict) -> None:
         with ctx.lock_for(f'inspect:{mod_path}'):
             try:
                 result = inspect_mod(mod_path)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - Broad catch: return structured inspect error
                 return {'ok': False, 'error': str(exc), 'modDir': str(mod_path)}
         result['modDir'] = str(mod_path)
-        # Expose the mod directory for preview images etc.
-        root_id = ctx.register_dynamic_root('efmi', mod_path if _is_single_mod(result) else mod_path.parent)
+        root_id = ctx.register_dynamic_root(
+            'efmi',
+            mod_path if _is_single_mod(result) else mod_path.parent,
+        )
         result['rootId'] = root_id
         return result
 
@@ -246,14 +228,13 @@ def register(registry: dict) -> None:
             raise invalid_params('efmi.convert expects an object')
         cmd = build_convert_command(ctx, params)
         if params.get('dryRun'):
-            # Dry run: generate the exact command without spawning anything.
             return {'command': cmd, 'dryRun': True}
         label = Path(str(params.get('modDir') or 'mod')).name
         job = ctx.jobs.start('convert', cmd, cwd=ctx.resource_root, label=label)
         return {'jobId': job.id}
 
     def efmi_prepare_paths(ctx: ServerContext, params):
-        """Classify and extract dropped/picked EFMI folders or archives, auto-detecting characters."""
+        """Classify and extract dropped/picked EFMI folders or archives."""
         if not isinstance(params, dict) or not isinstance(params.get('paths'), list):
             raise invalid_params('efmi.preparePaths requires a "paths" list')
         from studio.core.mod_library.drop import classify_and_prepare_drop
@@ -261,21 +242,30 @@ def register(registry: dict) -> None:
         staging_root.mkdir(parents=True, exist_ok=True)
         items: list[dict] = []
         eff_paths: list[str] = []
-        unknown: list[str] = []
+        unknown: list[dict] = []
         total_paths = len(params['paths'])
 
-        def notify(path: Path, index: int, phase: str, bytes_done: int = 0, bytes_total: int = 0) -> None:
+        def notify(
+            path: Path,
+            index: int,
+            phase: str,
+            bytes_done: int = 0,
+            bytes_total: int = 0,
+        ) -> None:
             try:
-                ctx.notify('drop.progress', {
-                    'path': str(path),
-                    'name': path.name,
-                    'index': index,
-                    'total': total_paths,
-                    'phase': phase,
-                    'bytesDone': bytes_done,
-                    'bytesTotal': bytes_total,
-                })
-            except Exception:
+                ctx.notify(
+                    'drop.progress',
+                    {
+                        'path': str(path),
+                        'name': path.name,
+                        'index': index,
+                        'total': total_paths,
+                        'phase': phase,
+                        'bytesDone': bytes_done,
+                        'bytesTotal': bytes_total,
+                    },
+                )
+            except OSError:
                 pass
 
         for index, raw in enumerate(params['paths'], 1):
@@ -285,13 +275,25 @@ def register(registry: dict) -> None:
                 continue
             notify(src, index, 'scan')
 
-            def progress(phase: str, done: int, total: int, _src: Path = src, _index: int = index) -> None:
+            def progress(
+                phase: str,
+                done: int,
+                total: int,
+                _src: Path = src,
+                _index: int = index,
+            ) -> None:
                 notify(_src, _index, phase, done, total)
 
             try:
-                kind, targets, reason = classify_and_prepare_drop(src, staging_root, progress=progress)
-            except Exception as exc:  # noqa: BLE001 - per-path isolation
-                unknown.append({'path': str(src), 'name': src.name, 'reason': str(exc)[:160]})
+                kind, targets, reason = classify_and_prepare_drop(
+                    src,
+                    staging_root,
+                    progress=progress,
+                )
+            except Exception as exc:  # noqa: BLE001 - Broad catch: per-path isolation
+                unknown.append(
+                    {'path': str(src), 'name': src.name, 'reason': str(exc)[:160]}
+                )
                 notify(src, index, 'error')
                 continue
             if kind == 'eff':
@@ -302,16 +304,24 @@ def register(registry: dict) -> None:
                     notify(src, index, 'detect')
                     try:
                         det, reason = auto_detect_character(None, dpath)
-                    except Exception:
+                    except (OSError, ValueError, RuntimeError):
                         det, reason = None, ''
-                    items.append({
-                        'path': str(dpath),
-                        'name': dpath.name,
-                        'character': det or '',
-                        'reason': reason or '',
-                    })
+                    items.append(
+                        {
+                            'path': str(dpath),
+                            'name': dpath.name,
+                            'character': det or '',
+                            'reason': reason or '',
+                        }
+                    )
             else:
-                unknown.append({'path': str(src), 'name': src.name, 'reason': reason or 'not_mod_dir'})
+                unknown.append(
+                    {
+                        'path': str(src),
+                        'name': src.name,
+                        'reason': reason or 'not_mod_dir',
+                    }
+                )
             notify(src, index, 'done')
         return {'items': items, 'effPaths': eff_paths, 'unknown': unknown}
 

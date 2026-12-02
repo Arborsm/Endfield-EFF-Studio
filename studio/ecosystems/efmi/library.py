@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from studio.core.characters import auto_detect_character, list_characters
-from studio.core.mod_library.efmi_scan import _looks_like_efmi_character_mod, scan_efmi_mods_dir
-from studio.core.mod_library.importer import _safe_extract_archive, _unique_dest
-from studio.core.mod_library.scanner import _dir_size_mb, _find_preview_in_dir
+from studio.core.mod_library.efmi_scan import looks_like_efmi_character_mod, scan_efmi_mods_dir
+from studio.core.mod_library.importer import safe_extract_archive, unique_dest
+from studio.core.mod_library.scanner import dir_size_mb, find_preview_in_dir
 from studio.ecosystems.base import ModRecord, make_thumbnail
 from studio.ecosystems.efmi.runtime import resolve_efmi_mods_dir
 
@@ -81,14 +81,14 @@ def scan_efmi_library(ctx: Any, *, explicit_dir: str | None = None, force: bool 
 
         try:
             char_id, det_reason = auto_detect_character(None, mod_path)
-        except Exception:
+        except (OSError, ValueError, RuntimeError):
             char_id, det_reason = None, ''
         char_id = char_id or ''
         char_display = roster.get(char_id, char_id) if char_id else ''
         if enabled and char_id and char_id != 'other':
             active_by_char[char_id] = active_by_char.get(char_id, 0) + 1
 
-        preview_src = _find_preview_in_dir(mod_path)
+        preview_src = find_preview_in_dir(mod_path)
         preview_ref = None
         preview_full = None
         if preview_src:
@@ -112,7 +112,7 @@ def scan_efmi_library(ctx: Any, *, explicit_dir: str | None = None, force: bool 
             enabled=enabled,
             char_id=char_id,
             char_display=char_display,
-            size_mb=round(_dir_size_mb(mod_path), 2),
+            size_mb=round(dir_size_mb(mod_path), 2),
             preview=preview_ref,
             preview_full=preview_full,
             switch_count=0,
@@ -161,7 +161,7 @@ def set_efmi_mod_enabled(ctx: Any, mod_id: str, enabled: bool, *, explicit_dir: 
             return {'id': rel.as_posix(), 'enabled': enabled, 'path': str(target)}
         dest = target.with_name(desired_name)
         if dest.exists():
-            dest = _unique_dest(target.parent, desired_name)
+            dest = unique_dest(target.parent, desired_name)
         try:
             target.rename(dest)
         except PermissionError as exc:
@@ -207,12 +207,12 @@ def import_efmi_mod(
                 if overwrite:
                     shutil.rmtree(dest)
                 else:
-                    dest = _unique_dest(mods_root, name)
+                    dest = unique_dest(mods_root, name)
             shutil.copytree(mod_dir, dest)
             imported.append(str(dest))
 
         if src.is_dir():
-            if _looks_like_efmi_character_mod(src) is not None:
+            if looks_like_efmi_character_mod(src) is not None:
                 _install_dir(src)
             else:
                 nested = scan_efmi_mods_dir(src, include_disabled=True)
@@ -223,8 +223,8 @@ def import_efmi_mod(
         elif src.is_file() and src.suffix.lower() in ('.zip', '.7z', '.rar'):
             with tempfile.TemporaryDirectory(prefix='efmi-import-') as td:
                 probe = Path(td)
-                _safe_extract_archive(src, probe)
-                if _looks_like_efmi_character_mod(probe) is not None:
+                safe_extract_archive(src, probe)
+                if looks_like_efmi_character_mod(probe) is not None:
                     _install_dir(probe, preferred_name=src.stem)
                 else:
                     nested = scan_efmi_mods_dir(probe, include_disabled=True)

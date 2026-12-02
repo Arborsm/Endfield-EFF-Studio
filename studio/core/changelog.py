@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root).resolve()
     try:
         text = load_changelog_text(root)
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         print(f'ERROR: failed to read CHANGELOG.md: {exc}', file=sys.stderr)
         return 1
     notes = extract_version_notes(text, args.version)

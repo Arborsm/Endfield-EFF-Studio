@@ -1,21 +1,18 @@
 """Generic download, checksum, archive, and GitHub release helpers."""
-from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, uuid, zipfile
+from __future__ import annotations
 
-from studio.paths import app_root
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import time
+import urllib.request
+import uuid
+import zipfile
+
 from studio.deps.progress import emit_progress
 from studio.i18n import tr
-from studio.deps.constants import (
-    ANIMESTUDIO_SHA256,
-    ANIMESTUDIO_URL,
-    ANIMESTUDIO_VERSION,
-    BLENDER_SHA256,
-    BLENDER_URL,
-    BLENDER_VERSION,
-    EFF_ADDON_SHA256,
-    EFF_ADDON_URL,
-    EFF_ADDON_VERSION,
-)
 
 
 class DownloadMixin:
@@ -78,7 +75,7 @@ class DownloadMixin:
                 tmp_part.unlink(missing_ok=True)
                 raise RuntimeError(f'{name} download sha256 mismatch: expected {sha256}, got {actual}')
             os.replace(tmp_part, archive)
-        except Exception:
+        except Exception:  # noqa: BLE001 - Broad catch: clean partial download before re-raising
             tmp_part.unlink(missing_ok=True)
             raise
         emit_progress(stage='download_done', name=name, percent=100, sha256=actual)
@@ -132,7 +129,7 @@ class DownloadMixin:
                 install_dir.rename(backup)
             try:
                 source.rename(install_dir)
-            except Exception:
+            except Exception:  # noqa: BLE001 - Broad catch: rollback backup before re-raising
                 if backup is not None and backup.exists() and not install_dir.exists():
                     try:
                         backup.rename(install_dir)

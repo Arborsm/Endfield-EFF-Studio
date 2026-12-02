@@ -155,7 +155,7 @@ def _remap_efmi_skin(
 
 def describe_efmi_for_viewer(ctx: Any, mod_dir: Path) -> dict[str, Any]:
     """Build a viewer ``PackageModel`` directly from an EFMI mod directory."""
-    from studio.server.methods.viewer import _extract_material_props, _resolve_toon_textures, describe_package
+    from studio.viewer.package_descriptor import describe_package, extract_material_props, resolve_toon_textures
 
     src = Path(mod_dir).resolve()
     parsed = parse_mod(src)
@@ -247,7 +247,7 @@ def describe_efmi_for_viewer(ctx: Any, mod_dir: Path) -> dict[str, Any]:
                 val = eval_default_expression(expr, default_env)
                 if val is not None and not bool(val):
                     return False
-            except Exception:
+            except (ValueError, TypeError, KeyError, SyntaxError):
                 pass
         return True
 
@@ -350,7 +350,7 @@ def describe_efmi_for_viewer(ctx: Any, mod_dir: Path) -> dict[str, Any]:
                     if bkey not in loaded_bufs_cache:
                         try:
                             loaded_bufs_cache[bkey] = load_mesh_buffers(parsed.root, parsed, res_map)
-                        except Exception:
+                        except (OSError, ValueError, KeyError, struct.error):
                             loaded_bufs_cache[bkey] = None
                     bufs = loaded_bufs_cache[bkey]
                     if not bufs:
@@ -491,7 +491,7 @@ def describe_efmi_for_viewer(ctx: Any, mod_dir: Path) -> dict[str, Any]:
             'valuePartCounts': {},
         })
 
-    material_props = _extract_material_props(material_payloads)
+    material_props = extract_material_props(material_payloads)
     has_animation = bool(skeletons) and any_skinned
 
     root_id = ctx.register_dynamic_root('viewer-efmi', cache_dir)
@@ -531,7 +531,7 @@ def describe_efmi_for_viewer(ctx: Any, mod_dir: Path) -> dict[str, Any]:
         'texCacheDir': str(tex_cache_dir),
         'texCacheRootId': tex_cache_root_id,
     }
-    model['toonTextures'] = _resolve_toon_textures(ctx, model)
+    model['toonTextures'] = resolve_toon_textures(ctx, model)
 
     if char_entry:
         model['charId'] = char_entry['id']
@@ -558,7 +558,7 @@ def describe_efmi_for_viewer(ctx: Any, mod_dir: Path) -> dict[str, Any]:
                 texCacheDir=str(tex_cache_dir),
                 texCacheRootId=tex_cache_root_id,
             )
-            base['toonTextures'] = _resolve_toon_textures(ctx, base)
+            base['toonTextures'] = resolve_toon_textures(ctx, base)
             model['baseParts'] = base
 
     return model

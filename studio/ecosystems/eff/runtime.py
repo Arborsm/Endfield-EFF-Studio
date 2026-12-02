@@ -19,7 +19,7 @@ def _read_eff_version(plugin_dir: Path) -> str:
         try:
             data = json.loads(meta.read_text(encoding='utf-8-sig'))
             return str(data.get('tag') or '')
-        except Exception:
+        except (OSError, ValueError, AttributeError):
             pass
     return ''
 

@@ -90,7 +90,7 @@ def _load_store(data_root: Path) -> list[dict[str, Any]]:
         doc = json.loads(path.read_text(encoding='utf-8'))
         if isinstance(doc, dict) and isinstance(doc.get('profiles'), list):
             return [p for p in doc['profiles'] if isinstance(p, dict)]
-    except Exception:
+    except (OSError, ValueError, TypeError):
         pass
     return []
 

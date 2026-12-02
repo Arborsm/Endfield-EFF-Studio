@@ -6,7 +6,6 @@ import threading
 from pathlib import Path
 
 from studio.deps import wine as wine_status_module
-from studio.deps.resolver import DependencyResolver
 from studio.server.context import ServerContext
 from studio.server.rpc import invalid_params
 

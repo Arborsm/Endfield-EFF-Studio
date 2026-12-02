@@ -1,21 +1,11 @@
 """Blender portable installation and resolution."""
+from __future__ import annotations
+
 from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 
 from studio import platform_compat as pc
-from studio.paths import app_root
+from studio.deps.constants import BLENDER_SHA256, BLENDER_URL
 from studio.i18n import tr
-from studio.deps.constants import (
-    ANIMESTUDIO_SHA256,
-    ANIMESTUDIO_URL,
-    ANIMESTUDIO_VERSION,
-    BLENDER_SHA256,
-    BLENDER_URL,
-    BLENDER_VERSION,
-    EFF_ADDON_SHA256,
-    EFF_ADDON_URL,
-    EFF_ADDON_VERSION,
-)
 
 
 class BlenderMixin:

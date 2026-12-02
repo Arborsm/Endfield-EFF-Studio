@@ -1,21 +1,11 @@
 """EFF Mod Switcher installation logic."""
-from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+from __future__ import annotations
 
-from studio.paths import app_root
+from pathlib import Path
+import shutil
+
 from studio.deps.progress import emit_progress
 from studio.i18n import tr
-from studio.deps.constants import (
-    ANIMESTUDIO_SHA256,
-    ANIMESTUDIO_URL,
-    ANIMESTUDIO_VERSION,
-    BLENDER_SHA256,
-    BLENDER_URL,
-    BLENDER_VERSION,
-    EFF_ADDON_SHA256,
-    EFF_ADDON_URL,
-    EFF_ADDON_VERSION,
-)
 
 
 class SwitcherMixin:

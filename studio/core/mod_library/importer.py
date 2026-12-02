@@ -1,21 +1,18 @@
 """EFF archive/directory import helpers."""
 from __future__ import annotations
 
-from studio.i18n import tr
 import os
-import re
+from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import threading
 import zipfile
-from pathlib import Path
-from typing import Any
 
-from studio.core.characters import list_characters
-from studio.core.mod_library.scanner import _find_preview_in_dir, set_folder_inis_live
+from studio.core.mod_library.scanner import find_preview_in_dir, set_folder_inis_live
+from studio.i18n import tr
 
-def _find_7z() -> str | None:
+def find_7z() -> str | None:
     for cand in (
         shutil.which('7z'),
         shutil.which('7za'),
@@ -27,7 +24,7 @@ def _find_7z() -> str | None:
     return None
 
 
-def _unique_dest(parent: Path, name: str) -> Path:
+def unique_dest(parent: Path, name: str) -> Path:
     dst = parent / name
     if not dst.exists():
         return dst
@@ -89,7 +86,7 @@ def _extract_7z_py(archive_path: Path, target_dir: Path, progress=None) -> bool:
             if progress:
                 try:
                     total_bytes = sum(i.uncompressed for i in zf.list() if not i.is_directory)
-                except Exception:
+                except (OSError, AttributeError, TypeError, ValueError):
                     total_bytes = 0
             if progress and total_bytes:
                 stop = threading.Event()
@@ -109,12 +106,12 @@ def _extract_7z_py(archive_path: Path, target_dir: Path, progress=None) -> bool:
                 zf.extractall(path=target_dir)
     except RuntimeError:
         raise
-    except Exception:
+    except Exception:  # noqa: BLE001 - Broad catch: fall back to external 7z binary
         return False
     return True
 
 
-def _safe_extract_archive(archive_path: Path, target_dir: Path, progress=None) -> None:
+def safe_extract_archive(archive_path: Path, target_dir: Path, progress=None) -> None:
     """Extract an archive, optionally reporting byte-level progress as
     ``progress(done_bytes, total_bytes)`` (total 0 means unknown)."""
     ext = archive_path.suffix.lower()
@@ -132,7 +129,7 @@ def _safe_extract_archive(archive_path: Path, target_dir: Path, progress=None) -
         return
     if ext == '.7z' and _extract_7z_py(archive_path, target_dir, progress=progress):
         return
-    seven_z = _find_7z()
+    seven_z = find_7z()
     if seven_z and ext in ('.7z', '.rar', '.tar', '.gz'):
         cp = subprocess.run(
             [seven_z, 'x', '-y', f'-o{target_dir}', str(archive_path)],
@@ -144,7 +141,7 @@ def _safe_extract_archive(archive_path: Path, target_dir: Path, progress=None) -
     raise RuntimeError(tr('library.errors.unsupported_archive', ext=ext))
 
 
-def _discover_eff_packages_in_tree(base: Path) -> list[Path]:
+def discover_eff_packages_in_tree(base: Path) -> list[Path]:
     """Find EFF package root directories (directories containing mod.ini or mod.ini.off)."""
     roots: list[Path] = []
     for p in sorted(base.rglob('*')):
@@ -154,7 +151,7 @@ def _discover_eff_packages_in_tree(base: Path) -> list[Path]:
         # Verify it looks like an EFF package (Format 3 or target.path / [Mod]), not an EFMI mod
         try:
             txt = p.read_text(encoding='utf-8', errors='ignore')[:4096]
-        except Exception:
+        except OSError:
             continue
         if '[Mod]' not in txt and 'target.path=' not in txt and 'format=' not in txt:
             continue
@@ -173,23 +170,23 @@ def import_eff_source(src_path: Path, plugin_dir: Path, overwrite: bool = False)
     if src.is_file():
         with tempfile.TemporaryDirectory(prefix='eff_import_') as td:
             staging = Path(td)
-            _safe_extract_archive(src, staging)
-            pkgs = _discover_eff_packages_in_tree(staging)
+            safe_extract_archive(src, staging)
+            pkgs = discover_eff_packages_in_tree(staging)
             if not pkgs:
                 raise RuntimeError(tr('library.errors.archive_no_eff', name=src.name))
             for pkg in pkgs:
                 name = src.stem if pkg == staging else pkg.name
-                dst = (lib_dir / name) if overwrite else _unique_dest(lib_dir, name)
+                dst = (lib_dir / name) if overwrite else unique_dest(lib_dir, name)
                 if overwrite and dst.exists():
                     shutil.rmtree(dst)
                 shutil.copytree(pkg, dst)
                 # Also grab sibling preview image if archive had preview beside single inner folder
-                if not _find_preview_in_dir(dst) and pkg.parent != staging:
-                    sib_prev = _find_preview_in_dir(pkg.parent)
+                if not find_preview_in_dir(dst) and pkg.parent != staging:
+                    sib_prev = find_preview_in_dir(pkg.parent)
                     if sib_prev:
                         shutil.copy2(sib_prev, dst / f'preview{sib_prev.suffix.lower()}')
-                elif not _find_preview_in_dir(dst):
-                    sib_prev = _find_preview_in_dir(staging)
+                elif not find_preview_in_dir(dst):
+                    sib_prev = find_preview_in_dir(staging)
                     if sib_prev:
                         shutil.copy2(sib_prev, dst / f'preview{sib_prev.suffix.lower()}')
                 set_folder_inis_live(dst, make_live=False)
@@ -197,17 +194,17 @@ def import_eff_source(src_path: Path, plugin_dir: Path, overwrite: bool = False)
         return imported
 
     if src.is_dir():
-        pkgs = _discover_eff_packages_in_tree(src)
+        pkgs = discover_eff_packages_in_tree(src)
         if not pkgs:
             raise RuntimeError(tr('library.errors.directory_no_eff', name=src.name))
         for pkg in pkgs:
             name = src.name if pkg == src else pkg.name
-            dst = (lib_dir / name) if overwrite else _unique_dest(lib_dir, name)
+            dst = (lib_dir / name) if overwrite else unique_dest(lib_dir, name)
             if overwrite and dst.exists():
                 shutil.rmtree(dst)
             shutil.copytree(pkg, dst)
-            if not _find_preview_in_dir(dst) and pkg != src:
-                sib_prev = _find_preview_in_dir(src)
+            if not find_preview_in_dir(dst) and pkg != src:
+                sib_prev = find_preview_in_dir(src)
                 if sib_prev:
                     shutil.copy2(sib_prev, dst / f'preview{sib_prev.suffix.lower()}')
             set_folder_inis_live(dst, make_live=False)
@@ -215,3 +212,8 @@ def import_eff_source(src_path: Path, plugin_dir: Path, overwrite: bool = False)
         return imported
 
     raise RuntimeError(tr('library.errors.path_missing', path=src))
+
+_find_7z = find_7z
+_unique_dest = unique_dest
+_safe_extract_archive = safe_extract_archive
+_discover_eff_packages_in_tree = discover_eff_packages_in_tree

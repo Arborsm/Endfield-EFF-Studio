@@ -1,0 +1,80 @@
+"""Command-line argv builder for EFMI -> EFF conversion jobs."""
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+from typing import Any
+
+
+def resolve_convert_cli_command(ctx: Any) -> list[str]:
+    """Return the interpreter/executable prefix for invoking ``studio.cli.convert``."""
+    if getattr(sys, 'frozen', False):
+        exe_dir = Path(sys.executable).resolve().parent
+        for name in (
+            'efmi2eff-cli.exe',
+            'efmi-converter-cli.exe',
+            'efmi2eff-cli',
+            'efmi-converter-cli',
+        ):
+            candidate = exe_dir / name
+            if candidate.is_file():
+                return [str(candidate)]
+    return [sys.executable, str(ctx.resource_root / 'studio' / 'cli' / 'convert.py')]
+
+
+def build_convert_command(ctx: Any, opts: dict[str, Any]) -> list[str]:
+    """Build the EFMI -> EFF conversion CLI command from structured options."""
+    mod_dir = str(opts.get('modDir') or '').strip()
+    if not mod_dir:
+        raise ValueError('efmi.convert requires "modDir"')
+    cmd = [
+        *resolve_convert_cli_command(ctx),
+        '--mod',
+        mod_dir,
+        '--lods',
+        str(opts.get('lods') or '0,1,2,3'),
+        '--yes',
+        '--non-interactive',
+    ]
+    if opts.get('character'):
+        cmd += ['--character', str(opts['character'])]
+    if opts.get('eff'):
+        cmd += ['--eff', str(opts['eff'])]
+    if opts.get('out'):
+        cmd += ['--out', str(opts['out'])]
+    install_dir = str(opts.get('installDir') or '').strip()
+    if install_dir:
+        cmd += ['--install', install_dir]
+    settings = ctx.settings()
+    blender = opts.get('blender') or settings.get('blender_path')
+    game = opts.get('game') or settings.get('game_dir')
+    if blender:
+        cmd += ['--blender', str(blender)]
+    if game:
+        cmd += ['--game', str(game)]
+    animestudio = opts.get('animestudio') or settings.get('animestudio_path')
+    eff_addon = opts.get('eff_addon') or settings.get('eff_addon_path')
+    if animestudio:
+        cmd += ['--animestudio', str(animestudio)]
+    if eff_addon:
+        cmd += ['--eff-addon', str(eff_addon)]
+    if opts.get('switches') is False:
+        cmd.append('--no-switches')
+    if opts.get('colors') is False:
+        cmd.append('--no-colors')
+    if opts.get('ttl') is False:
+        cmd.append('--no-ttl')
+    if str(opts.get('physics') or 'off') == 'inherit':
+        cmd += ['--physics', 'inherit']
+    if opts.get('audit'):
+        cmd.append('--audit')
+    max_tex = int(opts.get('maxTextureSize') or 0)
+    if max_tex != 0:
+        cmd += ['--max-texture-size', str(max_tex)]
+    if opts.get('allowDownload') is False:
+        cmd.append('--no-download')
+    if opts.get('profile'):
+        cmd += ['--profile', str(opts['profile'])]
+    if opts.get('dryRun'):
+        cmd.append('--dry-run')
+    return cmd

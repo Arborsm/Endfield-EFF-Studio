@@ -143,7 +143,7 @@ def dispatch(methods: Mapping[str, MethodHandler], request: Any) -> Optional[Dic
         result = handler(params)
     except JsonRpcError as exc:
         return respond(error=exc)
-    except Exception as exc:  # noqa: BLE001 - top-level guard, reported to caller
+    except Exception as exc:  # noqa: BLE001 - Broad catch: top-level RPC guard reported to caller
         debug_file = os.environ.get('STUDIO_DEBUG_TRACEBACK_FILE')
         if debug_file:
             try:

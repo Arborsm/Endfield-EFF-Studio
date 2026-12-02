@@ -1,14 +1,29 @@
-"""EFF EcosystemAdapter delegating to existing EFF library, Blender pipeline, and viewer."""
+"""EFF EcosystemAdapter delegating to EFF mod library service, converter command, and viewer."""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
+from studio.core.mod_library.activation import (
+    activate_mod_in_library,
+    deactivate_mod_to_library,
+    delete_eff_mod,
+)
+from studio.core.mod_library.importer import import_eff_source
+from studio.core.mod_library.service import (
+    LIBRARY_MUTATION_LOCK,
+    resolve_plugin_dir,
+    scan_eff_library,
+)
 from studio.ecosystems.base import EcosystemCapabilities, ModRecord, RuntimeStatus
+from studio.ecosystems.eff.convert_cmd import build_convert_command as build_eff_convert_command
 from studio.ecosystems.eff.runtime import probe_eff_runtime, toggle_eff_runtime
+from studio.viewer.package_descriptor import describe_package
 
 
 class EffAdapter:
+    """Adapter bridging the EFF Format-3 ecosystem into Studio's unified interface."""
+
     id = 'eff'
     display_name = 'EFF'
 
@@ -30,8 +45,7 @@ class EffAdapter:
         return toggle_eff_runtime(ctx, enabled)
 
     def scan_mods(self, ctx: Any, *, force: bool = False) -> dict[str, Any]:
-        from studio.server.methods.library import _scan
-        raw = _scan(ctx, {'force': force})
+        raw = scan_eff_library(ctx, {'force': force})
         records: list[dict[str, Any]] = []
         for entry in raw.get('entries') or []:
             folder = str(entry.get('folder_name') or '')
@@ -70,11 +84,17 @@ class EffAdapter:
             'raw': raw,
         }
 
-    def set_mod_enabled(self, ctx: Any, mod_id: str, enabled: bool, *, in_active_dir: bool = True) -> dict[str, Any]:
-        from studio.core.mod_library.activation import activate_mod_in_library, deactivate_mod_to_library
-        from studio.server.methods.library import _MUTATION_LOCK, _plugin_dir
-        with _MUTATION_LOCK:
-            plugin = _plugin_dir(ctx, None)
+    def set_mod_enabled(
+        self,
+        ctx: Any,
+        mod_id: str,
+        enabled: bool,
+        *,
+        in_active_dir: bool = True,
+    ) -> dict[str, Any]:
+        del in_active_dir
+        with LIBRARY_MUTATION_LOCK:
+            plugin = resolve_plugin_dir(ctx, None)
             if enabled:
                 res = activate_mod_in_library(ctx.resource_root, plugin, mod_id)
             else:
@@ -84,22 +104,30 @@ class EffAdapter:
         ctx.notify('ecosystem.mods.changed', {'ecosystem': 'eff', 'scan': scan})
         return {'result': res, 'scan': scan}
 
-    def delete_mod(self, ctx: Any, mod_id: str, *, in_active_dir: bool = True) -> dict[str, Any]:
-        from studio.core.mod_library.activation import delete_eff_mod
-        from studio.server.methods.library import _MUTATION_LOCK, _plugin_dir
-        with _MUTATION_LOCK:
-            plugin = _plugin_dir(ctx, None)
+    def delete_mod(
+        self,
+        ctx: Any,
+        mod_id: str,
+        *,
+        in_active_dir: bool = True,
+    ) -> dict[str, Any]:
+        with LIBRARY_MUTATION_LOCK:
+            plugin = resolve_plugin_dir(ctx, None)
             delete_eff_mod(plugin, mod_id, in_active_dir)
         scan = self.scan_mods(ctx, force=False)
         ctx.notify('mods.changed', scan.get('raw') or {})
         ctx.notify('ecosystem.mods.changed', {'ecosystem': 'eff', 'scan': scan})
         return {'deleted': mod_id, 'scan': scan}
 
-    def import_mod(self, ctx: Any, source_path: Path, *, overwrite: bool = False) -> dict[str, Any]:
-        from studio.core.mod_library.importer import import_eff_source
-        from studio.server.methods.library import _MUTATION_LOCK, _plugin_dir
-        with _MUTATION_LOCK:
-            plugin = _plugin_dir(ctx, None)
+    def import_mod(
+        self,
+        ctx: Any,
+        source_path: Path,
+        *,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        with LIBRARY_MUTATION_LOCK:
+            plugin = resolve_plugin_dir(ctx, None)
             imported = import_eff_source(source_path, plugin, overwrite=overwrite)
         scan = self.scan_mods(ctx, force=False)
         ctx.notify('mods.changed', scan.get('raw') or {})
@@ -107,13 +135,16 @@ class EffAdapter:
         return {'imported': [str(p) for p in imported], 'scan': scan}
 
     def build_convert_command(self, ctx: Any, opts: dict[str, Any]) -> list[str] | None:
-        from studio.server.methods.efmi import build_convert_command
-        return build_convert_command(ctx, opts)
+        return build_eff_convert_command(ctx, opts)
 
     def describe_for_viewer(self, ctx: Any, target: dict[str, Any]) -> dict[str, Any]:
-        from studio.server.methods.viewer import describe_package
+        del ctx
         pkg_dir = Path(str(target['path'])).resolve()
         model = describe_package(pkg_dir)
         model['ecosystem'] = 'eff'
-        model['capabilities'] = {'animation': True, 'expressions': True, 'saveState': True}
+        model['capabilities'] = {
+            'animation': True,
+            'expressions': True,
+            'saveState': True,
+        }
         return model

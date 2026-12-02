@@ -1,0 +1,680 @@
+"""High-level EFMI/XXMI -> EFF conversion pipeline orchestrator."""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from studio import platform_compat as pc
+from studio.core.characters import (
+    PIPELINE_DEFAULTS,
+    auto_detect_character,
+    load_mod_profile,
+    mod_stem,
+    resolve_character,
+)
+from studio.core.export_manifest import write_export_manifest
+from studio.core.settings import apply_wine_environment
+from studio.core.source_versions import source_stale_reason
+from studio.deps import native_tools
+from studio.deps.constants import ANIMESTUDIO_VERSION
+from studio.deps.progress import emit_progress
+from studio.deps.resolver import DependencyResolver
+from studio.ecosystems.eff.blender_runner import (
+    blender_scripts_root,
+    default_addon_parent,
+    default_blender,
+    normalize_switch_variable,
+    parse_switch_assignments,
+    rel_or_abs,
+)
+from studio.ecosystems.eff.post_export import (
+    bake_diffuse_variants,
+    copy_mod_preview,
+    install_exported_package,
+    summarize_export_health,
+    validate_export_audits,
+)
+from studio.ecosystems.eff.source_gen import generate_eff_source
+from studio.i18n import set_language, tr
+from studio.paths import DATA_ROOT_ENV, export_data_root_env
+
+
+def run_conversion(
+    args: argparse.Namespace,
+    *,
+    root: Path,
+    run_python_fn: Callable[..., None],
+    run_blender_fn: Callable[..., None],
+) -> int:
+    """Execute the full EFMI -> EFF conversion pipeline for parsed CLI ``args``."""
+    if args.lang and args.lang != 'system':
+        os.environ['EFMI2EFF_LANG'] = args.lang
+        set_language(args.lang)
+    if args.data_root:
+        os.environ[DATA_ROOT_ENV] = str(Path(args.data_root).expanduser().resolve())
+    data_dir = export_data_root_env()
+    apply_wine_environment()
+
+    mod = rel_or_abs(args.mod).resolve()
+    if not mod.is_dir():
+        raise SystemExit(f'mod directory not found: {mod}')
+
+    profile, profile_path = load_mod_profile(None, mod, args.profile)
+    if profile_path:
+        print('[profile] loaded per-mod profile:', profile_path, flush=True)
+
+    char_key = args.character or profile.get('character')
+    if not char_key and not args.eff and not args.prefab:
+        detected_id, reason = auto_detect_character(None, mod)
+        if detected_id:
+            char_key = detected_id
+            print(f'[character] auto-detected {detected_id} ({reason})', flush=True)
+    char_info = resolve_character(None, char_key) if char_key else {}
+
+    opts: dict[str, Any] = dict(PIPELINE_DEFAULTS)
+    for k in (
+        'efmi_materials',
+        'ttl_transparent',
+        'switches',
+        'color_switches',
+        'lods',
+        'physics',
+        'ttl_material_token',
+        'cloth_weight_transfer',
+    ):
+        if k in char_info:
+            opts[k] = char_info[k]
+        if k in profile:
+            opts[k] = profile[k]
+
+    stem = mod_stem(mod)
+    out = (
+        rel_or_abs(args.out).resolve()
+        if args.out
+        else (data_dir / 'outputs' / 'exports' / (stem + '-eff')).resolve()
+    )
+    work = (
+        rel_or_abs(args.work).resolve()
+        if args.work
+        else (data_dir / 'work' / 'convert' / stem).resolve()
+    )
+    reports = (
+        rel_or_abs(args.reports).resolve()
+        if args.reports
+        else (data_dir / 'outputs' / 'reports').resolve()
+    )
+    logs = work / 'logs'
+    if not args.dry_run:
+        work.mkdir(parents=True, exist_ok=True)
+        reports.mkdir(parents=True, exist_ok=True)
+
+    slot_map = reports / f'{stem}-bone-slot-map.json'
+    recon_blend = work / '01_reconstructed.blend'
+    named_blend = work / '02_named_bones.blend'
+    conversion_blend = work / '03_conversion.blend'
+    physics_blend = work / '04_conversion_physics.blend'
+    cloth_blend = work / '05_conversion_clothweights.blend'
+    report = reports / f'{stem}-conversion-report.json'
+
+    resolver = DependencyResolver(
+        data_dir,
+        interactive=not args.non_interactive,
+        assume_yes=args.yes,
+        allow_download=not args.no_download,
+    )
+
+    prefab = args.prefab or char_info.get('prefab')
+    if args.eff:
+        eff = rel_or_abs(args.eff).resolve()
+    elif char_info.get('official_package'):
+        eff = Path(char_info['official_package']).resolve()
+    else:
+        eff = None
+    if eff is None:
+        if not prefab:
+            raise SystemExit(
+                'official .eff package is required (--eff, --character, or --prefab)'
+            )
+        eff = (
+            data_dir / 'inputs' / 'eff-character-sources' / (Path(prefab).stem + '.eff')
+        ).resolve()
+
+    needs_source = args.regenerate_source or not (eff / 'mod.ini').is_file()
+    if not needs_source:
+        stale_reason = source_stale_reason(eff)
+        if stale_reason:
+            print(
+                f'[source] WARNING official source is stale ({stale_reason}): {eff}',
+                flush=True,
+            )
+            print(
+                f'[source] current AnimeStudio is v{ANIMESTUDIO_VERSION}; '
+                'rebuilding keeps the package in sync with the current toolchain',
+                flush=True,
+            )
+            if prefab:
+                if args.yes or args.non_interactive:
+                    regen = True
+                else:
+                    regen = resolver.confirm(
+                        f'official source is stale ({stale_reason}); '
+                        f'regenerate with AnimeStudio v{ANIMESTUDIO_VERSION}?',
+                        default=True,
+                    )
+                if regen:
+                    print('[source] auto-regenerating stale official source', flush=True)
+                    args.regenerate_source = True
+                    needs_source = True
+                else:
+                    print('[source] continuing with stale source at user request', flush=True)
+            else:
+                print(
+                    '[source] no prefab known for this package; '
+                    'cannot auto-regenerate, continuing with stale data',
+                    flush=True,
+                )
+    if needs_source:
+        if not prefab:
+            raise SystemExit(
+                f'official source missing at {eff}; '
+                'provide --prefab or --character to generate it with AnimeStudio'
+            )
+        if args.dry_run:
+            print('[dry-run] would generate official source:', eff, 'from', prefab)
+        else:
+            animestudio = resolver.resolve_animestudio(args.animestudio)
+            game = resolver.resolve_game_dir(args.game, char_info.get('game'))
+            ws = (
+                rel_or_abs(args.animestudio_workspace).resolve()
+                if args.animestudio_workspace
+                else None
+            )
+            generate_eff_source(
+                animestudio,
+                game,
+                prefab,
+                eff,
+                work,
+                logs / 'source-generation.log',
+                args.dry_run,
+                regenerate=args.regenerate_source,
+                workspace=ws,
+                resolver=resolver,
+                root=root,
+            )
+
+    if args.dry_run:
+        blender = (
+            Path(args.blender).expanduser()
+            if args.blender
+            else default_blender(root)
+        )
+        addon_path = args.eff_addon or str(default_addon_parent())
+    else:
+        if args.backend == 'blender-exe':
+            blender = resolver.resolve_blender(args.blender)
+        else:
+            blender = (
+                Path(args.blender).expanduser()
+                if args.blender
+                else default_blender(root)
+            )
+        addon_path = str(resolver.resolve_eff_addon(args.eff_addon))
+    if args.backend == 'blender-exe' and not blender.is_file() and not args.dry_run:
+        raise SystemExit(f'Blender not found: {blender}')
+
+    bridge = None
+    if args.backend == 'blender-exe' and blender.is_file():
+        bridge = pc.BlenderBridge(blender)
+        if not bridge.export_capable:
+            raise SystemExit(pc.export_backend_error(blender))
+        if bridge.uses_wine:
+            print('[deps] Blender:', bridge.describe(), flush=True)
+    scripts_root = blender_scripts_root(addon_path)
+    if addon_path:
+        os.environ['EFF_ADDON_DIR'] = str(addon_path)
+    if args.backend == 'blender-exe' and scripts_root is not None:
+        os.environ['BLENDER_USER_SCRIPTS'] = str(scripts_root)
+
+    eff_res_root = resolver.eff_resource_root()
+    os.environ['EFF_RESOURCE_ROOT'] = str(eff_res_root)
+    shared_tools = resolver.find_eff_native_tools()
+    if shared_tools:
+        print('[deps] EFF shared native tools:', shared_tools, flush=True)
+        if resolver.native_tools_are_reused(shared_tools):
+            os.environ.setdefault('EFF_NATIVE_TOOLS_DIR', str(shared_tools))
+            print(
+                '[deps] reusing shared tools from another Studio data root (EFF_NATIVE_TOOLS_DIR)',
+                flush=True,
+            )
+    elif args.dry_run:
+        print('[dry-run] would prepare EFF shared native tools in', eff_res_root)
+    else:
+        offline_archive = os.environ.get(native_tools.ARCHIVE_ENV, '').strip()
+        if not offline_archive and not getattr(resolver, 'allow_download', True):
+            raise SystemExit(
+                'EFF shared native tools are required; downloads are disabled by --no-download'
+            )
+        if not resolver.confirm(tr('cli.prompt.shared_tools'), default=False):
+            raise SystemExit('EFF shared native tools are required; download declined')
+        emit_progress(
+            stage='shared_tools',
+            name=tr('cli.progress.prepare_shared_tools'),
+            percent=-1,
+        )
+        installed = None
+        try:
+            installed = native_tools.install_native_tools(
+                eff_res_root / 'tools',
+                emit=emit_progress,
+                name=tr('deps.progress.shared_tools_package'),
+                log=lambda line: print(line, flush=True),
+            )
+        except native_tools.NativeToolsError as exc:
+            print(
+                '[deps] host-side shared-tools install failed; using the EFF_Blender installer:',
+                exc,
+                flush=True,
+            )
+        if installed is not None:
+            os.environ['EFF_NATIVE_TOOLS_DIR'] = str(installed)
+            print('[deps] EFF shared native tools installed:', installed, flush=True)
+        else:
+            run_blender_fn(
+                root / 'studio' / 'pipeline' / 'blender' / 'prepare_shared_tools.py',
+                [],
+                logs / '00b_shared_tools.log',
+                args.backend,
+                blender,
+                args.dry_run,
+                factory=True,
+                addon_path=addon_path,
+            )
+
+    emit_progress(
+        stage='pipeline',
+        step='slotmap',
+        name=tr('cli.progress.build_bone_slot_map'),
+        percent=12,
+    )
+    run_python_fn(
+        root / 'studio' / 'pipeline' / 'blender' / 'bone_slots.py',
+        [mod, eff, slot_map],
+        logs / '00_slotmap.log',
+        args.dry_run,
+    )
+
+    blender_slot_map = slot_map
+    if bridge is not None and bridge.uses_wine and not args.dry_run:
+        blender_slot_map = bridge.copy_json_for_blender(
+            slot_map,
+            work / f'{stem}-bone-slot-map.windows.json',
+        )
+
+    physics_mode = args.physics or opts.get('physics', 'off')
+    switch_overrides: dict[str, dict[str, Any]] = {}
+    for src_map in (char_info.get('switch_overrides'), profile.get('switch_overrides')):
+        if isinstance(src_map, dict):
+            for variable, value in src_map.items():
+                switch_overrides.setdefault(
+                    normalize_switch_variable(variable), {}
+                ).update(value or {})
+    if args.switch_overrides:
+        try:
+            file_overrides = json.loads(
+                rel_or_abs(args.switch_overrides).read_text(encoding='utf-8-sig')
+            )
+            for variable, value in file_overrides.items():
+                switch_overrides.setdefault(
+                    normalize_switch_variable(variable), {}
+                ).update(value or {})
+        except (OSError, ValueError, TypeError) as exc:
+            raise SystemExit(f'failed to read --switch-overrides: {exc}') from exc
+    for source in (
+        parse_switch_assignments(args.switch_key, 'key'),
+        parse_switch_assignments(args.switch_label, 'label'),
+    ):
+        for variable, value in source.items():
+            switch_overrides.setdefault(variable, {}).update(value)
+    switch_overrides_path = None
+    if switch_overrides:
+        switch_overrides_path = work / 'switch-overrides.json'
+        if not args.dry_run:
+            switch_overrides_path.write_text(
+                json.dumps(switch_overrides, ensure_ascii=False, indent=2),
+                encoding='utf-8',
+            )
+
+    bone_rep = reports / f'{stem}-audit-bone-sources.json'
+    import_rep = reports / f'{stem}-audit-import.json'
+    geom_rep = reports / f'{stem}-audit-geometry.json'
+
+    use_fast_single_session = not args.legacy_multiprocess and physics_mode != 'inherit'
+
+    diffuse_manifest = None
+    if (
+        not args.dry_run
+        and not args.no_colors
+        and not args.no_switches
+        and opts.get('switches', True)
+        and opts.get('color_switches', True)
+    ):
+        diffuse_manifest = bake_diffuse_variants(mod, work)
+
+    if use_fast_single_session:
+        emit_progress(
+            stage='pipeline',
+            step='export',
+            name=tr('cli.progress.fast_single_session'),
+            percent=45,
+        )
+        fast_cfg = {
+            'diffuse_manifest': str(diffuse_manifest) if diffuse_manifest else None,
+            'mod': str(mod),
+            'eff': str(eff),
+            'slot_map': str(blender_slot_map),
+            'out': str(out),
+            'work': str(work),
+            'reports': str(reports),
+            'stem': stem,
+            'export_report': str(report),
+            'official_blend_cache': str(
+                rel_or_abs(args.official_blend_cache).resolve()
+                if args.official_blend_cache
+                else (data_dir / 'work' / 'official-blend-cache').resolve()
+            ),
+            'lods': args.lods or opts.get('lods', '0,1,2,3'),
+            'efmi_materials': bool(opts.get('efmi_materials', True)),
+            'ttl_transparent': bool(
+                not args.no_ttl
+                and (opts.get('ttl_transparent', True) or args.ttl_material_token)
+            ),
+            'ttl_material_token': (
+                args.ttl_material_token or opts.get('ttl_material_token') or ''
+            ),
+            'efmi_switches': bool(opts.get('switches', True) and not args.no_switches),
+            'color_switches': bool(
+                not args.no_colors and opts.get('color_switches', True) is not False
+            ),
+            'switch_overrides_path': (
+                str(switch_overrides_path) if switch_overrides_path is not None else ''
+            ),
+            'audit': bool(args.audit),
+            'keep_blends': bool(args.keep_blends),
+            'bone_audit_report': str(bone_rep),
+            'import_audit_report': str(import_rep),
+            'geom_audit_report': str(geom_rep),
+        }
+        fast_cfg_path = work / 'fast-job.json'
+        if not args.dry_run:
+            if bridge is not None and bridge.uses_wine:
+                bridge.write_job_file(fast_cfg_path, fast_cfg)
+            else:
+                fast_cfg_path.write_text(
+                    json.dumps(fast_cfg, ensure_ascii=False, indent=2),
+                    encoding='utf-8',
+                )
+        run_blender_fn(
+            root / 'studio' / 'pipeline' / 'blender' / 'fast_pipeline.py',
+            [fast_cfg_path],
+            logs / '01_fast_pipeline.log',
+            args.backend,
+            blender,
+            args.dry_run,
+            addon_path=addon_path,
+            bridge=bridge,
+        )
+    else:
+        emit_progress(
+            stage='pipeline',
+            step='reconstruct',
+            name=tr('cli.progress.reconstruct_geometry'),
+            percent=28,
+        )
+        recon_args: list[Any] = [
+            mod,
+            recon_blend,
+            work / 'texture-previews',
+            reports / f'{stem}-reconstruct.json',
+        ]
+        if diffuse_manifest:
+            recon_args.append(diffuse_manifest)
+        run_blender_fn(
+            root / 'studio' / 'pipeline' / 'blender' / 'reconstruct.py',
+            recon_args,
+            logs / '01_reconstruct.log',
+            args.backend,
+            blender,
+            args.dry_run,
+            factory=True,
+            addon_path=addon_path,
+        )
+
+        emit_progress(
+            stage='pipeline',
+            step='bones',
+            name=tr('cli.progress.write_bone_metadata'),
+            percent=44,
+        )
+        run_blender_fn(
+            root / 'studio' / 'pipeline' / 'blender' / 'bone_names.py',
+            [blender_slot_map, named_blend],
+            logs / '02_bones.log',
+            args.backend,
+            blender,
+            args.dry_run,
+            blend=recon_blend,
+            addon_path=addon_path,
+        )
+
+        emit_progress(
+            stage='pipeline',
+            step='attach',
+            name=tr('cli.progress.attach_official_skeleton'),
+            percent=60,
+        )
+        run_blender_fn(
+            root / 'studio' / 'pipeline' / 'blender' / 'official_attach.py',
+            [eff, blender_slot_map, reports / f'{stem}-attach.json', conversion_blend],
+            logs / '03_attach.log',
+            args.backend,
+            blender,
+            args.dry_run,
+            blend=named_blend,
+            addon_path=addon_path,
+        )
+
+        export_blend = conversion_blend
+        if physics_mode == 'inherit':
+            emit_progress(
+                stage='pipeline',
+                step='physics',
+                name=tr('cli.progress.inherit_physics'),
+                percent=72,
+            )
+            components_json = eff / 'physics' / 'components.json'
+            run_blender_fn(
+                root / 'studio' / 'pipeline' / 'blender' / 'physics.py',
+                [components_json, physics_blend],
+                logs / '04_physics.log',
+                args.backend,
+                blender,
+                args.dry_run,
+                blend=conversion_blend,
+                addon_path=addon_path,
+            )
+            export_blend = physics_blend
+            cloth_rules = opts.get('cloth_weight_transfer') or []
+            if cloth_rules:
+                rules_json = work / 'cloth-weight-rules.json'
+                if not args.dry_run:
+                    rules_json.write_text(
+                        json.dumps({'rules': cloth_rules}, ensure_ascii=False, indent=2),
+                        encoding='utf-8',
+                    )
+                run_blender_fn(
+                    root / 'studio' / 'pipeline' / 'blender' / 'cloth_weights.py',
+                    [rules_json, cloth_blend, reports / f'{stem}-cloth-weights.json'],
+                    logs / '04b_clothweights.log',
+                    args.backend,
+                    blender,
+                    args.dry_run,
+                    blend=physics_blend,
+                    addon_path=addon_path,
+                )
+                export_blend = cloth_blend
+
+        export_args: list[Any] = [
+            blender_slot_map,
+            out,
+            '--report',
+            report,
+            '--lods',
+            args.lods or opts.get('lods', '0,1,2,3'),
+        ]
+        if opts.get('efmi_materials', True):
+            export_args.append('--efmi-materials')
+        if not args.no_ttl and (opts.get('ttl_transparent', True) or args.ttl_material_token):
+            export_args.append('--ttl-transparent')
+        token = args.ttl_material_token or opts.get('ttl_material_token')
+        if token:
+            export_args.extend(['--ttl-material-token', token])
+        if opts.get('switches', True) and not args.no_switches:
+            export_args.append('--efmi-switches')
+        if args.no_colors or opts.get('color_switches', True) is False:
+            export_args.append('--no-color-switches')
+        if switch_overrides_path is not None:
+            export_args.extend(['--switch-overrides', switch_overrides_path])
+
+        emit_progress(
+            stage='pipeline',
+            step='export',
+            name=tr('cli.progress.export_eff_package'),
+            percent=84,
+        )
+        run_blender_fn(
+            root / 'studio' / 'pipeline' / 'blender' / 'export' / 'entry.py',
+            export_args,
+            logs / '05_export.log',
+            args.backend,
+            blender,
+            args.dry_run,
+            blend=export_blend,
+            addon_path=addon_path,
+        )
+
+        if args.audit and not args.dry_run:
+            emit_progress(
+                stage='pipeline',
+                step='audit',
+                name=tr('cli.progress.run_blender_audits'),
+                percent=90,
+            )
+            run_blender_fn(
+                root / 'studio' / 'pipeline' / 'blender' / 'audits' / 'exported_bone_sources.py',
+                [blender_slot_map, out, bone_rep],
+                logs / '06a_audit_bones.log',
+                args.backend,
+                blender,
+                args.dry_run,
+                blend=export_blend,
+                addon_path=addon_path,
+            )
+            run_blender_fn(
+                root / 'studio' / 'pipeline' / 'blender' / 'audits' / 'verify_import.py',
+                [out, import_rep],
+                logs / '06b_audit_import.log',
+                args.backend,
+                blender,
+                args.dry_run,
+                addon_path=addon_path,
+            )
+            run_blender_fn(
+                root / 'studio' / 'pipeline' / 'blender' / 'audits' / 'import_geometry.py',
+                [out, geom_rep],
+                logs / '06c_audit_geometry.log',
+                args.backend,
+                blender,
+                args.dry_run,
+                addon_path=addon_path,
+            )
+
+    if not args.dry_run:
+        copy_mod_preview(mod, out, dry=False)
+        tex_cap = int(getattr(args, 'max_texture_size', 0) or 0)
+        if tex_cap != 0:
+            half_step = tex_cap < 0
+            label = (
+                tr('cli.progress.smart_half_step')
+                if half_step
+                else f'≤{tex_cap}px BC7'
+            )
+            emit_progress(
+                stage='pipeline',
+                step='export',
+                name=tr('cli.progress.optimize_textures', label=label),
+                percent=91,
+            )
+            from studio.core.texture_optimizer import optimize_eff_packages
+            opt_res = optimize_eff_packages(
+                data_dir,
+                [out],
+                max_dim=0 if half_step else tex_cap,
+                compress_rgba=True,
+                half_step=half_step,
+                backup=False,
+            )
+            print(
+                f"[texopt] optimized={opt_res['optimized']} "
+                f"saved={opt_res['saved_mb']}MB "
+                f"({opt_res['before_mb']}MB -> {opt_res['after_mb']}MB)",
+                flush=True,
+            )
+
+    if args.audit and not args.dry_run:
+        validate_export_audits(mod, out, bone_rep, import_rep, geom_rep)
+
+    if not args.dry_run:
+        try:
+            write_export_manifest(
+                out,
+                character=str(char_info.get('id') or char_key or ''),
+                source_eff=eff,
+                pipeline='fast' if use_fast_single_session else 'legacy',
+            )
+        except OSError as exc:
+            print('[export] WARNING failed to write export manifest:', exc, flush=True)
+
+    final_out = out
+    if args.install:
+        final_out = install_exported_package(
+            out,
+            rel_or_abs(args.install),
+            keep_out_copy=bool(args.out),
+            dry=args.dry_run,
+        )
+    emit_progress(
+        stage='pipeline',
+        step='done',
+        name=tr('cli.progress.conversion_complete'),
+        percent=100,
+    )
+    if not args.dry_run and final_out.is_dir():
+        try:
+            health = summarize_export_health(final_out, logs)
+            print(
+                'HEALTH',
+                json.dumps(health, ensure_ascii=False, separators=(',', ':')),
+                flush=True,
+            )
+        except OSError:
+            pass
+    print('DONE', final_out)
+    print('WORK', work)
+    print('LOGS', logs)
+    print('REPORTS', reports)
+    return 0

@@ -3,22 +3,23 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import time
-from pathlib import Path
+import urllib.error
 
 from studio.deps.constants import BE_RUNTIME_REPO, XXMI_REPO
 from studio.deps.progress import emit_progress
 
 
-def _query_windows_uninstall_app(keywords: tuple[str, ...]) -> tuple[Path | None, str]:
+def query_windows_uninstall_app(keywords: tuple[str, ...]) -> tuple[Path | None, str]:
     """Query Windows Uninstall registry keys for ``(install_dir, display_version)``."""
     if os.name != 'nt':
         return None, ''
     try:
         import winreg
-    except Exception:
+    except ImportError:
         return None, ''
     hives = (
         (winreg.HKEY_CURRENT_USER, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
@@ -67,7 +68,7 @@ class EcoInstallersMixin:
 
     def find_xxmi_launcher(self, explicit: str | None = None) -> tuple[Path | None, str, bool]:
         """Return ``(exe_path_or_None, version_str, is_studio_managed)``."""
-        from studio.ecosystems.efmi.runtime import _read_xxmi_version, detect_xxmi_launcher
+        from studio.ecosystems.efmi.runtime import detect_xxmi_launcher, read_xxmi_version
 
         managed_dir = self.xxmi_launcher_dir()
         managed_exe: Path | None = None
@@ -109,19 +110,19 @@ class EcoInstallersMixin:
                     ver = str(data.get('tag') or data.get('version') or '')
                     if ver:
                         break
-                except Exception:
+                except (OSError, ValueError, TypeError):
                     pass
         if not ver:
-            ver = _read_xxmi_version(exe)
+            ver = read_xxmi_version(exe)
         if not ver:
-            _loc, reg_ver = _query_windows_uninstall_app(('xxmi',))
+            _loc, reg_ver = query_windows_uninstall_app(('xxmi',))
             ver = reg_ver
         return exe, ver, is_managed
 
     def fetch_latest_xxmi_release(self) -> tuple[str, str, str]:
         try:
             return self.fetch_latest_github_asset(XXMI_REPO, '.zip', prefix='XXMI-Launcher-Portable')
-        except Exception:
+        except (OSError, RuntimeError, urllib.error.URLError, ValueError):
             return self.fetch_latest_github_asset(XXMI_REPO, '.zip')
 
     def install_xxmi_launcher(self) -> tuple[Path, str]:
@@ -208,7 +209,7 @@ class EcoInstallersMixin:
             launcher = detect_be_launcher(None)
 
         bem_roots = detect_bem_roots(None, explicit=explicit_bem_dir)
-        reg_loc, reg_ver = _query_windows_uninstall_app(('better endfield', 'betterendfield'))
+        reg_loc, reg_ver = query_windows_uninstall_app(('better endfield', 'betterendfield'))
         if launcher is None and reg_loc and reg_loc.is_dir():
             for name in ('BetterEndfieldNext.exe', 'BetterEndfield.exe', 'Better Endfield.exe'):
                 cand = reg_loc / name
@@ -226,7 +227,7 @@ class EcoInstallersMixin:
                 try:
                     data = json.loads(ver_file.read_text(encoding='utf-8-sig'))
                     ver = str(data.get('tag') or data.get('version') or '')
-                except Exception:
+                except (OSError, ValueError, TypeError):
                     pass
         if ver and not ver.startswith('v'):
             ver = 'v' + ver
@@ -265,3 +266,5 @@ class EcoInstallersMixin:
         emit_progress(stage='be_runtime', name=f'Better Endfield Next {tag} installed', percent=100)
         found, _v, _inst = self.find_be_runtime()
         return (found or installer), tag
+
+_query_windows_uninstall_app = query_windows_uninstall_app

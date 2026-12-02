@@ -188,7 +188,7 @@ def _decode_sparse_position_deltas(raw: bytes, vertex_count: int) -> list[tuple[
         return []
     try:
         hdr = json.loads(raw[4:4 + header_len].decode('utf-8'))
-    except Exception:
+    except (UnicodeDecodeError, ValueError):
         return []
     count = int(hdr.get('count') or 0)
     offset = 4 + header_len
@@ -374,7 +374,7 @@ def _find_official_source_dir(ctx: Any, actor: str, char_id: str) -> Path | None
 
 def describe_bem_for_viewer(ctx: Any, bem_path: Path) -> dict[str, Any]:
     """Build a viewer ``PackageModel`` from a ``.bem`` or BEM-ZIP package."""
-    from studio.server.methods.viewer import _extract_material_props, _resolve_toon_textures, describe_package
+    from studio.viewer.package_descriptor import describe_package, extract_material_props, resolve_toon_textures
 
     src = Path(bem_path).resolve()
     version, manifest, _entries = read_bem_manifest(src)
@@ -821,7 +821,7 @@ def describe_bem_for_viewer(ctx: Any, bem_path: Path) -> dict[str, Any]:
                 'parts': grp_part_entries,
             })
 
-    material_props = _extract_material_props(material_payloads)
+    material_props = extract_material_props(material_payloads)
     has_animation = bool(skeletons) and any_skinned
 
     tex_cache_dir = (ctx.data_root / 'work' / 'viewer-tex-v2').resolve()
@@ -861,7 +861,7 @@ def describe_bem_for_viewer(ctx: Any, bem_path: Path) -> dict[str, Any]:
         'texCacheDir': str(tex_cache_dir),
         'texCacheRootId': tex_cache_root_id,
     }
-    model['toonTextures'] = _resolve_toon_textures(ctx, model)
+    model['toonTextures'] = resolve_toon_textures(ctx, model)
 
     if actor:
         wf_key = resolve_character_key(actor)
@@ -889,7 +889,7 @@ def describe_bem_for_viewer(ctx: Any, bem_path: Path) -> dict[str, Any]:
                 texCacheDir=str(tex_cache_dir),
                 texCacheRootId=tex_cache_root_id,
             )
-            base['toonTextures'] = _resolve_toon_textures(ctx, base)
+            base['toonTextures'] = resolve_toon_textures(ctx, base)
             model['baseParts'] = base
 
     return model

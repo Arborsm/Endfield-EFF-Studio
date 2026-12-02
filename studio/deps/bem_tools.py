@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import shutil
 import time
-from pathlib import Path
 
 from studio.deps.constants import BEM_TOOLS_REPO, BEM_TOOLS_VERSION
 from studio.deps.progress import emit_progress
@@ -45,7 +45,7 @@ class BemToolsMixin:
                 try:
                     data = json.loads(ver_file.read_text(encoding='utf-8-sig'))
                     version = str(data.get('tag') or data.get('version') or '')
-                except Exception:
+                except (OSError, ValueError, TypeError):
                     pass
         if found_catalog and not version:
             version = BEM_TOOLS_VERSION
