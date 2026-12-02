@@ -1,17 +1,18 @@
-#pragma once
+#ifndef PLUGINS_EFF_MOD_SWITCHER_SRC_SWITCHER_UI_H_
+#define PLUGINS_EFF_MOD_SWITCHER_SRC_SWITCHER_UI_H_
+
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <windowsx.h>
 #include <objidl.h>
 #include <gdiplus.h>
 
-#include <algorithm>
-#include <cmath>
-#include <cstdio>
-#include <cstring>
-#include <fstream>
+#include <filesystem>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "switcher_core.h"
@@ -23,195 +24,135 @@
 
 namespace SwitcherUI {
 
-// Dev-only: when set, the next Render() also writes the frame to this PNG path.
-extern std::wstring g_devScreenshotPath;
-
-
-using namespace Gdiplus;
+// Dev-only: when non-empty, the next Render() also writes the frame to this PNG path.
+std::wstring& DevScreenshotPath();
 
 struct HitRect {
-    RectF        rect;
-    int          kind = 0; // 1=close, 2=globalToggle, 3=refresh, 4=reload, 5=charItem, 6=origSkin,
-                           // 7=modCard, 8=blockHotkeysToggle, 9=previewZoom, 10=switchChip, 11=lightboxClose
-    int          index = -1;
-    std::string  charKey;
-    std::wstring folderName;
+  Gdiplus::RectF rect;
+  // 1=close, 2=globalToggle, 3=refresh, 4=reload, 5=charItem, 6=origSkin,
+  // 7=modCard, 8=blockHotkeysToggle, 9=previewZoom, 10=switchChip,
+  // 11=lightboxClose, 12=sliderTrack
+  int kind = 0;
+  int index = -1;
+  std::string charKey;
+  std::wstring folderName;
 };
 
 struct ChipLayout {
-    int          switchIdx = 0;
-    float        relX = 0.0f;
-    float        relY = 0.0f;
-    float        w = 0.0f;
-    float        h = 26.0f;
-    std::wstring title;
-    std::wstring badge;
-    bool         isOn = false;
+  int switchIdx = 0;
+  float relX = 0.0f;
+  float relY = 0.0f;
+  float w = 0.0f;
+  float h = 26.0f;
+  std::wstring title;
+  std::wstring badge;
+  bool isOn = false;
 };
 
 class OverlayWindow {
-public:
-    static constexpr int kW = 980;
-    static constexpr int kH = 650;
-    static constexpr int kHeaderH = 54;
-    static constexpr int kStatusH = 34;
-    static constexpr int kLeftW = 216;
-    static constexpr int kCharRowH = 44;
-    static constexpr int kCardCols = 3;
-    static constexpr float kCardGap = 12.0f;
-    static constexpr float kCardImgH = 166.0f;
-    static constexpr float kCardFootH = 92.0f;
-    static constexpr float kCardH = kCardImgH + kCardFootH;
+ public:
+  static constexpr int kW = 980;
+  static constexpr int kH = 650;
+  static constexpr int kHeaderH = 54;
+  static constexpr int kStatusH = 34;
+  static constexpr int kLeftW = 216;
+  static constexpr int kCharRowH = 44;
+  static constexpr int kCardCols = 3;
+  static constexpr float kCardGap = 12.0f;
+  static constexpr float kCardImgH = 166.0f;
+  static constexpr float kCardFootH = 92.0f;
+  static constexpr float kCardH = kCardImgH + kCardFootH;
 
-    SwitcherCore::Manager* mgr = nullptr;
-    HWND        hwnd = nullptr;
-    bool        visible = false;
-    std::string selectedCharKey;
-    int         leftScroll = 0;
-    int         rightScroll = 0;
-    int         hoverHitIdx = -1;
-    std::vector<HitRect> hits;
+  SwitcherCore::Manager* mgr = nullptr;
+  HWND hwnd = nullptr;
+  bool visible = false;
+  std::string selectedCharKey;
+  int leftScroll = 0;
+  int rightScroll = 0;
+  int hoverHitIdx = -1;
+  std::vector<HitRect> hits;
 
-    // Preview lightbox state
-    fs::path     lightboxPath;
-    std::wstring lightboxTitle;
+  // Preview lightbox state
+  fs::path lightboxPath;
+  std::wstring lightboxTitle;
 
-    // Window dragging state
-    bool        dragging = false;
-    POINT       dragStartScreen{};
-    RECT        dragStartWin{};
+  // Window dragging state
+  bool dragging = false;
+  POINT dragStartScreen{};
+  RECT dragStartWin{};
 
-    // Slider dragging state: track rect snapshot + target identity so hit list
-    // rebuilds during re-render cannot break an in-progress drag.
-    bool        sliderDragging = false;
-    RectF       sliderTrackRect{};
-    std::string sliderCharKey;
-    std::wstring sliderFolderName;
-    int         sliderIdx = -1;
+  // Slider dragging state: track rect snapshot + target identity so hit list
+  // rebuilds during re-render cannot break an in-progress drag.
+  bool sliderDragging = false;
+  Gdiplus::RectF sliderTrackRect{};
+  std::string sliderCharKey;
+  std::wstring sliderFolderName;
+  int sliderIdx = -1;
 
-    ULONG_PTR   gdipToken = 0;
-    std::map<std::string, Bitmap*>  avatarCache;
-    std::map<std::wstring, Bitmap*> previewCache;
+  ULONG_PTR gdipToken = 0;
+  std::map<std::string, Gdiplus::Bitmap*> avatarCache;
+  std::map<std::wstring, Gdiplus::Bitmap*> previewCache;
 
-    // Load an image into a standalone memory Bitmap (scaled down to <= maxDim)
-    // so zero OS file handles remain open against mod folders during folder moves.
-    static Bitmap* LoadBitmapUnlocked(const fs::path& filePath, UINT maxDim);
+  // Load an image into a standalone memory Bitmap (scaled down to <= maxDim)
+  // so zero OS file handles remain open against mod folders during folder moves.
+  static Gdiplus::Bitmap* LoadBitmapUnlocked(const fs::path& filePath, UINT maxDim);
 
-    Bitmap* GetAvatarBitmap(const std::string& charKey);
+  Gdiplus::Bitmap* GetAvatarBitmap(const std::string& charKey);
 
-    Bitmap* GetPreviewBitmap(const fs::path& previewPath);
+  Gdiplus::Bitmap* GetPreviewBitmap(const fs::path& previewPath);
 
-    void ClearImageCaches();
+  void ClearImageCaches();
 
-    static void AddTopRoundedPath(GraphicsPath& path, float x, float y, float w, float h, float r);
+  static void AddTopRoundedPath(Gdiplus::GraphicsPath& path, float x, float y, float w, float h,
+                                float r);
 
-    static void DrawAvatar(Graphics& g, Bitmap* bmp, const wchar_t* fallbackChar,
-                           float x, float y, float sz, float radius, Color ringColor, bool activeDot) {
-        GraphicsState st = g.Save();
-        GraphicsPath clip;
-        AddRoundedPath(clip, x, y, sz, sz, radius);
-        g.SetClip(&clip, CombineModeIntersect);
+  static void DrawAvatar(Gdiplus::Graphics& g, Gdiplus::Bitmap* bmp, const wchar_t* fallbackChar,
+                         float x, float y, float sz, float radius, Gdiplus::Color ringColor,
+                         bool activeDot);
 
-        SolidBrush bg(Color(255, 28, 34, 46));
-        g.FillRectangle(&bg, x, y, sz, sz);
+  // Full-bleed card hero cover image (top-rounded corners, upper-center crop)
+  static void DrawCardCover(Gdiplus::Graphics& g, Gdiplus::Bitmap* bmp, float x, float y, float w,
+                            float h, float topRadius);
 
-        if (bmp) {
-            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-            g.DrawImage(bmp, RectF(x, y, sz, sz));
-        } else {
-            FontFamily ff(L"Microsoft YaHei UI");
-            Font f(&ff, sz * 0.48f, FontStyleBold, UnitPixel);
-            StringFormat sf;
-            sf.SetAlignment(StringAlignmentCenter);
-            sf.SetLineAlignment(StringAlignmentCenter);
-            SolidBrush fg(Color(255, 203, 213, 225));
-            wchar_t ch[2] = { (fallbackChar && fallbackChar[0]) ? fallbackChar[0] : L'?', L'\0' };
-            g.DrawString(ch, 1, &f, RectF(x, y, sz, sz), &sf, &fg);
-        }
-        g.Restore(st);
+  static std::pair<std::wstring, bool> FormatSwitchBadge(const SwitcherCore::SwitchEntry& sw);
 
-        Pen ringPen(ringColor, 1.4f);
-        DrawRoundRect(g, ringPen, x, y, sz, sz, radius);
+  static float LayoutSwitchChips(Gdiplus::Graphics& g, Gdiplus::Font& fChip, Gdiplus::Font& fBadge,
+                                 const SwitcherCore::ModEntry& m, bool showKeyHints, float maxRowW,
+                                 std::vector<ChipLayout>& outChips);
 
-        if (activeDot) {
-            SolidBrush outer(Color(255, 19, 22, 29));
-            SolidBrush dot(Color(255, 74, 222, 128));
-            g.FillEllipse(&outer, x + sz - 9.0f, y + sz - 9.0f, 10.0f, 10.0f);
-            g.FillEllipse(&dot, x + sz - 7.5f, y + sz - 7.5f, 7.0f, 7.0f);
-        }
-    }
+  static Gdiplus::RectF ClipRectVert(const Gdiplus::RectF& r, float minY, float maxY);
 
-    // Full-bleed card hero cover image (top-rounded corners, upper-center crop)
-    static void DrawCardCover(Graphics& g, Bitmap* bmp, float x, float y, float w, float h, float topRadius);
+  bool Create(SwitcherCore::Manager* manager, bool showNow = false);
 
-    static std::pair<std::wstring, bool> FormatSwitchBadge(const SwitcherCore::SwitchEntry& sw);
+  void Destroy();
 
-    static float LayoutSwitchChips(Graphics& g, Font& fChip, Font& fBadge,
-                                   const SwitcherCore::ModEntry& m, bool showKeyHints,
-                                   float maxRowW, std::vector<ChipLayout>& outChips) {
-        outChips.clear();
-        if (!m.active || m.switches.empty()) return 0.0f;
+  void SetVisible(bool show);
 
-        constexpr float kChipH = 27.0f;
-        constexpr float kGapX = 7.0f;
-        constexpr float kGapY = 7.0f;
-        StringFormat sfMeasure(StringFormatFlagsMeasureTrailingSpaces | StringFormatFlagsNoWrap);
+  void Toggle();
 
-        float cx = 0.0f;
-        float cy = 0.0f;
-        for (size_t j = 0; j < m.switches.size(); ++j) {
-            const auto& sw = m.switches[j];
-            auto [badge, isOn] = FormatSwitchBadge(sw);
-            std::wstring title = sw.label;
-            if (showKeyHints && !sw.keyExpr.empty()) {
-                title += L" [" + SwitcherCore::Utf8ToWide(sw.keyExpr) + L"]";
-            }
+  void OpenLightboxForMod(const std::string& charKey, const std::wstring& folderName);
 
-            RectF tb{}, bb{};
-            g.MeasureString(title.c_str(), -1, &fChip, PointF(0, 0), &sfMeasure, &tb);
-            g.MeasureString(badge.c_str(), -1, &fBadge, PointF(0, 0), &sfMeasure, &bb);
-            float chipW = 14.0f + tb.Width + 10.0f + std::max(26.0f, bb.Width + 10.0f) + 8.0f;
-            chipW = std::clamp(chipW, 96.0f, std::min(300.0f, maxRowW));
+  void EnsureValidSelection();
 
-            if (cx > 0.0f && cx + chipW > maxRowW) {
-                cx = 0.0f;
-                cy += kChipH + kGapY;
-            }
-            outChips.push_back({ static_cast<int>(j), cx, cy, chipW, kChipH, title, badge, isOn });
-            cx += chipW + kGapX;
-        }
-        // Drawer header (30px) + rows + bottom padding (12px)
-        return 30.0f + cy + kChipH + 12.0f;
-    }
+  static void AddRoundedPath(Gdiplus::GraphicsPath& path, float x, float y, float w, float h,
+                             float r);
 
-    static RectF ClipRectVert(const RectF& r, float minY, float maxY);
+  static void FillRoundRect(Gdiplus::Graphics& g, const Gdiplus::Brush& br, float x, float y,
+                            float w, float h, float r);
 
-    bool Create(SwitcherCore::Manager* manager, bool showNow = false);
+  static void DrawRoundRect(Gdiplus::Graphics& g, const Gdiplus::Pen& pen, float x, float y,
+                            float w, float h, float r);
 
-    void Destroy();
+  void Render();
 
-    void SetVisible(bool show);
+ private:
+  int HitTest(float x, float y) const;
 
-    void Toggle() { SetVisible(!visible); }
+  static LRESULT CALLBACK StaticWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 
-    void OpenLightboxForMod(const std::string& charKey, const std::wstring& folderName);
-
-    void EnsureValidSelection();
-
-    static void AddRoundedPath(GraphicsPath& path, float x, float y, float w, float h, float r);
-
-    static void FillRoundRect(Graphics& g, const Brush& br, float x, float y, float w, float h, float r);
-
-    static void DrawRoundRect(Graphics& g, const Pen& pen, float x, float y, float w, float h, float r);
-
-    void Render();
-
-private:
-    int HitTest(float x, float y) const;
-
-    static LRESULT CALLBACK StaticWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
-
-    LRESULT WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
+  LRESULT WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 };
 
-} // namespace SwitcherUI
+}  // namespace SwitcherUI
+
+#endif  // PLUGINS_EFF_MOD_SWITCHER_SRC_SWITCHER_UI_H_

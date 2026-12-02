@@ -1,0 +1,12 @@
+# Google C++ Style Guide formatting configuration.
+# Note: SortIncludes is disabled because Win32 SDK headers (<gdiplus.h>,
+# <bcrypt.h>, <windowsx.h>) require <windows.h> / <objidl.h> to precede them.
+# Do not run clang-format on plugins/eff-mod-switcher/src/i18n/generated/*.inc.
+BasedOnStyle: Google
+Language: Cpp
+Standard: c++17
+IndentWidth: 2
+ColumnLimit: 100
+DerivePointerAlignment: false
+PointerAlignment: Left
+SortIncludes: false
