@@ -1,14 +1,18 @@
 """Generic reconstructed-EFMI -> EFF Format 3 export.
 
-The scene must contain both reconstructed objects (with ``efmi_component`` and
-``eiem_vertex_group_bone_paths_json``) and one imported official EFF package.
-A bone-slot map produced by ``studio/pipeline/blender/bone_slots.py`` supplies
-the Component -> official Mesh binding targets.
+The scene contains reconstructed EFMI mesh objects (with ``efmi_component`` and
+``eiem_vertex_group_bone_paths_json`` on skinned targets) alongside an imported
+official EFF character or static weapon/prop package.  A bone-slot map produced
+by ``studio/pipeline/blender/bone_slots.py`` supplies the Component -> official
+Mesh binding targets, donor-only palette segments, and hash-resolved texture
+sections.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import inspect
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -22,39 +26,47 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from studio.i18n import tr  # noqa: E402
-from studio.pipeline.blender.export.bones import (  # noqa: E402
-    json_prop,
-    object_bone_source_catalog,
-    official_slot_donor,
-)
-from studio.pipeline.blender.export.conditions import (  # noqa: E402
-    _is_static_component_wrapper,
-    combine_conditions,
-    draw_switch_conditions,
-    switch_condition_alternatives,
-)
-from studio.pipeline.blender.export.materials import (  # noqa: E402
-    material_slot_for_object,
-    transfer_author_channels,
-)
-from studio.pipeline.blender.export.switches import (  # noqa: E402
-    create_efmi_switch_collections,
-    object_switch_membership,
-)
-from studio.pipeline.blender.export.textures import (  # noqa: E402
-    _TRANSCODED_REPORT,
-    bake_ttl_diffuse,
-    ensure_eff_supported_texture,
-    material_texture_overrides,
-)
-from studio.pipeline.blender.export.transfer import (  # noqa: E402
-    collect_hidden_targets,
-    filter_unmodified_targets,
-    repair_degenerate_triangles,
-    restore_vanilla_hairt_passes,
-    sanitize_vertex_groups,
-)
+from studio.pipeline.blender.bone_slots import _load_or_compute_official_texture_hashes  # noqa: E402
+from studio.pipeline.blender.export.bones import json_prop  # noqa: E402
+from studio.pipeline.blender.export.bones import object_bone_source_catalog  # noqa: E402
+from studio.pipeline.blender.export.bones import official_slot_donor  # noqa: E402
+from studio.pipeline.blender.export.conditions import Box  # noqa: E402
+from studio.pipeline.blender.export.conditions import FALSE  # noqa: E402
+from studio.pipeline.blender.export.conditions import _is_static_component_wrapper  # noqa: E402
+from studio.pipeline.blender.export.conditions import and_condition_boxes  # noqa: E402
+from studio.pipeline.blender.export.conditions import combine_conditions  # noqa: E402
+from studio.pipeline.blender.export.conditions import disjoint_condition_boxes  # noqa: E402
+from studio.pipeline.blender.export.conditions import draw_switch_conditions  # noqa: E402
+from studio.pipeline.blender.export.conditions import eval_scalar_expression  # noqa: E402
+from studio.pipeline.blender.export.conditions import or_condition_boxes  # noqa: E402
+from studio.pipeline.blender.export.conditions import subtract_condition_boxes  # noqa: E402
+from studio.pipeline.blender.export.conditions import switch_condition_alternatives  # noqa: E402
+from studio.pipeline.blender.export.cutouts import build_culled_blender_object  # noqa: E402
+from studio.pipeline.blender.export.cutouts import extract_object_triangle_uvs  # noqa: E402
+from studio.pipeline.blender.export.cutouts import load_cutout_plane_from_resource  # noqa: E402
+from studio.pipeline.blender.export.cutouts import parse_object_cutout_refs  # noqa: E402
+from studio.pipeline.blender.export.cutouts import partition_cutout_states  # noqa: E402
+from studio.pipeline.blender.export.materials import material_slot_for_object  # noqa: E402
+from studio.pipeline.blender.export.materials import transfer_author_channels  # noqa: E402
+from studio.pipeline.blender.export.shape_bindings import bind_switch_driven_shapes_in_ini  # noqa: E402
+from studio.pipeline.blender.export.switches import create_efmi_switch_collections  # noqa: E402
+from studio.pipeline.blender.export.switches import object_switch_membership  # noqa: E402
+from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT  # noqa: E402
+from studio.pipeline.blender.export.textures import _dds_is_srgb  # noqa: E402
+from studio.pipeline.blender.export.textures import activate_material_emission  # noqa: E402
+from studio.pipeline.blender.export.textures import bake_ttl_diffuse  # noqa: E402
+from studio.pipeline.blender.export.textures import emissive_texture_is_nonblack  # noqa: E402
+from studio.pipeline.blender.export.textures import ensure_eff_supported_texture  # noqa: E402
+from studio.pipeline.blender.export.textures import material_texture_overrides  # noqa: E402
+from studio.pipeline.blender.export.textures import resolve_material_slot_for_kind  # noqa: E402
+from studio.pipeline.blender.export.transfer import collect_hidden_targets  # noqa: E402
+from studio.pipeline.blender.export.transfer import filter_unmodified_targets  # noqa: E402
+from studio.pipeline.blender.export.transfer import repair_degenerate_triangles  # noqa: E402
+from studio.pipeline.blender.export.transfer import restore_vanilla_hairt_passes  # noqa: E402
+from studio.pipeline.blender.export.transfer import sanitize_vertex_groups  # noqa: E402
 from studio.pipeline.blender.runtime import ensure_eff_addon  # noqa: E402
+
+_EMISSIVE_PROPS = frozenset({'_EmissionMap', '_EmissiveTex', '_EmissionTex'})
 
 
 def _parse_json_scene_prop(scene: Any, key: str, default: Any) -> Any:
@@ -65,6 +77,139 @@ def _parse_json_scene_prop(scene: Any, key: str, default: Any) -> Any:
         return json.loads(raw)
     except (TypeError, ValueError):
         return default
+
+
+def _assignment_to_box(assignment: list[tuple[str, Any]] | None) -> Box:
+    """Convert a ``switchable[obj.name]`` compact assignment list into a ``Box``."""
+    if not assignment:
+        return {}
+    box: dict[str, tuple[int, ...]] = {}
+    for var, vals in assignment:
+        if isinstance(vals, (list, tuple)):
+            tup = tuple(sorted({int(v) for v in vals}))
+        else:
+            tup = (int(vals),)
+        if tup:
+            box[str(var)] = tup
+    return box
+
+
+def _box_to_assignment(box: Box) -> list[tuple[str, Any]]:
+    """Convert a ``Box`` into a ``switchable[obj.name]`` compact assignment list."""
+    return [
+        (var, vals[0] if len(vals) == 1 else vals)
+        for var, vals in sorted(box.items())
+    ]
+
+
+def _normalize_color_binding_arms(raw: Any) -> list[tuple[str, dict[str, str]]]:
+    """Normalize dict or legacy list ``efmi_color_bindings_json`` into ordered arms."""
+    if isinstance(raw, dict):
+        arms: list[tuple[str, dict[str, str]]] = []
+        for cond_expr, slot_map in raw.items():
+            if not isinstance(slot_map, dict):
+                continue
+            clean = {
+                str(k): str(v)
+                for k, v in slot_map.items()
+                if str(k).strip() and str(v).strip()
+            }
+            if clean:
+                arms.append((str(cond_expr).strip(), clean))
+        return arms
+
+    if isinstance(raw, list):
+        by_cond: dict[str, dict[str, str]] = {}
+        order: list[str] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            var = str(item.get('variable') or '').strip()
+            res = str(item.get('resource') or '').strip()
+            kind = str(item.get('kind') or 'Diffuse').strip() or 'Diffuse'
+            if not var or not res:
+                continue
+            try:
+                val = int(item.get('value'))
+            except (TypeError, ValueError):
+                continue
+            cond = f'{var} == {val}'
+            if cond not in by_cond:
+                by_cond[cond] = {}
+                order.append(cond)
+            by_cond[cond].setdefault(kind, res)
+        return [(cond, by_cond[cond]) for cond in order]
+
+    return []
+
+
+def _refine_state_partition(
+    initial_boxes: list[Box],
+    arms: list[tuple[str, dict[Any, Any]]],
+    switch_domains: Mapping[str, list[int]],
+    defaults: Mapping[str, int | float],
+    dynamic: set[str],
+    toggle_aliases: Mapping[str, Any],
+    persist_variables: set[str],
+    float_switch_domains: Mapping[str, list[float]],
+) -> list[tuple[list[Box], dict[Any, Any]]]:
+    """Refine ``initial_boxes`` across ordered conditional assignment ``arms``.
+
+    Each arm overlays its ``{slot_key: value}`` entries onto matching state boxes
+    (preserving sequential last-write-wins semantics and independent multi-slot
+    orthogonality), then coalesces states that share identical slot maps.
+    """
+    partition: list[tuple[list[Box], dict[Any, Any]]] = [
+        ([dict(b) for b in initial_boxes], {})
+    ]
+    for cond_expr, payload in arms:
+        if not payload:
+            continue
+        if cond_expr:
+            c_boxes = disjoint_condition_boxes(
+                cond_expr,
+                switch_domains,
+                defaults=defaults,
+                dynamic=dynamic,
+                toggle_aliases=toggle_aliases,
+                persist_variables=persist_variables,
+                float_switch_domains=float_switch_domains,
+            )
+            if c_boxes == FALSE:
+                continue
+            if c_boxes is None:
+                c_boxes = [{}]
+        else:
+            c_boxes = [{}]
+
+        next_part: list[tuple[list[Box], dict[Any, Any]]] = []
+        for p_boxes, p_map in partition:
+            hit = and_condition_boxes(p_boxes, c_boxes, switch_domains)
+            miss = subtract_condition_boxes(p_boxes, c_boxes, switch_domains)
+            if hit:
+                merged = dict(p_map)
+                merged.update(payload)
+                next_part.append((hit, merged))
+            if miss:
+                next_part.append((miss, dict(p_map)))
+        partition = next_part
+
+    coalesced_boxes: dict[tuple[tuple[Any, Any], ...], list[Box]] = {}
+    coalesced_maps: dict[tuple[tuple[Any, Any], ...], dict[Any, Any]] = {}
+    for p_boxes, p_map in partition:
+        if not p_boxes:
+            continue
+        sig = tuple(sorted(p_map.items()))
+        if sig in coalesced_boxes:
+            coalesced_boxes[sig] = or_condition_boxes(
+                coalesced_boxes[sig], p_boxes, switch_domains
+            )
+        else:
+            coalesced_boxes[sig] = [dict(b) for b in p_boxes]
+            coalesced_maps[sig] = dict(p_map)
+    return [
+        (coalesced_boxes[sig], coalesced_maps[sig]) for sig in coalesced_boxes
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -114,20 +259,27 @@ def main(argv: list[str] | None = None) -> int:
 
     slot_map = json.loads(map_path.read_text(encoding='utf-8-sig'))
     components = {int(k): v for k, v in slot_map['components'].items()}
+    donor_only_components = {
+        int(k): v
+        for k, v in (slot_map.get('donor_only_components') or {}).items()
+    }
     if 'boss_shared_rows' in slot_map:
-        # Full/mid/far tables use different palette collapse rules. Only emit
-        # tiers for which this conversion actually baked the vertex weights.
         lod_levels = [lod for lod in lod_levels if lod == 0]
         if not lod_levels:
             raise ValueError('This SiBoss palette was baked for LOD0')
 
     import EFF_Blender.eiem_blender_addon as addon
 
+    is_static_package = bool(slot_map.get('is_static_package')) or (
+        bool(components)
+        and all(int(v.get('palette_count', 0)) == 0 for v in components.values())
+    )
     arm = next(
         (o for o in bpy.data.objects if o.type == 'ARMATURE'), None
     )
-    if not arm:
+    if arm is None and not is_static_package:
         raise RuntimeError('missing armature')
+
     all_reconstructed = [
         o
         for o in bpy.data.objects
@@ -136,78 +288,161 @@ def main(argv: list[str] | None = None) -> int:
     all_reconstructed = sorted(
         all_reconstructed, key=lambda o: (int(o['efmi_component']), o.name)
     )
-    if not all_reconstructed:
+    has_non_geom_work = bool(
+        slot_map.get('texture_sections')
+        or slot_map.get('conditional_texture_sections')
+        or any(
+            v.get('ib_skip_only') or v.get('texture_only_passthrough')
+            for v in components.values()
+        )
+    )
+    if not all_reconstructed and not has_non_geom_work:
         raise RuntimeError('no reconstructed EFMI objects')
 
     scene = bpy.context.scene
-    key_swaps = _parse_json_scene_prop(scene, 'efmi_key_swaps_json', {})
-    efmi_defaults = _parse_json_scene_prop(scene, 'efmi_defaults_json', {})
-    efmi_resources = _parse_json_scene_prop(scene, 'efmi_resources_json', {})
-    toggle_aliases = _parse_json_scene_prop(
-        scene, 'efmi_toggle_aliases_json', {}
+    raw_key_swaps = dict(_parse_json_scene_prop(scene, 'efmi_key_swaps_json', {}) or {})
+    raw_float_swaps = dict(
+        _parse_json_scene_prop(scene, 'efmi_float_key_swaps_json', {}) or {}
+    )
+    efmi_defaults = dict(_parse_json_scene_prop(scene, 'efmi_defaults_json', {}) or {})
+    efmi_resources = dict(
+        _parse_json_scene_prop(scene, 'efmi_resources_json', {}) or {}
+    )
+    toggle_aliases = dict(
+        _parse_json_scene_prop(scene, 'efmi_toggle_aliases_json', {}) or {}
     )
     dynamic_variables = set(
-        _parse_json_scene_prop(scene, 'efmi_dynamic_variables_json', [])
+        _parse_json_scene_prop(scene, 'efmi_dynamic_variables_json', []) or []
+    )
+    persist_variables = set(
+        _parse_json_scene_prop(scene, 'efmi_persist_variables_json', []) or []
+    )
+    shape_specs = dict(
+        _parse_json_scene_prop(scene, 'efmi_shape_specs_json', {}) or {}
     )
 
     if use_efmi_color_switches:
         use_efmi_switches = True
 
-    # Determine which UI-driven toggle variables (variables without a [Key*]
-    # section in INI) represent genuine user-toggleable outfit components vs
-    # static per-component wrappers.
+    # Build discrete `switch_domains` and `float_switch_domains` (indexing float
+    # cycle switches such as `$stocking_opacity = 1.0, 0.85, 0.7` as `0..N-1`
+    # while retaining their exact float values for scalar/comparison evaluation).
+    key_swaps: dict[str, dict[str, Any]] = {}
     switch_domains: dict[str, list[int]] = {}
-    for switch_variable, switch_info in (key_swaps or {}).items():
-        try:
-            values = [
-                int(v)
-                for v in (switch_info.get('values') or [])
-                if isinstance(v, (int, float))
+    float_switch_domains: dict[str, list[float]] = {}
+    efmi_defaults_int: dict[str, int] = {}
+    for d_var, d_val in efmi_defaults.items():
+        if isinstance(d_val, (int, float)) and math.isfinite(float(d_val)):
+            if abs(float(d_val) - round(float(d_val))) <= 1e-6:
+                efmi_defaults_int[str(d_var)] = int(round(float(d_val)))
+
+    def _register_float_switch(
+        svar: str,
+        fvals: list[float],
+        meta: Mapping[str, Any] | None = None,
+    ) -> None:
+        if len(fvals) < 2:
+            return
+        indices = list(range(len(fvals)))
+        float_switch_domains[svar] = fvals
+        switch_domains[svar] = indices
+        info = dict(key_swaps.get(svar) or {})
+        if meta:
+            for k in ('key', 'label'):
+                if meta.get(k) and not info.get(k):
+                    info[k] = meta[k]
+        info['values'] = indices
+        info['float_values'] = fvals
+        key_swaps[svar] = info
+        raw_def = efmi_defaults.get(svar)
+        if raw_def is None:
+            for k, v in efmi_defaults.items():
+                if str(k).casefold() == svar.casefold():
+                    raw_def = v
+                    break
+        if isinstance(raw_def, (int, float)) and math.isfinite(float(raw_def)):
+            nearest_idx = min(
+                indices, key=lambda idx: abs(fvals[idx] - float(raw_def))
+            )
+            efmi_defaults_int[svar] = nearest_idx
+
+    for switch_variable, switch_info_raw in raw_key_swaps.items():
+        svar = str(switch_variable)
+        if not isinstance(switch_info_raw, dict):
+            continue
+        raw_vals = [
+            float(v)
+            for v in (switch_info_raw.get('values') or [])
+            if isinstance(v, (int, float)) and math.isfinite(float(v))
+        ]
+        if not raw_vals:
+            continue
+        if any(abs(v - round(v)) > 1e-6 for v in raw_vals):
+            _register_float_switch(svar, raw_vals, switch_info_raw)
+        else:
+            int_vals = [int(round(v)) for v in raw_vals]
+            switch_domains[svar] = int_vals
+            info = dict(switch_info_raw)
+            info['values'] = int_vals
+            key_swaps[svar] = info
+
+    for switch_variable, f_entry in raw_float_swaps.items():
+        svar = str(switch_variable)
+        if isinstance(f_entry, dict):
+            fvals = [
+                float(v)
+                for v in (f_entry.get('values') or [])
+                if isinstance(v, (int, float)) and math.isfinite(float(v))
             ]
-        except (AttributeError, TypeError, ValueError):
-            values = []
-        if values:
-            switch_domains[str(switch_variable)] = values
+            _register_float_switch(svar, fvals, f_entry)
+        elif isinstance(f_entry, (list, tuple)):
+            fvals = [
+                float(v)
+                for v in f_entry
+                if isinstance(v, (int, float)) and math.isfinite(float(v))
+            ]
+            _register_float_switch(svar, fvals)
 
     switchable: dict[str, Any] = {}
     always_hidden: set[str] = set()
     alternatives_by_object: dict[str, list[Any]] = {}
+    for obj in list(all_reconstructed):
+        alternatives = switch_condition_alternatives(
+            obj,
+            toggle_aliases,
+            switch_domains,
+            efmi_defaults,
+            dynamic_variables,
+            compact_boxes=True,
+            persist_variables=persist_variables,
+            float_switch_domains=float_switch_domains,
+        )
+        if alternatives == FALSE:
+            always_hidden.add(obj.name)
+            print(
+                'CONDITION_ALWAYS_HIDDEN',
+                obj.name,
+                obj.get('efmi_conditions', ''),
+            )
+            continue
+        if use_efmi_switches and alternatives is not None:
+            alternatives_by_object[obj.name] = alternatives
+
     if use_efmi_switches:
         comp_obj_counts: dict[int, int] = {}
         for obj in all_reconstructed:
             cid_o = int(obj['efmi_component'])
             comp_obj_counts[cid_o] = comp_obj_counts.get(cid_o, 0) + 1
 
-        for obj in list(all_reconstructed):
-            alternatives = switch_condition_alternatives(
-                obj,
-                toggle_aliases,
-                switch_domains,
-                efmi_defaults,
-                dynamic_variables,
-            )
-            if alternatives is None:
-                continue
-            if alternatives == []:
-                # Every branch is blocked by a constant that the author never
-                # writes (e.g. `$shoe == 1 && $hb == 1` with `$hb = 0`): the
-                # draw can never run in EFMI either.
-                always_hidden.add(obj.name)
-                print(
-                    'CONDITION_ALWAYS_HIDDEN',
-                    obj.name,
-                    obj.get('efmi_conditions', ''),
-                )
-                continue
-            alternatives_by_object[obj.name] = alternatives
-
-        # A disjunction over switch values (`$shoe == 0 || $shoe == 2`) cannot
-        # be expressed by one EFF switch state; clone once per alternative.
+        # Compact Cartesian boxes already group single-variable multi-value ORs
+        # (`($shoe == 0 || $shoe == 2)`), cloning ONLY when a non-rectangular
+        # multi-variable disjunction requires `>= 2` disjoint Cartesian boxes.
         additions = []
         for obj in list(all_reconstructed):
             alternatives = alternatives_by_object.get(obj.name) or []
             if len(alternatives) <= 1:
                 continue
+            alternatives_by_object[obj.name] = [alternatives[0]]
             for index, alternative in enumerate(alternatives[1:], 1):
                 dup = obj.copy()
                 dup.data = obj.data.copy()
@@ -259,6 +494,7 @@ def main(argv: list[str] | None = None) -> int:
             reconstructed.append(obj)
         elif use_efmi_switches and obj.name in switchable:
             reconstructed.append(obj)
+
     mapped_cids = set(components)
     all_recon_cids = {int(o['efmi_component']) for o in all_reconstructed}
     missing_map = sorted(all_recon_cids - mapped_cids)
@@ -269,7 +505,7 @@ def main(argv: list[str] | None = None) -> int:
             o for o in reconstructed if int(o['efmi_component']) in mapped_cids
         ]
         print('SKIPPED_UNMAPPED_COMPONENTS', skipped_unmapped_components)
-        if not reconstructed:
+        if not reconstructed and not has_non_geom_work:
             raise RuntimeError(
                 'components missing from slot map (no mapped components '
                 'remain): ' + str(missing_map)
@@ -282,6 +518,18 @@ def main(argv: list[str] | None = None) -> int:
 
     def find_official(token: str) -> Any:
         lowered = token.lower()
+        exact = [
+            o
+            for o in bpy.data.objects
+            if o.type == 'MESH'
+            and 'efmi_component' not in o
+            and (
+                o.name.lower() == lowered
+                or str(o.data.get('eiem_asset', '')).lower() == lowered
+            )
+        ]
+        if len(exact) == 1:
+            return exact[0]
         candidates = [
             o
             for o in bpy.data.objects
@@ -302,8 +550,16 @@ def main(argv: list[str] | None = None) -> int:
     }
     slot_component: dict[str, int] = {}
     slot_donors: dict[str, Any] = {}
-    for cid, entry in components.items():
-        off = official_by_component[cid]
+    all_slot_entries = list(components.items()) + list(
+        donor_only_components.items()
+    )
+    for cid, entry in all_slot_entries:
+        off = official_by_component.get(cid)
+        if off is None:
+            try:
+                off = find_official(Path(entry['mesh']).stem)
+            except RuntimeError:
+                continue
         for global_slot, info in entry.get('slots', {}).items():
             slot = str(global_slot)
             slot_component[slot] = cid
@@ -327,6 +583,55 @@ def main(argv: list[str] | None = None) -> int:
     mod_root = Path(slot_map.get('mod_root', ''))
     if not mod_root.is_absolute():
         mod_root = (ROOT / mod_root).resolve()
+
+    # Resolve switch-conditioned global texture hash overrides (`#13`).
+    cond_tex_sections: list[dict[str, Any]] = list(
+        slot_map.get('conditional_texture_sections') or []
+    )
+    if not cond_tex_sections:
+        raw_cond_overrides = _parse_json_scene_prop(
+            scene, 'efmi_conditional_texture_overrides_json', []
+        )
+        src_pkg_str = str(slot_map.get('source_package') or '')
+        if raw_cond_overrides and src_pkg_str:
+            official_hashes = _load_or_compute_official_texture_hashes(
+                Path(src_pkg_str)
+            )
+            for item in raw_cond_overrides:
+                if not isinstance(item, dict):
+                    continue
+                digest = str(item.get('hash') or '').strip().lower()
+                sec_name = official_hashes.get(digest)
+                rel = str(item.get('path') or '').replace('\\', '/').strip()
+                res_name = str(item.get('resource') or '').strip()
+                if not rel and res_name:
+                    rinfo = efmi_resources.get(res_name) or {}
+                    rel = str(
+                        rinfo.get('normalized_filename')
+                        or rinfo.get('filename')
+                        or ''
+                    )
+                if sec_name and rel:
+                    cond_tex_sections.append({
+                        'hash': digest,
+                        'section': sec_name,
+                        'conditions': [
+                            str(c)
+                            for c in (item.get('conditions') or ())
+                            if str(c).strip()
+                        ],
+                        'resource': res_name,
+                        'path': rel,
+                    })
+
+    def apply_overrides_to_material_clone(
+        clone: Any, overrides: Mapping[str, str]
+    ) -> None:
+        """Write texture overrides onto ``clone`` and activate emission when needed."""
+        for prop, path in overrides.items():
+            clone['eiem_texture.' + prop] = path
+            if prop in _EMISSIVE_PROPS and emissive_texture_is_nonblack(path):
+                activate_material_emission(clone, addon)
 
     def find_auto_ttl_donor() -> tuple[Any, Any]:
         """Locate a native transparent cloth material on the imported character."""
@@ -420,7 +725,19 @@ def main(argv: list[str] | None = None) -> int:
     def apply_section_textures(
         material: Any, overrides: dict[str, str], warnings: list[str]
     ) -> None:
-        sections = slot_map.get('texture_sections', {})
+        sections = dict(slot_map.get('texture_sections') or {})
+        if not use_efmi_switches and cond_tex_sections:
+            for item in cond_tex_sections:
+                cond_expr = combine_conditions(item.get('conditions') or ())
+                if not cond_expr or disjoint_condition_boxes(
+                    cond_expr,
+                    {},
+                    defaults=efmi_defaults,
+                    dynamic=dynamic_variables,
+                    toggle_aliases=toggle_aliases,
+                    persist_variables=persist_variables,
+                ) is None:
+                    sections[str(item['section'])] = str(item['path'])
         for key, section in json_prop(
             material, 'eiem_texture_sections_json', {}
         ).items():
@@ -504,7 +821,7 @@ def main(argv: list[str] | None = None) -> int:
             else source_mat
         )
         if use_efmi_materials and base_mat is not None:
-            material_entry = entry
+            material_entry = dict(entry)
             draw_textures_json = ef.get('efmi_texture_overrides_json')
             if draw_textures_json:
                 try:
@@ -512,33 +829,95 @@ def main(argv: list[str] | None = None) -> int:
                 except (TypeError, ValueError):
                     draw_textures = None
                 if isinstance(draw_textures, dict):
-                    material_entry = dict(entry)
                     material_entry['textures'] = draw_textures
+            if ttl_transparent:
+                material_entry['ttl_mask_used'] = True
             material_spec, material_warnings = material_texture_overrides(
                 material_entry, base_mat, mod_root, out
             )
+
             ttl_baked = False
+            ttl_alpha_expr = str(ef.get('efmi_ttl_alpha_expr') or '').strip()
+            resolved_ttl_alpha = ef.get('efmi_ttl_alpha')
+            if ttl_alpha_expr and resolved_ttl_alpha is None:
+                eval_def = eval_scalar_expression(ttl_alpha_expr, efmi_defaults)
+                if eval_def is not None:
+                    resolved_ttl_alpha = max(0.0, min(1.0, eval_def))
+
             if ttl_transparent and material_spec.get('_BaseMap'):
+                raw_base_map = material_spec['_BaseMap']
                 mask = (
                     (material_entry.get('textures') or {}).get('Mask') or {}
                 ).get('path')
-                material_spec['_BaseMap'] = str(
-                    bake_ttl_diffuse(
-                        material_spec['_BaseMap'],
-                        mod_root / mask if mask else None,
-                        int(ef.get('efmi_ttl_mask_channel', 0)),
-                        float(ef.get('efmi_ttl_alpha', 1.0)),
-                        map_path.parent / 'ttl-textures',
-                        invert=bool(ef.get('efmi_ttl_mask_invert', False)),
+                mask_path = mod_root / mask if mask else None
+                ttl_channel = int(ef.get('efmi_ttl_mask_channel', 0))
+                ttl_invert = bool(ef.get('efmi_ttl_mask_invert', False))
+                ttl_cache_dir = map_path.parent / 'ttl-textures'
+
+                # Check if `ttl_alpha_expr` is driven by a float cycle switch
+                # (`#4`, `#9` `$stocking_opacity / 0.3`).
+                expr_fvars = [
+                    fvar
+                    for fvar in float_switch_domains
+                    if fvar.casefold() in ttl_alpha_expr.casefold()
+                ]
+                if (
+                    len(expr_fvars) == 1
+                    and use_efmi_color_switches
+                    and not ef.get('efmi_baked_diffuse_variants_json')
+                ):
+                    fvar = expr_fvars[0]
+                    fvals = float_switch_domains[fvar]
+                    def_idx = efmi_defaults_int.get(fvar, 0)
+                    variant_rows: list[dict[str, Any]] = []
+                    default_baked: Path | None = None
+                    for st_idx, fval in enumerate(fvals):
+                        env = dict(efmi_defaults)
+                        env[fvar] = fval
+                        st_alpha = eval_scalar_expression(ttl_alpha_expr, env)
+                        if st_alpha is None:
+                            st_alpha = float(resolved_ttl_alpha or 1.0)
+                        st_alpha = max(0.0, min(1.0, float(st_alpha)))
+                        baked_p = bake_ttl_diffuse(
+                            raw_base_map,
+                            mask_path,
+                            ttl_channel,
+                            st_alpha,
+                            ttl_cache_dir,
+                            invert=ttl_invert,
+                        )
+                        variant_rows.append({
+                            'conditions': {fvar: st_idx},
+                            'texture': str(baked_p),
+                        })
+                        if st_idx == def_idx:
+                            default_baked = baked_p
+                    material_spec['_BaseMap'] = str(
+                        default_baked or variant_rows[0]['texture']
                     )
-                )
-                ttl_baked = True
+                    ef['efmi_baked_diffuse_variants_json'] = json.dumps(
+                        variant_rows
+                    )
+                    ttl_baked = True
+                else:
+                    alpha_scalar = (
+                        float(resolved_ttl_alpha)
+                        if resolved_ttl_alpha is not None
+                        else 1.0
+                    )
+                    material_spec['_BaseMap'] = str(
+                        bake_ttl_diffuse(
+                            raw_base_map,
+                            mask_path,
+                            ttl_channel,
+                            alpha_scalar,
+                            ttl_cache_dir,
+                            invert=ttl_invert,
+                        )
+                    )
+                    ttl_baked = True
+
             apply_section_textures(base_mat, material_spec, material_warnings)
-            # On custom hair meshes replacing a dual-pass hair_01 + hairt_01
-            # official renderer, official M_actor_*_hair_01 has
-            # _DrawUnderBrow=1 + official _HairBrowMask (wrong UVs for custom
-            # hair), which causes eyebrows/face stencil to cut straight through
-            # custom bangs. Disable _DrawUnderBrow on modified custom hair.
             is_custom_hair_underbrow = str(
                 base_mat.get('eiem_float._DrawUnderBrow', '0')
             ).strip() in ('1', '1.0') and (
@@ -555,8 +934,6 @@ def main(argv: list[str] | None = None) -> int:
                     + '_'
                     + re.sub(r'[^A-Za-z0-9_]+', '_', ef.name)[:28]
                 )
-                for prop, path in material_spec.items():
-                    clone['eiem_texture.' + prop] = path
                 if is_custom_hair_underbrow:
                     clone['eiem_float._DrawUnderBrow'] = '0'
                     material_warnings.append(
@@ -601,13 +978,15 @@ def main(argv: list[str] | None = None) -> int:
                             'TTL transparent donor material used: '
                             + ttl_source_mat.name
                         )
-                    ttl_alpha = ef.get('efmi_ttl_alpha')
                     if ttl_baked:
                         clone['eiem_float._VFXColorAlpha'] = '1'
-                    elif ttl_alpha is not None:
+                    elif resolved_ttl_alpha is not None:
                         clone['eiem_float._VFXColorAlpha'] = str(
-                            float(ttl_alpha)
+                            float(resolved_ttl_alpha)
                         )
+                # Apply texture overrides AFTER TTL base properties so custom
+                # emissive overrides on TTL draws still activate `_UseEmission`.
+                apply_overrides_to_material_clone(clone, material_spec)
                 ef.data.materials[material_slot] = clone
         if len(ef.data.polygons):
             ef.data.polygons.foreach_set(
@@ -626,10 +1005,11 @@ def main(argv: list[str] | None = None) -> int:
             'warnings': material_warnings,
         })
 
-        mod = ef.modifiers.get('EFF Armature') or ef.modifiers.new(
-            'EFF Armature', 'ARMATURE'
-        )
-        mod.object = arm
+        if arm is not None:
+            mod = ef.modifiers.get('EFF Armature') or ef.modifiers.new(
+                'EFF Armature', 'ARMATURE'
+            )
+            mod.object = arm
         is_switch_member = use_efmi_switches and ef.name in switchable
         ef.hide_render = (
             False
@@ -663,20 +1043,168 @@ def main(argv: list[str] | None = None) -> int:
             ],
         })
 
-    def efmi_resource_path(
-        resource_name: str, prop: str = '_BaseMap'
-    ) -> str | None:
-        info = efmi_resources.get(resource_name) or {}
+    # Dynamic UV Cutout Mask Stage (`#5`, `#11a`, `#11b`): sample `ps-t61` /
+    # `ps-t116` `FXMap` / `Cutout` masks in DirectX UV space and emit per-state
+    # compacted mesh variants with occluded faces culled.
+    cutout_plane_cache: dict[str, np.ndarray | None] = {}
+    cutout_reports: list[dict[str, Any]] = []
+    if bound:
+        cutout_domains = switch_domains if use_efmi_switches else {}
+        cutout_float_domains = float_switch_domains if use_efmi_switches else {}
+        next_bound: list[Any] = []
+        for obj in list(bound):
+            cutout_refs = parse_object_cutout_refs(obj)
+            if not cutout_refs:
+                next_bound.append(obj)
+                continue
+            tri_uv = extract_object_triangle_uvs(obj)
+            if tri_uv is None:
+                next_bound.append(obj)
+                continue
+            draw_boxes = (
+                [_assignment_to_box(switchable.get(obj.name))]
+                if use_efmi_switches and obj.name in switchable
+                else [{}]
+            )
+            groups = partition_cutout_states(
+                draw_boxes,
+                cutout_refs,
+                tri_uv,
+                lambda rname: load_cutout_plane_from_resource(
+                    rname, efmi_resources, mod_root, cutout_plane_cache
+                ),
+                cutout_domains,
+                defaults=efmi_defaults,
+                dynamic=dynamic_variables,
+                toggle_aliases=toggle_aliases,
+                persist_variables=persist_variables,
+                float_switch_domains=cutout_float_domains,
+            )
+            if not groups:
+                # 100% of triangles culled in every reachable state.
+                switchable.pop(obj.name, None)
+                bindings = [
+                    row for row in bindings if row['efmi_object'] != obj.name
+                ]
+                cutout_reports.append({
+                    'source_object': obj.name,
+                    'all_culled': True,
+                    'variants': [],
+                })
+                for col in list(obj.users_collection):
+                    col.objects.unlink(obj)
+                continue
+
+            if (
+                len(groups) == 1
+                and groups[0][1] is None
+                and groups[0][0] == draw_boxes
+            ):
+                next_bound.append(obj)
+                continue
+
+            src_binding = next(
+                (row for row in bindings if row['efmi_object'] == obj.name),
+                None,
+            )
+            bindings = [
+                row for row in bindings if row['efmi_object'] != obj.name
+            ]
+            old_obj_name = obj.name
+            switchable.pop(old_obj_name, None)
+
+            flat_variants: list[tuple[Box, np.ndarray | None, list[str]]] = [
+                (box, keep_mask, res_names)
+                for boxes, keep_mask, res_names in groups
+                for box in boxes
+            ]
+            created_variants: list[dict[str, Any]] = []
+            reused_source = False
+            for v_idx, (box, keep_mask, res_names) in enumerate(flat_variants):
+                v_name = (
+                    old_obj_name
+                    if v_idx == 0
+                    else f'{old_obj_name[:46]}__cut{v_idx}'
+                )
+                if keep_mask is not None:
+                    if v_idx == 0:
+                        obj.name = (old_obj_name[:48] + '__unculled_src')[:60]
+                    variant_obj = build_culled_blender_object(
+                        bpy, obj, keep_mask, v_name
+                    )
+                elif v_idx == 0:
+                    variant_obj = obj
+                    reused_source = True
+                else:
+                    variant_obj = obj.copy()
+                    variant_obj.data = obj.data.copy()
+                    variant_obj.name = v_name[:60]
+                    link_col = (
+                        obj.users_collection[0]
+                        if obj.users_collection
+                        else bpy.context.scene.collection
+                    )
+                    link_col.objects.link(variant_obj)
+                    variant_obj.hide_render = False
+                    try:
+                        variant_obj.hide_set(False)
+                    except RuntimeError:
+                        pass
+
+                if use_efmi_switches and box:
+                    switchable[variant_obj.name] = _box_to_assignment(box)
+                next_bound.append(variant_obj)
+                if src_binding is not None:
+                    new_row = dict(src_binding)
+                    new_row.update(
+                        efmi_object=variant_obj.name,
+                        vertices=len(variant_obj.data.vertices),
+                        triangles=len(variant_obj.data.polygons),
+                        cutout_resources=list(res_names),
+                    )
+                    bindings.append(new_row)
+                created_variants.append({
+                    'object': variant_obj.name,
+                    'triangles': len(variant_obj.data.polygons),
+                    'source_triangles': len(tri_uv),
+                    'resources': list(res_names),
+                    'conditions': {k: list(v) for k, v in sorted(box.items())},
+                })
+            if not reused_source:
+                for col in list(obj.users_collection):
+                    col.objects.unlink(obj)
+                for key in list(obj.keys()):
+                    if key.startswith(('eiem_', 'efmi_')):
+                        del obj[key]
+            cutout_reports.append({
+                'source_object': old_obj_name,
+                'all_culled': False,
+                'variants': created_variants,
+            })
+        bound = next_bound
+        if cutout_reports:
+            print(
+                'EFMI_CUTOUT_VARIANTS',
+                len(cutout_reports),
+                sum(len(r['variants']) for r in cutout_reports),
+            )
+
+    def efmi_resource_raw_path(resource_name: str) -> Path | None:
+        info = efmi_resources.get(resource_name)
+        if info is None:
+            for k, v in efmi_resources.items():
+                if str(k).casefold() == resource_name.casefold():
+                    info = v
+                    break
+        if not isinstance(info, dict):
+            return None
         rel = str(
             info.get('normalized_filename') or info.get('filename') or ''
         )
         if not rel:
             return None
         path = (mod_root / rel).resolve()
-        if not path.is_file():
-            return None
-        final_path, _ = ensure_eff_supported_texture(path, prop, out)
-        return final_path
+        return path if path.is_file() else None
 
     colour_variant_reports: list[dict[str, Any]] = []
     if use_efmi_color_switches:
@@ -710,7 +1238,12 @@ def main(argv: list[str] | None = None) -> int:
                         target = obj.copy()
                         target.data = obj.data.copy()
                         target.name = f'{obj.name[:48]}__diffuse_{index}'
-                        obj.users_collection[0].objects.link(target)
+                        link_col = (
+                            obj.users_collection[0]
+                            if obj.users_collection
+                            else bpy.context.scene.collection
+                        )
+                        link_col.objects.link(target)
                         if obj.name in switchable:
                             switchable[target.name] = switchable[obj.name]
                         additions.append(target)
@@ -719,7 +1252,9 @@ def main(argv: list[str] | None = None) -> int:
                     image['eiem_section'] = addon.texture_section_base(
                         Path(texture)
                     )
-                    image['eiem_linear'] = 'true'
+                    image['eiem_linear'] = (
+                        'false' if _dds_is_srgb(Path(texture)) else 'true'
+                    )
                     clone['eiem_texture._BaseMap'] = texture
                     target.data.materials[slot] = clone
                     target['efmi_colour_conditions_json'] = json.dumps(
@@ -747,118 +1282,184 @@ def main(argv: list[str] | None = None) -> int:
                         colour_variant={'conditions': conditions},
                     )
                 continue
-            color_bindings = json_prop(obj, 'efmi_color_bindings_json', [])
-            if not isinstance(color_bindings, list) or not color_bindings:
+
+            raw_color_bindings = json_prop(obj, 'efmi_color_bindings_json', None)
+            arms = _normalize_color_binding_arms(raw_color_bindings)
+            if not arms:
                 continue
-            variables = {
-                str(x.get('variable', ''))
-                for x in color_bindings
-                if isinstance(x, dict)
-            }
-            variables.discard('')
-            if len(variables) != 1:
-                material_reports.append({
-                    'object': obj.name,
-                    'warnings': [
-                        'ambiguous EFMI colour variables: '
-                        + ','.join(sorted(variables))
-                    ],
-                })
-                continue
-            variable = next(iter(variables))
-            by_value: dict[int, str] = {}
-            for item in color_bindings:
-                try:
-                    value = int(item.get('value'))
-                except (AttributeError, TypeError, ValueError):
-                    continue
-                if value not in by_value:
-                    by_value[value] = str(item.get('resource', ''))
-            if 0 not in by_value or len(by_value) < 2:
-                continue
-            obj['efmi_colour_variable'] = variable
-            obj['efmi_colour_option'] = 0
+
             cid = int(obj['efmi_component'])
             entry = components[cid]
             material_slot = material_slot_for_object(obj, entry)
-            base_tex_path = efmi_resource_path(by_value[0])
-            if (
-                base_tex_path
-                and material_slot < len(obj.data.materials)
-                and obj.data.materials[material_slot] is not None
-            ):
-                obj.data.materials[material_slot][
-                    'eiem_texture._BaseMap'
-                ] = base_tex_path
-            for value, resource in sorted(by_value.items()):
-                if value == 0:
-                    continue
-                texture_path = efmi_resource_path(resource)
-                if not texture_path:
-                    material_reports.append({
-                        'object': obj.name,
-                        'warnings': [
-                            'missing colour texture resource ' + resource
-                        ],
-                    })
-                    continue
-                dup = obj.copy()
-                dup.data = obj.data.copy()
-                base_name = obj.name + '__' + variable.lstrip('$') + str(value)
-                dup.name = base_name[:60]
-                link_collection = (
-                    obj.users_collection[0]
-                    if obj.users_collection
-                    else bpy.context.scene.collection
+            base_variant_mat = (
+                obj.data.materials[material_slot]
+                if material_slot < len(obj.data.materials)
+                else None
+            )
+            if base_variant_mat is None:
+                continue
+
+            parent_boxes = (
+                [_assignment_to_box(switchable.get(obj.name))]
+                if obj.name in switchable
+                else [{}]
+            )
+            partition = _refine_state_partition(
+                parent_boxes,
+                arms,
+                switch_domains,
+                efmi_defaults,
+                dynamic_variables,
+                toggle_aliases,
+                persist_variables,
+                float_switch_domains,
+            )
+            flat_cells: list[tuple[Box, dict[str, str]]] = [
+                (box, slot_map_cell)
+                for p_boxes, slot_map_cell in partition
+                for box in p_boxes
+            ]
+            if not flat_cells:
+                continue
+
+            # Resolve `{kind: resource_name}` into `{eff_prop: final_path}` per cell.
+            resolved_cells: list[tuple[Box, dict[str, str]]] = []
+            cell_warnings: list[str] = []
+            for box, kind_map in flat_cells:
+                prop_overrides: dict[str, str] = {}
+                for kind, res_name in kind_map.items():
+                    raw_path = efmi_resource_raw_path(res_name)
+                    if raw_path is None:
+                        cell_warnings.append(
+                            f'missing colour texture resource {res_name}'
+                        )
+                        continue
+                    prop, warn = resolve_material_slot_for_kind(
+                        kind, base_variant_mat, raw_path
+                    )
+                    if warn:
+                        cell_warnings.append(warn)
+                    if prop is None:
+                        continue
+                    if prop in _EMISSIVE_PROPS:
+                        is_hash_dump = 't=' in raw_path.name.lower()
+                        orig_em = str(
+                            base_variant_mat.get('eiem_float._UseEmission', '0')
+                        ).strip()
+                        if (
+                            is_hash_dump
+                            and orig_em in ('0', '0.0', 'false', '')
+                            and not emissive_texture_is_nonblack(raw_path)
+                        ):
+                            continue
+                    final_p, note = ensure_eff_supported_texture(
+                        raw_path, prop, out
+                    )
+                    if note:
+                        cell_warnings.append(note)
+                    prop_overrides[prop] = final_p
+                resolved_cells.append((box, prop_overrides))
+
+            if cell_warnings:
+                material_reports.append({
+                    'object': obj.name,
+                    'warnings': cell_warnings,
+                })
+
+            # Coalesce resolved cells whose effective EFF slot overrides match
+            # (e.g. when a missing resource fell back to the base material).
+            eff_boxes: dict[tuple[tuple[str, str], ...], list[Box]] = {}
+            eff_props: dict[tuple[tuple[str, str], ...], dict[str, str]] = {}
+            for box, prop_overrides in resolved_cells:
+                sig = tuple(sorted(prop_overrides.items()))
+                if sig in eff_boxes:
+                    eff_boxes[sig] = or_condition_boxes(
+                        eff_boxes[sig], [box], switch_domains
+                    )
+                else:
+                    eff_boxes[sig] = [dict(box)]
+                    eff_props[sig] = dict(prop_overrides)
+
+            final_cells: list[tuple[Box, dict[str, str]]] = [
+                (box, eff_props[sig])
+                for sig in eff_boxes
+                for box in eff_boxes[sig]
+            ]
+            if len(final_cells) <= 1:
+                if len(final_cells) == 1 and final_cells[0][1]:
+                    clone = base_variant_mat.copy()
+                    clone.name = (base_variant_mat.name + '_EFMI_VAR0')[:60]
+                    apply_overrides_to_material_clone(clone, final_cells[0][1])
+                    obj.data.materials[material_slot] = clone
+                continue
+
+            for c_idx, (box, prop_overrides) in enumerate(final_cells):
+                target = obj
+                if c_idx:
+                    target = obj.copy()
+                    target.data = obj.data.copy()
+                    target.name = f'{obj.name[:46]}__cvar{c_idx}'
+                    link_col = (
+                        obj.users_collection[0]
+                        if obj.users_collection
+                        else bpy.context.scene.collection
+                    )
+                    link_col.objects.link(target)
+                    target.hide_render = False
+                    try:
+                        target.hide_set(False)
+                    except RuntimeError:
+                        pass
+                    if obj.name in switchable:
+                        switchable[target.name] = switchable[obj.name]
+                    additions.append(target)
+
+                for stale_key in ('efmi_colour_variable', 'efmi_colour_option'):
+                    if stale_key in target:
+                        del target[stale_key]
+                cond_payload = {
+                    var: (vals[0] if len(vals) == 1 else list(vals))
+                    for var, vals in sorted(box.items())
+                }
+                target['efmi_colour_conditions_json'] = json.dumps(
+                    cond_payload, sort_keys=True
                 )
-                link_collection.objects.link(dup)
-                dup['efmi_colour_variable'] = variable
-                dup['efmi_colour_option'] = value
-                if obj.name in switchable:
-                    switchable[dup.name] = switchable[obj.name]
-                source = (
-                    dup.data.materials[material_slot]
-                    if material_slot < len(dup.data.materials)
-                    else None
-                )
-                if source is not None:
-                    clone = source.copy()
-                    clone.name = (
-                        source.name + '_' + variable.lstrip('$') + str(value)
-                    )[:60]
-                    clone['eiem_texture._BaseMap'] = texture_path
-                    dup.data.materials[material_slot] = clone
-                dup.hide_render = False
-                try:
-                    dup.hide_set(False)
-                except RuntimeError:
-                    pass
-                additions.append(dup)
+
+                if prop_overrides:
+                    clone = base_variant_mat.copy()
+                    clone.name = f'{base_variant_mat.name[:46]}_CV{c_idx}'
+                    apply_overrides_to_material_clone(clone, prop_overrides)
+                    target.data.materials[material_slot] = clone
+                else:
+                    target.data.materials[material_slot] = base_variant_mat
+
                 colour_variant_reports.append({
-                    'object': dup.name,
+                    'object': target.name,
                     'source_object': obj.name,
-                    'variable': variable,
-                    'value': value,
-                    'texture': texture_path,
+                    'conditions': cond_payload,
+                    'textures': dict(prop_overrides),
                 })
-                bindings.append({
-                    'efmi_object': dup.name,
-                    'component': cid,
-                    'target_token': target_token(dup),
-                    'official_object': find_official(target_token(dup)).name,
-                    'target_path': str(dup.data.get('eiem_target_path', '')),
-                    'target_asset': str(dup.data.get('eiem_target_asset', '')),
-                    'vertices': len(dup.data.vertices),
-                    'triangles': len(dup.data.polygons),
-                    'vertex_groups': len(dup.vertex_groups),
-                    'hidden_by_default': False,
-                    'material_slot': material_slot,
-                    'materials': [
-                        s.material.name if s.material else None
-                        for s in dup.material_slots
-                    ],
-                    'colour_variant': {'variable': variable, 'value': value},
-                })
+                source_binding = next(
+                    (
+                        row
+                        for row in bindings
+                        if row['efmi_object'] == obj.name
+                    ),
+                    None,
+                )
+                if source_binding is not None:
+                    if c_idx:
+                        new_b = dict(source_binding, efmi_object=target.name)
+                        bindings.append(new_b)
+                        source_binding = new_b
+                    source_binding.update(
+                        materials=[
+                            s.material.name if s.material else None
+                            for s in target.material_slots
+                        ],
+                        colour_variant={'conditions': cond_payload},
+                    )
+
         bound.extend(additions)
         unreachable = {
             obj.name
@@ -885,27 +1486,25 @@ def main(argv: list[str] | None = None) -> int:
                 for var in (
                     row['conditions']
                     if 'conditions' in row
-                    else [row['variable']]
+                    else [row.get('variable', '')]
                 )
+                if var
             }),
         )
 
     # Remove malformed metadata from any unbound EFMI leftovers attached to rig.
     bound_set = set(bound)
     for obj in bpy.data.objects:
-        if (
-            obj.type != 'MESH'
-            or obj in bound_set
-            or obj.find_armature() != arm
-        ):
+        if obj.type != 'MESH' or obj in bound_set:
+            continue
+        if arm is not None and obj.find_armature() != arm:
             continue
         if 'efmi_component' in obj:
             for key in list(obj.keys()):
                 if key.startswith('eiem_'):
                     del obj[key]
 
-    # Skip exporting completely unmodified pass-through official targets (e.g.
-    # untouched hair/face/brow/iris/eyeshadow components in outfit-only mods).
+    # Skip exporting completely unmodified pass-through official targets.
     coverage_by_obj = {
         r['object']: float(r.get('coverage', 0.0))
         for r in channel_transfer_reports
@@ -925,8 +1524,6 @@ def main(argv: list[str] | None = None) -> int:
         overrides_by_obj,
     )
 
-    # Duplicate unmodified vanilla hair state onto material_slot=1 (hairt_01)
-    # when a hair-toggle mod mixes vanilla and custom hair states.
     hairt_pair_additions = restore_vanilla_hairt_passes(
         bound,
         target_token,
@@ -947,72 +1544,231 @@ def main(argv: list[str] | None = None) -> int:
             off = official_by_component.get(cid)
             if off is None:
                 continue
-            dup = off.copy()
-            dup.data = off.data.copy()
-            dup.name = f'C{cid}_vanilla_fallback_{off.name}'[:60]
-            link_col = (
-                off.users_collection[0]
-                if off.users_collection
-                else bpy.context.scene.collection
+            fb_expr = combine_conditions(fallback_conds)
+            fb_alts = switch_condition_alternatives(
+                {'efmi_conditions': fb_expr},
+                toggle_aliases,
+                switch_domains,
+                efmi_defaults,
+                dynamic_variables,
+                compact_boxes=True,
+                persist_variables=persist_variables,
+                float_switch_domains=float_switch_domains,
             )
-            link_col.objects.link(dup)
-            dup['efmi_component'] = cid
-            dup['efmi_conditions'] = combine_conditions(fallback_conds)
-            cond = draw_switch_conditions(dup, toggle_aliases, key_swaps)
-            if not cond:
-                bpy.data.objects.remove(dup, do_unlink=True)
-                continue
-            if (
-                cid not in recon_cids
-                and use_efmi_materials
-                and comp_entry.get('textures')
-            ):
-                slot_idx = int(comp_entry.get('material_slot', 0))
+            if not fb_alts:
+                fb_legacy = draw_switch_conditions(
+                    {'efmi_conditions': fb_expr}, toggle_aliases, key_swaps
+                )
+                fb_alts = [fb_legacy] if fb_legacy else []
+            for fb_idx, cond in enumerate(fb_alts):
+                if not cond:
+                    continue
+                dup = off.copy()
+                dup.data = off.data.copy()
+                suffix = f'_{fb_idx}' if fb_idx else ''
+                dup.name = f'C{cid}_vanilla_fallback{suffix}_{off.name}'[:60]
+                link_col = (
+                    off.users_collection[0]
+                    if off.users_collection
+                    else bpy.context.scene.collection
+                )
+                link_col.objects.link(dup)
+                dup['efmi_component'] = cid
+                dup['efmi_conditions'] = fb_expr
                 if (
-                    slot_idx < len(dup.data.materials)
-                    and dup.data.materials[slot_idx] is not None
+                    cid not in recon_cids
+                    and use_efmi_materials
+                    and comp_entry.get('textures')
                 ):
-                    src_m = dup.data.materials[slot_idx]
-                    mat_spec, mat_warn = material_texture_overrides(
-                        comp_entry, src_m, mod_root, out
-                    )
-                    if mat_spec:
-                        clone_m = src_m.copy()
-                        clone_m.name = (src_m.name + '_EFMI_C' + str(cid))[:60]
-                        for prop, path in mat_spec.items():
-                            clone_m['eiem_texture.' + prop] = path
-                        dup.data.materials[slot_idx] = clone_m
-                        material_reports.append({
-                            'object': dup.name,
-                            'component': cid,
-                            'material_slot': slot_idx,
-                            'source_material': src_m.name,
-                            'exported_material': clone_m.name,
-                            'texture_overrides': mat_spec,
-                            'ttl_transparent': False,
-                            'warnings': mat_warn,
-                        })
-            dup.hide_render = False
-            try:
-                dup.hide_set(False)
-            except RuntimeError:
-                pass
-            switchable[dup.name] = cond
-            bound.append(dup)
-            print(
-                'VANILLA_FALLBACK_ADDED',
-                dup.name,
-                f'cid={cid}',
-                f'cond={cond}',
-            )
+                    slot_idx = int(comp_entry.get('material_slot', 0))
+                    if (
+                        slot_idx < len(dup.data.materials)
+                        and dup.data.materials[slot_idx] is not None
+                    ):
+                        src_m = dup.data.materials[slot_idx]
+                        mat_spec, mat_warn = material_texture_overrides(
+                            comp_entry, src_m, mod_root, out
+                        )
+                        if mat_spec:
+                            clone_m = src_m.copy()
+                            clone_m.name = (
+                                src_m.name + '_EFMI_C' + str(cid)
+                            )[:60]
+                            apply_overrides_to_material_clone(clone_m, mat_spec)
+                            dup.data.materials[slot_idx] = clone_m
+                            material_reports.append({
+                                'object': dup.name,
+                                'component': cid,
+                                'material_slot': slot_idx,
+                                'source_material': src_m.name,
+                                'exported_material': clone_m.name,
+                                'texture_overrides': mat_spec,
+                                'ttl_transparent': False,
+                                'warnings': mat_warn,
+                            })
+                dup.hide_render = False
+                try:
+                    dup.hide_set(False)
+                except RuntimeError:
+                    pass
+                switchable[dup.name] = cond
+                bound.append(dup)
+                print(
+                    'VANILLA_FALLBACK_ADDED',
+                    dup.name,
+                    f'cid={cid}',
+                    f'cond={cond}',
+                )
 
+    failed_cids = {
+        int(x)
+        for x in json_prop(scene, 'efmi_failed_components_json', [])
+        if isinstance(x, (int, float))
+    }
+    hidden_targets = collect_hidden_targets(
+        mapped_cids, recon_cids, components, failed_cids, find_official
+    )
+    occupied = {
+        official_by_component[int(obj['efmi_component'])]
+        for obj in bound
+        if int(obj['efmi_component']) in official_by_component
+    }
+    occupied.update(hidden_targets)
+
+    # Switch-conditioned global texture hash overrides (`#13` `$bem_hair`,
+    # `$bem_iris`) on untouched official LOD0 meshes.
+    cond_passthrough_objects: list[Any] = []
+    if use_efmi_materials and use_efmi_switches and cond_tex_sections:
+        cond_by_section: dict[str, list[dict[str, Any]]] = {}
+        for item in cond_tex_sections:
+            sec_name = str(item.get('section') or '').strip()
+            if sec_name:
+                cond_by_section.setdefault(sec_name, []).append(item)
+
+        for obj in sorted(bpy.context.scene.objects, key=lambda item: item.name):
+            if obj.type != 'MESH' or obj in occupied or 'efmi_component' in obj:
+                continue
+            if not re.search(
+                r'_lod0(?:_|$)', str(obj.data.get('eiem_asset', '')), re.I
+            ):
+                continue
+
+            base_slot_overrides: dict[tuple[int, str], str] = {}
+            slot_arms: list[tuple[str, dict[tuple[int, str], str]]] = []
+            ctex_warnings: list[str] = []
+            matched_conditional = False
+
+            for s_idx, src_mat in enumerate(
+                tuple(slot.material for slot in obj.material_slots)
+            ):
+                if src_mat is None:
+                    continue
+                base_ov: dict[str, str] = {}
+                apply_section_textures(src_mat, base_ov, ctex_warnings)
+                for prop, p_val in base_ov.items():
+                    base_slot_overrides[(s_idx, prop)] = p_val
+
+                for key, sec_name in json_prop(
+                    src_mat, 'eiem_texture_sections_json', {}
+                ).items():
+                    if not key.startswith('texture.') or sec_name not in cond_by_section:
+                        continue
+                    prop = key.removeprefix('texture.')
+                    for item in cond_by_section[sec_name]:
+                        tex_p = (mod_root / str(item['path'])).resolve()
+                        if not tex_p.is_file():
+                            ctex_warnings.append(
+                                f'{sec_name}: missing conditional texture {tex_p}'
+                            )
+                            continue
+                        final_p, note = ensure_eff_supported_texture(
+                            tex_p, prop, out
+                        )
+                        if note:
+                            ctex_warnings.append(note)
+                        cond_expr = combine_conditions(
+                            item.get('conditions') or ()
+                        )
+                        slot_arms.append((cond_expr, {(s_idx, prop): final_p}))
+                        matched_conditional = True
+
+            if not matched_conditional:
+                continue
+
+            all_arms: list[tuple[str, dict[tuple[int, str], str]]] = []
+            if base_slot_overrides:
+                all_arms.append(('', base_slot_overrides))
+            all_arms.extend(slot_arms)
+
+            partition = _refine_state_partition(
+                [{}],
+                all_arms,
+                switch_domains,
+                efmi_defaults,
+                dynamic_variables,
+                toggle_aliases,
+                persist_variables,
+                float_switch_domains,
+            )
+            flat_ctex = [
+                (box, cell_map)
+                for p_boxes, cell_map in partition
+                for box in p_boxes
+            ]
+            if len(flat_ctex) <= 1 and (not flat_ctex or not flat_ctex[0][0]):
+                continue
+
+            occupied.add(obj)
+            for v_idx, (box, cell_map) in enumerate(flat_ctex):
+                dup = obj.copy()
+                dup.data = obj.data.copy()
+                dup.name = f'{obj.name[:44]}__ctex_{v_idx}'
+                link_col = (
+                    obj.users_collection[0]
+                    if obj.users_collection
+                    else bpy.context.scene.collection
+                )
+                link_col.objects.link(dup)
+                dup.hide_render = False
+                try:
+                    dup.hide_set(False)
+                except RuntimeError:
+                    pass
+
+                by_slot: dict[int, dict[str, str]] = {}
+                for (s_idx, prop), p_val in cell_map.items():
+                    by_slot.setdefault(s_idx, {})[prop] = p_val
+
+                for s_idx, overrides in sorted(by_slot.items()):
+                    src_m = dup.data.materials[s_idx]
+                    if src_m is None:
+                        continue
+                    clone_m = src_m.copy()
+                    clone_m.name = f'{src_m.name[:44]}_CT{v_idx}'
+                    apply_overrides_to_material_clone(clone_m, overrides)
+                    dup.data.materials[s_idx] = clone_m
+                    material_reports.append({
+                        'object': dup.name,
+                        'material_slot': s_idx,
+                        'source_material': src_m.name,
+                        'exported_material': clone_m.name,
+                        'texture_overrides': overrides,
+                        'warnings': list(ctex_warnings),
+                        'passthrough': True,
+                        'conditional_passthrough': True,
+                    })
+                if box:
+                    switchable[dup.name] = _box_to_assignment(box)
+                cond_passthrough_objects.append(dup)
+
+    switch_objects = bound + cond_passthrough_objects
     switch_info = (
         create_efmi_switch_collections(
-            bound,
+            switch_objects,
             switchable,
             use_efmi_color_switches,
             key_swaps,
-            efmi_defaults,
+            efmi_defaults_int,
             switch_overrides,
             addon.validate_switch_key,
             out.name,
@@ -1046,18 +1802,11 @@ def main(argv: list[str] | None = None) -> int:
     sanitize_vertex_groups(bound, arm, official_by_component)
     degenerate_triangle_reports = repair_degenerate_triangles(bound)
 
-    failed_cids = {
-        int(x)
-        for x in json_prop(scene, 'efmi_failed_components_json', [])
-        if isinstance(x, (int, float))
-    }
-    hidden_targets = collect_hidden_targets(
-        mapped_cids, recon_cids, components, failed_cids, find_official
-    )
-    passthrough_objects = []
-    occupied = {official_by_component[int(obj['efmi_component'])] for obj in bound}
-    occupied.update(hidden_targets)
-    if use_efmi_materials and slot_map.get('texture_sections'):
+    passthrough_objects: list[Any] = list(cond_passthrough_objects)
+    if use_efmi_materials and (
+        slot_map.get('texture_sections')
+        or (not use_efmi_switches and cond_tex_sections)
+    ):
         for obj in sorted(bpy.context.scene.objects, key=lambda item: item.name):
             if obj.type != 'MESH' or obj in occupied or 'efmi_component' in obj:
                 continue
@@ -1079,8 +1828,7 @@ def main(argv: list[str] | None = None) -> int:
                 if overrides:
                     clone = source.copy()
                     clone.name = source.name + '_EFMI'
-                    for prop, path in overrides.items():
-                        clone['eiem_texture.' + prop] = path
+                    apply_overrides_to_material_clone(clone, overrides)
                     if not modified and obj.data.users > 1:
                         obj.data = obj.data.copy()
                     obj.data.materials[index] = clone
@@ -1123,8 +1871,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             clone = source.copy()
             clone.name = (source.name + '_EFMI_C' + str(cid))[:60]
-            for prop, path in overrides.items():
-                clone['eiem_texture.' + prop] = path
+            apply_overrides_to_material_clone(clone, overrides)
             if obj.data.users > 1:
                 obj.data = obj.data.copy()
             obj.data.materials[slot_idx] = clone
@@ -1142,22 +1889,76 @@ def main(argv: list[str] | None = None) -> int:
             })
 
     export_objects = bound + hidden_targets + passthrough_objects
+    driven_shape_channels: dict[str, dict[str, Any]] = {}
     for obj in bound:
         if not obj.data.shape_keys:
             continue
         addon.sync_new_shape_controls(obj)
+        key_blocks = obj.data.shape_keys.key_blocks
         for control in obj.data.eiem_shape_controls:
             variable = obj.get('efmi_shapekey_' + control.shape + '_variable')
+            short_var = (
+                str(variable or '').strip().lstrip('$').rsplit('\\', 1)[-1]
+            )
+            spec = shape_specs.get(short_var) if short_var else None
+            if (
+                use_efmi_switches
+                and isinstance(spec, dict)
+                and spec.get('driver_var')
+                and spec.get('driver_values')
+            ):
+                control.enabled = False
+                key_blk = key_blocks.get(control.shape)
+                ch_name = (
+                    addon.shape_channel_name(obj, key_blk)
+                    if key_blk is not None
+                    else str(control.shape)
+                )
+                driven_shape_channels[ch_name] = spec
+                continue
+
+            if isinstance(spec, dict):
+                min_v = spec.get('min_value')
+                max_v = spec.get('max_value')
+                if isinstance(min_v, (int, float)) and math.isfinite(float(min_v)):
+                    control.minimum = float(min_v)
+                if isinstance(max_v, (int, float)) and math.isfinite(float(max_v)):
+                    control.maximum = max(
+                        float(control.minimum) + 1e-4, float(max_v)
+                    )
+
             if variable and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', variable):
                 control.variable = '$efmi_shape_' + variable.lower()
                 control.label = variable
-                value = efmi_defaults.get('$' + variable)
-                if (
-                    value is not None
-                    and control.minimum <= value <= control.maximum
-                ):
-                    control.default = value
+                raw_default = (
+                    spec.get('default_value') if isinstance(spec, dict) else None
+                )
+                if raw_default is None:
+                    cand = efmi_defaults.get('$' + variable)
+                    if (
+                        isinstance(cand, (int, float))
+                        and math.isfinite(float(cand))
+                        and abs(float(cand) - (-9999.0)) > 1e-3
+                    ):
+                        raw_default = float(cand)
+                if raw_default is not None and math.isfinite(float(raw_default)):
+                    control.default = max(
+                        float(control.minimum),
+                        min(float(control.maximum), float(raw_default)),
+                    )
                     control.automatic = False
+                elif isinstance(spec, dict):
+                    control.default = max(
+                        float(control.minimum),
+                        min(float(control.maximum), float(control.default)),
+                    )
+                    control.automatic = False
+
+            key_blk = key_blocks.get(control.shape)
+            if key_blk is not None and not control.automatic:
+                key_blk.slider_min = max(-10.0, float(control.minimum))
+                key_blk.slider_max = min(10.0, float(control.maximum))
+                key_blk.value = float(control.default)
 
     if not export_objects:
         raise RuntimeError(
@@ -1175,11 +1976,6 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(out)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    # ``shared_bone_source_candidates`` intentionally merges donors from every
-    # Mesh on the shared armature. EFMI merged-skeleton slots are stricter: a
-    # vertex group must keep the Component donor that produced its numeric slot.
-    # Scope the addon callback to the object currently being exported and clear
-    # the cached candidates between Mesh writes.
     current_source_object: Any = None
     original_shared_candidates = addon.shared_bone_source_candidates
     original_export_skin_binding = addon.export_skin_binding
@@ -1198,7 +1994,7 @@ def main(argv: list[str] | None = None) -> int:
         return author_slot
 
     def scoped_shared_candidates(armature: Any) -> Any:
-        if current_source_object is not None:
+        if current_source_object is not None and arm is not None:
             return object_bone_source_catalog(
                 current_source_object, arm, addon, slot_donors
             )
@@ -1213,8 +2009,9 @@ def main(argv: list[str] | None = None) -> int:
         independent: bool = False,
     ) -> Any:
         nonlocal current_source_object
-        context = addon._skin_export_context(armature, skin_cache)
-        context.pop('candidates', None)
+        if armature is not None:
+            context = addon._skin_export_context(armature, skin_cache)
+            context.pop('candidates', None)
         current_source_object = obj
         try:
             kwargs: dict[str, Any] = {}
@@ -1276,12 +2073,24 @@ def main(argv: list[str] | None = None) -> int:
     bind_interpolated_channels(
         out, interpolated, eiem_format.read_format3_mesh_resource
     )
+    driven_shape_reports = (
+        bind_switch_driven_shapes_in_ini(
+            out,
+            driven_shape_channels,
+            switch_info,
+            eiem_format.read_format3_mesh_resource,
+        )
+        if driven_shape_channels and switch_info
+        else []
+    )
     report = {
         'bone_slot_map': str(map_path),
         'bindings': bindings,
         'material_assignments': material_reports,
         'transcoded_dds': _TRANSCODED_REPORT,
         'channel_transfers': channel_transfer_reports,
+        'cutout_variants': cutout_reports,
+        'driven_shape_bindings': driven_shape_reports,
         'auto_ttl_donor': auto_ttl_donor_info,
         'skipped_unmodified_targets': skipped_unmodified_targets,
         'skipped_unmapped_components': skipped_unmapped_components,

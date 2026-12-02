@@ -1,0 +1,786 @@
+"""Unit tests for Subsystem C Blender reconstruction, visibility, cutouts, materials, shapes, and static exports."""
+from __future__ import annotations
+
+import itertools
+import json
+from pathlib import Path
+import struct
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+import _bootstrap  # noqa: F401
+import numpy as np
+
+from studio.pipeline.blender.export.conditions import FALSE
+from studio.pipeline.blender.export.conditions import condition_alternatives
+from studio.pipeline.blender.export.conditions import disjoint_condition_boxes
+from studio.pipeline.blender.export.conditions import eval_scalar_expression
+from studio.pipeline.blender.export.conditions import switch_condition_alternatives
+from studio.pipeline.blender.export.cutouts import compute_kept_triangle_mask
+from studio.pipeline.blender.export.cutouts import extract_cutout_plane
+from studio.pipeline.blender.export.cutouts import parse_object_cutout_refs
+from studio.pipeline.blender.export.cutouts import partition_cutout_states
+from studio.pipeline.blender.export.entry import _normalize_color_binding_arms
+from studio.pipeline.blender.export.entry import _refine_state_partition
+from studio.pipeline.blender.export.shape_bindings import bind_switch_driven_shapes_in_ini
+from studio.pipeline.blender.export.shape_bindings import build_switch_driven_value_expr
+from studio.pipeline.blender.export.shape_bindings import extract_shape_control_specs
+from studio.pipeline.blender.export.switches import _infer_mesh_switch_label
+from studio.pipeline.blender.export.switches import object_switch_membership
+from studio.pipeline.blender.export.textures import activate_material_emission
+from studio.pipeline.blender.export.textures import emissive_texture_is_nonblack
+from studio.pipeline.blender.export.textures import material_texture_overrides
+from studio.pipeline.blender.export.textures import resolve_material_slot_for_kind
+from studio.pipeline.blender.export.transfer import collect_hidden_targets
+from studio.pipeline.blender.export.transfer import filter_unmodified_targets
+from studio.pipeline.blender.export.transfer import sanitize_vertex_groups
+from studio.pipeline.blender.reconstruct import coalesce_emissive_overlay_draws
+from studio.pipeline.blender.reconstruct import effective_draw_resources
+from studio.pipeline.blender.reconstruct import extract_float_key_swaps
+from studio.pipeline.blender.reconstruct import extract_persist_variables
+from studio.pipeline.blender.reconstruct import genuine_component_texture_refs
+from studio.pipeline.blender.reconstruct import load_draw_buffers_safe
+from studio.pipeline.efmi.linear_dds import rgba8_unorm_dds
+from studio.pipeline.efmi.model import IniSection
+from studio.pipeline.efmi.model import ResourceDef
+
+
+def _expand_boxes_to_states(
+    boxes: list[dict[str, tuple[int, ...]]],
+    domains: dict[str, list[int]],
+) -> list[tuple[tuple[str, int], ...]]:
+    """Expand Cartesian boxes into concrete state tuples for overlap checking."""
+    vars_sorted = sorted(domains)
+    hits: list[tuple[tuple[str, int], ...]] = []
+    for box in boxes:
+        axes = [box.get(v, tuple(domains[v])) for v in vars_sorted]
+        for combo in itertools.product(*axes):
+            hits.append(tuple(zip(vars_sorted, combo)))
+    return hits
+
+
+class FiniteDomainBooleanSolverTests(unittest.TestCase):
+    """Verify exact, non-overlapping Boolean visibility over finite switch domains."""
+
+    def test_if_elif_or_else_mutual_exclusion_with_two_switches(self) -> None:
+        domains = {'$a': [0, 1, 2], '$b': [0, 1]}
+        branch_if = '$a == 0'
+        branch_elif = '!($a == 0) && ($a == 1 || $b == 1)'
+        branch_else = '!($a == 0) && !($a == 1 || $b == 1)'
+
+        b0 = disjoint_condition_boxes(branch_if, domains)
+        b1 = disjoint_condition_boxes(branch_elif, domains)
+        b2 = disjoint_condition_boxes(branch_else, domains)
+        self.assertIsNotNone(b0)
+        self.assertIsNotNone(b1)
+        self.assertIsNotNone(b2)
+        assert b0 is not None and b1 is not None and b2 is not None
+
+        s0 = _expand_boxes_to_states(b0, domains)
+        s1 = _expand_boxes_to_states(b1, domains)
+        s2 = _expand_boxes_to_states(b2, domains)
+        # No duplicates inside any single branch cover.
+        self.assertEqual(len(s0), len(set(s0)))
+        self.assertEqual(len(s1), len(set(s1)))
+        self.assertEqual(len(s2), len(set(s2)))
+        # Pairwise disjoint and union equals all 6 states in {0,1,2} x {0,1}.
+        self.assertEqual(set(s0) & set(s1), set())
+        self.assertEqual(set(s0) & set(s2), set())
+        self.assertEqual(set(s1) & set(s2), set())
+        self.assertEqual(len(set(s0) | set(s1) | set(s2)), 6)
+
+    def test_unmapped_persist_variable_evaluates_at_default_without_dropping_else(
+        self,
+    ) -> None:
+        domains = {'$primary': [0, 1, 2]}
+        defaults = {'$primary': 0, '$secondary': 0}
+        persist = {'$primary', '$secondary'}
+        dynamic = {'$secondary'}  # Even if written somewhere, persist stays static when unmapped.
+
+        elif_alts = condition_alternatives(
+            '!($primary == 0) && ($primary == 1 || $secondary == 1)',
+            domains,
+            defaults=defaults,
+            dynamic=dynamic,
+            persist_variables=persist,
+        )
+        else_alts = condition_alternatives(
+            '!($primary == 0) && !($primary == 1 || $secondary == 1)',
+            domains,
+            defaults=defaults,
+            dynamic=dynamic,
+            persist_variables=persist,
+        )
+        self.assertEqual(elif_alts, [[('$primary', 1)]])
+        self.assertEqual(else_alts, [[('$primary', 2)]])
+
+    def test_relational_inequalities_and_float_switch_domains(self) -> None:
+        domains = {'$tier': [0, 1, 2, 3], '$opacity': [0, 1, 2, 3, 4]}
+        float_domains = {'$opacity': [1.0, 0.85, 0.7, 0.55, 0.4]}
+        defaults = {'$static_op': 0.8}
+
+        self.assertEqual(
+            condition_alternatives('$tier < 2', domains),
+            [[('$tier', 0)], [('$tier', 1)]],
+        )
+        # Static float `< 1` is tautologically true (`None`), `>= 1` is `FALSE`.
+        self.assertIsNone(
+            condition_alternatives(
+                '$static_op < 1', domains, defaults=defaults
+            )
+        )
+        self.assertEqual(
+            condition_alternatives(
+                '$static_op >= 1', domains, defaults=defaults
+            ),
+            FALSE,
+        )
+        # Float cycle switch `$opacity < 1` selects indices 1..4 (`0.85..0.4`),
+        # while `!($opacity < 1)` selects index 0 (`1.0`).
+        self.assertEqual(
+            condition_alternatives(
+                '$opacity < 1',
+                domains,
+                float_switch_domains=float_domains,
+                compact_boxes=True,
+            ),
+            [[('$opacity', (1, 2, 3, 4))]],
+        )
+        self.assertEqual(
+            condition_alternatives(
+                '!($opacity < 1)',
+                domains,
+                float_switch_domains=float_domains,
+                compact_boxes=True,
+            ),
+            [[('$opacity', 0)]],
+        )
+
+    def test_compound_negation_and_lod_tier_pinning(self) -> None:
+        domains = {'$outfit': [0, 1, 2, 3], '$inner': [0, 1]}
+        alts = condition_alternatives(
+            '!($outfit == 1 || $outfit == 2) && ($inner == 1)',
+            domains,
+            compact_boxes=True,
+        )
+        self.assertEqual(
+            alts,
+            [[('$inner', 1), ('$outfit', (0, 3))]],
+        )
+        # `$mesh_lod` is pinned to LOD0 (`0`), hiding lower LOD1/LOD2 draws.
+        self.assertIsNone(
+            switch_condition_alternatives(
+                {'efmi_conditions': '$mesh_lod == 0'},
+                {},
+                domains,
+                dynamic={'$mesh_lod'},
+            )
+        )
+        self.assertEqual(
+            switch_condition_alternatives(
+                {'efmi_conditions': '$mesh_lod == 1'},
+                {},
+                domains,
+                dynamic={'$mesh_lod'},
+            ),
+            FALSE,
+        )
+
+    def test_runtime_dhash_and_scalar_arithmetic_evaluator(self) -> None:
+        expr = (
+            'DRAW_TYPE % 2 == 0 && ps-t14->Format == DXGI_FORMAT_BC7_UNORM_SRGB '
+            '&& ps-t14->HammingDistance(Filter_Diffuse) <= 6'
+        )
+        self.assertIsNone(condition_alternatives(expr, {'$a': [0, 1]}))
+        val = eval_scalar_expression(
+            '$stocking_opacity / 0.3', {'$stocking_opacity': 0.15}
+        )
+        self.assertAlmostEqual(val or 0.0, 0.5, places=6)
+
+
+class DynamicUvCutoutTests(unittest.TestCase):
+    """Verify DirectX UV cutout sampling, last-write-wins partitioning, and coalescing."""
+
+    def test_extract_cutout_plane_handles_alpha_and_bc7_quantized_zeros(self) -> None:
+        rgba = np.zeros((4, 4, 4), dtype=np.uint8)
+        rgba[:2, :, 3] = 4  # BC7 quantized near-zero alpha
+        rgba[2:, :, 3] = 253
+        plane = extract_cutout_plane(rgba)
+        self.assertTrue(np.array_equal(plane, rgba[..., 3]))
+
+        gray_rgba = np.full((4, 4, 4), 255, dtype=np.uint8)
+        gray_rgba[:, :2, :3] = 0
+        plane_gray = extract_cutout_plane(gray_rgba)
+        self.assertTrue(np.array_equal(plane_gray, gray_rgba[..., 0]))
+
+    def test_compute_kept_triangle_mask_uses_directx_v_flip(self) -> None:
+        # Top half of DirectX texture (py = 0..3, v_dx in [0, 0.5), i.e.
+        # Blender v_bl in (0.5, 1.0]) is discarded (0); bottom half is kept (255).
+        plane = np.zeros((8, 8), dtype=np.uint8)
+        plane[4:, :] = 255
+        tri_uv_blender = np.array(
+            [
+                # Triangle 0 at Blender v ~ 0.8 -> v_dx ~ 0.2 (top half -> culled!)
+                [[0.1, 0.8], [0.3, 0.8], [0.2, 0.9]],
+                # Triangle 1 at Blender v ~ 0.2 -> v_dx ~ 0.8 (bottom half -> kept!)
+                [[0.1, 0.2], [0.3, 0.2], [0.2, 0.1]],
+            ],
+            dtype=np.float32,
+        )
+        keep = compute_kept_triangle_mask(tri_uv_blender, plane)
+        self.assertEqual(keep.tolist(), [False, True])
+
+    def test_partition_cutout_states_last_write_wins_and_drops_fully_culled(
+        self,
+    ) -> None:
+        domains = {'$dress': [0, 1, 2]}
+        tri_uv = np.array(
+            [
+                [[0.2, 0.8], [0.3, 0.8], [0.25, 0.9]],
+                [[0.2, 0.2], [0.3, 0.2], [0.25, 0.1]],
+            ],
+            dtype=np.float32,
+        )
+        half_mask = np.zeros((8, 8), dtype=np.uint8)
+        half_mask[4:, :] = 255
+        zero_mask = np.zeros((8, 8), dtype=np.uint8)
+        masks = {
+            'ResHalfA': half_mask,
+            'ResHalfB': half_mask.copy(),
+            'ResZero': zero_mask,
+        }
+        # Sequential assignments without clearing:
+        # 1. unconditional `ResHalfA`
+        # 2. `if $dress == 1`: `ResHalfB` (identical bitmask -> coalesced with state 0!)
+        # 3. `if $dress == 2`: `ResZero` (100% culled -> state 2 dropped!)
+        cutout_refs = [
+            ([], 'ResHalfA'),
+            (['$dress == 1'], 'ResHalfB'),
+            (['$dress == 2'], 'ResZero'),
+        ]
+        groups = partition_cutout_states(
+            [{}],
+            cutout_refs,
+            tri_uv,
+            lambda r: masks.get(r),
+            domains,
+        )
+        self.assertEqual(len(groups), 1)
+        boxes, keep_mask, res_names = groups[0]
+        self.assertEqual(boxes, [{'$dress': (0, 1)}])
+        assert keep_mask is not None
+        self.assertEqual(keep_mask.tolist(), [False, True])
+        self.assertEqual(set(res_names), {'ResHalfA', 'ResHalfB'})
+
+        obj_props = {
+            'efmi_texture_overrides_json': json.dumps(
+                {'FXMap': {'resource': 'ResHalfA', 'path': 'Textures/fx.dds'}}
+            )
+        }
+        self.assertEqual(parse_object_cutout_refs(obj_props), [([], 'ResHalfA')])
+
+
+class MultiSlotMaterialAndEmissionTests(unittest.TestCase):
+    """Verify multi-slot resolution, emission activation, and state refinement."""
+
+    def test_emissive_slot_resolves_from_scale_prop_and_activates_emission(
+        self,
+    ) -> None:
+        # Official weapon/character donor materials often omit `eiem_texture._EmissionMap`
+        # while retaining `eiem_texture_scale._EmissionMap` and `_UseEmission=0`.
+        mat = {
+            'eiem_texture._BaseMap': 'base.dds',
+            'eiem_texture_scale._EmissionMap': '1,1',
+            'eiem_float._UseEmission': '0',
+            'eiem_keyword._NORMALMAP': '1',
+            'eiem_value4._EmissionColor': '0,0,0,1',
+        }
+        prop, warn = resolve_material_slot_for_kind(
+            'Emissive', mat, Path('glow.dds')
+        )
+        self.assertEqual(prop, '_EmissionMap')
+        self.assertIsNone(warn)
+
+        activate_material_emission(mat)
+        self.assertEqual(mat['eiem_float._UseEmission'], '1')
+        self.assertEqual(mat['eiem_keyword._EMISSION'], '1')
+        self.assertEqual(mat['eiem_value4._EmissionColor'], '1,1,1,1')
+
+    def test_black_vanilla_emissive_dump_is_ignored_while_nonblack_binds(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tex_dir = root / 'Textures'
+            tex_dir.mkdir()
+            black_dds = tex_dir / 'c=0 f=BC7 t=38ca4c71.dds'
+            glow_dds = tex_dir / 'c=0 f=BC7 t=d581b19d.dds'
+            black_dds.write_bytes(
+                rgba8_unorm_dds(np.zeros((4, 4, 4), dtype=np.uint8), srgb=True)
+            )
+            glow_px = np.zeros((4, 4, 4), dtype=np.uint8)
+            glow_px[..., 0] = 200
+            glow_px[..., 3] = 255
+            glow_dds.write_bytes(rgba8_unorm_dds(glow_px, srgb=True))
+
+            self.assertFalse(emissive_texture_is_nonblack(black_dds))
+            self.assertTrue(emissive_texture_is_nonblack(glow_dds))
+
+            donor = {
+                'eiem_texture_scale._EmissionMap': '1,1',
+                'eiem_float._UseEmission': '0',
+            }
+            spec_black, _ = material_texture_overrides(
+                {
+                    'textures': {
+                        'Emissive': {'path': f'Textures/{black_dds.name}'}
+                    }
+                },
+                donor,
+                root,
+                root / 'out',
+            )
+            self.assertNotIn('_EmissionMap', spec_black)
+
+            spec_glow, _ = material_texture_overrides(
+                {
+                    'textures': {
+                        'Emissive': {'path': f'Textures/{glow_dds.name}'}
+                    }
+                },
+                donor,
+                root,
+                root / 'out',
+            )
+            self.assertIn('_EmissionMap', spec_glow)
+
+    def test_2d_highlight_map_never_clobbers_1d_spec_ramp_lut(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hl_2d = root / 'hl_2d.dds'
+            hl_1d = root / 'hl_1d.dds'
+            hl_2d.write_bytes(
+                rgba8_unorm_dds(np.zeros((64, 64, 4), dtype=np.uint8))
+            )
+            hl_1d.write_bytes(
+                rgba8_unorm_dds(np.zeros((4, 128, 4), dtype=np.uint8))
+            )
+            cloth_mat = {'eiem_texture._SpecRampMap': 'lut.png'}
+            face_mat = {'eiem_texture._HighlightMap': 'face_hl.png'}
+
+            prop_cloth, warn_cloth = resolve_material_slot_for_kind(
+                'HighLightMap', cloth_mat, hl_2d
+            )
+            self.assertIsNone(prop_cloth)
+            self.assertIsNotNone(warn_cloth)
+
+            prop_ramp, warn_ramp = resolve_material_slot_for_kind(
+                'HighLightMap', cloth_mat, hl_1d
+            )
+            self.assertEqual(prop_ramp, '_SpecRampMap')
+            self.assertIsNone(warn_ramp)
+
+            prop_face, warn_face = resolve_material_slot_for_kind(
+                'HighLightMap', face_mat, hl_2d
+            )
+            self.assertEqual(prop_face, '_HighlightMap')
+            self.assertIsNone(warn_face)
+
+    def test_state_refinement_handles_compound_and_partial_colour_variants(
+        self,
+    ) -> None:
+        domains = {'$color': [0, 1], '$glow': [0, 1]}
+        raw = {
+            '$color == 1': {'Diffuse': 'ResCol1', 'LightMap': 'ResLight1'},
+            '$glow == 0': {'Emissive': 'ResGlow'},
+        }
+        arms = _normalize_color_binding_arms(raw)
+        part = _refine_state_partition(
+            [{}], arms, domains, {}, set(), {}, set(), {}
+        )
+        by_state: dict[tuple[int, int], dict[str, str]] = {}
+        for boxes, slot_map in part:
+            for st in _expand_boxes_to_states(boxes, domains):
+                key = (dict(st)['$color'], dict(st)['$glow'])
+                self.assertNotIn(key, by_state)
+                by_state[key] = slot_map
+        self.assertEqual(
+            by_state,
+            {
+                (0, 0): {'Emissive': 'ResGlow'},
+                (0, 1): {},
+                (1, 0): {
+                    'Diffuse': 'ResCol1',
+                    'LightMap': 'ResLight1',
+                    'Emissive': 'ResGlow',
+                },
+                (1, 1): {'Diffuse': 'ResCol1', 'LightMap': 'ResLight1'},
+            },
+        )
+
+        class DummyObj(dict):
+            name = 'part'
+
+        obj = DummyObj(
+            efmi_colour_conditions_json=json.dumps(
+                {'$color': [0, 1], '$glow': 0}
+            ),
+        )
+        membership = object_switch_membership(
+            obj, {'part': [('$color', 1)]}, use_colors=True
+        )
+        self.assertEqual(membership, {'$color': (1,), '$glow': (0,)})
+
+
+class ShapeBindingsAndCompilerTests(unittest.TestCase):
+    """Verify shape control specs (`max_value > 1.0`) and Format-3 `[Binding*]` emission."""
+
+    def test_extract_shape_control_specs_sentinel_scale_and_switch_driver(
+        self,
+    ) -> None:
+        parsed = SimpleNamespace(
+            defaults={
+                '$morph_big_weight': -9999,
+                '$Freq_Morph_Big': 0.65,
+                '$jacket_mode': 0,
+            },
+            key_swaps={
+                '$jacket_mode': {'key': 'VK_F1', 'values': [0, 1, 2]},
+            },
+            all_sections=[
+                IniSection(
+                    name='CommandListWatchSlider',
+                    lines=[
+                        'if $morph_big_weight == -9999',
+                        '$morph_big_weight = $Freq_Morph_Big',
+                        'endif',
+                        '$morph_big_weight = $watchSelectedValue * 2',
+                        'post $Freq_Morph_Big = $morph_big_weight',
+                    ],
+                ),
+                IniSection(
+                    name='Present',
+                    lines=[
+                        'if $jacket_mode == 0',
+                        '$anti_clip_weight = 0',
+                        'elif $jacket_mode == 1',
+                        '$anti_clip_weight = 1',
+                        'else',
+                        '$anti_clip_weight = 0.5',
+                        'endif',
+                        'post $Freq_Anti_Clip = $anti_clip_weight',
+                    ],
+                ),
+            ],
+        )
+        specs = extract_shape_control_specs(parsed)
+        self.assertAlmostEqual(specs['Freq_Morph_Big']['max_value'], 2.0)
+        self.assertAlmostEqual(specs['Freq_Morph_Big']['default_value'], 0.65)
+        self.assertEqual(specs['Freq_Anti_Clip']['driver_var'], '$jacket_mode')
+        self.assertEqual(
+            specs['Freq_Anti_Clip']['driver_values'],
+            {'0': 0.0, '1': 1.0, '2': 0.5},
+        )
+        self.assertEqual(
+            build_switch_driven_value_expr(
+                '$switch_abc', {0: 0.0, 1: 1.0, 2: 0.5}
+            ),
+            '($switch_abc == 1) + (($switch_abc == 2) * 0.5)',
+        )
+
+    def test_bind_switch_driven_shapes_in_ini_compiles_with_upstream_format3(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            (pkg / 'meshes').mkdir()
+            mesh_file = pkg / 'meshes' / 'body.effres'
+            mesh_file.write_bytes(b'stub')
+            ini_path = pkg / 'mod.ini'
+            ini_path.write_text(
+                '[Mod]\n'
+                'format=3\n'
+                'id=test_pkg\n'
+                'controls=ini\n'
+                'key_switch_enabled=1\n\n'
+                '[Constants]\n'
+                'persist $switch_1111111111111111=0\n\n'
+                '[KeySwitch0]\n'
+                'label=Jacket\n'
+                'key=CTRL+SHIFT+1\n'
+                'type=cycle\n'
+                '$switch_1111111111111111=0,1\n\n'
+                '[MeshBody]\n'
+                'path=meshes/body.effres\n\n'
+                '[PartBody]\n'
+                'mesh=MeshBody\n'
+                'visible=1\n',
+                encoding='utf-8',
+            )
+            reports = bind_switch_driven_shapes_in_ini(
+                pkg,
+                {
+                    'No_Suit': {
+                        'variable': 'Freq_No_Suit',
+                        'driver_var': '$jacket_mode',
+                        'driver_values': {'0': 0.0, '1': 1.0},
+                    }
+                },
+                [
+                    {
+                        'variable': '$jacket_mode',
+                        'label': 'Jacket',
+                        'values': [0, 1],
+                    }
+                ],
+                lambda _p: {'blend_channels': [('No_Suit', 0, 0, 1)]},
+            )
+            self.assertEqual(len(reports), 1)
+            text = ini_path.read_text(encoding='utf-8')
+            self.assertIn('[ParameterEfmiDriven_Freq_No_Suit]', text)
+            self.assertIn('[BindingEfmiDriven0]', text)
+            self.assertIn('target=shape.weight', text)
+            self.assertIn('value=$efmi_driven_freq_no_suit', text)
+
+            # Verify directly against installed EFF_Blender `author_format3` +
+            # `eff_author_assets.dll` when present on the machine.
+            addon_root = Path(
+                r'C:\Users\26537\AppData\Roaming\Blender Foundation\Blender\5.2\scripts\addons\EFF_Blender'
+            )
+            if (addon_root / 'nativepack' / 'control_program.py').is_file():
+                import sys
+
+                if str(addon_root) not in sys.path:
+                    sys.path.insert(0, str(addon_root))
+                from nativepack import author_format3
+                from nativepack import control_program
+
+                dll = next(
+                    (
+                        p
+                        for p in (
+                            Path('dependencies/eff-native-tools/nativepack/eff_author_assets.dll'),
+                            addon_root.parent.parent / 'EFF_NativeTools' / 'eff_author_assets.dll',
+                        )
+                        if p.is_file()
+                    ),
+                    None,
+                )
+                if dll is not None:
+                    described = control_program.describe(text, library=dll)
+                    params = {
+                        p['variable']: p for p in described.get('parameters', ())
+                    }
+                    self.assertTrue(
+                        params['$efmi_driven_freq_no_suit']['computed']
+                    )
+                    controls = author_format3.read_controls_ini(
+                        pkg, author_format3.read_ini(ini_path), native_library=dll
+                    )
+                    self.assertEqual(len(controls['bindings']), 1)
+                    self.assertEqual(
+                        controls['bindings'][0]['channel'], 'No_Suit'
+                    )
+
+
+class StaticWeaponAndComponentIsolationTests(unittest.TestCase):
+    """Verify static 0-armature decoding, texture isolation, and target helpers."""
+
+    def test_genuine_component_texture_refs_blocks_single_draw_bleed(self) -> None:
+        comp = SimpleNamespace(
+            texture_refs={'Diffuse': 'ResourceBodySkin'},
+            draws=[
+                SimpleNamespace(texture_refs={'Diffuse': 'ResourceBodySkin'}),
+                SimpleNamespace(texture_refs={}),
+            ],
+        )
+        parsed = SimpleNamespace(
+            all_sections=[
+                IniSection(
+                    name='CommandListDrawBody',
+                    lines=['ps-t0 = ResourceBodySkin'],
+                ),
+            ]
+        )
+        self.assertEqual(genuine_component_texture_refs(comp, parsed), {})
+
+        # Genuine hash-based `[TextureOverride_Texture*]` is preserved.
+        parsed_genuine = SimpleNamespace(
+            all_sections=[
+                IniSection(
+                    name='TextureOverride_BodyDiffuse',
+                    kv={'hash': '1234abcd'},
+                    lines=['this = ref ResourceBodySkin'],
+                ),
+            ]
+        )
+        self.assertEqual(
+            genuine_component_texture_refs(comp, parsed_genuine),
+            {'Diffuse': 'ResourceBodySkin'},
+        )
+
+    def test_static_zero_bone_buffers_and_emissive_overlay_coalescing(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ib_file = root / 'ib.buf'
+            vb0_file = root / 'vb0.buf'
+            vb1_file = root / 'vb1.buf'
+            ib_file.write_bytes(struct.pack('<3H', 0, 1, 2))
+            verts = [
+                (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
+                (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
+                (0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
+            ]
+            vb0_file.write_bytes(b''.join(struct.pack('<10f', *v) for v in verts))
+            vb1_file.write_bytes(
+                b''.join(struct.pack('<2f', 0.25, 0.75) for _ in range(3))
+            )
+
+            parsed = SimpleNamespace(
+                defaults={'$bones_count': 0},
+                dynamic_variables=set(),
+                resources={
+                    'ResIB': ResourceDef(
+                        name='ResIB',
+                        filename='ib.buf',
+                        format='DXGI_FORMAT_R16_UINT',
+                        stride=6,
+                    ),
+                    'ResVB0': ResourceDef(
+                        name='ResVB0', filename='vb0.buf', stride=40
+                    ),
+                    'ResVB1': ResourceDef(
+                        name='ResVB1', filename='vb1.buf', stride=8
+                    ),
+                },
+                all_sections=[
+                    IniSection(
+                        name='CustomShader_WeaponEmissive',
+                        lines=['ps-t62 = ref ResGlow'],
+                    )
+                ],
+            )
+            comp = SimpleNamespace(
+                component_id=0,
+                resources={
+                    'ib': 'ResIB',
+                    'vb0': 'ResVB0',
+                    'vb1': 'ResVB1',
+                    'vb2': 'ResVB0',
+                },
+                draws=[
+                    SimpleNamespace(
+                        first=0,
+                        count=3,
+                        mesh_name='Component0',
+                        conditions=[],
+                        resources={},
+                        texture_refs={'Diffuse': 'ResDiff'},
+                    ),
+                    SimpleNamespace(
+                        first=0,
+                        count=3,
+                        mesh_name='CustomShader_WeaponEmissive',
+                        conditions=[],
+                        resources={},
+                        texture_refs={},
+                    ),
+                ],
+            )
+            eff_res = effective_draw_resources(root, parsed, comp, comp.draws[0])
+            self.assertNotIn('vb2', eff_res)
+            decoded = load_draw_buffers_safe(root, parsed, eff_res)
+            self.assertEqual(decoded['blend_mode'], 'static')
+            self.assertEqual(len(decoded['positions']), 3)
+
+            kept, extra_emissive = coalesce_emissive_overlay_draws(comp, parsed)
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(extra_emissive, {0: {'Emissive': 'ResGlow'}})
+
+    def test_zero_armature_sanitize_and_hidden_target_deduplication(self) -> None:
+        groups = [SimpleNamespace(name='vg_0')]
+
+        class DummyVertexGroups(list):
+            pass
+
+        vgs = DummyVertexGroups(groups)
+        obj = SimpleNamespace(name='static_wpn', vertex_groups=vgs)
+        reports = sanitize_vertex_groups([obj], None, {})
+        self.assertEqual(len(obj.vertex_groups), 0)
+        self.assertEqual(reports[0]['removed_groups'], ['vg_0'])
+
+        off_sight = SimpleNamespace(name='S_wpn_02_lod0', hide_render=False)
+        off_multi = SimpleNamespace(name='S_chr_body_lod0', hide_render=False)
+        components = {
+            0: {'mesh': 'S_chr_body_lod0.mesh', 'ib_skip_only': False},
+            1: {'mesh': 'S_chr_body_lod0.mesh', 'ib_skip_only': False},
+            1000: {'mesh': 'S_wpn_02_lod0.mesh', 'ib_skip_only': True},
+        }
+        lookup = {
+            'S_wpn_02_lod0': off_sight,
+            'S_chr_body_lod0': off_multi,
+        }
+        # Component 0 is reconstructed, Component 1 shares `S_chr_body_lod0` ->
+        # `off_multi` must NOT be added to `hidden_targets`, while `off_sight` is!
+        hidden = collect_hidden_targets(
+            {0, 1, 1000}, {0}, components, set(), lambda tok: lookup[tok]
+        )
+        self.assertEqual(hidden, [off_sight])
+        self.assertTrue(off_sight.hide_render)
+        self.assertFalse(off_multi.hide_render)
+
+    def test_cutout_applied_object_preserved_and_float_persist_extractors(
+        self,
+    ) -> None:
+        class CutoutObj(dict):
+            name = 'body_cut'
+            hide_render = False
+            data = SimpleNamespace(polygons=[1, 2])
+
+        cut_obj = CutoutObj(efmi_cutout_applied=True)
+        off = SimpleNamespace(name='body_lod0', data=cut_obj.data)
+        kept, skipped = filter_unmodified_targets(
+            [cut_obj],
+            lambda o: o.name,
+            lambda _t: off,
+            {},
+            {'body_cut': 1.0},
+            {},
+        )
+        self.assertEqual(kept, [cut_obj])
+        self.assertEqual(skipped, [])
+
+        parsed = SimpleNamespace(
+            persist_variables=set(),
+            float_key_swaps={},
+            key_swaps={},
+            all_sections=[
+                IniSection(
+                    name='Constants',
+                    lines=['global persist $flag_a = 1', 'global $temp_b = 0'],
+                ),
+                IniSection(
+                    name='KeyOpacity',
+                    kv={'key': 'VK_F2'},
+                    lines=['$opacity_cycle = 1.0, 0.7, 0.4'],
+                ),
+            ],
+        )
+        self.assertEqual(extract_persist_variables(parsed), ['$flag_a'])
+        self.assertEqual(
+            extract_float_key_swaps(parsed),
+            {'$opacity_cycle': [1.0, 0.7, 0.4]},
+        )
+        self.assertEqual(
+            _infer_mesh_switch_label(
+                {0: [{'efmi_mesh_name': '89abcdef-JacketCoat'}]}
+            ),
+            'JacketCoat',
+        )
+
+
+if __name__ == '__main__':
+    unittest.main()

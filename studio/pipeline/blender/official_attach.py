@@ -1,5 +1,8 @@
 """Import an official EFF package into a reconstructed EFMI scene and attach its armature.
 
+Supports both skinned character packages (1 ``ARMATURE``) and static 0-armature
+weapon/prop packages (``MeshS_*`` / ``RenderS_*`` with empty bone palettes).
+
 Run:
 blender -b input.blend -noaudio --python studio/pipeline/blender/official_attach.py -- <eff_package> <bone_slot_map_json> <out_report> [out_blend]
 """
@@ -40,8 +43,20 @@ def _mesh_objects_by_token(bpy: Any, token: str) -> list[Any]:
     ]
 
 
+def _slot_map_is_static(slot_map: dict[str, Any]) -> bool:
+    if slot_map.get('is_static_package'):
+        return True
+    comps = slot_map.get('components') or {}
+    if not comps:
+        return int(slot_map.get('total_slots', 0)) == 0
+    return all(
+        int(c.get('palette_count', len(c.get('slots', {})))) == 0
+        for c in comps.values()
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Import the official EFF package and attach its armature to EFMI meshes."""
+    """Import the official EFF package and attach its armature (if skinned)."""
     import bpy
     from mathutils import kdtree
 
@@ -63,6 +78,7 @@ def main(argv: list[str] | None = None) -> int:
 
     slot_map = json.loads(map_path.read_text(encoding='utf-8'))
     components = {int(k): v for k, v in slot_map['components'].items()}
+    is_static = _slot_map_is_static(slot_map)
     start = time.time()
 
     recon = {
@@ -75,13 +91,18 @@ def main(argv: list[str] | None = None) -> int:
         directory=str(package), clean=False, include_physics=False
     )
     armatures = [o for o in bpy.data.objects if o.type == 'ARMATURE']
-    if len(armatures) != 1:
+    armature: Any = None
+    bone_names: set[str] = set()
+    if len(armatures) == 1:
+        armature = armatures[0]
+        bone_names = {b.name for b in armature.data.bones}
+        print('ARMATURE', armature.name, 'bones', len(bone_names))
+    elif len(armatures) == 0 and is_static:
+        print('ARMATURE None (static 0-bone package)')
+    else:
         raise RuntimeError(
             f'expected one official armature, got {len(armatures)}'
         )
-    armature = armatures[0]
-    bone_names = {b.name for b in armature.data.bones}
-    print('ARMATURE', armature.name, 'bones', len(bone_names))
 
     results: list[dict[str, Any]] = []
     missing_report: dict[str, list[str]] = {}
@@ -99,8 +120,6 @@ def main(argv: list[str] | None = None) -> int:
             })
             continue
         off = officials[0]
-        # Use the first reconstructed object for the component only as a coarse
-        # geometry check.
         ef = next(
             (
                 o
@@ -140,6 +159,18 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError:
             pass
         vgroups = [g.name for g in obj.vertex_groups]
+        if armature is None:
+            results.append({
+                'object': obj.name,
+                'component': int(obj['efmi_component']),
+                'vertices': len(obj.data.vertices),
+                'vertex_groups': len(vgroups),
+                'missing_bones': 0,
+                'mean_displacement': 0.0,
+                'p95_displacement': 0.0,
+                'max_displacement': 0.0,
+            })
+            continue
         missing = sorted(set(vgroups) - bone_names)
         if missing:
             missing_report[obj.name] = missing
@@ -158,26 +189,29 @@ def main(argv: list[str] | None = None) -> int:
             'vertices': len(before),
             'vertex_groups': len(vgroups),
             'missing_bones': len(missing),
-            'mean_displacement': float(delta.mean()),
-            'p95_displacement': float(np.percentile(delta, 95)),
-            'max_displacement': float(delta.max()),
+            'mean_displacement': float(delta.mean()) if len(delta) else 0.0,
+            'p95_displacement': float(np.percentile(delta, 95))
+            if len(delta)
+            else 0.0,
+            'max_displacement': float(delta.max()) if len(delta) else 0.0,
         })
         print(
             'DEFORM',
             obj.name,
             'mean',
-            delta.mean(),
+            delta.mean() if len(delta) else 0.0,
             'p95',
-            np.percentile(delta, 95),
+            np.percentile(delta, 95) if len(delta) else 0.0,
             'max',
-            delta.max(),
+            delta.max() if len(delta) else 0.0,
         )
 
     report = {
         'package': str(package),
         'bone_slot_map': str(map_path),
-        'armature': armature.name,
-        'bone_count': len(armature.data.bones),
+        'armature': armature.name if armature is not None else None,
+        'bone_count': len(armature.data.bones) if armature is not None else 0,
+        'is_static': armature is None,
         'reconstruction_objects': len(recon),
         'missing_vertex_group_bones': missing_report,
         'official_geometry_nearest_comparison': comparisons,

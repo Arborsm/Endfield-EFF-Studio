@@ -10,15 +10,40 @@ try:
 except ImportError:  # pragma: no cover - imported outside Blender
     bpy = None  # type: ignore[assignment]
 
-from studio.core.effkeys import (
-    allocate_switch_key,
-    allocate_switch_label,
-    switch_order,
+from studio.core.effkeys import allocate_switch_key
+from studio.core.effkeys import allocate_switch_label
+from studio.core.effkeys import switch_order
+from studio.pipeline.efmi.switch_states import intersect_switch_conditions
+from studio.pipeline.efmi.switch_states import switch_states
+
+_GENERIC_VAR_RE = re.compile(
+    r'^\$?(?:toggle|swapkey|switch|key|part|opt|option)_?\d+$',
+    re.IGNORECASE,
 )
-from studio.pipeline.efmi.switch_states import (
-    intersect_switch_conditions,
-    switch_states,
+_GENERIC_MESH_RE = re.compile(
+    r'^(?:component\d*|[0-9a-f]{6,10}(?:-\d+)*|draw\d*|mesh\d*|part\d*)$',
+    re.IGNORECASE,
 )
+
+
+def _infer_mesh_switch_label(states_by_value: dict[int, list[Any]]) -> str:
+    """Infer a concise human label from controlled draw mesh names when generic."""
+    seen: list[str] = []
+    for value in sorted(states_by_value):
+        for obj in states_by_value[value]:
+            raw = str(obj.get('efmi_mesh_name', '') or '').strip()
+            raw = re.sub(r'^[0-9a-f]{6,10}(?:-\d+)*[._-]?', '', raw, flags=re.I)
+            raw = re.sub(r'^CommandList(?:_Draw_)?', '', raw, flags=re.I)
+            raw = raw.strip(' _.-')
+            if not raw or _GENERIC_MESH_RE.fullmatch(raw):
+                continue
+            if raw.casefold() not in {s.casefold() for s in seen}:
+                seen.append(raw)
+    if not seen:
+        return ''
+    if len(seen) == 1:
+        return seen[0][:28]
+    return '/'.join(seen[:2])[:28]
 
 
 def object_switch_membership(
@@ -27,12 +52,13 @@ def object_switch_membership(
     use_colors: bool,
 ) -> dict[str, tuple[int, ...]] | None:
     """Intersect draw and colour switch conditions for ``obj``."""
-    conditions = list(switchable.get(obj.name, ()))
+    conditions: list[tuple[str, Any]] = list(switchable.get(obj.name, ()))
     if use_colors:
         if obj.get('efmi_colour_conditions_json'):
-            conditions.extend(
-                json.loads(obj['efmi_colour_conditions_json']).items()
-            )
+            for var, vals in json.loads(
+                obj['efmi_colour_conditions_json']
+            ).items():
+                conditions.append((str(var), vals))
         elif obj.get('efmi_colour_variable'):
             conditions.append((
                 str(obj['efmi_colour_variable']),
@@ -100,8 +126,13 @@ def create_efmi_switch_collections(
             override.get('key') or info.get('key', ''), used_keys, validate_key
         )
         raw_label = str(
-            override.get('label') or override.get('name') or ''
+            override.get('label')
+            or override.get('name')
+            or info.get('label')
+            or ''
         ).strip()
+        if not raw_label and _GENERIC_VAR_RE.fullmatch(variable):
+            raw_label = _infer_mesh_switch_label(states_by_value)
         raw_label = re.sub(r'[\r\n=]+', ' ', raw_label).strip()
         label = col_name = allocate_switch_label(
             variable, bpy.data.collections, raw_label
