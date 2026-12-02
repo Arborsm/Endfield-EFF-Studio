@@ -12,16 +12,14 @@
  * between segments are preserved.
  */
 const WINDOWS_WEBVIEW =
-    typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
+  typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
 
 export function studioFileUrl(rootId: string, relativePath: string): string {
-    const segments = relativePath
-        .split(/[\\/]+/)
-        .filter((segment) => segment.length > 0)
-        .map(encodeURIComponent)
-        .join('/');
-    const origin = WINDOWS_WEBVIEW
-        ? 'http://studiofs.localhost'
-        : 'studiofs://localhost';
-    return `${origin}/${encodeURIComponent(rootId)}/${segments}`;
+  const segments = relativePath
+    .split(/[\\/]+/)
+    .filter((segment) => segment.length > 0)
+    .map(encodeURIComponent)
+    .join('/');
+  const origin = WINDOWS_WEBVIEW ? 'http://studiofs.localhost' : 'studiofs://localhost';
+  return `${origin}/${encodeURIComponent(rootId)}/${segments}`;
 }

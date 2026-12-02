@@ -4,68 +4,102 @@
  * since the startup fs.roots notification may fire before the webview
  * attaches its listener.
  */
-import { call, onAnyNotification } from './client';
-import { useAppStore, type AppInfo, type FsRoot } from '../stores/appStore';
-import { useJobStore } from '../stores/jobStore';
-import { initDownloadStore } from '../stores/downloadStore';
 import { applyLanguage, toBackendLanguage } from '../i18n';
+import { useAppStore, type FsRoot } from '../stores/appStore';
+import { initDownloadStore } from '../stores/downloadStore';
+import { useJobStore } from '../stores/jobStore';
+import { call, onAnyNotification } from './client';
 
 let booted = false;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object';
+}
+
 export async function bootstrapRpc(): Promise<void> {
-    if (booted) return;
-    booted = true;
-    const app = useAppStore.getState;
-    const jobs = useJobStore.getState;
+  if (booted) {
+    return;
+  }
+  booted = true;
+  const app = useAppStore.getState;
+  const jobs = useJobStore.getState;
 
-    onAnyNotification((method, params) => {
-        const p = (params ?? {}) as Record<string, never>;
-        switch (method) {
-            case 'fs.roots':
-                app().setRoots((p as unknown as { roots: FsRoot[] }).roots ?? []);
-                break;
-            case 'settings.changed': {
-                const nextSettings = (p as unknown as { settings: Record<string, unknown> }).settings ?? {};
-                app().setSettings(nextSettings);
-                const lang = typeof nextSettings.language === 'string' ? nextSettings.language : undefined;
-                applyLanguage(lang);
-                void call('app.setLanguage', { language: toBackendLanguage(lang) }).catch(() => undefined);
-                break;
-            }
-            case 'job.progress':
-                jobs().upsertJob({ jobId: p.jobId as unknown as string, status: 'running', progress: p });
-                break;
-            case 'job.log':
-                jobs().appendLogs(p.jobId as unknown as string, (p as unknown as { lines: string[] }).lines ?? []);
-                break;
-            case 'job.done':
-                jobs().upsertJob({
-                    jobId: p.jobId as unknown as string,
-                    status: (p as unknown as { status: 'done' | 'error' | 'cancelled' }).status,
-                    error: (p as unknown as { error?: string }).error,
-                    artifacts: (p as unknown as { artifacts?: Record<string, string> }).artifacts,
-                    progress: (p as unknown as { progress?: Record<string, unknown> }).progress,
-                });
-                break;
-        }
-    });
-
-    try {
-        const [info, settings, roots] = await Promise.all([
-            call<AppInfo>('app.info'),
-            call<{ settings: Record<string, unknown> }>('settings.get'),
-            call<{ roots: FsRoot[] }>('fs.roots'),
-        ]);
-        app().setInfo(info);
-        app().setSettings(settings.settings);
-        app().setRoots(roots.roots);
-        const lang = settings.settings.language as string | undefined;
+  onAnyNotification((method, params) => {
+    const p = isRecord(params) ? params : {};
+    switch (method) {
+      case 'fs.roots': {
+        const roots = Array.isArray(p.roots) ? (p.roots as FsRoot[]) : [];
+        app().setRoots(roots);
+        break;
+      }
+      case 'settings.changed': {
+        const nextSettings = isRecord(p.settings) ? p.settings : {};
+        app().setSettings(nextSettings);
+        const lang =
+          typeof nextSettings.language === 'string' ? nextSettings.language : undefined;
         applyLanguage(lang);
-        await call('app.setLanguage', { language: toBackendLanguage(lang) }).catch(() => undefined);
-        app().setBackendState('ready');
-        initDownloadStore();
-    } catch (error) {
-        console.error('backend bootstrap failed', error);
-        app().setBackendState('degraded');
+        void call('app.setLanguage', { language: toBackendLanguage(lang) }).catch(
+          () => undefined,
+        );
+        break;
+      }
+      case 'job.progress': {
+        if (typeof p.jobId === 'string') {
+          jobs().upsertJob({ jobId: p.jobId, status: 'running', progress: p });
+        }
+        break;
+      }
+      case 'job.log': {
+        if (typeof p.jobId === 'string') {
+          const lines = Array.isArray(p.lines)
+            ? p.lines.filter((line): line is string => typeof line === 'string')
+            : [];
+          jobs().appendLogs(p.jobId, lines);
+        }
+        break;
+      }
+      case 'job.done': {
+        if (typeof p.jobId === 'string') {
+          const status =
+            p.status === 'done' || p.status === 'error' || p.status === 'cancelled'
+              ? p.status
+              : 'done';
+          jobs().upsertJob({
+            jobId: p.jobId,
+            status,
+            error: typeof p.error === 'string' ? p.error : undefined,
+            artifacts: isRecord(p.artifacts)
+              ? (p.artifacts as Record<string, string>)
+              : undefined,
+            progress: isRecord(p.progress) ? p.progress : undefined,
+          });
+        }
+        break;
+      }
     }
+  });
+
+  try {
+    const [info, settings, roots] = await Promise.all([
+      call('app.info'),
+      call('settings.get'),
+      call('fs.roots'),
+    ]);
+    app().setInfo(info);
+    app().setSettings(settings.settings);
+    app().setRoots(roots.roots);
+    const lang =
+      typeof settings.settings.language === 'string'
+        ? settings.settings.language
+        : undefined;
+    applyLanguage(lang);
+    await call('app.setLanguage', { language: toBackendLanguage(lang) }).catch(
+      () => undefined,
+    );
+    app().setBackendState('ready');
+    initDownloadStore();
+  } catch (error) {
+    console.error('backend bootstrap failed', error);
+    app().setBackendState('degraded');
+  }
 }

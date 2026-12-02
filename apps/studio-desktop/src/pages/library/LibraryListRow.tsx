@@ -1,0 +1,258 @@
+/** Virtualized 7-column list row for the unified EFF / EFMI / BEM Mod Library. */
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Menu,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
+  Spinner,
+} from '@fluentui/react-components';
+import {
+  ConvertIcon,
+  ExternalLinkIcon,
+  FolderIcon,
+  KeyIcon,
+  SlidersIcon,
+  TrashIcon,
+  ViewerIcon,
+} from '../../components/Icons';
+import { StatusPill } from '../../components/StudioPrimitives';
+import { studioFileUrl } from '../../files/studioFileUrl';
+import { hasBemPresetOptions, type LibraryItem } from './libraryTypes';
+
+function ListThumb({ url, onClick }: { url: string | null; onClick: () => void }) {
+  const [err, setErr] = useState(false);
+
+  useEffect(() => {
+    setErr(false);
+  }, [url]);
+
+  if (!url || err) {
+    return (
+      <div
+        style={{
+          width: 42,
+          height: 42,
+          borderRadius: 7,
+          backgroundColor: 'var(--studio-card-subtle)',
+          border: '1px solid var(--studio-border)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: 'var(--studio-text-muted)',
+        }}
+      >
+        <FolderIcon size={16} />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={url}
+      alt=""
+      loading="lazy"
+      onError={() => setErr(true)}
+      onClick={onClick}
+      style={{
+        width: 42,
+        height: 42,
+        borderRadius: 7,
+        border: '1px solid var(--studio-border)',
+        objectFit: 'cover',
+        objectPosition: '50% 18%',
+        cursor: 'pointer',
+        display: 'block',
+      }}
+    />
+  );
+}
+
+export function LibraryListRow({
+  item,
+  charLabel,
+  rowIndex,
+  startOffset,
+  pending,
+  onToggle,
+  onPreview3d,
+  onKeybind,
+  onOpenBemOptions,
+  onSendToConvert,
+  onOpenDir,
+  onDelete,
+  onLightbox,
+}: {
+  item: LibraryItem;
+  charLabel: string;
+  rowIndex: number;
+  startOffset: number;
+  pending: boolean;
+  onToggle: () => void;
+  onPreview3d: () => void;
+  onKeybind?: () => void;
+  onOpenBemOptions?: () => void;
+  onSendToConvert: (targetEco: 'eff' | 'bem') => void;
+  onOpenDir: () => void;
+  onDelete: () => void;
+  onLightbox: (url: string) => void;
+}) {
+  const { t } = useTranslation();
+  const previewUrl = item.preview
+    ? studioFileUrl(item.preview.rootId, item.preview.relativePath)
+    : null;
+  const fullUrl = item.previewFull
+    ? studioFileUrl(item.previewFull.rootId, item.previewFull.relativePath)
+    : previewUrl;
+  const hasBemOpts = item.ecosystem === 'bem' && hasBemPresetOptions(item);
+
+  const statusPill =
+    item.ecosystem === 'eff' ? (
+      <StatusPill
+        tone={item.enabled ? 'success' : item.inActiveDir ? 'warning' : 'neutral'}
+      >
+        {item.enabled
+          ? t('library.active', '已激活')
+          : item.inActiveDir
+            ? t('library.inMods', '已安装')
+            : t('library.archived', '已归档')}
+      </StatusPill>
+    ) : (
+      <StatusPill tone={item.enabled ? 'success' : 'neutral'}>
+        {item.enabled ? t('library.active', '已激活') : t('loader.disabled', '已停用')}
+      </StatusPill>
+    );
+
+  return (
+    <div
+      className="lib-list-row"
+      style={{
+        transform: `translateY(${startOffset}px)`,
+        backgroundColor: item.enabled
+          ? 'rgba(16, 185, 129, 0.06)'
+          : rowIndex % 2 === 1
+            ? 'var(--studio-card-subtle)'
+            : undefined,
+      }}
+    >
+      <div>
+        <ListThumb
+          url={previewUrl}
+          onClick={() => {
+            if (fullUrl) {
+              onLightbox(fullUrl);
+            }
+          }}
+        />
+      </div>
+      <div className="lib-ellipsis" title={charLabel}>
+        <span style={{ fontSize: 12.5 }}>{charLabel}</span>
+      </div>
+      <div className="lib-ellipsis" title={item.name}>
+        <span style={{ fontSize: 12.5, fontWeight: 600 }}>{item.name}</span>
+      </div>
+      <div style={{ display: 'flex', gap: 4, alignItems: 'center', minWidth: 0 }}>
+        {statusPill}
+      </div>
+      <div className="lib-tabular" style={{ fontSize: 12 }}>
+        {item.switchCount || '—'}
+      </div>
+      <div className="lib-tabular" style={{ fontSize: 12 }}>
+        {item.sizeMb.toFixed(1)} MB
+      </div>
+      <div style={{ display: 'flex', gap: 5, alignItems: 'center', whiteSpace: 'nowrap' }}>
+        <button
+          type="button"
+          className="lib-toggle-btn"
+          data-active={item.enabled}
+          disabled={pending}
+          style={{ flex: 'none', minWidth: 66 }}
+          onClick={onToggle}
+        >
+          {pending ? (
+            <Spinner size="extra-tiny" />
+          ) : item.enabled ? (
+            t('library.deactivate', '停用')
+          ) : (
+            t('library.activate', '激活')
+          )}
+        </button>
+        <button
+          type="button"
+          className="lib-icon-action"
+          onClick={onPreview3d}
+          title={t('library.preview3d', '在 3D 查看器中打开')}
+          aria-label={t('library.preview3d', '在 3D 查看器中打开')}
+        >
+          <ViewerIcon size={14} />
+        </button>
+        {item.ecosystem === 'eff' ? (
+          <button
+            type="button"
+            className="lib-icon-action"
+            disabled={item.switchCount <= 0}
+            onClick={onKeybind}
+            title={t('library.keybinds', '键位')}
+            aria-label={t('library.keybinds', '键位')}
+          >
+            <KeyIcon size={14} />
+          </button>
+        ) : item.ecosystem === 'bem' ? (
+          <button
+            type="button"
+            className="lib-icon-action"
+            disabled={!hasBemOpts}
+            onClick={onOpenBemOptions}
+            title={t('bem.optionsBtn', '选项')}
+            aria-label={t('bem.optionsBtn', '选项')}
+          >
+            <SlidersIcon size={14} />
+          </button>
+        ) : (
+          <Menu>
+            <MenuTrigger disableButtonEnhancement>
+              <button
+                type="button"
+                className="lib-icon-action"
+                title={t('home.goConvert', '转换')}
+                aria-label={t('home.goConvert', '转换')}
+              >
+                <ConvertIcon size={14} />
+              </button>
+            </MenuTrigger>
+            <MenuPopover>
+              <MenuList>
+                <MenuItem onClick={() => onSendToConvert('eff')}>
+                  {t('efmi.convertToEff', '发送到 EFF 转换工作台')}
+                </MenuItem>
+                <MenuItem onClick={() => onSendToConvert('bem')}>
+                  {t('efmi.convertToBem', '转换为 BEM')}
+                </MenuItem>
+              </MenuList>
+            </MenuPopover>
+          </Menu>
+        )}
+        <button
+          type="button"
+          className="lib-icon-action"
+          disabled={!item.path}
+          onClick={onOpenDir}
+          title={t('library.openDir', '打开目录')}
+          aria-label={t('library.openDir', '打开目录')}
+        >
+          <ExternalLinkIcon size={14} />
+        </button>
+        <button
+          type="button"
+          className="lib-icon-action"
+          onClick={onDelete}
+          title={t('library.deleteTitle', '删除')}
+          aria-label={t('library.deleteTitle', '删除')}
+        >
+          <TrashIcon size={14} />
+        </button>
+      </div>
+    </div>
+  );
+}
