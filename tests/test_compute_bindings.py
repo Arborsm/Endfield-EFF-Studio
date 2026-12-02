@@ -1,3 +1,4 @@
+"""Unit tests for EFMI compute shader buffer binding extraction."""
 import unittest
 
 from studio.pipeline.efmi.texture_selectors import compute_bindings_at_run

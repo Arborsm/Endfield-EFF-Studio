@@ -7,14 +7,16 @@ script, not a shipped pipeline component.
 """
 from __future__ import annotations
 
-import re
-import sys
 from collections import Counter, defaultdict
 from pathlib import Path
+import re
+import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-from studio.pipeline.efmi.texture_heuristics import official_suffix_role
+from studio.pipeline.efmi.texture_heuristics import official_suffix_role  # noqa: E402
 
 ROOT = Path('inputs/eff-character-sources')
 

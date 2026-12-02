@@ -105,7 +105,7 @@ def apply_ib_skip_components(root: Path, ini_path: Path, sections: list[IniSecti
         try:
             _, sib_sections = parse_ini(sib)
             skip_section_sources.extend(sib_sections)
-        except Exception:
+        except (OSError, UnicodeError, ValueError):
             continue
     for ssec in skip_section_sources:
         if not ssec.name.lower().startswith('textureoverride'):

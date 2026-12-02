@@ -1,3 +1,4 @@
+"""Unit tests for interactive toggle-panel cycle extraction."""
 import unittest
 
 from studio.pipeline.efmi.model import IniSection

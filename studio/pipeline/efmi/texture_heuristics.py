@@ -1,8 +1,10 @@
 """Texture format and semantic classification heuristics for EFMI resources."""
 from __future__ import annotations
 
-import re
 from pathlib import Path
+import re
+import subprocess
+import tempfile
 
 import numpy as np
 
@@ -78,12 +80,13 @@ class TextureKindInference:
 
     def dds_dims(self, path: Path) -> tuple[int, int]:
         try:
-            hdr = path.open('rb').read(20)
+            with path.open('rb') as stream:
+                hdr = stream.read(20)
             if len(hdr) >= 20 and hdr[:4] == b'DDS ':
                 h = int.from_bytes(hdr[12:16], 'little')
                 w = int.from_bytes(hdr[16:20], 'little')
                 return w, h
-        except Exception:
+        except OSError:
             pass
         return 0, 0
 
@@ -95,7 +98,7 @@ class TextureKindInference:
                 td = DependencyResolver(data_root(), interactive=False, assume_yes=False, allow_download=False).find_eff_native_tools()
                 if td and (td / 'nativepack' / 'texconv.exe').is_file():
                     found = (td / 'nativepack' / 'texconv.exe').resolve()
-            except Exception:
+            except (ImportError, OSError, RuntimeError, ValueError):
                 found = None
             self._texconv_bin.append(found)
         return self._texconv_bin[0]
@@ -108,7 +111,6 @@ class TextureKindInference:
         res_stats: tuple[float, float, float, float] | None = None
         tc = self._get_texconv()
         if tc is not None and path.is_file():
-            import subprocess, tempfile
             try:
                 with tempfile.TemporaryDirectory() as td:
                     subprocess.run(
@@ -128,7 +130,7 @@ class TextureKindInference:
                             alpha_mean = float(alpha.mean())
                             trans_alpha_ratio = float((alpha < 0.05).mean())
                             res_stats = (rgb_mean_max, nonzero_ratio, alpha_mean, trans_alpha_ratio)
-            except Exception:
+            except (OSError, subprocess.SubprocessError, ValueError):
                 res_stats = None
         self._srgb_stats_cache[key] = res_stats
         return res_stats
@@ -142,13 +144,13 @@ class TextureKindInference:
         tc = self._get_texconv()
         if tc is not None and path.is_file():
             try:
-                hdr = path.open('rb').read(148)
-            except Exception:
+                with path.open('rb') as stream:
+                    hdr = stream.read(148)
+            except OSError:
                 hdr = b''
             if len(hdr) >= 128 and hdr[:4] == b'DDS ':
                 orig_w = int.from_bytes(hdr[16:20], 'little')
                 orig_h = int.from_bytes(hdr[12:16], 'little')
-                import subprocess, tempfile
                 try:
                     with tempfile.TemporaryDirectory() as td:
                         subprocess.run(
@@ -162,7 +164,7 @@ class TextureKindInference:
                             if len(raw) >= hdr_len + 32 * 32 * 4 and raw[:4] == b'DDS ':
                                 px = np.frombuffer(raw[hdr_len:hdr_len + 32 * 32 * 4], dtype=np.uint8).reshape((32, 32, 4)).copy()
                                 result = (orig_w, orig_h, px)
-                except Exception:
+                except (OSError, subprocess.SubprocessError, ValueError):
                     result = None
         self._pixels_cache[key] = result
         return result
@@ -282,7 +284,8 @@ class TextureKindInference:
             # Peek actual DDS DXGI header when filename lacks format tags
             if fpath and fpath.is_file() and fpath.suffix.lower() == '.dds':
                 try:
-                    hdr = fpath.open('rb').read(148)
+                    with fpath.open('rb') as stream:
+                        hdr = stream.read(148)
                     if len(hdr) >= 128 and hdr[:4] == b'DDS ':
                         fourcc = hdr[84:88]
                         if fourcc in (b'ATI2', b'BC5U', b'BC5S'):
@@ -297,6 +300,6 @@ class TextureKindInference:
                                 comp_m = re.search(r'components-([\d-]+)', fname)
                                 if not (comp_m and len(comp_m.group(1).split('-')) >= 4):
                                     return self._classify_linear_dds(fpath)
-                except Exception:
+                except OSError:
                     pass
         return None

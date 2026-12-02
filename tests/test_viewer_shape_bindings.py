@@ -1,3 +1,4 @@
+"""Unit tests for 3D viewer blend-shape variable bindings."""
 import tempfile
 import unittest
 from pathlib import Path

@@ -1,4 +1,7 @@
+"""Unit tests for packed tangent decoding, sanitization, and normal baseline CRCs."""
+import struct
 import unittest
+import zlib
 
 import numpy as np
 
@@ -38,7 +41,6 @@ class PackedTangentTests(unittest.TestCase):
         np.testing.assert_allclose(clean_f[2], [0.0, 1.0, 0.0, -1.0], atol=1e-6)
 
     def test_record_normal_baseline_matches_eff_blender_crc_layout(self):
-        import struct, zlib
         from studio.pipeline.blender.export.transfer import normal_state_crc, record_normal_baseline
 
         class _FakeCollection:

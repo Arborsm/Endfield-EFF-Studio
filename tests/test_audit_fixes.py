@@ -185,8 +185,12 @@ class AuditFixTests(unittest.TestCase):
             fake_probe = {
                 'game_dir': {'ok': True, 'path': str(game), 'hint': 'Player.log'},
             }
-            with mock.patch.dict(os.environ, {DATA_ROOT_ENV: str(root)}), \
-                    mock.patch.object(DependencyResolver, 'probe_all', return_value=fake_probe):
+            with (
+                mock.patch.dict(os.environ, {DATA_ROOT_ENV: str(root)}),
+                mock.patch.object(
+                    DependencyResolver, 'probe_all', return_value=fake_probe
+                ),
+            ):
                 ctx = self._ctx(root)
                 dest = root / 'diag.zip'
                 write_diagnostic_zip(ctx, dest, '[job-1] log\n')

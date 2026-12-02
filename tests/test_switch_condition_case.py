@@ -1,3 +1,4 @@
+"""Unit tests for case-insensitive switch variable intersection."""
 import unittest
 
 from studio.pipeline.efmi.switch_states import intersect_switch_conditions

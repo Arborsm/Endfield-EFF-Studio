@@ -1,3 +1,4 @@
+"""Unit tests for toggle-panel selection coverage auditing."""
 import tempfile
 import unittest
 from pathlib import Path

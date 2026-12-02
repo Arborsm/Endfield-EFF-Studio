@@ -1,3 +1,4 @@
+"""Unit tests for CRC32C texture hashing and official Texture2D matching."""
 import json
 from pathlib import Path
 import struct

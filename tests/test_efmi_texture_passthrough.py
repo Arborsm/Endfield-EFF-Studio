@@ -1,3 +1,4 @@
+"""Unit tests for texture-only pass-through EFMI component detection."""
 import unittest
 
 from studio.pipeline.efmi.component_scan import discover_component_entrypoints

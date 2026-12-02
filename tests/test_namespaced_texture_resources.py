@@ -1,3 +1,4 @@
+"""Unit tests for namespaced 3DMigoto texture resource resolution."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest

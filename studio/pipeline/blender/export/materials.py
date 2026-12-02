@@ -1,10 +1,11 @@
 """Material slot and author-channel transfer helpers."""
 
 
-def material_slot_for_object(obj,entry):
+def material_slot_for_object(obj, entry):
     """Renderer/material slot represented by this one-draw reconstructed object."""
-    submeshes=entry.get('official_submeshes') or []
-    first=int(obj.get('efmi_draw_first',-1)); count=int(obj.get('efmi_draw_count',-1))
+    submeshes = entry.get('official_submeshes') or []
+    first = int(obj.get('efmi_draw_first', -1))
+    count = int(obj.get('efmi_draw_count', -1))
     if len(submeshes)>1:
         for slot,sub in enumerate(submeshes):
             try:
@@ -13,8 +14,8 @@ def material_slot_for_object(obj,entry):
             except (TypeError,ValueError,IndexError):
                 pass
     try:
-        return int(entry.get('material_slot',0))
-    except Exception:
+        return int(entry.get('material_slot', 0))
+    except (TypeError, ValueError):
         return 0
 
 

@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
-import struct
-import sys
-import zlib
 from pathlib import Path
+import re
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -43,7 +41,7 @@ def _extract_package_fingerprint(eff_dir: Path) -> tuple[list[str], list[int]]:
                 ih = str(m.get('ibHash') or m.get('indexHash') or '').strip().lower()
                 if re.fullmatch(r'[0-9a-f]{8}', ih):
                     ib_hashes.add(ih)
-        except Exception:
+        except (OSError, TypeError, ValueError):
             pass
 
     return sorted(ib_hashes), sorted(index_counts)

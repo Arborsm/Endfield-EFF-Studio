@@ -1,10 +1,19 @@
+"""Blender add-on for connecting imported EFF material textures to preview nodes.
+
+Creates ``EFFPV ``-prefixed preview shader nodes on imported EFF materials
+without mutating any EFF export custom properties.
+"""
+
 bl_info = {
     "name": "EFF Preview Material Connector",
     "author": "Devin",
     "version": (0, 1, 0),
     "blender": (5, 2, 0),
     "location": "3D Viewport > N > EFF > EFF Material Preview",
-    "description": "Connect texture slots from imported EFF materials to Blender preview nodes; only preview nodes are changed, never EFF export parameters",
+    "description": (
+        "Connect texture slots from imported EFF materials to Blender preview "
+        "nodes; only preview nodes are changed, never EFF export parameters"
+    ),
     "category": "Import-Export",
 }
 
@@ -12,8 +21,8 @@ import os
 from pathlib import Path
 
 import bpy
-from bpy.props import BoolProperty
 from bpy.app.translations import pgettext_iface as iface_
+from bpy.props import BoolProperty
 
 
 PREVIEW_PREFIX = "EFFPV "
@@ -83,8 +92,10 @@ def _output(node, *names):
 
 def _safe_abspath(image):
     try:
-        return Path(bpy.path.abspath(image.filepath, library=image.library)).resolve()
-    except Exception:
+        return Path(
+            bpy.path.abspath(image.filepath, library=image.library)
+        ).resolve()
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
         return None
 
 
@@ -171,14 +182,19 @@ def _new_texture_node(node_tree, name, image, location):
 def _set_alpha_render_method(material):
     try:
         material.surface_render_method = "BLENDED"
-    except Exception:
+    except (AttributeError, TypeError):
         try:
             material.blend_method = "BLEND"
-        except Exception:
+        except (AttributeError, TypeError):
             pass
 
 
-def configure_material_preview(material, include_normal=True, include_emission=True, connect_alpha=True):
+def configure_material_preview(
+    material,
+    include_normal=True,
+    include_emission=True,
+    connect_alpha=True,
+):
     """Connect EFF texture slots to a simple Blender preview shader.
 
     Returns ``(connected, missing)``. Only nodes named with the EFFPV prefix
@@ -202,13 +218,17 @@ def configure_material_preview(material, include_normal=True, include_emission=T
     if base_path is not None:
         try:
             base_node = _new_texture_node(
-                node_tree, PREVIEW_PREFIX + "BaseMap", _load_image(base_path), (-620, 220))
+                node_tree,
+                PREVIEW_PREFIX + "BaseMap",
+                _load_image(base_path),
+                (-620, 220),
+            )
             color_out = _output(base_node, "Color")
             base_in = _input(principled, "Base Color")
             if color_out is not None and base_in is not None:
                 node_tree.links.new(color_out, base_in)
                 connected += 1
-        except Exception as error:
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
             missing.append(iface_("BaseMap: {error}").format(error=error))
     else:
         base_color = _first_color(material, ("_BaseColor", "_Color"))
@@ -221,7 +241,9 @@ def configure_material_preview(material, include_normal=True, include_emission=T
 
     surface_type = str(material.get("eiem_float._SurfaceType", "0"))
     alpha_clip = str(material.get("eiem_float._AlphaClip", "0"))
-    wants_alpha = connect_alpha and (_truthy(surface_type) or _truthy(alpha_clip))
+    wants_alpha = connect_alpha and (
+        _truthy(surface_type) or _truthy(alpha_clip)
+    )
     if base_node is not None and wants_alpha:
         alpha_out = _output(base_node, "Alpha")
         alpha_in = _input(principled, "Alpha")
@@ -234,8 +256,11 @@ def configure_material_preview(material, include_normal=True, include_emission=T
         if normal_path is not None:
             try:
                 normal_tex = _new_texture_node(
-                    node_tree, PREVIEW_PREFIX + "NormalTex",
-                    _load_image(normal_path, non_color=True), (-650, -180))
+                    node_tree,
+                    PREVIEW_PREFIX + "NormalTex",
+                    _load_image(normal_path, non_color=True),
+                    (-650, -180),
+                )
                 normal_map = node_tree.nodes.new("ShaderNodeNormalMap")
                 normal_map.name = PREVIEW_PREFIX + "NormalMap"
                 normal_map.label = PREVIEW_PREFIX + "NormalMap"
@@ -249,15 +274,21 @@ def configure_material_preview(material, include_normal=True, include_emission=T
                 if map_normal is not None and bsdf_normal is not None:
                     node_tree.links.new(map_normal, bsdf_normal)
                 connected += 1
-            except Exception as error:
+            except (OSError, RuntimeError, TypeError, ValueError) as error:
                 missing.append(iface_("Normal: {error}").format(error=error))
 
-    if include_emission and _truthy(material.get("eiem_float._UseEmission", "0")):
+    if include_emission and _truthy(
+        material.get("eiem_float._UseEmission", "0")
+    ):
         emission_path = _first_texture_path(material, EMISSION_SLOT_KEYS)
         if emission_path is not None:
             try:
                 emission_node = _new_texture_node(
-                    node_tree, PREVIEW_PREFIX + "EmissionMap", _load_image(emission_path), (-620, -520))
+                    node_tree,
+                    PREVIEW_PREFIX + "EmissionMap",
+                    _load_image(emission_path),
+                    (-620, -520),
+                )
                 emission_color = _output(emission_node, "Color")
                 emission_in = _input(principled, "Emission Color", "Emission")
                 emission_strength = _input(principled, "Emission Strength")
@@ -266,7 +297,7 @@ def configure_material_preview(material, include_normal=True, include_emission=T
                     if emission_strength is not None:
                         emission_strength.default_value = 1.0
                     connected += 1
-            except Exception as error:
+            except (OSError, RuntimeError, TypeError, ValueError) as error:
                 missing.append(iface_("Emission: {error}").format(error=error))
 
     return connected, missing

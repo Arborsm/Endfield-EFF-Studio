@@ -1,6 +1,7 @@
+"""Unit tests for dependency version and EFF add-on continuous revision checks."""
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import _bootstrap  # noqa: F401
@@ -31,9 +32,17 @@ class UpdateCheckerTests(unittest.TestCase):
 
         env = {'eff_addon': {'ok': True, 'version': '0.50.39', 'revision': local_revision}}
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(uc, '_fetch_latest_github_release', side_effect=release), \
-                 mock.patch.object(uc, '_fetch_eff_addon_continuous', return_value=continuous), \
-                 mock.patch.object(uc, '_compare_revisions', return_value=relation):
+            with (
+                mock.patch.object(
+                    uc, '_fetch_latest_github_release', side_effect=release
+                ),
+                mock.patch.object(
+                    uc, '_fetch_eff_addon_continuous', return_value=continuous
+                ),
+                mock.patch.object(
+                    uc, '_compare_revisions', return_value=relation
+                ),
+            ):
                 report = uc.check_all_updates(Path(td), env_info=env, force=True)
         return next(item for item in report['modules'] if item['key'] == 'eff_addon')
 

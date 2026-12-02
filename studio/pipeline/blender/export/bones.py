@@ -2,10 +2,10 @@
 import json
 
 
-def json_prop(owner,key,default):
+def json_prop(owner, key, default):
     try:
-        value=json.loads(owner.get(key,''))
-    except Exception:
+        value = json.loads(owner.get(key, ''))
+    except (TypeError, ValueError):
         return default
     return value
 
@@ -41,9 +41,9 @@ def official_slot_donor(off,local_index,addon):
 def object_bone_source_catalog(obj, arm, addon, slot_donors):
     """Bone-source donors for this object, preserving EFMI merged-slot origin."""
     try:
-        catalog=dict(addon._source_candidates_for_object(obj,arm) or {})
-    except Exception:
-        catalog={}
+        catalog = dict(addon._source_candidates_for_object(obj, arm) or {})
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        catalog = {}
     group_slots=json_prop(obj,'efmi_vertex_group_bone_slots_json',{})
     group_paths=json_prop(obj,'eiem_vertex_group_bone_paths_json',{})
     if not isinstance(group_slots,dict): group_slots={}

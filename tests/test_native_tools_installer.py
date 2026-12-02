@@ -205,8 +205,10 @@ class InstallerTests(unittest.TestCase):
 
     def test_offline_with_valid_install_is_a_no_op(self) -> None:
         native_tools.install_native_tools(self.tools, manifest=self.manifest, timeout=5)
-        with mock.patch.object(native_tools, 'latest_manifest', return_value=None), \
-                mock.patch.dict(os.environ, {}, clear=False):
+        with (
+            mock.patch.object(native_tools, 'latest_manifest', return_value=None),
+            mock.patch.dict(os.environ, {}, clear=False),
+        ):
             os.environ.pop(native_tools.ARCHIVE_ENV, None)
             installed = native_tools.install_native_tools(self.tools)
         self.assertEqual(installed.name, self.digest)

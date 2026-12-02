@@ -1,3 +1,4 @@
+"""Unit tests for disjunctive and joint draw switch conditions."""
 import unittest
 
 from studio.pipeline.blender.export.conditions import draw_switch_conditions, simple_swapkey_condition

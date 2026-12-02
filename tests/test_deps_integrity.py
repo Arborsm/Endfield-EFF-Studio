@@ -116,8 +116,14 @@ class BlenderIntegrityTests(unittest.TestCase):
             install.mkdir()
             _blender_tree(install)
             exe = install / 'blender.exe'
-            with mock.patch.object(DependencyResolver, 'blender_version', return_value=(5, 2, 5)), \
-                    mock.patch.object(DependencyResolver, 'blender_python_error', return_value=None):
+            with (
+                mock.patch.object(
+                    DependencyResolver, 'blender_version', return_value=(5, 2, 5)
+                ),
+                mock.patch.object(
+                    DependencyResolver, 'blender_python_error', return_value=None
+                ),
+            ):
                 self.assertTrue(resolver.usable_blender(exe))
                 (install / '5.2' / 'python' / 'DLLs' / 'unicodedata.pyd').unlink()
                 self.assertFalse(resolver.usable_blender(exe))

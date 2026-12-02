@@ -116,7 +116,7 @@ def _load_or_compute_official_texture_hashes(package: Path) -> dict[str, str]:
                 and isinstance(doc.get('hashes'), dict)
             ):
                 return {str(k): str(v) for k, v in doc['hashes'].items()}
-        except Exception:
+        except (OSError, UnicodeError, ValueError):
             pass
 
     by_digest: dict[str, str] = {}

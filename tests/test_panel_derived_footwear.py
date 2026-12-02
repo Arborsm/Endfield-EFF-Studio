@@ -1,3 +1,4 @@
+"""Unit tests for panel-derived footwear and dependent visibility aliases."""
 import unittest
 
 from studio.pipeline.blender.export.conditions import draw_switch_conditions

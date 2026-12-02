@@ -1,3 +1,4 @@
+"""Unit tests for official EFF character source version metadata."""
 import json
 import tempfile
 import unittest

@@ -1,3 +1,4 @@
+"""Unit tests for toggle-panel material texture setter tracing."""
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
