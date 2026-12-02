@@ -275,14 +275,24 @@ def _material_clone_file(package: Path, clone_name: str, section: Section) -> st
     return clone_rel
 
 
+def _package_ini(package: Path) -> Path | None:
+    """Return the active or disabled INI of a package."""
+    for name in ('mod.ini', 'mod.ini.off'):
+        path = package / name
+        if path.is_file():
+            return path
+    return None
+
+
 def repair_material_clone_files(package: Path) -> int:
     """Rewrite clone Material resources so each one carries its own id.
 
     Returns the number of sections repaired.  Safe to run on an installed
-    package: sections whose file already names them are left untouched.
+    package: sections whose file already names them are left untouched.  Also
+    handles packages parked in ``mod_library`` with ``mod.ini.off``.
     """
-    mod_ini = package / 'mod.ini'
-    if not mod_ini.is_file():
+    mod_ini = _package_ini(package)
+    if mod_ini is None:
         return 0
     header, sections = _read_sections(mod_ini)
     repaired = 0
@@ -355,8 +365,8 @@ def repair_hair_materials(package: Path) -> dict[str, int]:
     sections that already bind ``_HairBrowMask`` are touched, so non-hair
     materials and packages that intentionally omit the mask stay unchanged.
     """
-    mod_ini = package / 'mod.ini'
-    if not mod_ini.is_file():
+    mod_ini = _package_ini(package)
+    if mod_ini is None:
         return {'sections': 0, 'materials': 0}
     header, sections = _read_sections(mod_ini)
     sections_changed = 0

@@ -201,5 +201,25 @@ class TextureVariantTests(unittest.TestCase):
             self.assertIsNotNone(decoded)
             self.assertEqual(decoded[0][1], 'MaterialM_test__tint1')
 
+    def test_repair_material_clone_files_works_on_disabled_package(self):
+        with tempfile.TemporaryDirectory() as td:
+            package = Path(td) / 'package'
+            (package / 'materials').mkdir(parents=True)
+            _write_material(package / 'materials' / 'M_test.effres', 'MaterialM_test',
+                            'assets/test/m.mat', 'M_test')
+            (package / 'mod.ini.off').write_text(
+                '[Mod]\nformat=3\nid=Test\n'
+                '[MaterialM_test]\npath=materials/M_test.effres\n'
+                'source.path=assets/test/m.mat\nsource.asset=M_test\n'
+                '[MaterialM_test__tint1]\npath=materials/M_test.effres\n'
+                'source.path=assets/test/m.mat\nsource.asset=M_test\n', encoding='utf-8')
+            self.assertEqual(repair_material_clone_files(package), 1)
+            text = (package / 'mod.ini.off').read_text(encoding='utf-8')
+            self.assertIn('materials/MaterialM_test__tint1.effres', text)
+            decoded = _read_material_envelope(
+                (package / 'materials' / 'MaterialM_test__tint1.effres').read_bytes())
+            self.assertIsNotNone(decoded)
+            self.assertEqual(decoded[0][1], 'MaterialM_test__tint1')
+
 if __name__ == '__main__':
     unittest.main()
