@@ -20,10 +20,12 @@ import struct
 import tempfile
 import threading
 import time
+from typing import Any
 import urllib.error
 import urllib.parse
 import urllib.request
 
+from studio.paths import resource_root as default_resource_root
 from studio.viewer.motion import featured_motion
 
 UA = (
@@ -209,13 +211,21 @@ ACTOR_TO_WARFARIN_KEY: dict[str, str] = {
 }
 
 
+def _invalidate_version_cache(cache_dir: Path) -> None:
+    ver_file = cache_dir / 'studio_version.txt'
+    ver_file.unlink(missing_ok=True)
+    with _MEM_CACHE_LOCK:
+        _VERSION_MEM_CACHE.pop(str(ver_file), None)
+
+
 def _discover_version(cache_dir: Path) -> str:
     ver_file = cache_dir / 'studio_version.txt'
     cache_key = str(ver_file)
     with _MEM_CACHE_LOCK:
         mem = _VERSION_MEM_CACHE.get(cache_key)
-        if mem is not None and (time.time() - mem[0]) < CATALOG_TTL_SECONDS and ver_file.is_file():
-            return mem[1]
+        if mem is not None and (time.time() - mem[0]) < CATALOG_TTL_SECONDS:
+            if ver_file.is_file() or mem[1] == FALLBACK_VERSION:
+                return mem[1]
     if ver_file.is_file():
         mtime = ver_file.stat().st_mtime
         if (time.time() - mtime) < CATALOG_TTL_SECONDS:
@@ -225,7 +235,7 @@ def _discover_version(cache_dir: Path) -> str:
                     _VERSION_MEM_CACHE[cache_key] = (mtime, cached)
                 return cached
     try:
-        html = http_get('https://studio.warfarin.wiki/', timeout=12).decode('utf-8', 'ignore')
+        html = http_get('https://studio.warfarin.wiki/', timeout=8).decode('utf-8', 'ignore')
         hit = re.search(r'/studio/([0-9a-f]{32})/', html)
         if hit:
             ver_file.parent.mkdir(parents=True, exist_ok=True)
@@ -236,7 +246,9 @@ def _discover_version(cache_dir: Path) -> str:
         entries = re.findall(r'_app/immutable/(?:entry/app|chunks)/[A-Za-z0-9_.-]+\.js', html)
         for entry in entries[:6]:
             try:
-                js = http_get(f'https://studio.warfarin.wiki/{entry}', timeout=12).decode('utf-8', 'ignore')
+                js = http_get(f'https://studio.warfarin.wiki/{entry}', timeout=8).decode(
+                    'utf-8', 'ignore'
+                )
             except (OSError, http.client.HTTPException, urllib.error.URLError, ValueError):
                 continue
             m = re.search(r'assets\.warfarin\.wiki/studio/([0-9a-f]{32})', js)
@@ -248,6 +260,8 @@ def _discover_version(cache_dir: Path) -> str:
                 return m.group(1)
     except (OSError, http.client.HTTPException, urllib.error.URLError, ValueError):
         pass
+    with _MEM_CACHE_LOCK:
+        _VERSION_MEM_CACHE[cache_key] = (time.time(), FALLBACK_VERSION)
     return FALLBACK_VERSION
 
 
@@ -329,14 +343,34 @@ def write_cached(path: Path, data: bytes) -> None:
 
 
 def motion_asset(data_root: Path, kind: str, file: str) -> Path:
-    suffixes = {'props': 'bin', 'effects': 'bin', 'data': 'json', 'audio': 'm4a', 'textures': 'bin', 'models': 'bin'}
+    suffixes = {
+        'props': 'bin',
+        'effects': 'bin',
+        'data': 'json',
+        'audio': 'm4a',
+        'textures': 'bin',
+        'models': 'bin',
+    }
     if kind not in suffixes or not re.fullmatch(r'[0-9a-f]{16}\.' + suffixes[kind], file):
         raise ValueError('invalid motion asset')
+    for root in _clip_roots(data_root, default_resource_root()):
+        staged = root / kind / file
+        if staged.is_file() and staged.stat().st_size > 0:
+            return staged
     cache = data_root / 'work' / 'warfarin-cache'
     dest = cache / kind / file
     if not dest.is_file():
         version = _discover_version(cache)
-        write_cached(dest, http_get(f'https://assets.warfarin.wiki/studio/{version}/{kind}/{file}'))
+        try:
+            payload = http_get(f'https://assets.warfarin.wiki/studio/{version}/{kind}/{file}')
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 404) and version != FALLBACK_VERSION:
+                _invalidate_version_cache(cache)
+                version = _discover_version(cache)
+                payload = http_get(f'https://assets.warfarin.wiki/studio/{version}/{kind}/{file}')
+            else:
+                raise
+        write_cached(dest, payload)
     return dest
 
 
@@ -375,7 +409,12 @@ def motion_textures(data_root: Path, glb: Path) -> dict[str, Path]:
     return blobs
 
 
-def fetch_and_cache_data_json(cache_path: Path, data_hash: str, version: str, cache_dir: Path) -> dict | None:
+def fetch_and_cache_data_json(
+    cache_path: Path,
+    data_hash: str,
+    version: str,
+    cache_dir: Path,
+) -> Any:
     if cache_path.is_file():
         try:
             return json.loads(cache_path.read_text(encoding='utf-8'))
@@ -388,9 +427,12 @@ def fetch_and_cache_data_json(cache_path: Path, data_hash: str, version: str, ca
         raw = http_get(f'https://assets.warfarin.wiki/studio/{version}/data/{data_hash}', timeout=25)
     except urllib.error.HTTPError as exc:
         if exc.code in (403, 404) and version != FALLBACK_VERSION:
-            (cache_dir / 'studio_version.txt').unlink(missing_ok=True)
+            _invalidate_version_cache(cache_dir)
             version = _discover_version(cache_dir)
-            raw = http_get(f'https://assets.warfarin.wiki/studio/{version}/data/{data_hash}', timeout=25)
+            raw = http_get(
+                f'https://assets.warfarin.wiki/studio/{version}/data/{data_hash}',
+                timeout=25,
+            )
         else:
             return None
     except (OSError, http.client.HTTPException, urllib.error.URLError, ValueError):
@@ -642,7 +684,7 @@ def list_character_clips(data_root: Path, resource_root: Path | None, character_
     if to_fetch:
         with ThreadPoolExecutor(max_workers=min(6, len(to_fetch))) as pool:
             futs = {
-                key: pool.submit(_fetch_and_cache_data_json, mpath, mhash, version, cache_dir)
+                key: pool.submit(fetch_and_cache_data_json, mpath, mhash, version, cache_dir)
                 for key, mpath, mhash in to_fetch
             }
             for key, fut in futs.items():
@@ -851,14 +893,210 @@ def ensure_clip_downloaded(
     except urllib.error.HTTPError as exc:
         if exc.code in (403, 404) and version != FALLBACK_VERSION:
             # Refresh version once
-            ver_file = cache_dir / 'studio_version.txt'
-            ver_file.unlink(missing_ok=True)
+            _invalidate_version_cache(cache_dir)
             version = _discover_version(cache_dir)
-            data = http_get(f'https://assets.warfarin.wiki/studio/{version}/clips/{clip_file}', timeout=60)
+            data = http_get(
+                f'https://assets.warfarin.wiki/studio/{version}/clips/{clip_file}',
+                timeout=60,
+            )
         else:
             raise
     write_cached(dest, data)
     return dest
+
+
+def _read_json_if_exists(path: Path) -> Any:
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def resolve_local_motion_audio(
+    data_root: Path,
+    resource_root: Path | None,
+    chr_key: str,
+    local_clips: list[dict],
+    fallback_moves: dict,
+    primary_by_name: dict[str, str] | None = None,
+) -> tuple[dict, dict, dict]:
+    """Bridge Warfarin ``sounds``/``tracks``/``moves`` audio metadata onto local ``.glb`` clips.
+
+    Endfield's Unity AssetBundles do not embed decoded ``AudioClip`` assets (game
+    audio lives in external Wwise banks), whereas Warfarin indexes clip tracks and
+    multilingual voice cues under hashed ``<16hex>.bin`` clip filenames. This helper
+    loads cached Warfarin JSON manifests from disk first (fetching missing manifests
+    on demand when online and degrading gracefully when offline) and remaps clip
+    references by case-insensitive Unity clip ``m_Name`` onto local ``.glb`` files.
+    """
+    cache_dir = data_root / 'work' / 'warfarin-cache'
+    roots = _clip_roots(data_root, resource_root)
+
+    wf_clips: list[dict] | None = None
+    loaded: dict[str, dict] = {}
+
+    for root in roots:
+        cdir = root / chr_key
+        if not cdir.is_dir():
+            continue
+        if wf_clips is None:
+            raw_clips = _read_json_if_exists(cdir / 'clips.json')
+            if isinstance(raw_clips, list) and raw_clips:
+                wf_clips = raw_clips
+        meta = _read_json_if_exists(cdir / 'metadata.json')
+        if isinstance(meta, dict):
+            for key in ('moves', 'sounds', 'tracks'):
+                if key not in loaded and isinstance(meta.get(key), dict):
+                    loaded[key] = meta[key]
+        for key in ('moves', 'sounds', 'tracks'):
+            if key not in loaded:
+                doc = _read_json_if_exists(cdir / f'{key}.json')
+                if isinstance(doc, dict):
+                    loaded[key] = doc
+
+    need_clips = wf_clips is None
+    missing_keys = [k for k in ('moves', 'sounds', 'tracks') if k not in loaded]
+    if need_clips or missing_keys:
+        catalog, version = load_catalog(cache_dir)
+        entry = (catalog.get('models') or {}).get(chr_key) or {}
+        to_fetch: list[tuple[str, Path, str]] = []
+        if need_clips and entry.get('clips'):
+            to_fetch.append(('clips', cache_dir / chr_key / 'clips.json', str(entry['clips'])))
+        for key in missing_keys:
+            mhash = str(entry.get(key) or '')
+            if mhash:
+                to_fetch.append((key, cache_dir / chr_key / f'{key}.json', mhash))
+        if to_fetch:
+            with ThreadPoolExecutor(max_workers=min(4, len(to_fetch))) as pool:
+                futures = {
+                    key: pool.submit(fetch_and_cache_data_json, mpath, mhash, version, cache_dir)
+                    for key, mpath, mhash in to_fetch
+                }
+                for key, fut in futures.items():
+                    try:
+                        res = fut.result()
+                    except (OSError, http.client.HTTPException, urllib.error.URLError, ValueError):
+                        res = None
+                    if key == 'clips':
+                        if isinstance(res, list):
+                            wf_clips = res
+                    elif isinstance(res, dict):
+                        loaded[key] = res
+
+    wf_clips_list = wf_clips or []
+    wf_moves = loaded.get('moves') or {}
+    wf_sounds = loaded.get('sounds') or {}
+    wf_tracks = loaded.get('tracks') or {}
+
+    local_files_by_name: dict[str, list[str]] = {}
+    resolved_primary: dict[str, str] = dict(primary_by_name or {})
+    for clip_item in local_clips:
+        nlow = str(clip_item.get('name') or '').lower()
+        lfile = str(clip_item.get('file') or '')
+        if not nlow or not lfile:
+            continue
+        bucket = local_files_by_name.setdefault(nlow, [])
+        if lfile not in bucket:
+            bucket.append(lfile)
+        resolved_primary.setdefault(nlow, lfile)
+
+    wf_hash_to_name: dict[str, str] = {}
+    wf_duration_by_name: dict[str, float] = {}
+    for entry_clip in wf_clips_list:
+        if not isinstance(entry_clip, dict):
+            continue
+        wf_file = str(entry_clip.get('file') or '')
+        nlow = str(entry_clip.get('name') or '').lower()
+        if wf_file and nlow:
+            wf_hash_to_name[wf_file] = nlow
+        dur = float(entry_clip.get('duration') or 0.0)
+        if nlow and dur > 0.0:
+            wf_duration_by_name.setdefault(nlow, dur)
+
+    for clip_item in local_clips:
+        if float(clip_item.get('duration') or 0.0) <= 0.0:
+            nlow = str(clip_item.get('name') or '').lower()
+            fallback_dur = wf_duration_by_name.get(nlow, 0.0)
+            if fallback_dur > 0.0:
+                clip_item['duration'] = fallback_dur
+
+    sound_clips: dict[str, list] = {}
+    for wf_file, events in (wf_sounds.get('clips') or {}).items():
+        nlow = wf_hash_to_name.get(str(wf_file))
+        if not nlow:
+            continue
+        for lfile in local_files_by_name.get(nlow, ()):
+            sound_clips[lfile] = events
+    sounds_manifest = {
+        'clips': sound_clips,
+        'bytes': dict(wf_sounds.get('bytes') or {}),
+    }
+
+    track_clips: dict[str, dict] = {}
+    for wf_file, track_obj in (wf_tracks.get('clips') or {}).items():
+        nlow = wf_hash_to_name.get(str(wf_file))
+        if not nlow:
+            continue
+        for lfile in local_files_by_name.get(nlow, ()):
+            track_clips[lfile] = track_obj
+    tracks_manifest = {
+        'clips': track_clips,
+        'rows': dict(wf_tracks.get('rows') or {}),
+        'bytes': dict(wf_tracks.get('bytes') or {}),
+    }
+
+    remapped_rows: list[dict] = []
+    seen_keys: set[str] = set()
+    covered_kinds: set[str] = set()
+    for row in wf_moves.get('rows') or []:
+        if not isinstance(row, dict):
+            continue
+        raw_parts = row.get('parts') or []
+        if not raw_parts:
+            continue
+        mapped_parts: list[dict] = []
+        for part in raw_parts:
+            if not isinstance(part, dict):
+                break
+            nlow = wf_hash_to_name.get(str(part.get('clip') or ''))
+            local_target = resolved_primary.get(nlow or '')
+            if not local_target:
+                mapped_parts = []
+                break
+            new_part = dict(part)
+            new_part['clip'] = local_target
+            events_in = part.get('events')
+            if isinstance(events_in, dict):
+                filtered_events: dict[str, Any] = {}
+                if events_in.get('sounds'):
+                    filtered_events['sounds'] = events_in['sounds']
+                if events_in.get('camera'):
+                    filtered_events['camera'] = events_in['camera']
+                new_part['events'] = filtered_events
+            mapped_parts.append(new_part)
+        if mapped_parts and len(mapped_parts) == len(raw_parts):
+            new_row = dict(row)
+            new_row['parts'] = mapped_parts
+            remapped_rows.append(new_row)
+            seen_keys.add(str(row.get('key') or ''))
+            covered_kinds.add(str(row.get('id') or ''))
+
+    for fallback_row in fallback_moves.get('rows') or []:
+        fb_key = str(fallback_row.get('key') or '')
+        fb_kind = str(fallback_row.get('id') or '')
+        if fb_key not in seen_keys and fb_kind not in covered_kinds:
+            remapped_rows.append(fallback_row)
+            seen_keys.add(fb_key)
+
+    moves_out: dict[str, Any] = {'rows': remapped_rows}
+    if isinstance(wf_moves.get('idles'), dict):
+        moves_out['idles'] = wf_moves['idles']
+    if isinstance(wf_moves.get('bytes'), dict):
+        moves_out['bytes'] = wf_moves['bytes']
+
+    return moves_out, sounds_manifest, tracks_manifest
 
 # Backward-compatible aliases for callers/tests importing underscored helpers.
 _http_get = http_get
