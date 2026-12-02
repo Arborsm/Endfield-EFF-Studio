@@ -358,7 +358,7 @@
       "display_name": "米米诺",
       "internal": "chr_0039_mimino",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0039_mimino_postmodel.prefab",
-      "aliases": ["mimino", "米米诺"],
+      "aliases": ["mimino", "miminuo", "米米诺"],
       "display_names": {"zh-CN": "米米诺", "en-US": "Mimino"}
     },
     {

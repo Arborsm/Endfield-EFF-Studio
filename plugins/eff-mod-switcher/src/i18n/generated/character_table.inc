@@ -39,6 +39,7 @@
     { "endminf", "endminf", L"\u7BA1\u7406\u5458(\u5973)", L"Endministrator (F)" },
     { "endminm", "endminm", L"\u7BA1\u7406\u5458(\u7537)", L"Endministrator (M)" },
     { "estella", "estella", L"\u57C3\u7279\u62C9", L"Estella" },
+    { "miminuo", "mimino", L"\u7C73\u7C73\u8BFA", L"Mimino" },
     { "perlica", "perlica", L"\u4F69\u4E3D\u5361", L"Perlica" },
     { "pograni", "pogranichnik", L"\u9A8F\u536B", L"Pogranichnik" },
     { "purrche", "purrche", L"\u5657\u5207\u5A1C", L"Purrche" },

@@ -190,6 +190,24 @@ class TestViewerStabilityAndSurtrDetection(unittest.TestCase):
         self.assertEqual(json.loads(lines[0]), {'jsonrpc': '2.0', 'id': 1, 'result': {'ok': True}})
         self.assertIn('[deps] noisy stdout message', cp.stderr)
 
+    def test_dynamic_operator_and_weapon_discovery_without_whitelist(self):
+        from studio.core.viewer_index import is_catalog_weapon, is_playable_operator, operator_sort_order
+
+        # Known and newly patched operators are included automatically
+        self.assertTrue(is_playable_operator('chr_0039_mimino_postmodel'))
+        self.assertTrue(is_playable_operator('chr_0045_newop_postmodel'))
+        self.assertGreater(operator_sort_order('chr_0045_newop_postmodel'), operator_sort_order('chr_0039_mimino_postmodel'))
+        # Memory shells, story/ult variants, and test rigs stay excluded
+        self.assertFalse(is_playable_operator('chr_0045_newop_postmodel_memory_shell'))
+        self.assertFalse(is_playable_operator('chr_0030_zhuangfy_ult_postmodel'))
+        self.assertFalse(is_playable_operator('chr_0003_endminfunmasked_postmodel'))
+        self.assertFalse(is_playable_operator('chr_0037_minghe02_postmodel'))
+        self.assertFalse(is_playable_operator('chr_9003_loli_postmodel'))
+        # Newly patched base weapons included; refined/vfx variants excluded
+        self.assertTrue(is_catalog_weapon('wpn_sword_0099'))
+        self.assertFalse(is_catalog_weapon('wpn_sword_0099_refined'))
+        self.assertFalse(is_catalog_weapon('p_cinematic_e1m1pelicaweaponeffect'))
+
 
 if __name__ == '__main__':
     unittest.main()

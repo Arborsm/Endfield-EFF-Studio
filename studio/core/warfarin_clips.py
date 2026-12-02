@@ -200,6 +200,8 @@ ACTOR_TO_WARFARIN_KEY: dict[str, str] = {
     'argent-flow': 'chr_0037_minghe',
     'purrche': 'chr_0038_purrche',
     'purrchena': 'chr_0038_purrche',
+    'mimino': 'chr_0039_mimino',
+    'miminuo': 'chr_0039_mimino',
     'sweetpie': 'chr_0040_sweetpie',
     'kay': 'chr_0040_sweetpie',
 }

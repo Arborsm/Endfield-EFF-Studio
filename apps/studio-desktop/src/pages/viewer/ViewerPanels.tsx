@@ -1,12 +1,13 @@
 /** Warfarin + Nahida context-sensitive floating inspector drawer for all 7 dock tabs. */
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Input, Spinner, Text } from '@fluentui/react-components';
-import { PillToggle, StudioSelect } from '../../components/StudioPrimitives';
+import { Button, Spinner, Text } from '@fluentui/react-components';
+import { PillToggle } from '../../components/StudioPrimitives';
 import {
     ChevronDownIcon,
     ChevronRightIcon,
     CloseIcon,
+    FolderIcon,
     PlusIcon,
     RotateCcwIcon,
     SaveIcon,
@@ -353,6 +354,14 @@ export function ViewerPanels({
             }));
     }, [model]);
 
+    const hasSwitchesOrShapes = switchGroups.length > 0 || (model?.shapeControls?.length ?? 0) > 0;
+    const [modelSubTab, setModelSubTab] = useState<'switches' | 'parts'>(() =>
+        hasSwitchesOrShapes ? 'switches' : 'parts',
+    );
+    useEffect(() => {
+        setModelSubTab(hasSwitchesOrShapes ? 'switches' : 'parts');
+    }, [model?.id, hasSwitchesOrShapes]);
+
     const partGroups = useMemo(() => {
         const q = partSearch.trim().toLowerCase();
         if (model?.partGroups?.length) {
@@ -538,294 +547,308 @@ export function ViewerPanels({
 
                 {activeTab === 'model' ? (
                     <>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                            <Text size={200} weight="semibold" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <div className="wf-model-pkg">
+                            <span className="wf-model-pkg-name" title={model?.id || ''}>
                                 {model?.id || '—'}
-                            </Text>
-                            <Button size="small" onClick={onPickFolder}>
-                                {t('viewer.pickFolderShort', '浏览')}
-                            </Button>
-                            <Button size="small" onClick={onOpenPicker}>
-                                {t('viewer.switchPkg', '切换')}
-                            </Button>
-                        </div>
-
-                        {/* Presets & State Persistence */}
-                        <div style={{ display: 'flex', gap: 4, alignItems: 'center', marginBottom: 4 }}>
-                            <Button
-                                size="small"
-                                appearance="primary"
-                                icon={<SaveIcon size={12} />}
-                                disabled={!model || savingStateIni}
-                                onClick={onSaveStateIni}
-                                title={t('viewer.saveStateHint', '写入 mod 目录 state.ini')}
+                            </span>
+                            <button
+                                type="button"
+                                className="wf-model-mini-btn"
+                                onClick={onPickFolder}
+                                title={t('viewer.pickFolder', '选择文件夹…')}
                             >
-                                {t('viewer.saveState', '保存 state.ini')}
-                            </Button>
-                            <Button size="small" icon={<RotateCcwIcon size={12} />} onClick={onResetVariables}>
-                                {t('viewer.resetSwitches', '重置')}
-                            </Button>
+                                <FolderIcon size={12} />
+                            </button>
+                            <button
+                                type="button"
+                                className="wf-model-mini-btn"
+                                onClick={onOpenPicker}
+                                title={t('viewer.switchPkg', '切换模组')}
+                            >
+                                {t('viewer.switchPkg', '切换模组')}
+                            </button>
                         </div>
 
-                        {presets.length > 0 || model ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 4 }}>
-                                <div style={{ display: 'flex', gap: 4 }}>
-                                    <Input
-                                        size="small"
-                                        style={{ flex: 1 }}
-                                        placeholder={t('viewer.presetNamePlaceholder', '保存当前搭配为预设…')}
-                                        value={presetDraft}
-                                        onChange={(e) => setPresetDraft(e.target.value)}
-                                    />
-                                    <Button
-                                        size="small"
-                                        icon={<PlusIcon size={12} />}
-                                        disabled={!presetDraft.trim()}
-                                        onClick={() => {
-                                            if (presetDraft.trim()) {
-                                                onSavePreset(presetDraft.trim());
-                                                setPresetDraft('');
-                                            }
-                                        }}
-                                    />
-                                </div>
-                                {presets.length > 0 ? (
-                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                                        {presets.map((pr) => (
-                                            <div
-                                                key={pr.id}
-                                                style={{
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: 3,
-                                                    padding: '2px 6px',
-                                                    borderRadius: 6,
-                                                    background: 'rgba(128,140,160,0.16)',
-                                                    fontSize: 11,
-                                                }}
-                                            >
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onApplyPreset(pr)}
-                                                    style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0, fontSize: 11, fontWeight: 600 }}
-                                                >
-                                                    {pr.name}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onDeletePreset(pr.id)}
-                                                    style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0, opacity: 0.6, display: 'inline-flex' }}
-                                                >
-                                                    <TrashIcon size={10} />
-                                                </button>
-                                            </div>
-                                        ))}
-                                    </div>
-                                ) : null}
-                            </div>
-                        ) : null}
+                        <div className="wf-model-tabs" role="tablist">
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-pressed={modelSubTab === 'switches'}
+                                aria-selected={modelSubTab === 'switches'}
+                                onClick={() => setModelSubTab('switches')}
+                            >
+                                <span>{t('viewer.keySwitches', '按键开关')}</span>
+                                <small>{switchGroups.length}</small>
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-pressed={modelSubTab === 'parts'}
+                                aria-selected={modelSubTab === 'parts'}
+                                onClick={() => setModelSubTab('parts')}
+                            >
+                                <span>{t('viewer.parts', '部件')}</span>
+                                <small>{Object.keys(model?.parts ?? {}).length}</small>
+                            </button>
+                        </div>
 
-                        {/* Nahida-style 2-column switch grid */}
-                        <SectionTitle>
-                            {`${t('viewer.keySwitches', '部件切换')} (${switchGroups.length})`}
-                        </SectionTitle>
-                        {switchGroups.length ? (
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                                {switchGroups.map((sw) => {
-                                    const current = variables[sw.name] ?? sw.defaultValue ?? 0;
-                                    const values = sw.values.length ? sw.values : [0, 1];
-                                    const isBinary = values.length === 2;
-                                    return (
-                                        <div
-                                            key={sw.name}
-                                            onMouseLeave={() => onPreviewVariable(null)}
-                                            style={{
-                                                borderRadius: 8,
-                                                padding: '6px 7px',
-                                                border: '1px solid rgba(128,140,160,0.22)',
-                                                background: 'rgba(128,140,160,0.08)',
-                                                display: 'flex',
-                                                flexDirection: 'column',
-                                                gap: 4,
-                                            }}
-                                        >
-                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                                                <span
-                                                    title={`${sw.variable}${sw.key ? ` [${sw.key}]` : ''}`}
-                                                    style={{
-                                                        fontSize: 11.5,
-                                                        fontWeight: 600,
-                                                        overflow: 'hidden',
-                                                        textOverflow: 'ellipsis',
-                                                        whiteSpace: 'nowrap',
-                                                    }}
-                                                >
-                                                    {formatSwitchLabel(sw.label)}
-                                                </span>
-                                                {sw.key ? (
-                                                    <span style={{ fontSize: 9.5, opacity: 0.65, fontFamily: 'Consolas, monospace', flexShrink: 0 }}>
-                                                        {sw.key}
-                                                    </span>
-                                                ) : null}
-                                            </div>
-
-                                            {isBinary ? (
-                                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3 }}>
-                                                    {values.map((val) => {
-                                                        const active = current === val;
-                                                        const pCount = sw.valuePartCounts?.[String(val)];
-                                                        return (
-                                                            <button
-                                                                key={val}
-                                                                type="button"
-                                                                onClick={() => {
-                                                                    onPreviewVariable(null);
-                                                                    onSetVariable(sw.variable, val);
-                                                                }}
-                                                                onMouseEnter={() => onPreviewVariable(sw.variable, val)}
-                                                                style={{
-                                                                    border: active ? '1px solid #2563EB' : '1px solid rgba(128,140,160,0.25)',
-                                                                    background: active ? '#2563EB' : 'transparent',
-                                                                    color: active ? '#FFFFFF' : 'inherit',
-                                                                    borderRadius: 6,
-                                                                    padding: '3px 4px',
-                                                                    fontSize: 11,
-                                                                    fontWeight: active ? 600 : 500,
-                                                                    cursor: 'pointer',
-                                                                }}
-                                                                title={pCount ? `${pCount} parts` : undefined}
-                                                            >
-                                                                {val}
-                                                                {pCount ? ` (${pCount})` : ''}
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
-                                            ) : (
-                                                <StudioSelect
-                                                    size="small"
-                                                    value={String(current)}
-                                                    onChange={(val) => {
-                                                        onPreviewVariable(null);
-                                                        onSetVariable(sw.variable, Number(val));
-                                                    }}
-                                                    options={values.map((val) => {
-                                                        const pCount = sw.valuePartCounts?.[String(val)];
-                                                        return {
-                                                            value: String(val),
-                                                            label: `${val}${pCount ? ` (${pCount} 部件)` : ''}`,
-                                                        };
-                                                    })}
-                                                />
-                                            )}
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        ) : (
-                            <Text size={200} style={{ opacity: 0.6 }}>
-                                {t('viewer.noSwitches', '无按键变量')}
-                            </Text>
-                        )}
-
-                        {model?.shapeControls?.length ? (
+                        {modelSubTab === 'switches' ? (
                             <>
-                                <SectionTitle>{t('viewer.shapeControls', '形态控制')}</SectionTitle>
-                                {model.shapeControls.map((sc) => {
-                                    const vName = sc.variable.replace(/^\$/, '');
-                                    return (
-                                        <SliderRow
-                                            key={sc.section}
-                                            label={sc.label || vName}
-                                            value={variables[vName] ?? 0}
-                                            min={Number(sc.min) || 0}
-                                            max={Number(sc.max) || 1}
-                                            step={0.05}
-                                            onChange={(val) => onSetVariable(sc.variable, val)}
-                                        />
-                                    );
-                                })}
-                            </>
-                        ) : null}
-
-                        {/* Grouped Component / Part Tree */}
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
-                            <SectionTitle>
-                                {`${t('viewer.parts', '模型部件')} (${Object.keys(model?.parts ?? {}).length})`}
-                            </SectionTitle>
-                            <div style={{ display: 'flex', gap: 4 }}>
-                                <Button size="small" appearance="subtle" onClick={() => onShowAllParts(true)}>
-                                    {t('viewer.showAll', '全显')}
-                                </Button>
-                                <Button size="small" appearance="subtle" onClick={() => onShowAllParts(false)}>
-                                    {t('viewer.hideAll', '全隐')}
-                                </Button>
-                            </div>
-                        </div>
-                        <Input
-                            size="small"
-                            contentBefore={<SearchIcon size={12} />}
-                            placeholder={t('viewer.searchParts', '过滤部件…')}
-                            value={partSearch}
-                            onChange={(e) => setPartSearch(e.target.value)}
-                            style={{ marginBottom: 4 }}
-                        />
-                        {partGroups.map((grp) => {
-                            const isCollapsed = collapsedGroups[grp.key] ?? false;
-                            return (
-                                <div key={grp.key} style={{ marginBottom: 4 }}>
-                                    <button
-                                        type="button"
-                                        onClick={() => setCollapsedGroups((c) => ({ ...c, [grp.key]: !c[grp.key] }))}
-                                        style={{
-                                            width: '100%',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: 5,
-                                            padding: '4px 6px',
-                                            borderRadius: 6,
-                                            border: 'none',
-                                            background: 'rgba(128,140,160,0.12)',
-                                            color: 'inherit',
-                                            cursor: 'pointer',
-                                            fontSize: 11.5,
-                                            fontWeight: 600,
-                                        }}
-                                    >
-                                        {isCollapsed ? <ChevronRightIcon size={12} /> : <ChevronDownIcon size={12} />}
-                                        <span style={{ flex: 1, textAlign: 'left' }}>{grp.label}</span>
-                                        <span style={{ opacity: 0.65, fontSize: 10.5 }}>{grp.parts.length}</span>
-                                    </button>
-                                    {!isCollapsed ? (
-                                        <div style={{ paddingLeft: 6, paddingTop: 2 }}>
-                                            {grp.parts.map((p) => {
-                                                const expr = model?.parts[p.name]?.visible;
+                                <div className="wf-model-scroll">
+                                    {switchGroups.length ? (
+                                        <div className="wf-switch-grid">
+                                            {switchGroups.map((sw) => {
+                                                const current = variables[sw.name] ?? sw.defaultValue ?? 0;
+                                                const values = sw.values.length ? sw.values : [0, 1];
+                                                const inlinePills = values.length <= 4;
                                                 return (
-                                                    <div key={p.name} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, padding: '2.5px 0' }}>
-                                                        <div style={{ minWidth: 0, flex: 1 }}>
-                                                            <div title={p.name} style={{ fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                                {p.displayName}
-                                                            </div>
-                                                            {expr && expr !== '1' ? (
-                                                                <div style={{ fontSize: 10, opacity: 0.55, fontFamily: 'Consolas, monospace' }}>
-                                                                    {expr}
-                                                                </div>
+                                                    <div
+                                                        key={sw.name}
+                                                        className="wf-switch-card"
+                                                        onMouseLeave={() => onPreviewVariable(null)}
+                                                    >
+                                                        <div className="wf-switch-head">
+                                                            <span
+                                                                className="wf-switch-label"
+                                                                title={`${sw.variable}${sw.key ? ` [${sw.key}]` : ''}`}
+                                                            >
+                                                                {formatSwitchLabel(sw.label)}
+                                                            </span>
+                                                            {sw.key ? (
+                                                                <span className="wf-keycap">{sw.key}</span>
                                                             ) : null}
                                                         </div>
-                                                        <PillToggle
-                                                            checked={partVisibility[p.name] !== false}
-                                                            onChange={(vis) => onTogglePart(p.name, vis)}
-                                                            dark={darkGlass}
-                                                            label={p.displayName}
-                                                        />
+
+                                                        {inlinePills ? (
+                                                            <div
+                                                                className="wf-switch-track"
+                                                                style={{ gridTemplateColumns: `repeat(${values.length}, minmax(0, 1fr))` }}
+                                                            >
+                                                                {values.map((val) => {
+                                                                    const active = current === val;
+                                                                    const pCount = sw.valuePartCounts?.[String(val)];
+                                                                    return (
+                                                                        <button
+                                                                            key={val}
+                                                                            type="button"
+                                                                            className="wf-switch-pill"
+                                                                            aria-pressed={active}
+                                                                            onClick={() => {
+                                                                                onPreviewVariable(null);
+                                                                                onSetVariable(sw.variable, val);
+                                                                            }}
+                                                                            onMouseEnter={() => onPreviewVariable(sw.variable, val)}
+                                                                            title={pCount ? `${val} · ${pCount} parts` : String(val)}
+                                                                        >
+                                                                            {val}
+                                                                            {values.length <= 2 && pCount ? <small>({pCount})</small> : null}
+                                                                        </button>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        ) : (
+                                                            <select
+                                                                className="wf-select"
+                                                                aria-label={formatSwitchLabel(sw.label)}
+                                                                value={String(current)}
+                                                                onChange={(e) => {
+                                                                    onPreviewVariable(null);
+                                                                    onSetVariable(sw.variable, Number(e.target.value));
+                                                                }}
+                                                            >
+                                                                {values.map((val) => {
+                                                                    const pCount = sw.valuePartCounts?.[String(val)];
+                                                                    return (
+                                                                        <option key={val} value={String(val)}>
+                                                                            {`${val}${pCount ? ` (${pCount})` : ''}`}
+                                                                        </option>
+                                                                    );
+                                                                })}
+                                                            </select>
+                                                        )}
                                                     </div>
                                                 );
                                             })}
                                         </div>
+                                    ) : (
+                                        <div style={{ padding: '14px 4px', textAlign: 'center', fontSize: 12, color: 'var(--wf-muted)' }}>
+                                            {t('viewer.noSwitches', '无按键开关')}
+                                        </div>
+                                    )}
+
+                                    {model?.shapeControls?.length ? (
+                                        <div>
+                                            <SectionTitle>{t('viewer.shapeControls', '形态控制')}</SectionTitle>
+                                            {model.shapeControls.map((sc) => {
+                                                const vName = sc.variable.replace(/^\$/, '');
+                                                return (
+                                                    <SliderRow
+                                                        key={sc.section}
+                                                        label={sc.label || vName}
+                                                        value={variables[vName] ?? 0}
+                                                        min={Number(sc.min) || 0}
+                                                        max={Number(sc.max) || 1}
+                                                        step={0.05}
+                                                        onChange={(val) => onSetVariable(sc.variable, val)}
+                                                    />
+                                                );
+                                            })}
+                                        </div>
+                                    ) : null}
+
+                                    {(presets.length > 0 || hasSwitchesOrShapes) ? (
+                                        <div className="wf-preset-box">
+                                            <form
+                                                className="wf-preset-form"
+                                                onSubmit={(e) => {
+                                                    e.preventDefault();
+                                                    if (presetDraft.trim()) {
+                                                        onSavePreset(presetDraft.trim());
+                                                        setPresetDraft('');
+                                                    }
+                                                }}
+                                            >
+                                                <input
+                                                    type="text"
+                                                    className="wf-preset-input"
+                                                    placeholder={t('viewer.presetNamePlaceholder', '保存当前搭配为预设…')}
+                                                    value={presetDraft}
+                                                    onChange={(e) => setPresetDraft(e.target.value)}
+                                                />
+                                                <button
+                                                    type="submit"
+                                                    className="wf-preset-add"
+                                                    disabled={!presetDraft.trim()}
+                                                    aria-label={t('viewer.presetNamePlaceholder', '保存预设')}
+                                                    title={t('viewer.presetNamePlaceholder', '保存预设')}
+                                                >
+                                                    <PlusIcon size={13} />
+                                                </button>
+                                            </form>
+                                            {presets.length > 0 ? (
+                                                <div className="wf-preset-chips">
+                                                    {presets.map((pr) => (
+                                                        <span key={pr.id} className="wf-preset-chip">
+                                                            <button type="button" onClick={() => onApplyPreset(pr)}>
+                                                                {pr.name}
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                aria-label={t('common.delete', '删除')}
+                                                                onClick={() => onDeletePreset(pr.id)}
+                                                            >
+                                                                <TrashIcon size={10} />
+                                                            </button>
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            ) : null}
+                                        </div>
                                     ) : null}
                                 </div>
-                            );
-                        })}
+
+                                <div className="wf-model-footer">
+                                    <button
+                                        type="button"
+                                        className="wf-btn-ghost"
+                                        onClick={onResetVariables}
+                                        disabled={!model}
+                                    >
+                                        <RotateCcwIcon size={12} />
+                                        <span>{t('viewer.resetSwitches', '重置开关')}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="wf-btn-primary"
+                                        disabled={!model || savingStateIni || model.capabilities?.saveState === false}
+                                        onClick={onSaveStateIni}
+                                        title={t('viewer.saveStateHint', '写入 mod 目录 state.ini')}
+                                    >
+                                        <SaveIcon size={12} />
+                                        <span>{t('viewer.saveState', '保存 state.ini')}</span>
+                                    </button>
+                                </div>
+                            </>
+                        ) : (
+                            <>
+                                <div className="wf-parts-toolbar">
+                                    <label className="wf-parts-search">
+                                        <SearchIcon size={12} className="wf-search-icon" />
+                                        <input
+                                            type="text"
+                                            placeholder={t('viewer.searchParts', '过滤部件…')}
+                                            value={partSearch}
+                                            onChange={(e) => setPartSearch(e.target.value)}
+                                        />
+                                        {partSearch ? (
+                                            <button
+                                                type="button"
+                                                className="wf-search-clear"
+                                                aria-label={t('common.clear', '清除')}
+                                                onClick={() => setPartSearch('')}
+                                            >
+                                                <CloseIcon size={11} />
+                                            </button>
+                                        ) : null}
+                                    </label>
+                                    <button type="button" className="wf-model-mini-btn" onClick={() => onShowAllParts(true)}>
+                                        {t('viewer.showAll', '全显')}
+                                    </button>
+                                    <button type="button" className="wf-model-mini-btn" onClick={() => onShowAllParts(false)}>
+                                        {t('viewer.hideAll', '全隐')}
+                                    </button>
+                                </div>
+
+                                <div className="wf-model-scroll">
+                                    {partGroups.map((grp) => {
+                                        const isCollapsed = collapsedGroups[grp.key] ?? false;
+                                        return (
+                                            <div key={grp.key} className="wf-part-group">
+                                                <button
+                                                    type="button"
+                                                    className="wf-part-group-head"
+                                                    aria-expanded={!isCollapsed}
+                                                    onClick={() => setCollapsedGroups((c) => ({ ...c, [grp.key]: !c[grp.key] }))}
+                                                >
+                                                    {isCollapsed ? <ChevronRightIcon size={12} /> : <ChevronDownIcon size={12} />}
+                                                    <span style={{ flex: 1, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                        {grp.label}
+                                                    </span>
+                                                    <span className="wf-part-group-count">{grp.parts.length}</span>
+                                                </button>
+                                                {!isCollapsed ? (
+                                                    <div style={{ padding: '2px 0 4px 4px', display: 'flex', flexDirection: 'column', gap: 1 }}>
+                                                        {grp.parts.map((p) => {
+                                                            const expr = model?.parts[p.name]?.visible;
+                                                            return (
+                                                                <div key={p.name} className="wf-part-row">
+                                                                    <div style={{ minWidth: 0, flex: 1 }}>
+                                                                        <div className="wf-part-name" title={p.name}>
+                                                                            {p.displayName}
+                                                                        </div>
+                                                                        {expr && expr !== '1' ? (
+                                                                            <div className="wf-part-expr" title={expr}>
+                                                                                {expr}
+                                                                            </div>
+                                                                        ) : null}
+                                                                    </div>
+                                                                    <PillToggle
+                                                                        checked={partVisibility[p.name] !== false}
+                                                                        onChange={(vis) => onTogglePart(p.name, vis)}
+                                                                        dark={darkGlass}
+                                                                        label={p.displayName}
+                                                                    />
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                ) : null}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </>
+                        )}
                     </>
                 ) : null}
 
@@ -1138,22 +1161,9 @@ export function ViewerPanels({
                                 <button
                                     key={preset.id}
                                     type="button"
+                                    className="wf-backdrop-opt"
+                                    aria-pressed={backdropId === preset.id}
                                     onClick={() => onSelectBackdrop(preset.id)}
-                                    style={{
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: 7,
-                                        padding: '6px 8px',
-                                        borderRadius: 8,
-                                        border:
-                                            backdropId === preset.id
-                                                ? '1.5px solid #2563EB'
-                                                : '1px solid rgba(128,140,160,0.28)',
-                                        background: backdropId === preset.id ? 'rgba(37,99,235,0.12)' : 'transparent',
-                                        color: 'inherit',
-                                        cursor: 'pointer',
-                                        fontSize: 12,
-                                    }}
                                 >
                                     <span
                                         style={{
@@ -1161,7 +1171,7 @@ export function ViewerPanels({
                                             height: 16,
                                             borderRadius: 4,
                                             background: preset.css,
-                                            border: '1px solid rgba(128,140,160,0.4)',
+                                            border: '1px solid var(--wf-edge-strong)',
                                             flexShrink: 0,
                                         }}
                                     />

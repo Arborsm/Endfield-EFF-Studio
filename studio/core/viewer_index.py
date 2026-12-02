@@ -66,7 +66,7 @@ OPERATOR_ORDER = {actor: index for index, actor in enumerate((
     'chr_0024_deepfin', 'chr_0025_ardelia', 'chr_0026_lastrite', 'chr_0029_pograni',
     'chr_0027_tangtang', 'chr_0028_wulfa', 'chr_0030_zhuangfy', 'chr_0031_mifu',
     'chr_0032_lizhiyan', 'chr_0033_camille', 'chr_0034_typhoea', 'chr_0038_purrche',
-    'chr_0035_liino', 'chr_0036_jsspsi', 'chr_0037_minghe', 'chr_0040_sweetpie',
+    'chr_0035_liino', 'chr_0036_jsspsi', 'chr_0037_minghe', 'chr_0039_mimino', 'chr_0040_sweetpie',
 ))}
 
 # Major story appearances that have a standalone character postmodel locally.
@@ -91,6 +91,50 @@ _WEAPON_ROWS = (
 WEAPON_ORDER = {key: index for index, key in enumerate(
     f'wpn_{family}_{number}' for family, numbers in _WEAPON_ROWS for number in numbers.split()
 )}
+
+_OPERATOR_STEM_RE = re.compile(r'^chr_(?!9\d{3})(\d{4})_([a-z]+)$')
+_OPERATOR_VARIANT_SUFFIXES = ('_ult', 'ink', 'unmasked', 'past')
+_WEAPON_STEM_RE = re.compile(r'^wpn_(?:claym|lance|pistol|sword|funnel)_(\d{4})$')
+
+
+def is_playable_operator(stem: str) -> bool:
+    """Return True for playable operator postmodels discovered from game data.
+
+    ``OPERATOR_ORDER`` only pins the preferred display order; newly patched
+    ``chr_<NNNN>_<name>_postmodel`` operators are included automatically
+    without maintaining a manual whitelist.
+    """
+    low = stem.casefold()
+    if not low.endswith('_postmodel'):
+        return False
+    base = low[:-len('_postmodel')]
+    if base in OPERATOR_ORDER:
+        return True
+    if not _OPERATOR_STEM_RE.fullmatch(base):
+        return False
+    return not base.endswith(_OPERATOR_VARIANT_SUFFIXES)
+
+
+def operator_sort_order(stem: str) -> int:
+    base = stem.casefold().removesuffix('_postmodel')
+    if base in OPERATOR_ORDER:
+        return OPERATOR_ORDER[base]
+    m = _OPERATOR_STEM_RE.fullmatch(base)
+    return 10_000 + int(m.group(1)) if m else 99_999
+
+
+def is_catalog_weapon(stem: str) -> bool:
+    """Return True for base weapon prefabs, auto-including newly patched weapons."""
+    low = stem.casefold()
+    return low in WEAPON_ORDER or bool(_WEAPON_STEM_RE.fullmatch(low))
+
+
+def weapon_sort_order(stem: str) -> int:
+    low = stem.casefold()
+    if low in WEAPON_ORDER:
+        return WEAPON_ORDER[low]
+    m = _WEAPON_STEM_RE.fullmatch(low)
+    return len(WEAPON_ORDER) + (int(m.group(1)) if m else 9999)
 
 
 @lru_cache(maxsize=3)

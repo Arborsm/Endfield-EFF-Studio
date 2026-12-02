@@ -1307,7 +1307,17 @@ def register(registry: dict) -> None:
         order = {'mods': 0, 'bem': 1, 'efmi': 2, 'exports': 3, 'library': 4, 'official': 5}
 
         from studio.core.official_sources import iter_official_source_dirs
-        from studio.core.viewer_index import FACILITY_ORDER, MAJOR_POSTMODELS, OPERATOR_ORDER, PROP_ORDER, WEAPON_ORDER, prefab_catalog, package_path
+        from studio.core.viewer_index import (
+            FACILITY_ORDER,
+            MAJOR_POSTMODELS,
+            PROP_ORDER,
+            is_catalog_weapon,
+            is_playable_operator,
+            operator_sort_order,
+            package_path,
+            prefab_catalog,
+            weapon_sort_order,
+        )
 
         roster = {entry['internal'].casefold(): entry for entry in list_characters()}
         seen_official_stems: set[str] = set()
@@ -1347,7 +1357,7 @@ def register(registry: dict) -> None:
         for item in packages:
             stem = Path(item['name']).stem
             if item['source'] == 'official' and stem in MAJOR_POSTMODELS:
-                if stem.removesuffix('_postmodel') in OPERATOR_ORDER:
+                if is_playable_operator(stem):
                     operator_copies.append(item.copy())
                 local_major.add(stem)
                 order_index, *_ = MAJOR_POSTMODELS[stem]
@@ -1380,7 +1390,7 @@ def register(registry: dict) -> None:
                 continue
             if category == 'npc' and (stem not in MAJOR_POSTMODELS or stem in local_major):
                 continue
-            if category == 'weapon' and stem not in WEAPON_ORDER:
+            if category == 'weapon' and not is_catalog_weapon(stem):
                 continue
             if category == 'prop' and stem + '.eff' in local_names:
                 continue
@@ -1399,6 +1409,10 @@ def register(registry: dict) -> None:
                     icon_name = f"{character['id']}.png"
                     if resource_root and (Path(resource_root) / 'assets' / 'character_icons' / icon_name).is_file():
                         preview = ctx.roots.ref('resource', 'assets', 'character_icons', icon_name)
+                else:
+                    m_op = re.match(r'^chr_\d+_([a-z0-9]+)$', stem.removesuffix('_postmodel'), re.I)
+                    if m_op:
+                        display = m_op.group(1).capitalize()
             if category == 'enemy':
                 enemy_id = stem.removesuffix('_postmodel')
                 display = enemy_labels.get(enemy_id) or enemy_id
@@ -1420,16 +1434,16 @@ def register(registry: dict) -> None:
                              'catalogOrder': MAJOR_POSTMODELS[stem][0] if category == 'npc' else 0, 'active': False,
                              'path': str(package_path(ctx.data_root, prefab)), 'prefab': prefab, 'preview': preview})
         packages = [item for item in packages if item.get('category') != 'operator'
-                    or Path(item['name']).stem.removesuffix('_postmodel') in OPERATOR_ORDER]
+                    or is_playable_operator(Path(item['name']).stem)]
         for item in packages:
             if item.get('category') == 'operator':
-                item['catalogOrder'] = OPERATOR_ORDER[Path(item['name']).stem.removesuffix('_postmodel')]
+                item['catalogOrder'] = operator_sort_order(Path(item['name']).stem)
             elif item.get('category') == 'prop':
-                item['catalogOrder'] = PROP_ORDER[Path(item['name']).stem]
+                item['catalogOrder'] = PROP_ORDER.get(Path(item['name']).stem, len(PROP_ORDER))
             elif item.get('category') == 'facility':
-                item['catalogOrder'] = FACILITY_ORDER[item['name']]
+                item['catalogOrder'] = FACILITY_ORDER.get(item['name'], len(FACILITY_ORDER))
         packages.sort(key=lambda item: (order.get(item['source'], 9),
-                                        WEAPON_ORDER.get(item['name'], len(WEAPON_ORDER))
+                                        weapon_sort_order(item['name'])
                                         if item.get('category') == 'weapon' else item.get('catalogOrder', 0),
                                         item['name'].lower()))
         return {'packages': packages}
