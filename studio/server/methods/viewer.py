@@ -842,6 +842,7 @@ def register(registry: dict) -> None:
                 resource_root=resource_root,
             )
             if base_dir and base_dir != pkg_dir and (base_dir / 'mod.ini').is_file():
+                model['officialBasePath'] = str(base_dir)
                 base = describe_package(base_dir)
                 by_asset = {part['sourceAsset'].casefold(): part for part in base['parts'].values()
                             if part.get('sourceAsset')}
@@ -886,6 +887,16 @@ def register(registry: dict) -> None:
                 companions.append(comp_model)
         if companions:
             model['companions'] = companions
+        if not model.get('officialBasePath') and actor and re.fullmatch(r'[a-z0-9_]+', actor):
+            base_key = resolve_character_key(actor)
+            base_dir = find_official_character_source(
+                ctx.data_root,
+                internal=base_key or '',
+                actor=actor,
+                resource_root=resource_root,
+            )
+            if base_dir and base_dir != pkg_dir and (base_dir / 'mod.ini').is_file():
+                model['officialBasePath'] = str(base_dir)
         return model
 
     def viewer_texture(ctx: ServerContext, params):
@@ -970,7 +981,8 @@ def register(registry: dict) -> None:
             local_res = list_local_character_clips(ctx.data_root, game_dir, character)
             if local_res is not None and local_res.get('matched'):
                 result = local_res
-        except Exception:
+        except Exception as exc:
+            ctx.log_warning('viewer.clips', f'local animation load failed for {character!r}, falling back to Warfarin: {exc}')
             result = None
         if result is None:
             result = list_character_clips(ctx.data_root, ctx.resource_root, character)
@@ -998,8 +1010,8 @@ def register(registry: dict) -> None:
                 dest, chr_key = local_hit
                 root_id = ctx.register_dynamic_root('local-clips', dest.parent)
                 return {'rootId': root_id, 'relativePath': dest.name, 'file': dest.name, 'character': chr_key, 'offline': True}
-        except Exception:
-            pass
+        except Exception as exc:
+            ctx.log_warning('viewer.fetchClip', f'local clip decode failed for {character!r}/{clip_file!r}, falling back to Warfarin: {exc}')
         chr_key = resolve_character_key(character) or character
         try:
             dest = ensure_clip_downloaded(ctx.data_root, ctx.resource_root, chr_key, clip_file)
@@ -1074,6 +1086,77 @@ def register(registry: dict) -> None:
             lines.append(f'{name}={v}')
         state_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         return {'ok': True, 'path': str(state_path), 'count': len(lines)}
+
+    def viewer_save_preview(ctx: ServerContext, params):
+        """Save a 4:3 JPEG cover image (preview.jpg) into a mod folder from a viewer canvas data URL."""
+        if not isinstance(params, dict):
+            raise invalid_params('viewer.savePreview expects an object')
+        pkg_raw = str(params.get('packageDir') or '').strip()
+        data_url = str(params.get('dataUrl') or '').strip()
+        if not pkg_raw or not data_url:
+            raise invalid_params('viewer.savePreview requires "packageDir" and "dataUrl"')
+        target_path = Path(pkg_raw).resolve()
+        pkg_dir = target_path.parent if target_path.is_file() else target_path
+        if not pkg_dir.is_dir():
+            raise invalid_params(f'mod directory not found: {pkg_dir}')
+        # Never overwrite official unpacked character sources
+        for protected in (ctx.data_root / 'inputs' / 'eff-character-sources', ctx.data_root / 'work' / 'viewer-official'):
+            try:
+                pkg_dir.relative_to(protected.resolve())
+                raise invalid_params('cannot write preview.jpg into an official unpacked source directory')
+            except ValueError:
+                pass
+        if ',' in data_url and data_url.startswith('data:'):
+            b64_part = data_url.split(',', 1)[1]
+        else:
+            b64_part = data_url
+        import base64
+        import io as _io
+        try:
+            raw_bytes = base64.b64decode(b64_part)
+        except Exception as exc:
+            raise invalid_params(f'invalid image dataUrl: {exc}') from exc
+
+        dest = pkg_dir / 'preview.jpg'
+        for old in pkg_dir.glob('preview.*'):
+            if old.name.lower() != 'preview.jpg':
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        try:
+            from PIL import Image
+            with Image.open(_io.BytesIO(raw_bytes)) as opened:
+                img = opened.convert('RGB')
+                w, h = img.size
+                # Center-crop to 4:3 aspect ratio matching mod library cards (bias slightly upward to preserve head)
+                target_ratio = 4.0 / 3.0
+                if w / max(1, h) > target_ratio:
+                    new_w = int(round(h * target_ratio))
+                    left = max(0, (w - new_w) // 2)
+                    img = img.crop((left, 0, left + new_w, h))
+                else:
+                    new_h = int(round(w / target_ratio))
+                    top = max(0, int((h - new_h) * 0.25))
+                    img = img.crop((0, top, w, min(h, top + new_h)))
+                img.thumbnail((768, 576), Image.Resampling.LANCZOS)
+                img.save(dest, format='JPEG', quality=90, optimize=True)
+        except ImportError:
+            dest.write_bytes(raw_bytes)
+        except Exception as exc:
+            raise invalid_params(f'failed to process preview image: {exc}') from exc
+
+        # Clear stale cached thumbnails for this preview path
+        thumb_dir = ctx.data_root / 'cache' / 'thumbnails'
+        if thumb_dir.is_dir():
+            digest = hashlib.md5(str(dest).encode('utf-8'), usedforsecurity=False).hexdigest()[:16]
+            for old_t in thumb_dir.glob(f'{digest}_*'):
+                try:
+                    old_t.unlink()
+                except OSError:
+                    pass
+        ctx.notify('mods.changed', {})
+        return {'ok': True, 'path': str(dest), 'sizeKb': max(1, dest.stat().st_size // 1024)}
 
     def viewer_list_packages(ctx: ServerContext, params):
         """Enumerate EFF packages from the mod library and local exports."""
@@ -1363,8 +1446,8 @@ def register(registry: dict) -> None:
             local_face = get_local_character_face_rig(ctx.data_root, ctx.settings().get('game_dir'), character)
             if local_face is not None:
                 return local_face
-        except Exception:
-            pass
+        except Exception as exc:
+            ctx.log_warning('viewer.faceRig', f'local face rig build failed for {character!r}, falling back to Warfarin: {exc}')
         return get_character_face_rig(ctx.data_root, ctx.resource_root, character)
 
     registry['viewer.describe'] = viewer_describe
@@ -1376,6 +1459,7 @@ def register(registry: dict) -> None:
     registry['viewer.fetchClip'] = viewer_fetch_clip
     registry['viewer.decoClip'] = viewer_deco_clip
     registry['viewer.saveState'] = viewer_save_state
+    registry['viewer.savePreview'] = viewer_save_preview
     registry['viewer.listPackages'] = viewer_list_packages
     registry['viewer.faceRig'] = viewer_face_rig
 

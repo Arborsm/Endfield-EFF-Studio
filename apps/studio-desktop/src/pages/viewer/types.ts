@@ -65,6 +65,7 @@ export interface PackageModel {
     charDisplay?: string;
     rootId: string;
     packageDir: string;
+    officialBasePath?: string;
     texCacheDir?: string;
     texCacheRootId?: string;
     constants: Record<string, { value: number; persist: boolean }>;

@@ -247,6 +247,10 @@ export function ViewerPage() {
     }, []);
 
     const [faceEmotionNames, setFaceEmotionNames] = useState<string[]>([]);
+    const [animOffline, setAnimOffline] = useState<boolean | null>(null);
+    const [savingCover, setSavingCover] = useState(false);
+    const [coverToast, setCoverToast] = useState('');
+    const [compareSource, setCompareSource] = useState<{ path: string; ecosystem?: 'official' | 'eff' | 'bem' | 'efmi' } | null>(null);
     const [selectedExpression, setSelectedExpression] = useState<string | null>(null);
     const [autoBlink, setAutoBlink] = useViewerPreference<boolean>('autoBlink', true);
     const [followClipFace, setFollowClipFace] = useViewerPreference<boolean>('followClipFace', true);
@@ -793,6 +797,7 @@ export function ViewerPage() {
                             featured?: FeaturedClipGroup[];
                             programs:MotionCatalog['programs'];camera:MotionCatalog['camera'];deco:MotionCatalog['deco'];potential:boolean;
                             rootId: string | null;
+                            offline?: boolean;
                         }>('viewer.clips', { character: actorHint }).catch(() => null),
                         call<{ matched?: string; face?: WarfarinFaceRigData | null }>('viewer.faceRig', {
                             character: actorHint,
@@ -806,6 +811,7 @@ export function ViewerPage() {
                             sceneHandle.current?.setFollowClipFace(followClipFace);
                         }
                         if (clipResult) {
+                            setAnimOffline(Boolean(clipResult.offline));
                             const fetched = clipResult.clips ?? [];
                             setClips(fetched);
                             setFeaturedClips(clipResult.featured ?? []);
@@ -1021,6 +1027,40 @@ export function ViewerPage() {
         link.href = dataUrl;
         link.download = `${model?.id ?? 'viewer'}${scale === 2 ? '-2x' : ''}.png`;
         link.click();
+    };
+
+    const isModPackage = Boolean(model && model.ecosystem && model.ecosystem !== 'official' && !compareSource);
+
+    const saveAsCover = async () => {
+        if (!model || savingCover) return;
+        const targetDir = model.sourceDir || model.sourceFile || model.packageDir;
+        if (!targetDir) return;
+        const dataUrl = sceneHandle.current?.screenshot(activeBackdrop.css, 1);
+        if (!dataUrl) return;
+        setSavingCover(true);
+        try {
+            await call('viewer.savePreview', { packageDir: targetDir, dataUrl });
+            setCoverToast(t('viewer.coverSaved', '已设为模组封面'));
+            window.setTimeout(() => setCoverToast(''), 2400);
+            refreshPackages();
+        } catch (err) {
+            setError(String(err));
+        } finally {
+            setSavingCover(false);
+        }
+    };
+
+    const toggleCompareOriginal = () => {
+        if (compareSource) {
+            const back = compareSource;
+            setCompareSource(null);
+            void loadPackage({ path: back.path, ...(back.ecosystem ? { ecosystem: back.ecosystem } : {}) });
+            return;
+        }
+        if (!model?.officialBasePath) return;
+        const modPath = model.sourceFile || model.sourceDir || model.packageDir;
+        setCompareSource({ path: modPath, ecosystem: model.ecosystem });
+        void loadPackage({ path: model.officialBasePath, ecosystem: 'official' });
     };
 
     const debugBridgeRef = useRef<Record<string, unknown>>({});
@@ -1343,6 +1383,29 @@ export function ViewerPage() {
                     <button type="button" className="wf-icon-btn" onClick={() => shoot(1)} title={t('viewer.screenshot', '截图')}>
                         <CameraIcon size={15} />
                     </button>
+                    {isModPackage ? (
+                        <button
+                            type="button"
+                            className="wf-icon-btn wf-labeled"
+                            disabled={savingCover}
+                            onClick={() => void saveAsCover()}
+                            title={t('viewer.saveCover', '设为封面')}
+                        >
+                            <span>{coverToast || t('viewer.saveCover', '设为封面')}</span>
+                        </button>
+                    ) : null}
+                    {(compareSource || model?.officialBasePath) ? (
+                        <button
+                            type="button"
+                            className="wf-icon-btn wf-labeled"
+                            aria-pressed={Boolean(compareSource)}
+                            onClick={toggleCompareOriginal}
+                            style={compareSource ? { color: '#2563EB', fontWeight: 600 } : undefined}
+                            title={compareSource ? t('viewer.backToMod', '返回模组') : t('viewer.compareOriginal', '对比原版')}
+                        >
+                            <span>{compareSource ? t('viewer.backToMod', '返回模组') : t('viewer.compareOriginal', '对比原版')}</span>
+                        </button>
+                    ) : null}
                     <button type="button" className="wf-icon-btn" onClick={() => setViewerFullscreen(!viewerFullscreen)} title={viewerFullscreen ? t('viewer.exitFullscreen', '退出全屏') : t('viewer.fullscreen', '沉浸全屏')}>
                         {viewerFullscreen ? <MinimizeIcon size={15} /> : <MaximizeIcon size={15} />}
                     </button>
@@ -1457,6 +1520,7 @@ export function ViewerPage() {
                             }
                         }}
                         matchedCharacter={matchedCharacter}
+                        animOffline={animOffline}
                         selectedClip={selectedClip}
                         loadingClipFile={loadingClipFile}
                         clipStatus={clipStatus}

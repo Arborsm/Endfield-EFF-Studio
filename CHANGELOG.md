@@ -11,7 +11,11 @@
 - **XXMI Launcher 与 Better Endfield Next 一键安装接入**：依赖页与后台任务新增 XXMI Launcher（EFMI）与 Better Endfield Next（BEM）自动探测、版本更新检测与一键安装/卸载流程。
 - **GameBanana 模组站多生态下载路由**：下载中心与详情页根据识别结果（EFF / EFMI / BEM）自动分流至对应生态库或转换队列。
 - **缓存与存储管理面板**：新增 `studio/core/cache_manager.py` 与 `app.cacheSummary` / `app.clearCache` RPC，依赖页新增「缓存与存储管理」卡片，按类别展示暂存解压、导出副本、AnimeStudio 原始 `.ab` 缓存、贴图缓存等磁盘占用，支持一键安全清理或单项清理。
-- **3D 查看器全离线本地动作与面部表情系统**：新增 `studio/core/local_anim_index.py`、`local_anim_glb.py`、`local_face_rig.py` 与 `local_animations.py`，直接从本地游戏包（`endfield_assets.eidx` + `.ab` + `Json/SkeletalMorph` + `USPC` StringPool）直解全角色 ACL v10 骨骼动画为标准 GLB（与参考 GLB 误差 `< 1e-5`）、解析本地 UI `AnimatorController` 菜单切页状态机（含总览/武器/装备/技能/升级/编队与战斗/移动分组）及骨骼面部表情系统（94 组情绪、眨眼/眼球微动与角色战斗表情曲线，与参考曲线零误差），查看器默认离线优先、免外网下载（仅在未配置本地游戏或缺少本地运行时自动回退 Warfarin）。
+- **3D 查看器全离线本地动作与面部表情系统**：新增 `studio/core/local_anim_index.py`、`local_anim_glb.py`、`local_face_rig.py` 与 `local_animations.py`，直接从本地游戏包（`endfield_assets.eidx` + `.ab` + `Json/SkeletalMorph` + `USPC` StringPool）直解全角色 ACL v10 骨骼动画为标准 GLB（与参考 GLB 误差 `< 1e-5`）、解析本地 UI `AnimatorController` 菜单切页状态机（含总览/武器/装备/技能/升级/编队与战斗/移动分组）及骨骼面部表情系统（94 组情绪、眨眼/眼球微动与角色战斗表情曲线，与参考曲线零误差），查看器默认离线优先、免外网下载（仅在未配置本地游戏或缺少本地运行时自动回退 Warfarin）；动作面板底部新增 `本地离线` / `Warfarin 在线` 来源徽章，回退时在日志页输出明确告警。
+- **3D 查看器「设为封面」与「对比原版」**：新增 `viewer.savePreview` RPC，在查看 Mod 时可一键将当前 3D 镜头居中裁切为 4:3 高清 `preview.jpg` 写入模组目录并刷新库缩略图；查看 Mod 时顶部栏支持一键「对比原版 / 返回模组」切换。
+- **模组冲突检测、同角色互斥与方案预设（Profiles）**：新增 `studio/core/mod_profiles.py` 与 `library.profiles.{list,save,apply,delete}` RPC 及共享工具栏 `LibraryProfileBar`——EFF / EFMI / BEM 三个模组库均支持同角色多启用冲突提醒、持久化「同角色互斥」开关、以及一键保存/应用整套启用方案（EFF 同步保存/恢复 `state.ini` 开关状态）；EFF 卡片菜单新增「转换为 BEM」快捷入口。
+- **转换结果健康摘要与干员指纹同步工具**：`convert.py` 导出完成输出结构化 `HEALTH` 摘要（网格/贴图/开关/滑条/物理/退化三角修复计数）并在工作台展示状态胶囊；新增 `scripts/build_character_fingerprints.py` 支持从本地解包官方源增量更新 `config/character_fingerprints.json`。
+- **打包安全加固与前端路由懒加载**：`studio-backend.spec` 补齐 `pythonnet`/`clr_loader` 及本地离线动画模块隐式导入，新增 `scripts/smoke_frozen_backend.py` 并在 `build_tauri_release.ps1` 自动执行冻结后端冒烟校验；`router.tsx` 与 `vite.config.ts` 启用路由级 `React.lazy` 懒加载与 `vendor-three`/`vendor-fluent`/`vendor-react` 分包，主入口 JS 体积大幅下降；移除废弃占位 `App.tsx`。
 
 ### 变更
 - **官方角色解包资产统一收口**：新增 `studio/core/official_sources.py` 作为唯一权威路径解析器——官方模型查看器与转换器现在共用 `inputs/eff-character-sources/<stem>.eff`（不再把角色解包到互不相通的 `work/viewer-official/<hash>/`），并自动兼容迁移旧版散落解包，彻底消除双份解包与 Mod 预览缺失原版头/发/贴图的问题。
@@ -33,6 +37,7 @@
 - **EFMI 3D 查看器缓存暴涨**：通过 `compact_indexed_mesh` 顶点紧缩、相同几何 `.mesh` 去重与 512 MB LRU 缓存清理，修复大型多绘制 EFMI Mod 查看器缓存膨胀问题（实测样本由 40.2 GB 降至 ~17.7 MB）。
 - **EFF 运行时禁用态误报为未安装**：当游戏目录下存在 `eff.dll.disabled` 时，探测结果正确识别为“已安装（已禁用）”而非“未安装”，并在安装/卸载时同步清理残留文件。
 - **诊断包未打包自动探测的游戏日志**：`write_diagnostic_zip` 在 `settings.game_dir` 未手填时回退使用 `env_info.game_dir.path` 的自动探测路径，确保正常收录 `plugin/eff_log.txt` 与 `plugin/eff_mod_switcher_log.txt`。
+- **EFMI 材质分支组合爆炸**：修复 `studio/pipeline/efmi/material_setters.py::_merge_material_branches()` 未消去同守卫 `SuperSet` + `SuperRestore` 导致的 `G && !G` 逻辑矛盾，消除多层嵌套着色器条件引发的指数级绘制膨胀（实测 `xiaoyang-campus-jk` 由 118,780 条 draw / 6.28s 降至 102 条 draw / 0.43s）。
 - **EFMI 框架内部守卫变量泄漏为可切换开关**：导出条件过滤 `$\EFMIv1\merged_skeleton_connected`、`$\EFMIv1\merged_skeleton_initialized` 等未绑定 `[Key*]` 的框架守卫变量，不再生成误导用户的 `[KeySwitch*]`，同时完整保留与其相与的真实 `$swapkey*` 开关。
 
 ## [1.0.11] - 2026-12-01

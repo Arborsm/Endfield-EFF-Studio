@@ -9,9 +9,10 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Local secrets
+# Local secrets / runtime tool caches
 .env
 *.local
+CNKeys.json
 
 # Local source inputs and generated outputs (kept on disk, not committed)
 inputs/

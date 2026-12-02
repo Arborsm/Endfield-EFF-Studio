@@ -11,7 +11,7 @@ Three-layer configuration architecture:
      polluting other mods of the same character.
 """
 from pathlib import Path
-import argparse, contextlib, importlib, importlib.machinery, json, os, runpy, shutil, subprocess, sys, threading, time
+import argparse, contextlib, importlib, importlib.machinery, json, os, re, runpy, shutil, subprocess, sys, threading, time
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -928,11 +928,53 @@ def main():
                         ini_file.rename(ini_file.with_name('mod.ini.off'))
         print('INSTALLED', target, flush=True)
     emit_progress(stage='pipeline', step='done', name=tr('cli.progress.conversion_complete'), percent=100)
+    if not args.dry_run and final_out.is_dir():
+        try:
+            health = summarize_export_health(final_out, logs)
+            print('HEALTH', json.dumps(health, ensure_ascii=False, separators=(',', ':')), flush=True)
+        except Exception:
+            pass
     print('DONE', final_out)
     print('WORK', work)
     print('LOGS', logs)
     print('REPORTS', reports)
     return 0
+
+
+def summarize_export_health(pkg_dir: Path, logs_dir: Path | None = None) -> dict:
+    """Compute a concise post-export health summary for UI badges & diagnostics."""
+    ini_path = pkg_dir / 'mod.ini'
+    if not ini_path.is_file():
+        ini_path = pkg_dir / 'mod.ini.off'
+    switches = 0
+    controls = 0
+    has_physics = False
+    if ini_path.is_file():
+        ini_txt = ini_path.read_text(encoding='utf-8', errors='replace')
+        switches = len(re.findall(r'^\[KeySwitch[^\]]*\]', ini_txt, re.MULTILINE | re.IGNORECASE))
+        controls = len(re.findall(r'^\[Control[^\]]*\]', ini_txt, re.MULTILINE | re.IGNORECASE))
+        has_physics = bool(re.search(r'^\[ResourcePhysics[^\]]*\]', ini_txt, re.MULTILINE | re.IGNORECASE))
+    meshes = sum(1 for _ in pkg_dir.rglob('*.mesh'))
+    textures = sum(1 for p in pkg_dir.rglob('*') if p.is_file() and p.suffix.lower() in ('.dds', '.png') and not p.stem.lower().startswith('preview'))
+    has_preview = any((pkg_dir / f'preview{ext}').is_file() for ext in ('.jpg', '.jpeg', '.png', '.webp'))
+    repaired = 0
+    if logs_dir and logs_dir.is_dir():
+        for lf in logs_dir.glob('*.log'):
+            try:
+                txt = lf.read_text(encoding='utf-8', errors='replace')
+                for m in re.finditer(r'DEGENERATE_TRIANGLES_REPAIRED\s+\S+\s+uv=(\d+)\s+position=(\d+)\s+normals=(\d+)', txt):
+                    repaired += int(m.group(1)) + int(m.group(2)) + int(m.group(3))
+            except OSError:
+                pass
+    return {
+        'meshes': meshes,
+        'textures': textures,
+        'switches': switches,
+        'controls': controls,
+        'physics': has_physics,
+        'repairedTriangles': repaired,
+        'hasPreview': has_preview,
+    }
 
 
 def find_mod_preview_image(mod_root: Path) -> Path | None:

@@ -22,6 +22,13 @@ from studio.core.mod_library.activation import (
 from studio.core.mod_library.importer import import_eff_source
 from studio.core.mod_library.scanner import scan_eff_library
 from studio.core.mod_library.switches import load_eff_mod_switches, save_eff_mod_switches
+from studio.core.mod_profiles import (
+    compute_character_conflicts,
+    delete_mod_profile,
+    get_mod_profile,
+    list_mod_profiles,
+    save_mod_profile,
+)
 from studio.server.context import ServerContext
 from studio.server.rpc import invalid_params
 
@@ -119,6 +126,12 @@ def _scan(ctx: ServerContext, params: dict | None) -> dict:
             elif full_ref:
                 entry['preview'] = full_ref
     result['pluginRootId'] = plugin_root
+    result['conflicts'] = compute_character_conflicts(
+        result.get('entries') or [],
+        id_key='folder_name',
+        active_key='active',
+        char_key='char_display',
+    )
     return result
 
 
@@ -157,11 +170,28 @@ def register(registry: dict) -> None:
     def library_activate(ctx: ServerContext, params):
         if not isinstance(params, dict):
             raise invalid_params('library.activate expects an object')
+        exclusive = bool(params.get('exclusive'))
+        deactivated_others: list[str] = []
         with _MUTATION_LOCK:
             plugin, path = _folder_path(ctx, params)
+            if exclusive:
+                current_scan = scan_eff_library(ctx.resource_root, plugin, force=False)
+                entries = current_scan.get('entries') or []
+                target_entry = next((e for e in entries if e.get('folder_name') == path.name), None)
+                target_char = str((target_entry or {}).get('char_display') or '').strip().casefold()
+                if target_char and target_char not in ('-', '—', '未知', 'unknown'):
+                    for e in entries:
+                        fname = str(e.get('folder_name') or '')
+                        if fname and fname != path.name and e.get('active'):
+                            if str(e.get('char_display') or '').strip().casefold() == target_char:
+                                try:
+                                    deactivate_mod_to_library(plugin, fname)
+                                    deactivated_others.append(fname)
+                                except Exception as exc:
+                                    ctx.log_warning('library.activate', f'exclusive deactivate failed for {fname}: {exc}')
             result = activate_mod_in_library(ctx.resource_root, plugin, path.name)
         snap = _changed(ctx)
-        return {'result': result, 'scan': snap}
+        return {'result': result, 'deactivated': deactivated_others, 'scan': snap}
 
     def library_deactivate(ctx: ServerContext, params):
         if not isinstance(params, dict):
@@ -379,6 +409,129 @@ def register(registry: dict) -> None:
             items.append(item)
         return {'added': queue_for(ctx).add(items)}
 
+    def library_profiles_list(ctx: ServerContext, params):
+        eco = str((params or {}).get('ecosystem') or '').strip().lower() or None if isinstance(params, dict) else None
+        return {'profiles': list_mod_profiles(ctx.data_root, ecosystem=eco)}
+
+    def library_profiles_save(ctx: ServerContext, params):
+        if not isinstance(params, dict) or not str(params.get('name') or '').strip():
+            raise invalid_params('library.profiles.save requires "name"')
+        name = str(params['name']).strip()
+        eco = str(params.get('ecosystem') or 'eff').strip().lower()
+        active_mods: list[str] = []
+        state_snapshots: dict[str, str] = {}
+        if eco == 'eff':
+            plugin = _plugin_dir(ctx, params)
+            scan = scan_eff_library(ctx.resource_root, plugin, force=False)
+            for e in scan.get('entries') or []:
+                if not e.get('active'):
+                    continue
+                fname = str(e.get('folder_name') or '')
+                if not fname:
+                    continue
+                active_mods.append(fname)
+                state_path = Path(str(e.get('path') or '')) / 'state.ini'
+                if state_path.is_file():
+                    try:
+                        state_snapshots[fname] = state_path.read_text(encoding='utf-8', errors='replace')
+                    except OSError:
+                        pass
+        else:
+            from studio.ecosystems.registry import get_adapter
+            adapter = get_adapter(eco)
+            scan = adapter.scan_mods(ctx, force=False)
+            for e in scan.get('entries') or []:
+                if e.get('enabled'):
+                    mid = str(e.get('id') or e.get('name') or '')
+                    if mid:
+                        active_mods.append(mid)
+        saved = save_mod_profile(
+            ctx.data_root,
+            name=name,
+            ecosystem=eco,
+            active_mods=active_mods,
+            state_snapshots=state_snapshots,
+        )
+        return {'profile': saved, 'profiles': list_mod_profiles(ctx.data_root, ecosystem=eco)}
+
+    def library_profiles_apply(ctx: ServerContext, params):
+        if not isinstance(params, dict) or not params.get('id'):
+            raise invalid_params('library.profiles.apply requires "id"')
+        profile = get_mod_profile(ctx.data_root, str(params['id']))
+        if profile is None:
+            raise invalid_params(f'profile not found: {params["id"]}')
+        eco = str(profile.get('ecosystem') or 'eff').lower()
+        wanted = set(str(x) for x in (profile.get('activeMods') or []))
+        states = profile.get('stateIni') or {}
+        activated: list[str] = []
+        deactivated: list[str] = []
+        if eco == 'eff':
+            with _MUTATION_LOCK:
+                plugin = _plugin_dir(ctx, params)
+                scan = scan_eff_library(ctx.resource_root, plugin, force=True)
+                entries = scan.get('entries') or []
+                for e in entries:
+                    fname = str(e.get('folder_name') or '')
+                    if not fname:
+                        continue
+                    is_active = bool(e.get('active'))
+                    if is_active and fname not in wanted:
+                        try:
+                            deactivate_mod_to_library(plugin, fname)
+                            deactivated.append(fname)
+                        except Exception as exc:
+                            ctx.log_warning('library.profiles.apply', f'deactivate {fname}: {exc}')
+                for e in entries:
+                    fname = str(e.get('folder_name') or '')
+                    if not fname or fname not in wanted:
+                        continue
+                    if not e.get('active'):
+                        try:
+                            activate_mod_in_library(ctx.resource_root, plugin, fname)
+                            activated.append(fname)
+                        except Exception as exc:
+                            ctx.log_warning('library.profiles.apply', f'activate {fname}: {exc}')
+                    if fname in states and isinstance(states[fname], str):
+                        dest_state = plugin / 'mods' / fname / 'state.ini'
+                        if dest_state.parent.is_dir():
+                            try:
+                                dest_state.write_text(states[fname], encoding='utf-8')
+                            except OSError:
+                                pass
+            snap = _changed(ctx)
+            return {'ok': True, 'profile': profile, 'activated': activated, 'deactivated': deactivated, 'scan': snap}
+        else:
+            from studio.ecosystems.registry import get_adapter
+            adapter = get_adapter(eco)
+            scan = adapter.scan_mods(ctx, force=True)
+            for e in scan.get('entries') or []:
+                mid = str(e.get('id') or e.get('name') or '')
+                if not mid:
+                    continue
+                is_on = bool(e.get('enabled'))
+                in_active = bool(e.get('in_active_dir', True))
+                if is_on and mid not in wanted:
+                    try:
+                        adapter.set_mod_enabled(ctx, mid, False, in_active_dir=in_active)
+                        deactivated.append(mid)
+                    except Exception as exc:
+                        ctx.log_warning('library.profiles.apply', f'disable {eco}/{mid}: {exc}')
+                elif not is_on and mid in wanted:
+                    try:
+                        adapter.set_mod_enabled(ctx, mid, True, in_active_dir=in_active)
+                        activated.append(mid)
+                    except Exception as exc:
+                        ctx.log_warning('library.profiles.apply', f'enable {eco}/{mid}: {exc}')
+            snap = adapter.scan_mods(ctx, force=True)
+            return {'ok': True, 'profile': profile, 'activated': activated, 'deactivated': deactivated, 'scan': snap}
+
+    def library_profiles_delete(ctx: ServerContext, params):
+        if not isinstance(params, dict) or not params.get('id'):
+            raise invalid_params('library.profiles.delete requires "id"')
+        deleted = delete_mod_profile(ctx.data_root, str(params['id']))
+        eco = str(params.get('ecosystem') or '').strip().lower() or None
+        return {'deleted': deleted, 'profiles': list_mod_profiles(ctx.data_root, ecosystem=eco)}
+
     registry['library.scan'] = library_scan
     registry['library.activate'] = library_activate
     registry['library.deactivate'] = library_deactivate
@@ -390,6 +543,10 @@ def register(registry: dict) -> None:
     registry['library.optimizeTextures'] = library_optimize_textures
     registry['library.drop'] = library_drop
     registry['library.efmiBatch'] = library_efmi_batch
+    registry['library.profiles.list'] = library_profiles_list
+    registry['library.profiles.save'] = library_profiles_save
+    registry['library.profiles.apply'] = library_profiles_apply
+    registry['library.profiles.delete'] = library_profiles_delete
 
 
 def import_into_library(ctx: ServerContext, targets: list, params: dict | None = None) -> list[str]:

@@ -5,6 +5,7 @@ param(
   [switch]$SkipPluginBuild,
   [switch]$SkipFrontend,
   [switch]$SkipFreeze,
+  [switch]$SkipSmokeTest,
   [string]$AddonSource = "$env:APPDATA\Blender Foundation\Blender\5.2\scripts\addons\EFF_Blender"
 )
 # Tauri-era portable release assembly.
@@ -136,6 +137,12 @@ try {
   Copy-Item LICENSE "$Output/LICENSE" -ErrorAction SilentlyContinue
   if (Test-Path docs) {
     Copy-Item -Recurse docs "$Output/docs"
+  }
+
+  if (-not $SkipSmokeTest) {
+    Write-Host "=== Running frozen backend smoke test ==="
+    & $py scripts/smoke_frozen_backend.py --exe "$Output/studio_backend-x86_64-pc-windows-msvc.exe" --resource-root "$Output" --data-root "$Output"
+    if ($LASTEXITCODE -ne 0) { throw "Frozen backend smoke test failed ($LASTEXITCODE)" }
   }
 
   if ($Zip) {

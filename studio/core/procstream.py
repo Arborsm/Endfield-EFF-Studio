@@ -15,6 +15,7 @@ PROGRESS_PREFIX = '[PROGRESS] '
 
 ARTIFACT_PREFIXES = (
     ('INSTALLED ', 'installed'),
+    ('HEALTH ', 'health'),
     ('DONE ', 'out'),
     ('WORK ', 'work'),
     ('LOGS ', 'logs'),

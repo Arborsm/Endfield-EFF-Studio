@@ -82,7 +82,16 @@ def register(registry: dict) -> None:
         force = bool(params.get('force')) if isinstance(params, dict) else False
         try:
             adapter = get_adapter(eco)
-            return adapter.scan_mods(ctx, force=force)
+            res = adapter.scan_mods(ctx, force=force)
+            if isinstance(res, dict) and isinstance(res.get('entries'), list):
+                from studio.core.mod_profiles import compute_character_conflicts
+                res['conflicts'] = compute_character_conflicts(
+                    res['entries'],
+                    id_key='id' if (res['entries'] and 'id' in res['entries'][0]) else 'name',
+                    active_key='enabled',
+                    char_key='char_display',
+                )
+            return res
         except (ValueError, FileNotFoundError) as exc:
             raise invalid_params(str(exc)) from exc
 
@@ -91,9 +100,26 @@ def register(registry: dict) -> None:
         if not isinstance(params, dict) or not params.get('modId') or not isinstance(params.get('enabled'), bool):
             raise invalid_params('ecosystem.mods.toggle requires "ecosystem", "modId", and boolean "enabled"')
         in_active = bool(params.get('inActiveDir', True))
+        exclusive = bool(params.get('exclusive'))
+        mod_id = str(params['modId'])
+        enabled = params['enabled']
         try:
             adapter = get_adapter(eco)
-            return adapter.set_mod_enabled(ctx, str(params['modId']), params['enabled'], in_active_dir=in_active)
+            if exclusive and enabled:
+                scan = adapter.scan_mods(ctx, force=False)
+                entries = (scan or {}).get('entries') or []
+                target = next((e for e in entries if str(e.get('id') or e.get('name') or '') == mod_id), None)
+                tchar = str((target or {}).get('char_display') or '').strip().casefold()
+                if tchar and tchar not in ('-', '—', '未知', 'unknown'):
+                    for e in entries:
+                        eid = str(e.get('id') or e.get('name') or '')
+                        if eid and eid != mod_id and e.get('enabled'):
+                            if str(e.get('char_display') or '').strip().casefold() == tchar:
+                                try:
+                                    adapter.set_mod_enabled(ctx, eid, False, in_active_dir=bool(e.get('in_active_dir', True)))
+                                except Exception as exc:
+                                    ctx.log_warning('ecosystem.mods.toggle', f'exclusive disable {eco}/{eid}: {exc}')
+            return adapter.set_mod_enabled(ctx, mod_id, enabled, in_active_dir=in_active)
         except (ValueError, FileNotFoundError, RuntimeError) as exc:
             raise invalid_params(str(exc)) from exc
 

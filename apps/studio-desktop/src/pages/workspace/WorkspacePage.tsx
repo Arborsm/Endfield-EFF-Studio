@@ -1077,6 +1077,30 @@ export function WorkspacePage() {
                                     {t(`jobs.${convertJob.status}`)}
                                 </StatusPill>
                             ) : null}
+                            {convertJob?.status === 'done' && convertJob.artifacts?.health ? (() => {
+                                try {
+                                    const h = typeof convertJob.artifacts.health === 'string'
+                                        ? JSON.parse(convertJob.artifacts.health)
+                                        : convertJob.artifacts.health;
+                                    if (!h || typeof h !== 'object') return null;
+                                    const items: string[] = [];
+                                    if (typeof h.meshes === 'number') items.push(t('workspace.healthMeshes', { count: h.meshes, defaultValue: `${h.meshes} 网格` }));
+                                    if (typeof h.textures === 'number') items.push(t('workspace.healthTextures', { count: h.textures, defaultValue: `${h.textures} 贴图` }));
+                                    if (h.switches > 0) items.push(t('workspace.healthSwitches', { count: h.switches, defaultValue: `${h.switches} 开关` }));
+                                    if (h.controls > 0) items.push(t('workspace.healthControls', { count: h.controls, defaultValue: `${h.controls} 滑条` }));
+                                    if (h.physics) items.push(t('workspace.summaryPhysics', '物理'));
+                                    if (h.repairedTriangles > 0) items.push(t('workspace.healthRepaired', { count: h.repairedTriangles, defaultValue: `修复 ${h.repairedTriangles} 退化面` }));
+                                    return items.length ? (
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                                            {items.map((label) => (
+                                                <StatusPill key={label} tone="neutral">{label}</StatusPill>
+                                            ))}
+                                        </span>
+                                    ) : null;
+                                } catch {
+                                    return null;
+                                }
+                            })() : null}
                             {progress?.name ? (
                                 <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
                                     {progress.name}

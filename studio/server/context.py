@@ -35,6 +35,14 @@ class ServerContext:
             message['params'] = params
         self.write(message)
 
+    def log_warning(self, tag: str, message: str) -> None:
+        import sys
+        try:
+            sys.stderr.write(f'[WARN][{tag}] {message}\n')
+            sys.stderr.flush()
+        except OSError:
+            pass
+
     def emit_roots(self) -> None:
         self.notify('fs.roots', {'roots': self.roots.snapshot()})
 

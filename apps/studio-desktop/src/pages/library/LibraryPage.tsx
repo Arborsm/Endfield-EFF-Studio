@@ -31,6 +31,11 @@ import { useAppStore } from '../../stores/appStore';
 import { KeybindEditor } from './KeybindEditor';
 import { PageContainer, StudioCard, StatusPill, PageHeader, StudioSelect } from '../../components/StudioPrimitives';
 import {
+    LibraryProfileBar,
+    useExclusivePerCharacter,
+    type LibraryConflicts,
+} from '../../components/LibraryProfileBar';
+import {
     CloseIcon,
     ConvertIcon,
     ExternalLinkIcon,
@@ -92,6 +97,7 @@ interface ScanResult {
     library_count: number;
     unmanaged_count?: number;
     conflict_chars: string[];
+    conflicts?: LibraryConflicts;
     pluginRootId: string | null;
 }
 
@@ -146,6 +152,8 @@ export function LibraryPage() {
     const settings = useAppStore((s) => s.settings);
     const updateSettings = useAppStore((s) => s.updateSettings);
     const setViewerTarget = useAppStore((s) => s.setViewerTarget);
+    const setPendingBemMod = useAppStore((s) => s.setPendingBemMod);
+    const setActiveEcosystem = useAppStore((s) => s.setActiveEcosystem);
     const gameDir = settings.game_dir as string | undefined;
 
     const [scan, setScan] = useState<ScanResult | null>(null);
@@ -389,6 +397,8 @@ export function LibraryPage() {
         setStatusFilter('all');
     };
 
+    const [exclusivePerChar, setExclusivePerChar] = useExclusivePerCharacter();
+
     const act = async (method: string, entry: ModEntry, extra: Record<string, unknown> = {}) => {
         const key = entry.folder_name;
         setPendingFolders((p) => ({ ...p, [key]: true }));
@@ -403,6 +413,7 @@ export function LibraryPage() {
                 }
                 if (
                     method === 'library.activate' &&
+                    exclusivePerChar &&
                     entry.char_id &&
                     entry.char_id !== 'other' &&
                     item.char_id === entry.char_id &&
@@ -419,6 +430,7 @@ export function LibraryPage() {
             const res = await call<{ scan?: ScanResult }>(method, {
                 folder: entry.folder_name,
                 inMods: entry.in_mods,
+                ...(method === 'library.activate' ? { exclusive: exclusivePerChar } : {}),
                 ...extra,
             });
             if (res?.scan && Array.isArray(res.scan.entries)) {
@@ -494,6 +506,14 @@ export function LibraryPage() {
                 }
                 actions={
                     <>
+                        <LibraryProfileBar
+                            ecosystem="eff"
+                            conflicts={scan?.conflicts}
+                            exclusive={exclusivePerChar}
+                            onChangeExclusive={setExclusivePerChar}
+                            onApplied={() => refresh(true)}
+                            onSelectConflictChar={(ch) => setCharFilter(ch)}
+                        />
                         <Button size="small" icon={<SparklesIcon size={14} />} disabled={busy} onClick={() => void runTextureOptimize()}>
                             {t('library.texopt', '优化纹理')}
                         </Button>
@@ -775,6 +795,11 @@ export function LibraryPage() {
                                                     onDelete={() => setDeleteTarget(entry)}
                                                     onKeybind={() => setKeybindTarget(entry)}
                                                     onPreview3d={() => openInViewer(entry)}
+                                                    onConvertBem={entry.path ? () => {
+                                                        setPendingBemMod(entry.path || '');
+                                                        setActiveEcosystem('bem');
+                                                        void navigate({ to: '/eco/bem/convert' as '/' });
+                                                    } : undefined}
                                                     onOpenDir={() => void openLocalPath(entry.path || '')}
                                                     onLightbox={(url) => setLightbox({ title: entry.folder_name, url })}
                                                 />
@@ -1028,6 +1053,7 @@ function ModCard({
     onDelete,
     onKeybind,
     onPreview3d,
+    onConvertBem,
     onOpenDir,
     onLightbox,
 }: {
@@ -1042,6 +1068,7 @@ function ModCard({
     onDelete: () => void;
     onKeybind: () => void;
     onPreview3d: () => void;
+    onConvertBem?: () => void;
     onOpenDir: () => void;
     onLightbox: (url: string) => void;
 }) {
@@ -1164,6 +1191,9 @@ function ModCard({
                         <MenuPopover>
                             <MenuList>
                                 <MenuItem onClick={onPreview3d}>{t('library.preview3d', '在 3D 查看器中打开')}</MenuItem>
+                                {onConvertBem ? (
+                                    <MenuItem onClick={onConvertBem}>{t('library.convertToBem', '转换为 BEM')}</MenuItem>
+                                ) : null}
                                 {entry.path ? (
                                     <MenuItem onClick={onOpenDir}>{t('library.openDir', '打开目录')}</MenuItem>
                                 ) : null}

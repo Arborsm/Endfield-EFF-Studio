@@ -37,6 +37,11 @@ import { useAppStore } from '../stores/appStore';
 import type { EcosystemScanResult, UnifiedModEntry } from '../ecosystems/types';
 import { PageContainer, PageHeader, StatusPill, StudioCard, StudioSelect } from './StudioPrimitives';
 import {
+    LibraryProfileBar,
+    useExclusivePerCharacter,
+    type LibraryConflicts,
+} from './LibraryProfileBar';
+import {
     CloseIcon,
     ConvertIcon,
     ExternalLinkIcon,
@@ -316,6 +321,8 @@ export function UnifiedLibraryView({ ecosystem }: { ecosystem: 'efmi' | 'bem' })
         void call('settings.set', { patch: { library_view_mode: mode } }).catch(() => undefined);
     };
 
+    const [exclusivePerChar, setExclusivePerChar] = useExclusivePerCharacter();
+
     const onToggleMod = async (entry: UnifiedModEntry, enabled: boolean) => {
         setPendingIds((p) => ({ ...p, [entry.id]: true }));
         setError('');
@@ -323,7 +330,13 @@ export function UnifiedLibraryView({ ecosystem }: { ecosystem: 'efmi' | 'bem' })
         try {
             const res = await call<{ scan?: EcosystemScanResult; result?: { disabledPeers?: string[] } }>(
                 'ecosystem.mods.toggle',
-                { ecosystem, modId: entry.id, enabled, inActiveDir: entry.in_active_dir },
+                {
+                    ecosystem,
+                    modId: entry.id,
+                    enabled,
+                    inActiveDir: entry.in_active_dir,
+                    exclusive: exclusivePerChar,
+                },
             );
             if (res.scan) setScan(res.scan);
             if (res.result?.disabledPeers?.length) {
@@ -509,6 +522,14 @@ export function UnifiedLibraryView({ ecosystem }: { ecosystem: 'efmi' | 'bem' })
                 }
                 actions={
                     <>
+                        <LibraryProfileBar
+                            ecosystem={ecosystem}
+                            conflicts={(scan as (EcosystemScanResult & { conflicts?: LibraryConflicts }) | null)?.conflicts}
+                            exclusive={exclusivePerChar}
+                            onChangeExclusive={setExclusivePerChar}
+                            onApplied={() => void refresh(true)}
+                            onSelectConflictChar={(ch) => setCharFilter(ch)}
+                        />
                         {ecosystem === 'bem' ? (
                             <Button
                                 size="small"

@@ -595,6 +595,84 @@ def material_draw_sites(sections, section_map, resources, defaults, key_swaps):
     return sites
 
 
+def _split_conjunction(expr: str) -> list[str]:
+    """Split a top-level ``A && B`` guard string into normalized atomic conjuncts."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    i = 0
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth = max(0, depth - 1)
+        elif depth == 0 and expr[i:i + 2] == '&&':
+            tok = expr[start:i].strip()
+            if tok:
+                parts.append(tok)
+            i += 2
+            start = i
+            continue
+        i += 1
+    tail = expr[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _strip_outer_parens(term: str) -> str:
+    t = term.strip()
+    while len(t) >= 2 and t[0] == '(' and t[-1] == ')':
+        depth = 0
+        wraps = True
+        for idx, ch in enumerate(t):
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0 and idx < len(t) - 1:
+                    wraps = False
+                    break
+        if wraps and depth == 0:
+            t = t[1:-1].strip()
+        else:
+            break
+    return t
+
+
+def _simplify_predicates(predicates: list[str]) -> list[str] | None:
+    """Deduplicate conjuncts and prune ``G && !G`` contradictions; return ``None`` if unsatisfiable."""
+    pos: set[str] = set()
+    neg: set[str] = set()
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for raw in predicates:
+        for tok in _split_conjunction(raw):
+            inner = _strip_outer_parens(tok)
+            if not inner:
+                continue
+            if inner.startswith('!'):
+                atom = _strip_outer_parens(inner[1:])
+                if atom in pos:
+                    return None
+                neg.add(atom)
+                canon = f'!({atom})'
+            else:
+                if inner in neg:
+                    return None
+                pos.add(inner)
+                canon = f'({inner})'
+            if canon not in seen:
+                seen.add(canon)
+                ordered.append(canon)
+    return ordered
+
+
+_MAX_MATERIAL_VARIANTS = 256
+
+
 def _merge_material_branches(guards, exits):
     if all(selection == exits[0] for selection in exits):
         return exits[0]
@@ -610,10 +688,24 @@ def _merge_material_branches(guards, exits):
                 changes = [(selection.condition, selection.textures),
                            (f'!({selection.condition})', {})]
         for extra, textures in changes:
-            predicates = [*terms, *([f'({extra})'] if extra else [])]
+            predicates = _simplify_predicates([*terms, *([extra] if extra else [])])
+            if predicates is None:
+                continue
             variants.append((' && '.join(predicates), textures))
         if guard:
             excluded.append(f'!({guard})')
+    if not variants or not any(tex for _, tex in variants):
+        return None
+    if len(variants) > _MAX_MATERIAL_VARIANTS:
+        # Collapse identical texture outcomes to prevent pathological exponential blowup
+        deduped: list[tuple[str, dict]] = []
+        seen_tex: set[tuple] = set()
+        for cond, tex in variants:
+            tkey = tuple(sorted(tex.items()))
+            if tkey not in seen_tex:
+                seen_tex.add(tkey)
+                deduped.append((cond, tex))
+        variants = deduped
     return MaterialSelection('', {}, variants)
 
 
