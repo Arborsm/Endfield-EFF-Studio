@@ -1,4 +1,4 @@
-﻿# 样例当前状态
+# 样例当前状态
 
 本文只记录当前有效包和已验证结果。历史 prototype、中间实验和已删除导出不再作为状态依据。
 
@@ -226,6 +226,26 @@ outputs/exports/ardelia-campus-jk-test
 - **`Endfield EFF Studio v1.0.0` & `eff_mod_switcher.dll v1.0.0`**：
   - 游戏内切换器升级为 3 列大图卡片网格、无锁内存流图片缓存、修复放大浮层互斥锁死锁、生效卡片下方内联部件开关抽屉与默认开启的全局热键冲突屏蔽（`test_core.exe` 40/40 PASS + `LIGHTBOX_OK`）。
   - Studio 集成「Mod 库管理」（EFF 压缩包/文件夹拖入收录、启动自动巡检 `plugin\mods` 提示归纳、EFMI Mods 目录自动探测与一键批量转库、原地 `[KeySwitchN]` 快捷键/显示名编辑）与「依赖与下载」（新增 EFF 运行时框架 GitHub 安装/更新/卸载 + 内置 `eff_mod_switcher` 一键安装/更新/卸载）。
+
+## 2026-12-02 Telegram 14 压缩包（15 目标）全链路根因修复与离线审计验证
+
+针对外部社区收集的 14 个代表性高复杂度 EFMI/XXMI 压缩包（共 15 个独立转换目标，涵盖合并/非合并骨架、CrossIB、2D GUI 面板、动态 UV Cutout 遮罩、跨命名空间计算着色器多帧形变、浮点循环 `EFMITTL` 透明度、复合条件多槽位换色、按开关切换的官方贴图哈希覆盖、`.rar` 归档、`DISABLED` 目录包装及纯静态无骨骼武器 Mod），从通用机制层完成根因修复并在 `work/tg-audit/verified-out/` 全量跑通入库提取、目标自动识别与 `studio.cli.convert --audit` Blender 5.2 三件套审查（15/15 全部 `rc=0`、总计检查 9,368 个顶点组 `0` bone_sources mismatch、`verify_import == ['FINISHED']`、`0` 几何/权重/超长边异常）：
+
+- **#01 `[Levi] Liino_MagicalBunny.7z`（`liino`）**：`elif/else` 取反累积 + 有限域布尔不相交覆盖求解，修复 C7 三套身体（`Liino C` / `Liino Inv` / `Liino.002`）叠模 Z-fighting 并恢复 `$six2`（`ALT+6`），重复 `CommandList_Draw_Component16` 自动去重（42 meshes, 13 DDS, 8 switches）。
+- **#02 `ardeliansfw_e2c27.7z`（`ardelia`）**：跳过无 `[TextureOverride_EntryPoint_*]` 的死代码段 `Component0/4/5`（保留 `donor_only_components` 供体槽映射），消除 3 条孤立组件告警并显式记录缺失贴图引用告警（8 meshes, 3 DDS）。
+- **#03 `DISABLED Arcane Competitive Swimwear Mod By FengliS.7z`（`lizhiyan`）**：支持 `DISABLED` 目录扫描与前缀剥离、支持 `ps-t* = res Resource_*` 语法并令 `infer_texture_kind` 优先于槽号回退表，7/7 张 DDS 贴图全部恢复并准确绑定 `_BaseMap`/`_BumpMap`/`_MetallicGlossMap`/`_EmissionMap`（10 meshes, 7 DDS）。
+- **#04 `DISABLED_Arcane：Libertas & Gui_Animation_llx4.zip`（`lizhiyan`）**：`raw_crossib.py` 分支贴图独立作用域恢复 `Toys` 与各隐藏分支贴图、移植 `EFMITTL\Draw` 纱质半透明（保留预饱和乘数）、支持单臂条件 `ib`（`CoverageCutout_Index` 右臂防穿模切分）、过滤 `LOD1` 伪组件并提取联动面板开关与 `GlowMap`（59 meshes, 37 DDS, 14 switches, 22 controls）。
+- **#05 `Laevatain Red Rosa by LunarBun 1.40 FIX.7z`（`laevatain`）**：纯数字子目录 `42/` 自动继承父目录名（不再生成 `42-eff`），保留 `; Draw Component` 注释前后的 `$makeup`（`=` → `NUMPADPLUS`，`F1.dds`/`F2.dds`）换妆变体及 `0FX` 遮罩裁切（14 meshes, 12 DDS, 10 switches）。
+- **#06 `NEUROLINKFANGYI.7z`（`zhuangfangyi`）**：`find_official_character_source` 接入 `official_source_dir` / `eff-source`，`GlowMap`（`glow.dds`）写入身体材质 `_EmissionMap` 并自动激活 `float._UseEmission=1` 与 `_EmissionColor=1,1,1,1`（14 meshes, 6 DDS, 4 switches）。
+- **#07 `perlica Crimson Rumor 1.7.zip`（`perlica`）**：结构化支持 `$clothcolor == X && $stocking == Y` 双变量 × 双槽位（`_BaseMap` + `_BumpMap`）材质变体克隆，默认 `0,0` 准确绑定 `DiffuseMap` + `NormalMap`（不再被末分支 `DiffuseMap5` 覆盖），识别 `_LOD1` 入口别名消除告警（126 meshes, 12 DDS, 15 switches）。
+- **#08 `SERENAGILBERTA.7z`（`gilberta`）**：大小写折叠识别 `Key = 9`（`$glowToggle`），导出发光/常驻双材质变体并忽略原版全黑自发光占位图（25 meshes, 14 DDS, 6 switches）。
+- **#09 `Typhoeus：Nya Tech & GUI_Animation_llx4.zip`（`typhoeus`）**：`HighLightMap` 不再覆盖 `_MetallicGlossMap`；浮点循环 `$stocking_opacity` + `StockingOpacityMask` 按状态预烘焙且丝袜分支严格互斥零叠模；`[Present]` 开关驱动形变（`$jacket_mode` → `No_Suit`、`$stocking_mode` → `Stocking`）编译为 `[Binding*]`，保留 `Nipple_big` `max=2`；抑制 14 个 `condition = 0` 占位键抢占数字键 `1`/`2`（44 meshes, 48 DDS, 18 switches, 7 controls）。
+- **#10 `Velvet Reverie.7z`（`endminf`）**：结构化识别 `$swapkey12..15` 全部 4 组换色/换妆开关（13/13 switches），修复 `endif` 分支贴图还原确保默认态为状态 `0` `DiffuseMap`，映射 `-`/`=` 热键（41 meshes, 25 DDS, 13 switches）。
+- **#11a / #11b `Zhuang Fangyi Ink Cheongsam full ver 5.3_llx4.zip`（`zhuangfangyi` + `zhuangfangyi_ult`）**：拆分多子包时保留共享 `namespace = ZhuangFangyiInkCheongsam`；追踪 `ps-t*` `Backup` 恢复防止 `body.dds` 污染原版头发/发髻/尾巴，sRGB 纯黑消光图 `sn.dds` 归入 `_EmissionMap` 而保留 `N.dds` 于 `_BumpMap`；采样 `ResourceFXMap_body1..10` 动态裁切被旗袍/丝袜遮挡的裸体三角面并保留 Blender 5.2 顶点组权重；补齐 `$swapvar_toggle_neiku`/`neiyi` 布尔可见性、`11b` 全部 `$slot_active == 1` 贴图替换及跨命名空间 `CustomShaderZfMorph2` 胸围多帧插值滑条（11a: 60 meshes, 4 DDS, 12 switches, 1 slider；11b: 13 meshes, 20 DDS, 1 slider）。
+- **#12 `楔子替换艺术暴君.zip`（武器 `wpn_pistol_0008`）**：自动识别官方手枪「楔子」并按需解包 `wpn_pistol_0008.eff`，过滤 `$mesh_lod` 非 LOD0 分支，完成无骨骼静态网格重建导出、`CustomShader_ArtfulEmissive*` 自发光折叠及准星/零件 `02_lod0..3` `[Replace]` 隐藏（1 mesh, 4 DDS, 0 bone/geom errors）。
+- **#13 `管理员 基石 v1.1.rar`（`endminf`）**：通过系统内置 `tar.exe`（bsdtar）安全解压 `.rar`；非透明像素 sRGB 统计恢复 `shorts_white`/`sweater_white`/`sock_*`/`headpiece_gold` 全部浅色稀疏 UV 贴图，隔离 `C3` `headpiece=0` 原皮分支，并将 `$bem_hair`（`Alt+2`）与 `$bem_iris`（`Alt+5`）哈希条件贴图导出为开关变体（19 meshes, 10 DDS, 7 switches）。
+- **#14 `티폰_스쿨미즈.7z`（`typhoeus`）**：官方哈希槽位角色优先保护 `_ParallaxTex`（`36ef5ced` 512×512 噪声图）不被误提拔为 `Diffuse`，尾巴 `Comp 10`（`cloth_04`）准确绑定 2048×2048 `28ef925d` 为 `_BaseMap`，并支持 `.jpg` 尺寸读取与转码（14 meshes, 29 DDS）。
+
 
 
 

@@ -34,11 +34,11 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from studio.paths import data_root as _data_root  # noqa: E402
 DATA = _data_root()
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 MOD_LIBRARY = Path('E:/Games/GRYPHLINK/games/Arknights Endfield/plugin/mod_library')
 GAME_MODS = Path('E:/Games/GRYPHLINK/games/Arknights Endfield/plugin/mods')
@@ -656,7 +656,8 @@ def check_mirror_sanity(export, max_pairs=4000):
     worst = []
     for mesh in export['meshes']:
         pos = mesh.get('positions')
-        if pos is None or len(pos) < 100:
+        dom_leaf = mesh.get('dom_leaf') or []
+        if pos is None or len(pos) < 100 or len(dom_leaf) < len(pos):
             continue
         idx_by_key = {}
         qx = np.round(pos[:, 0] * 10000.0).astype(np.int64)

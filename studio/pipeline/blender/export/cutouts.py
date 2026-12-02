@@ -340,6 +340,7 @@ def build_culled_blender_object(
         if key.startswith(('eiem_', 'author_')):
             new_me[key] = src_me[key]
 
+    src_group_names = [g.name for g in source_obj.vertex_groups]
     new_obj = source_obj.copy()
     new_obj.data = new_me
     new_obj.name = new_name[:60]
@@ -349,18 +350,24 @@ def build_culled_blender_object(
     new_obj['efmi_cutout_applied'] = True
 
     # Copy vertex-group weights for `used_v` (preserving group order & slot JSON!).
-    if source_obj.vertex_groups:
-        batches: dict[tuple[int, int], list[int]] = {}
+    # In Blender 4.0+/5.2, vertex_group_names live on Mesh (`obj.data`), so
+    # assigning a freshly created `new_me` leaves `new_obj.vertex_groups` empty
+    # until recreated in exact index order.
+    if src_group_names:
+        if not new_obj.vertex_groups:
+            for g_name in src_group_names:
+                new_obj.vertex_groups.new(name=g_name)
+        batches: dict[tuple[int, float], list[int]] = {}
         for new_vi, old_vi in enumerate(used_v.tolist()):
             for elem in src_me.vertices[old_vi].groups:
-                w_u16 = max(0, min(65535, int(round(float(elem.weight) * 65535.0))))
-                if w_u16 > 0:
-                    batches.setdefault((int(elem.group), w_u16), []).append(new_vi)
+                w_val = float(elem.weight)
+                if w_val > 0.0:
+                    batches.setdefault((int(elem.group), w_val), []).append(new_vi)
         vgroups_by_idx = {g.index: g for g in new_obj.vertex_groups}
-        for (g_idx, w_u16), v_ids in sorted(batches.items()):
+        for (g_idx, w_val), v_ids in sorted(batches.items()):
             grp = vgroups_by_idx.get(g_idx)
             if grp is not None:
-                grp.add(v_ids, w_u16 / 65535.0, 'REPLACE')
+                grp.add(v_ids, w_val, 'REPLACE')
 
     # Copy shape keys (`Basis` + all relative/multi-frame morph targets).
     if src_me.shape_keys and src_me.shape_keys.key_blocks:

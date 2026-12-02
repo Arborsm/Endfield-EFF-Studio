@@ -409,19 +409,37 @@ class TextureKindInference:
             or bool(re.fullmatch(r'\d+g\d*', stem_low))
         ):
             return 'Emissive'
+        fpath = (
+            (self.root / res_obj.normalized_filename)
+            if (res_obj and res_obj.normalized_filename)
+            else None
+        )
         if (
             'diffuse' in low
             or 'albedo' in low
             or low.endswith(('_d', '-d', '_d1', '_d2'))
         ):
             return 'Diffuse'
-        if (
-            'normal' in low
-            or low.endswith(('_n', '-n', '_n1', '_n2', '_hn'))
-            or stem_low == 'sn'
-            or stem_low.endswith(('_sn', '-sn'))
-        ):
+        if 'normal' in low or low.endswith(('_n', '-n', '_n1', '_n2', '_hn')):
             return 'NormalMap'
+        if stem_low == 'sn' or stem_low.endswith(('_sn', '-sn')):
+            is_srgb_dds = False
+            if fpath and fpath.is_file() and fpath.suffix.lower() == '.dds':
+                try:
+                    with fpath.open('rb') as stream:
+                        hdr = stream.read(148)
+                    if (
+                        len(hdr) >= 148
+                        and hdr[:4] == b'DDS '
+                        and hdr[84:88] == b'DX10'
+                        and int.from_bytes(hdr[128:132], 'little')
+                        in (29, 72, 75, 78, 91, 99)
+                    ):
+                        is_srgb_dds = True
+                except OSError:
+                    pass
+            if not is_srgb_dds:
+                return 'SplitNormalMap'
         if (
             'lightmap' in low
             or low.endswith(('_l', '_p', '_mor', '-mor', '_m1', '_m2'))
@@ -438,12 +456,6 @@ class TextureKindInference:
             ):
                 return 'LightMap'
             return 'Mask'
-
-        fpath = (
-            (self.root / res_obj.normalized_filename)
-            if (res_obj and res_obj.normalized_filename)
-            else None
-        )
         if format_hint:
             fh = format_hint.upper()
             if 'SRGB' in fh:

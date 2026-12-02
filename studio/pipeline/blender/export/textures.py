@@ -666,6 +666,12 @@ def material_texture_overrides(
             warnings.append(warn)
         if prop is None:
             continue
+        if (
+            kind == 'SplitNormalMap'
+            and prop == '_BumpMap'
+            and 'NormalMap' in textures
+        ):
+            continue
         if prop in ('_EmissionMap', '_EmissiveTex', '_EmissionTex'):
             # Skip binding an unmodified vanilla black dump (`t=<hash>`) onto a
             # material that originally had `_UseEmission == 0`.

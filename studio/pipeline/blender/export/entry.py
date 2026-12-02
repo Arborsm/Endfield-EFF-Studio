@@ -1784,6 +1784,7 @@ def main(argv: list[str] | None = None) -> int:
                 dup = obj.copy()
                 dup.data = obj.data.copy()
                 dup.name = f'{obj.name[:44]}__ctex_{v_idx}'
+                dup['efmi_conditional_passthrough'] = True
                 link_col = (
                     obj.users_collection[0]
                     if obj.users_collection

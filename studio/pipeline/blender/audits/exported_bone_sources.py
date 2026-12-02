@@ -91,6 +91,8 @@ def _find_official(bpy: Any, token: str) -> Any:
         for o in bpy.data.objects
         if o.type == 'MESH'
         and 'efmi_component' not in o
+        and not o.get('efmi_conditional_passthrough')
+        and '__ctex_' not in o.name
         and lowered in o.name.lower()
     ]
     if len(matches) != 1:

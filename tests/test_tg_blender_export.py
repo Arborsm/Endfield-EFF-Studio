@@ -15,11 +15,13 @@ import numpy as np
 
 from studio.deps.resolver import DependencyResolver
 from studio.paths import data_root
+from studio.pipeline.blender.audits.exported_bone_sources import _find_official
 from studio.pipeline.blender.export.conditions import FALSE
 from studio.pipeline.blender.export.conditions import condition_alternatives
 from studio.pipeline.blender.export.conditions import disjoint_condition_boxes
 from studio.pipeline.blender.export.conditions import eval_scalar_expression
 from studio.pipeline.blender.export.conditions import switch_condition_alternatives
+from studio.pipeline.blender.export.cutouts import build_culled_blender_object
 from studio.pipeline.blender.export.cutouts import compute_kept_triangle_mask
 from studio.pipeline.blender.export.cutouts import extract_cutout_plane
 from studio.pipeline.blender.export.cutouts import parse_object_cutout_refs
@@ -883,6 +885,211 @@ class StaticWeaponAndComponentIsolationTests(unittest.TestCase):
                 {0: [{'efmi_mesh_name': '89abcdef-JacketCoat'}]}
             ),
             'JacketCoat',
+        )
+
+    def test_find_official_skips_conditional_passthrough_clones(self) -> None:
+        class DummyObj(dict):
+            def __init__(self, name: str, **props: object) -> None:
+                super().__init__(props)
+                self.name = name
+                self.type = 'MESH'
+
+        off = DummyObj('MeshS_actor_endminf_hair_01_lod0_9')
+        ctex0 = DummyObj(
+            'MeshS_actor_endminf_hair_01_lod0_9__ctex_0',
+            efmi_conditional_passthrough=True,
+        )
+        ctex1 = DummyObj('MeshS_actor_endminf_hair_01_lod0_9__ctex_1')
+        fake_bpy = SimpleNamespace(
+            data=SimpleNamespace(objects=[off, ctex0, ctex1])
+        )
+        self.assertIs(
+            _find_official(fake_bpy, 'S_actor_endminf_hair_01_lod0'),
+            off,
+        )
+
+    def test_build_culled_blender_object_restores_mesh_bound_vertex_groups(
+        self,
+    ) -> None:
+        # Simulate Blender 4.0+/5.2 where vertex_group_names live on Mesh
+        # (`obj.data`), so assigning a fresh `new_me` clears `obj.vertex_groups`.
+        class ForeachSeq:
+            def __init__(self, flat: np.ndarray, *, length: int) -> None:
+                self._flat = np.asarray(flat)
+                self._len = length
+
+            def __len__(self) -> int:
+                return self._len
+
+            def foreach_get(self, _attr: str, out: np.ndarray) -> None:
+                out[:] = self._flat
+
+            def foreach_set(self, _attr: str, val: np.ndarray) -> None:
+                self._flat = np.asarray(val).copy()
+
+        class DummyGroup:
+            def __init__(self, index: int, name: str) -> None:
+                self.index = index
+                self.name = name
+                self.assigned: list[tuple[list[int], float, str]] = []
+
+            def add(self, v_ids: list[int], weight: float, mode: str) -> None:
+                self.assigned.append((list(v_ids), float(weight), mode))
+
+        class MeshBoundVGroups:
+            def __init__(self, groups: list[DummyGroup] | None = None) -> None:
+                self._groups = list(groups or [])
+
+            def __iter__(self):
+                return iter(self._groups)
+
+            def __len__(self) -> int:
+                return len(self._groups)
+
+            def __bool__(self) -> bool:
+                return bool(self._groups)
+
+            def new(self, *, name: str) -> DummyGroup:
+                grp = DummyGroup(len(self._groups), name)
+                self._groups.append(grp)
+                return grp
+
+        class DummyMesh(dict):
+            def __init__(self, name: str) -> None:
+                super().__init__()
+                self.name = name
+                self.vgroups = MeshBoundVGroups()
+                self.polygons = ForeachSeq(np.zeros(0, dtype=np.int32), length=0)
+                self.vertices: list[SimpleNamespace] = []
+                self.loops = ForeachSeq(np.zeros(0, dtype=np.int32), length=0)
+                self.materials: list[object] = []
+                self.uv_layers: list[object] = []
+                self.attributes: dict[str, object] = {}
+                self.corner_normals = ForeachSeq(
+                    np.zeros(0, dtype=np.float32), length=0
+                )
+                self.shape_keys = None
+
+            def from_pydata(
+                self,
+                verts: list[list[float]],
+                _edges: list[object],
+                faces: list[list[int]],
+            ) -> None:
+                self.vertices = [
+                    SimpleNamespace(co=v, groups=[]) for v in verts
+                ]
+                self.polygons = ForeachSeq(
+                    np.asarray(faces, dtype=np.int32).ravel(), length=len(faces)
+                )
+                self.loops = ForeachSeq(
+                    np.zeros(len(faces) * 3, dtype=np.int32),
+                    length=len(faces) * 3,
+                )
+
+            def validate(self, verbose: bool = False) -> None:
+                del verbose
+
+            def update(self) -> None:
+                pass
+
+        class SrcPolygons:
+            def __len__(self) -> int:
+                return 2
+
+            def foreach_get(self, attr: str, out: np.ndarray) -> None:
+                if attr == 'vertices':
+                    out[:] = np.array([0, 1, 2, 1, 3, 2], dtype=np.int32)
+                elif attr == 'loop_start':
+                    out[:] = np.array([0, 3], dtype=np.int32)
+                elif attr == 'material_index':
+                    out[:] = np.array([0, 0], dtype=np.int32)
+
+        class SrcVertices:
+            def __init__(self) -> None:
+                self._items = [
+                    SimpleNamespace(
+                        groups=[SimpleNamespace(group=0, weight=1.0)]
+                    ),
+                    SimpleNamespace(
+                        groups=[
+                            SimpleNamespace(group=0, weight=0.25),
+                            SimpleNamespace(group=1, weight=0.75),
+                        ]
+                    ),
+                    SimpleNamespace(
+                        groups=[SimpleNamespace(group=1, weight=1.0)]
+                    ),
+                    SimpleNamespace(
+                        groups=[SimpleNamespace(group=1, weight=1.0)]
+                    ),
+                ]
+
+            def __len__(self) -> int:
+                return 4
+
+            def __getitem__(self, idx: int) -> SimpleNamespace:
+                return self._items[idx]
+
+            def foreach_get(self, _attr: str, out: np.ndarray) -> None:
+                out[:] = np.zeros(12, dtype=np.float32)
+
+        src_me = DummyMesh('src_me')
+        src_me.vgroups = MeshBoundVGroups(
+            [DummyGroup(0, 'Bip001_Spine'), DummyGroup(1, 'Bip001_Pelvis')]
+        )
+        src_me.polygons = SrcPolygons()  # type: ignore[assignment]
+        src_me.vertices = SrcVertices()  # type: ignore[assignment]
+        src_me.loops = [None] * 6  # type: ignore[assignment]
+
+        linked: list[object] = []
+        col = SimpleNamespace(
+            objects=SimpleNamespace(link=lambda o: linked.append(o))
+        )
+
+        class DummyBlenderObj(dict):
+            def __init__(self, name: str, data: DummyMesh) -> None:
+                super().__init__()
+                self.name = name
+                self.data = data
+                self.material_slots = []
+                self.users_collection = [col]
+                self.hide_render = False
+
+            @property
+            def vertex_groups(self) -> MeshBoundVGroups:
+                return self.data.vgroups
+
+            def copy(self) -> DummyBlenderObj:
+                dup = DummyBlenderObj(self.name, self.data)
+                dup.update(self)
+                return dup
+
+            def hide_set(self, _val: bool) -> None:
+                pass
+
+        src_obj = DummyBlenderObj('body_src', src_me)
+        fake_bpy = SimpleNamespace(
+            data=SimpleNamespace(meshes=SimpleNamespace(new=DummyMesh)),
+            context=SimpleNamespace(scene=SimpleNamespace(collection=col)),
+        )
+
+        # Keep only triangle 1 (original vertices 1, 3, 2 -> compacted 0, 1, 2).
+        culled = build_culled_blender_object(
+            fake_bpy,
+            src_obj,
+            np.array([False, True], dtype=bool),
+            'body_cut1',
+        )
+        self.assertEqual(
+            [g.name for g in culled.vertex_groups],
+            ['Bip001_Spine', 'Bip001_Pelvis'],
+        )
+        g0, g1 = list(culled.vertex_groups)
+        self.assertEqual(g0.assigned, [([0], 0.25, 'REPLACE')])
+        self.assertEqual(
+            sorted(g1.assigned),
+            [([0], 0.75, 'REPLACE'), ([1, 2], 1.0, 'REPLACE')],
         )
 
 

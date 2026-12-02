@@ -183,7 +183,11 @@ def summarize_export_health(pkg_dir: Path, logs_dir: Path | None = None) -> dict
             re.findall(r'^\[KeySwitch[^\]]*\]', ini_txt, re.MULTILINE | re.IGNORECASE)
         )
         controls = len(
-            re.findall(r'^\[Control[^\]]*\]', ini_txt, re.MULTILINE | re.IGNORECASE)
+            re.findall(
+                r'^\[(?:Control|ParameterEfmiShape_)[^\]]*\]',
+                ini_txt,
+                re.MULTILINE | re.IGNORECASE,
+            )
         )
         has_physics = bool(
             re.search(r'^\[ResourcePhysics[^\]]*\]', ini_txt, re.MULTILINE | re.IGNORECASE)
