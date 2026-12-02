@@ -5,6 +5,7 @@ from pathlib import Path
 
 import _bootstrap  # noqa: F401
 import studio.core.mod_library.manager as mlm
+from studio.pipeline.efmi.texture_variants import _build_material_envelope
 
 
 class ModLibraryManagerTests(unittest.TestCase):
@@ -31,9 +32,21 @@ class ModLibraryManagerTests(unittest.TestCase):
                     'label=ears\n'
                     '$switch=0,1\n'
                     '[TextureOverride_0]\n'
-                    'target.path=assets/actor_zhuangfy_body\n',
+                    'target.path=assets/actor_zhuangfy_body\n'
+                    '[MaterialM_test]\n'
+                    'path=materials/M_test.effres\n'
+                    'source.path=assets/test/m.mat\n'
+                    'source.asset=M_test\n'
+                    '[MaterialM_test__tint1]\n'
+                    'path=materials/M_test.effres\n'
+                    'source.path=assets/test/m.mat\n'
+                    'source.asset=M_test\n',
                 )
                 zf.writestr('demo_mod/preview.jpg', b'jpg')
+                zf.writestr('demo_mod/materials/M_test.effres', _build_material_envelope(
+                    ['EFF_AUTHOR_MATERIAL_EDITS/1', 'MaterialM_test',
+                     'materials/M_test.effres', 'assets/test/m.mat', 'M_test'],
+                    b'format=EFFMAT\nversion=1\noverrides=true\nrender_queue=2000\n'))
 
             imported = mlm.import_eff_source(zpath, pdir)
             self.assertEqual(len(imported), 1)
@@ -55,6 +68,10 @@ class ModLibraryManagerTests(unittest.TestCase):
 
             activated = mlm.activate_mod_in_library(root, pdir, 'demo_mod')
             self.assertEqual(activated['activated'], 'demo_mod')
+            self.assertTrue(
+                (pdir / 'mods' / 'demo_mod' / 'materials' / 'MaterialM_test__tint1.effres').is_file(),
+                'activation should repair clone Material resources',
+            )
             scan_active = mlm.scan_eff_library(root, pdir)
             demo_active = next(e for e in scan_active['entries'] if e['folder_name'] == 'demo_mod')
             self.assertTrue(demo_active['active'])

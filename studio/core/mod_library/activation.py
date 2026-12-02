@@ -121,6 +121,11 @@ def activate_mod_in_library(root: Path, plugin_dir: Path, folder_name: str) -> d
 
     set_folder_inis_live(final_dir, make_live=True)
     try:
+        from studio.pipeline.efmi.texture_variants import repair_package_materials
+        repair_package_materials(final_dir)
+    except Exception:
+        pass
+    try:
         (final_dir / MANAGED_MARKER).write_text('managed=1\n', encoding='utf-8')
     except Exception:
         pass

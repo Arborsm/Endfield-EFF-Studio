@@ -764,9 +764,8 @@ if use_efmi_switches and slot_map.get('texture_variants'):
         print('TEXTURE_VARIANTS_FAILED',exc)
 material_repairs={'clone_files':0,'hair_materials':{'sections':0,'materials':0}}
 try:
-    from studio.pipeline.efmi.texture_variants import repair_hair_materials, repair_material_clone_files
-    material_repairs['clone_files']=repair_material_clone_files(Path(out))
-    material_repairs['hair_materials']=repair_hair_materials(Path(out))
+    from studio.pipeline.efmi.texture_variants import repair_package_materials
+    material_repairs=repair_package_materials(Path(out))
     print('MATERIAL_REPAIRS',material_repairs)
 except Exception as exc:
     print('MATERIAL_REPAIRS_FAILED',exc)

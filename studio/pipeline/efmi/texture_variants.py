@@ -398,6 +398,19 @@ def repair_hair_materials(package: Path) -> dict[str, int]:
     return {'sections': sections_changed, 'materials': len(repaired_files)}
 
 
+def repair_package_materials(package: Path) -> dict[str, object]:
+    """Apply the post-export author-resource repairs to one package.
+
+    Covers both Material clones that need their own ``.effres`` and custom-hair
+    brow-mask thresholds.  Safe to call on an already-repaired package; used
+    after export and when a library package is activated.
+    """
+    return {
+        'clone_files': repair_material_clone_files(package),
+        'hair_materials': repair_hair_materials(package),
+    }
+
+
 def _visible_expression(current: str, switch: str, value: int) -> str:
     term = f'(${switch} == {value})'
     current = (current or '').strip()
