@@ -709,9 +709,11 @@ void main() {
 
     // Opaque EFF albedo alpha carries lighting/iris masks. Passing it to the
     // transparent WebGL canvas lets the page background bleed through the eyes and skin.
+    // Transparent hairt uses the authored diffuse alpha directly so non-bangs hair (alpha=1)
+    // stays fully opaque while front bangs blend over the stenciled eye/brow cutout.
     float outAlpha = roleOpacity;
     if (blendDiffuseAlpha) {
-        outAlpha *= roleHairt > 0.5 ? clamp(diffuseAlpha * 1.4, 0.15, 0.85) : diffuseAlpha;
+        outAlpha *= diffuseAlpha;
     }
     gl_FragColor = vec4(finishDisplay(toon), outAlpha);
 }
@@ -892,6 +894,13 @@ export interface EffToonMaterialOptions {
     alphaCutoff?: number;
     transparent?: boolean;
     depthWrite?: boolean;
+    zTest?: number;
+    preZStencilRef?: number;
+    hairStencilRef?: number;
+    drawUnderBrow?: boolean;
+    queueOffset?: number;
+    transparentSortPriority?: number;
+    renderQueue?: number;
     side?: THREE.Side;
     noCast?: boolean;
     role: ToonRole;
@@ -991,6 +1000,7 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
         lights: true,
         transparent: isTransparent,
         depthWrite: opts.depthWrite ?? !isTransparent,
+        depthFunc: isTransparent && opts.zTest === 2 ? THREE.LessDepth : THREE.LessEqualDepth,
         uniforms: {
             ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
             diffuseMap: { value: opts.diffuse },
@@ -1030,7 +1040,7 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
             lineMapST: { value: new THREE.Vector4(lms[0], lms[1], lmo[0], lmo[1]) },
             useMatcap: { value: opts.matcap ? 1 : 0 },
             alphaTestCutoff: { value: opts.alphaCutoff ?? 0 },
-            roleOpacity: { value: !isTransparent ? 1 : opts.role === 'hairt' ? Math.min(0.78, bc[3] || 0.72) : bc[3] },
+            roleOpacity: { value: !isTransparent ? 1 : bc[3] },
             blendDiffuseAlpha: { value: isTransparent },
             stockingColor: { value: new THREE.Vector4(...unityColor4ToLinear(opts.stockingColor ?? [0, 0, 0, 1])) },
             stockingDryColor: { value: new THREE.Vector3().fromArray(unityColor4ToLinear(opts.stockingDryColor ?? [1, 1, 1, 1])) },
@@ -1117,6 +1127,13 @@ export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.Shade
         opts.role === 'eye' ||
         opts.role === 'brow';
     material.userData.role = opts.role;
+    material.userData.preZStencilRef = opts.preZStencilRef;
+    material.userData.hairStencilRef = opts.hairStencilRef;
+    material.userData.drawUnderBrow = opts.drawUnderBrow;
+    material.userData.queueOffset = opts.queueOffset;
+    material.userData.transparentSortPriority = opts.transparentSortPriority;
+    material.userData.renderQueue = opts.renderQueue;
+    material.userData.zTest = opts.zTest;
     material.userData.outlineWidthScale = opts.outlineWidthScale ?? 1.0;
     material.userData.outlineBrightnessScale = opts.outlineBrightnessScale ?? 1.0;
     material.userData.outlineSaturation = opts.outlineSaturation ?? 1.2;
@@ -1151,23 +1168,48 @@ void main() {
 `;
 
 /**
+ * Endfield / Warfarin stencil bit layout shared across opaque meshes, hair cutout,
+ * hair outlines, and multiplicative face/eye shadow overlays.
+ */
+export const STENCIL_UNDER_BROW = 1;
+export const STENCIL_HAIR = 2;
+export const STENCIL_CHAR = 4;
+export const STENCIL_EYE = 16;
+export const STENCIL_ACTOR = 32;
+export const STENCIL_ALL = STENCIL_UNDER_BROW | STENCIL_HAIR | STENCIL_CHAR | STENCIL_EYE | STENCIL_ACTOR;
+
+/**
  * Lightweight multiplicative eye/hair shadow overlay pass (official `_UseGrayAsAlpha=1` mats).
+ * Stencil-masked to match Endfield/Warfarin (`_ShadowOverIris` ref, `_DisableDrawUnderHair` mask).
  */
 export function createEffShadowOverlayMaterial(opts: {
     mask: THREE.Texture | null;
     baseColor?: [number, number, number, number];
+    shadowOverIris?: number;
+    disableDrawUnderHair?: boolean;
+    enablePreDepthPass?: boolean;
+    renderQueue?: number;
 }): THREE.ShaderMaterial {
     const bc = opts.baseColor ?? [0.55, 0.52, 0.55, 1];
+    const stencilRef = opts.shadowOverIris ?? STENCIL_CHAR;
+    const stencilFuncMask = STENCIL_CHAR | STENCIL_EYE | (opts.disableDrawUnderHair ? 0 : STENCIL_HAIR);
     const material = new THREE.ShaderMaterial({
         vertexShader: shadowOverlayVertex,
         fragmentShader: shadowOverlayFragment,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
         transparent: true,
         premultipliedAlpha: true,
         blending: THREE.MultiplyBlending,
         depthWrite: false,
+        depthTest: true,
         polygonOffset: true,
         polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+        stencilWrite: true,
+        stencilFunc: THREE.EqualStencilFunc,
+        stencilRef,
+        stencilFuncMask,
+        stencilWriteMask: 0,
         uniforms: {
             maskMap: { value: opts.mask },
             hasMask: { value: opts.mask ? 1 : 0 },
@@ -1176,6 +1218,8 @@ export function createEffShadowOverlayMaterial(opts: {
     });
     material.userData.noCast = true;
     material.userData.isOverlay = true;
+    material.userData.enablePreDepthPass = Boolean(opts.enablePreDepthPass);
+    material.userData.renderQueue = opts.renderQueue;
     return material;
 }
 

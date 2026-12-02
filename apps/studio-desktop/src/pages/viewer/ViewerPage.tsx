@@ -742,9 +742,11 @@ export function ViewerPage() {
                     [...decoded.entries()].map(async ([partName, { mesh, part, pkg, packageIndex, factory }]) => {
                         const slots = Math.max(1, mesh.submeshes.length);
                         let partMaterials: THREE.Material[];
+                        let extraPassMaterials: THREE.Material[] | undefined;
                         if (part.materials && part.materials.length > 1) {
-                            const perSlot: THREE.Material[] = [];
-                            for (let sIdx = 0; sIdx < slots; sIdx++) {
+                            const resolvedCount = Math.max(slots, part.materials.length);
+                            const resolved: THREE.Material[] = [];
+                            for (let sIdx = 0; sIdx < resolvedCount; sIdx++) {
                                 const mk = part.materials[sIdx] ?? part.material;
                                 const arr = await factory.materialsForPart(
                                     `${partName}_slot${sIdx}`,
@@ -752,9 +754,14 @@ export function ViewerPage() {
                                     pkg.materials?.[mk],
                                     1,
                                 );
-                                perSlot.push(arr[0]);
+                                resolved.push(arr[0]);
                             }
-                            partMaterials = perSlot;
+                            partMaterials = resolved.slice(0, slots);
+                            // Unity multi-material single-submesh renderers (e.g. hair_01 + hairt_01)
+                            // draw extra material passes over the same submesh 0 geometry.
+                            if (resolved.length > slots) {
+                                extraPassMaterials = resolved.slice(slots);
+                            }
                         } else {
                             partMaterials = await factory.materialsForPart(
                                 partName,
@@ -806,6 +813,7 @@ export function ViewerPage() {
                             geometry,
                             materialSlotCount: mesh.submeshes.length,
                             materials: partMaterials,
+                            extraPassMaterials,
                             skeleton,
                             skeletonRoot: shared?.root,
                             packageIndex,

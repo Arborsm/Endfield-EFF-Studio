@@ -47,6 +47,15 @@ export interface MaterialProps {
     alphaClip?: boolean;
     blendMode?: number;
     depthWrite?: boolean;
+    zTest?: number;
+    preZStencilRef?: number;
+    hairStencilRef?: number;
+    drawUnderBrow?: boolean;
+    queueOffset?: number;
+    transparentSortPriority?: number;
+    shadowOverIris?: number;
+    disableDrawUnderHair?: boolean;
+    enablePreDepthPass?: boolean;
     cull?: number;
     transparent?: boolean;
     useGrayAsAlpha?: boolean;
@@ -350,6 +359,10 @@ export class MaterialFactory {
             const overlayMat = createEffShadowOverlayMaterial({
                 mask: maskInfo?.texture ?? null,
                 baseColor: props.baseColor,
+                shadowOverIris: props.shadowOverIris,
+                disableDrawUnderHair: props.disableDrawUnderHair,
+                enablePreDepthPass: props.enablePreDepthPass,
+                renderQueue: props.renderQueue,
             });
             this.materialCache.set(cacheKey, overlayMat);
             return Array(Math.max(1, slotCount)).fill(overlayMat);
@@ -443,6 +456,13 @@ export class MaterialFactory {
             alphaCutoff,
             transparent,
             depthWrite: props.depthWrite,
+            zTest: props.zTest,
+            preZStencilRef: props.preZStencilRef,
+            hairStencilRef: props.hairStencilRef,
+            drawUnderBrow: props.drawUnderBrow,
+            queueOffset: props.queueOffset,
+            transparentSortPriority: props.transparentSortPriority,
+            renderQueue: props.renderQueue,
             side,
             noCast: rule?.noCast,
             role,

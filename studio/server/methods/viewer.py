@@ -278,6 +278,24 @@ def _extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict
             props['cull'] = int(round(floats['_Cull']))
         if '_ZWrite' in floats:
             props['depthWrite'] = floats['_ZWrite'] > 0.5
+        if '_ZTest' in floats:
+            props['zTest'] = int(round(floats['_ZTest']))
+        if '_PreZStencilRefOption' in floats:
+            props['preZStencilRef'] = int(round(floats['_PreZStencilRefOption']))
+        if '_HairStencilRef' in floats:
+            props['hairStencilRef'] = int(round(floats['_HairStencilRef']))
+        if '_DrawUnderBrow' in floats:
+            props['drawUnderBrow'] = floats['_DrawUnderBrow'] > 0.5
+        if '_QueueOffset' in floats:
+            props['queueOffset'] = int(round(floats['_QueueOffset']))
+        if '_TransparentSortPriority' in floats:
+            props['transparentSortPriority'] = int(round(floats['_TransparentSortPriority']))
+        if '_ShadowOverIris' in floats:
+            props['shadowOverIris'] = int(round(floats['_ShadowOverIris']))
+        if '_DisableDrawUnderHair' in floats:
+            props['disableDrawUnderHair'] = floats['_DisableDrawUnderHair'] > 0.5
+        if '_EnablePreDepthPass' in floats:
+            props['enablePreDepthPass'] = floats['_EnablePreDepthPass'] > 0.5
 
         if (
             (('_Surface' in floats and floats['_Surface'] > 0.5) or ('_SurfaceType' in floats and floats['_SurfaceType'] > 0.5))

@@ -24,6 +24,12 @@ import {
     createEffOutlineMaterial,
     DEFAULT_SHADING_CONFIG,
     measureEfmiFaceAxes,
+    STENCIL_ACTOR,
+    STENCIL_ALL,
+    STENCIL_CHAR,
+    STENCIL_EYE,
+    STENCIL_HAIR,
+    STENCIL_UNDER_BROW,
     updateEffToonFrame,
     type EffLighting,
     type EffShadingConfig,
@@ -35,6 +41,8 @@ export interface ScenePart {
     geometry: THREE.BufferGeometry;
     materialSlotCount: number;
     materials?: THREE.Material[];
+    /** Extra Unity multi-material passes over the same geometry (e.g. hairt_01 over hair_01). */
+    extraPassMaterials?: THREE.Material[];
     skeleton?: THREE.Skeleton;
     skeletonRoot?: THREE.Bone;
     /** 0 is the character package; positive indices are companion packages. */
@@ -44,6 +52,24 @@ export interface ScenePart {
     defaultVisible?: boolean;
 }
 
+function applyEyeThroughHairState(
+    eyeClearHairMats: Iterable<THREE.Material>,
+    hairOutlineMats: Iterable<THREE.Material>,
+    enabled: boolean,
+) {
+    for (const mat of eyeClearHairMats) {
+        mat.stencilFunc = enabled ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc;
+        mat.stencilFuncMask = enabled ? STENCIL_EYE : 0xff;
+    }
+    for (const mat of hairOutlineMats) {
+        mat.stencilWrite = enabled;
+        mat.stencilWriteMask = 0;
+        mat.stencilRef = STENCIL_EYE;
+        mat.stencilFuncMask = enabled ? STENCIL_EYE : 0xff;
+        mat.stencilFunc = enabled ? THREE.NotEqualStencilFunc : THREE.AlwaysStencilFunc;
+    }
+}
+
 export function disposeSceneParts(parts: ScenePart[]) {
     const materials = new Set<THREE.Material>();
     const textures = new Set<THREE.Texture>();
@@ -51,6 +77,7 @@ export function disposeSceneParts(parts: ScenePart[]) {
         part.geometry.dispose();
         part.skeleton?.dispose();
         for (const material of part.materials ?? []) materials.add(material);
+        for (const material of part.extraPassMaterials ?? []) materials.add(material);
         if (part.catalogMesh) {
             for (const material of part.materials ?? [])
                 for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value);
@@ -221,7 +248,10 @@ export function EffScene({
         shadowPlane: THREE.Mesh;
         meshes: Map<string, THREE.Mesh>;
         outlines: Map<string, THREE.Mesh>;
-        eyeOverlays: Map<string, THREE.Mesh>;
+        extraPasses: Map<string, THREE.Mesh[]>;
+        preDepths: Map<string, THREE.Mesh>;
+        eyeClearHairMats: Set<THREE.Material>;
+        hairOutlineMats: Set<THREE.Material>;
         partVisibility: Map<string, boolean>;
         skeletonRootRef?: THREE.Bone;
         skeletonRoots?: Set<THREE.Bone>;
@@ -361,12 +391,15 @@ export function EffScene({
 
         const meshes = new Map<string, THREE.Mesh>();
         const outlines = new Map<string, THREE.Mesh>();
-        const eyeOverlays = new Map<string, THREE.Mesh>();
+        const extraPasses = new Map<string, THREE.Mesh[]>();
+        const preDepths = new Map<string, THREE.Mesh>();
+        const eyeClearHairMats = new Set<THREE.Material>();
+        const hairOutlineMats = new Set<THREE.Material>();
         const partVisibility = new Map<string, boolean>();
         const centerMark = new THREE.Mesh(new THREE.SphereGeometry(.016,12,8),
             new THREE.MeshBasicMaterial({color:0x448eff,depthTest:false}));
         centerMark.visible = false;
-        centerMark.renderOrder = 100;
+        centerMark.renderOrder = 4000;
         centerMark.name = 'Orbit center';
         scene.add(centerMark);
         let bones: THREE.SkeletonHelper | undefined;
@@ -406,7 +439,10 @@ export function EffScene({
             shadowPlane,
             meshes,
             outlines,
-            eyeOverlays,
+            extraPasses,
+            preDepths,
+            eyeClearHairMats,
+            hairOutlineMats,
             partVisibility,
             faceAxes: null,
             faceRigData: null,
@@ -558,7 +594,11 @@ export function EffScene({
                     axes.right.copy(axes.right0).transformDirection(axes.delta).normalize();
                 }
 
-                for (const mesh of [...st.meshes.values(),...st.outlines.values(),...st.eyeOverlays.values()]) {
+                for (const mesh of [
+                    ...st.meshes.values(),
+                    ...st.outlines.values(),
+                    ...Array.from(st.extraPasses.values()).flat(),
+                ]) {
                     if (!mesh.visible) continue;
 
                     if (mesh.isMesh) {
@@ -655,8 +695,10 @@ export function EffScene({
                 if (mesh) mesh.visible = visible;
                 const outline = st.outlines.get(name);
                 if (outline) outline.visible = visible && st.shading.outlineEnabled;
-                const overlay = st.eyeOverlays.get(name);
-                if (overlay) overlay.visible = visible && st.shading.eyeThroughHair;
+                const extras = st.extraPasses.get(name);
+                if (extras) for (const extra of extras) extra.visible = visible;
+                const preDepth = st.preDepths.get(name);
+                if (preDepth) preDepth.visible = visible;
             },
             setMorphInfluence: (name, value, partName) => {
                 const st = stateRef.current;
@@ -690,13 +732,16 @@ export function EffScene({
                         const oMats = Array.isArray(outline.material) ? outline.material : [outline.material];
                         for (const mat of oMats) applyShadingConfig(mat, cfg);
                     }
-                    const overlay = st.eyeOverlays.get(partName);
-                    if (overlay) {
-                        overlay.visible = partVis && cfg.eyeThroughHair;
-                        const eMats = Array.isArray(overlay.material) ? overlay.material : [overlay.material];
-                        for (const mat of eMats) applyShadingConfig(mat, cfg);
+                    const extras = st.extraPasses.get(partName);
+                    if (extras) {
+                        for (const extra of extras) {
+                            extra.visible = partVis;
+                            const eMats = Array.isArray(extra.material) ? extra.material : [extra.material];
+                            for (const mat of eMats) applyShadingConfig(mat, cfg);
+                        }
                     }
                 }
+                applyEyeThroughHairState(st.eyeClearHairMats, st.hairOutlineMats, cfg.eyeThroughHair);
             },
             setStageOptions: (opts) => {
                 const st = stateRef.current;
@@ -891,10 +936,18 @@ export function EffScene({
                 scene.remove(mesh);
             }
             for (const outline of outlines.values()) scene.remove(outline);
-            for (const overlay of eyeOverlays.values()) scene.remove(overlay);
+            for (const extras of extraPasses.values()) for (const extra of extras) scene.remove(extra);
+            for (const preDepth of preDepths.values()) {
+                scene.remove(preDepth);
+                const pMats = Array.isArray(preDepth.material) ? preDepth.material : [preDepth.material];
+                for (const m of pMats) m.dispose();
+            }
             meshes.clear();
             outlines.clear();
-            eyeOverlays.clear();
+            extraPasses.clear();
+            preDepths.clear();
+            eyeClearHairMats.clear();
+            hairOutlineMats.clear();
             bones?.dispose();centerMark.geometry.dispose();centerMark.material.dispose();
             floorGeo.dispose();
             stageDisposed = true;
@@ -916,7 +969,7 @@ export function EffScene({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // Rebuild meshes + outline hulls + eye-through-hair overlays when part list changes.
+    // Rebuild meshes + outline hulls + extra material passes when part list changes.
     useEffect(() => {
         const st = stateRef.current;
         if (!st) return;
@@ -926,14 +979,20 @@ export function EffScene({
             const oMats = Array.isArray(outline.material) ? outline.material : [outline.material];
             for (const m of oMats) m.dispose();
         }
-        for (const overlay of st.eyeOverlays.values()) {
-            st.scene.remove(overlay);
-            const eMats = Array.isArray(overlay.material) ? overlay.material : [overlay.material];
-            for (const m of eMats) m.dispose();
+        for (const extras of st.extraPasses.values()) {
+            for (const extra of extras) st.scene.remove(extra);
+        }
+        for (const preDepth of st.preDepths.values()) {
+            st.scene.remove(preDepth);
+            const pMats = Array.isArray(preDepth.material) ? preDepth.material : [preDepth.material];
+            for (const m of pMats) m.dispose();
         }
         st.meshes.clear();
         st.outlines.clear();
-        st.eyeOverlays.clear();
+        st.extraPasses.clear();
+        st.preDepths.clear();
+        st.eyeClearHairMats.clear();
+        st.hairOutlineMats.clear();
         st.partVisibility.clear();
         st.faceRig?.dispose();
         st.faceRig = null;
@@ -946,6 +1005,10 @@ export function EffScene({
         st.faceAxes = null;
         const addedSkeletonRoots = new Set<THREE.Bone>();
         const catalogRoots = new Set<THREE.Object3D>();
+        const hasHairtPass = parts.some((p) => {
+            const all = [...(p.materials ?? []), ...(p.extraPassMaterials ?? [])];
+            return all.some((m) => m.userData?.role === 'hairt');
+        });
 
         for (const part of parts) {
             if (part.catalogMesh) {
@@ -958,14 +1021,43 @@ export function EffScene({
                 continue;
             }
             const partMats = part.materials ?? materials;
+            // Align opaque stencil writes with Endfield/Warfarin bit layout:
+            //   bit 0 (1): _DrawUnderBrow, bit 1 (2): hair, bit 2 (4): character,
+            //   bit 4 (16): eye/brow (PreZStencilRef=52), bit 5 (32): actor.
+            // Opaque hair preserves bit 16 and stencils itself out where eyes/brows
+            // are visible, letting the transparent hairt pass (LessDepth) blend front
+            // bangs over them using the hair diffuse alpha channel.
             for (const material of partMats) {
-                const role = material.userData.role;
-                const hair = role === 'hair' || role === 'hairt';
-                if (hair || material.depthWrite) {
-                    material.stencilWrite = true;
-                    material.stencilWriteMask = 1;
-                    material.stencilRef = hair ? 1 : 0;
-                    material.stencilZPass = THREE.ReplaceStencilOp;
+                if (material.transparent || material.userData?.isOverlay) continue;
+                const role = material.userData?.role;
+                const baseRef = STENCIL_ACTOR | STENCIL_CHAR;
+                let stencilRef = baseRef;
+                let writeMask = STENCIL_ALL;
+                if (role === 'eye' || role === 'brow') {
+                    stencilRef = Number(material.userData?.preZStencilRef ?? (baseRef | STENCIL_EYE));
+                } else if (role === 'hair') {
+                    stencilRef = baseRef | STENCIL_HAIR | (material.userData?.drawUnderBrow ? STENCIL_UNDER_BROW : 0);
+                    writeMask = STENCIL_ALL & ~STENCIL_EYE;
+                } else if (role === 'cloth' || role === 'fur') {
+                    stencilRef = Number(material.userData?.preZStencilRef ?? baseRef);
+                }
+                material.stencilWrite = true;
+                material.stencilFunc = THREE.AlwaysStencilFunc;
+                material.stencilFuncMask = 0xff;
+                material.stencilRef = stencilRef;
+                material.stencilWriteMask = writeMask;
+                material.stencilFail = THREE.KeepStencilOp;
+                material.stencilZFail = THREE.KeepStencilOp;
+                material.stencilZPass = THREE.ReplaceStencilOp;
+
+                const explicitHairRef = material.userData?.hairStencilRef as number | undefined;
+                const isEyeClearHair =
+                    role === 'hair' &&
+                    hasHairtPass &&
+                    material.userData?.drawUnderBrow !== false &&
+                    (explicitHairRef !== undefined ? (explicitHairRef & STENCIL_EYE) === 0 : true);
+                if (isEyeClearHair) {
+                    st.eyeClearHairMats.add(material);
                 }
             }
             let mesh: THREE.Mesh;
@@ -999,7 +1091,19 @@ export function EffScene({
             // Prop programs render outside the character shadow pass. The Ardelia
             // sheep has the same 21,303 indices in both the reference draw and EFF.
             mesh.receiveShadow = !part.packageIndex && primaryMat?.userData?.role !== 'brow';
-            mesh.renderOrder = primaryMat?.userData?.isOverlay ? 3 : primaryMat?.userData?.role === 'hairt' ? 2 : 0;
+            const primaryRole = primaryMat?.userData?.role;
+            if (primaryMat?.userData?.isOverlay) {
+                mesh.renderOrder = Number(primaryMat.userData.renderQueue ?? 2900);
+            } else if (primaryRole === 'hairt') {
+                mesh.renderOrder = 3000 + Number(primaryMat?.userData?.transparentSortPriority ?? -15);
+            } else if (primaryMat?.transparent) {
+                mesh.renderOrder = 3000 + Number(primaryMat?.userData?.transparentSortPriority ?? 0);
+            } else if (primaryRole === 'hair') {
+                // Opaque hair must render after face/brow/iris (2000) so it reads eye/brow stencil bit 16.
+                mesh.renderOrder = 2000 + Math.max(15, Number(primaryMat?.userData?.queueOffset ?? 15));
+            } else {
+                mesh.renderOrder = 2000 + Number(primaryMat?.userData?.queueOffset ?? 0);
+            }
             mesh.name = part.name;
             // The per-mesh bind sphere can sit below the camera after an overview
             // or prop clip moves the rig. All passes must use the same visibility.
@@ -1010,11 +1114,43 @@ export function EffScene({
             st.meshes.set(part.name, mesh);
             st.partVisibility.set(part.name, initialVisible);
 
+            // Optional depth pre-pass for shadow overlays with _EnablePreDepthPass=1 (e.g. hairshadow).
+            if (primaryMat?.userData?.isOverlay && primaryMat.userData.enablePreDepthPass && part.skeleton) {
+                const preDepthMat = new THREE.MeshBasicMaterial({
+                    colorWrite: false,
+                    depthWrite: true,
+                    depthTest: true,
+                    transparent: true,
+                    side: THREE.FrontSide,
+                    polygonOffset: primaryMat.polygonOffset,
+                    polygonOffsetFactor: primaryMat.polygonOffsetFactor,
+                    polygonOffsetUnits: primaryMat.polygonOffsetUnits,
+                    stencilWrite: true,
+                    stencilFunc: THREE.EqualStencilFunc,
+                    stencilRef: primaryMat.stencilRef,
+                    stencilFuncMask: STENCIL_CHAR | STENCIL_EYE,
+                    stencilWriteMask: 0,
+                });
+                primaryMat.polygonOffsetUnits -= 4;
+                const preDepthMesh = new THREE.SkinnedMesh(part.geometry, preDepthMat);
+                preDepthMesh.bind(part.skeleton, new THREE.Matrix4());
+                if (mesh.morphTargetInfluences) {
+                    preDepthMesh.morphTargetDictionary = mesh.morphTargetDictionary;
+                    preDepthMesh.morphTargetInfluences = mesh.morphTargetInfluences;
+                }
+                preDepthMesh.renderOrder = mesh.renderOrder - 0.001;
+                preDepthMesh.frustumCulled = mesh.frustumCulled;
+                preDepthMesh.name = `${part.name}__predepth`;
+                preDepthMesh.visible = initialVisible;
+                st.scene.add(preDepthMesh);
+                st.preDepths.set(part.name, preDepthMesh);
+            }
+
             // Outline hull: skip hairt / eye / brow / shadow-overlay / noCast parts
             const skipOutline = Boolean(primaryMat?.userData?.noCast || primaryMat?.userData?.isOverlay);
             if (!skipOutline) {
-                const outlineMats = partMats.map((m) =>
-                    createEffOutlineMaterial({
+                const outlineMats = partMats.map((m) => {
+                    const om = createEffOutlineMaterial({
                         diffuse: (m.userData?.diffuse as THREE.Texture | null) ?? null,
                         diffuseSrgb: m.userData?.diffuseSrgb !== false,
                         ramp: (m.userData?.ramp as THREE.Texture | null) ?? null,
@@ -1027,8 +1163,15 @@ export function EffScene({
                         widthScale: Number(m.userData?.outlineWidthScale ?? 1.0),
                         brightnessScale: Number(m.userData?.outlineBrightnessScale ?? 1.0),
                         saturation: Number(m.userData?.outlineSaturation ?? 1.2),
-                    }),
-                );
+                    });
+                    if (m.userData?.role === 'hair') {
+                        om.depthFunc = THREE.LessDepth;
+                        if (hasHairtPass && m.userData?.drawUnderBrow !== false) {
+                            st.hairOutlineMats.add(om);
+                        }
+                    }
+                    return om;
+                });
                 outlineMats.forEach((om) => applyShadingConfig(om, st.shading));
                 let outlineMesh: THREE.Mesh;
                 if (part.skeleton) {
@@ -1043,56 +1186,47 @@ export function EffScene({
                     outlineMesh.morphTargetInfluences = mesh.morphTargetInfluences;
                 }
                 outlineMesh.frustumCulled = mesh.frustumCulled;
+                outlineMesh.renderOrder = mesh.renderOrder;
                 outlineMesh.name = `${part.name}__outline`;
                 outlineMesh.visible = initialVisible && st.shading.outlineEnabled;
                 st.scene.add(outlineMesh);
                 st.outlines.set(part.name, outlineMesh);
             }
 
-            // Eye-Through-Hair overlay pass for iris/brow meshes
-            const role = primaryMat?.userData?.role;
-            if ((role === 'eye' || role === 'brow') && !primaryMat?.userData?.isOverlay) {
-                const overlayMats = partMats.map((m) => {
-                    const cloned = (m as THREE.ShaderMaterial).clone();
-                    // Uniform cloning creates texture copies. Both draws sample the same maps.
-                    for (const [key, uniform] of Object.entries((m as THREE.ShaderMaterial).uniforms)) {
-                        if (uniform.value instanceof THREE.Texture) cloned.uniforms[key].value = uniform.value;
+            // Extra Unity multi-material passes over the same geometry (e.g. transparent hairt_01
+            // drawn with LessDepth over the stencil-cleared eye/brow regions of opaque hair_01).
+            if (part.extraPassMaterials?.length) {
+                const extraMeshes: THREE.Mesh[] = [];
+                part.extraPassMaterials.forEach((extraMat, passIdx) => {
+                    applyShadingConfig(extraMat, st.shading);
+                    let extraMesh: THREE.Mesh;
+                    if (part.skeleton) {
+                        const skinnedExtra = new THREE.SkinnedMesh(part.geometry, extraMat);
+                        skinnedExtra.bind(part.skeleton, new THREE.Matrix4());
+                        extraMesh = skinnedExtra;
+                    } else {
+                        extraMesh = new THREE.Mesh(part.geometry, extraMat);
                     }
-                    cloned.transparent = true;
-                    cloned.depthWrite = false;
-                    cloned.depthFunc = THREE.GreaterDepth;
-                    // Only hair may reveal an otherwise occluded eye or brow.
-                    cloned.stencilWrite = true;
-                    cloned.stencilWriteMask = 0;
-                    cloned.stencilFuncMask = 1;
-                    cloned.stencilRef = 1;
-                    cloned.stencilFunc = THREE.EqualStencilFunc;
-                    if (cloned.uniforms?.roleOpacity) {
-                        cloned.uniforms.roleOpacity.value = role === 'eye' ? 0.34 : 0.24;
+                    if (mesh.morphTargetInfluences) {
+                        extraMesh.morphTargetDictionary = mesh.morphTargetDictionary;
+                        extraMesh.morphTargetInfluences = mesh.morphTargetInfluences;
                     }
-                    cloned.userData = { ...m.userData };
-                    return cloned;
+                    extraMesh.castShadow = false;
+                    extraMesh.receiveShadow = !part.packageIndex;
+                    extraMesh.frustumCulled = mesh.frustumCulled;
+                    const extraRole = extraMat.userData?.role;
+                    extraMesh.renderOrder = extraRole === 'hairt'
+                        ? 3000 + Number(extraMat.userData?.transparentSortPriority ?? -15)
+                        : 3000 + Number(extraMat.userData?.transparentSortPriority ?? 0);
+                    extraMesh.name = `${part.name}__pass${passIdx + 1}`;
+                    extraMesh.visible = initialVisible;
+                    st.scene.add(extraMesh);
+                    extraMeshes.push(extraMesh);
                 });
-                let overlayMesh: THREE.Mesh;
-                if (part.skeleton) {
-                    const skinnedOverlay = new THREE.SkinnedMesh(part.geometry, overlayMats);
-                    skinnedOverlay.bind(part.skeleton, new THREE.Matrix4());
-                    overlayMesh = skinnedOverlay;
-                } else {
-                    overlayMesh = new THREE.Mesh(part.geometry, overlayMats);
-                }
-                if (mesh.morphTargetInfluences) {
-                    overlayMesh.morphTargetDictionary = mesh.morphTargetDictionary;
-                    overlayMesh.morphTargetInfluences = mesh.morphTargetInfluences;
-                }
-                overlayMesh.frustumCulled = mesh.frustumCulled;
-                overlayMesh.renderOrder = 4;
-                overlayMesh.name = `${part.name}__eyeoverlay`;
-                overlayMesh.visible = initialVisible && st.shading.eyeThroughHair;
-                st.scene.add(overlayMesh);
-                st.eyeOverlays.set(part.name, overlayMesh);
+                st.extraPasses.set(part.name, extraMeshes);
             }
         }
+        applyEyeThroughHairState(st.eyeClearHairMats, st.hairOutlineMats, st.shading.eyeThroughHair);
         const facePart = parts.find((part) => {
             const mats = part.materials ?? materials;
             return mats.some((mat) => mat.userData?.role === 'face') && part.skeleton;

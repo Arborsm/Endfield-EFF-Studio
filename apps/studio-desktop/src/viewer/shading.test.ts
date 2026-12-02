@@ -186,4 +186,52 @@ describe('Warfarin/Nahida EFMI viewer shading & outline materials', () => {
         expect(overlay.userData.noCast).toBe(true);
         expect(overlay.userData.isOverlay).toBe(true);
     });
+
+    it('aligns hairt LessDepth + full diffuse alpha and shadow overlay stencil masks with Endfield/Warfarin', () => {
+        const base = { diffuse: null, ramp: null, light: null, sdf: null, lighting: LIINO_LIGHTING };
+        const hairt = createEffToonMaterial({
+            ...base,
+            role: 'hairt',
+            transparent: true,
+            depthWrite: true,
+            zTest: 2,
+            baseColor: [1, 1, 1, 1],
+        });
+        expect(hairt.transparent).toBe(true);
+        expect(hairt.depthWrite).toBe(true);
+        expect(hairt.depthFunc).toBe(THREE.LessDepth);
+        expect(hairt.uniforms.roleOpacity.value).toBe(1);
+        expect(hairt.uniforms.blendDiffuseAlpha.value).toBe(true);
+
+        const hairLayer = createEffToonMaterial({
+            ...base,
+            role: 'hair',
+            transparent: true,
+            depthWrite: true,
+            zTest: 4,
+            baseColor: [1, 1, 1, 1],
+        });
+        expect(hairLayer.depthFunc).toBe(THREE.LessEqualDepth);
+
+        const eyeShadow = createEffShadowOverlayMaterial({
+            mask: null,
+            shadowOverIris: 20,
+            disableDrawUnderHair: true,
+        });
+        expect(eyeShadow.stencilWrite).toBe(true);
+        expect(eyeShadow.stencilFunc).toBe(THREE.EqualStencilFunc);
+        expect(eyeShadow.stencilRef).toBe(20);
+        expect(eyeShadow.stencilFuncMask).toBe(20);
+        expect(eyeShadow.stencilWriteMask).toBe(0);
+
+        const hairShadow = createEffShadowOverlayMaterial({
+            mask: null,
+            shadowOverIris: 4,
+            disableDrawUnderHair: false,
+            enablePreDepthPass: true,
+        });
+        expect(hairShadow.stencilRef).toBe(4);
+        expect(hairShadow.stencilFuncMask).toBe(22);
+        expect(hairShadow.userData.enablePreDepthPass).toBe(true);
+    });
 });
