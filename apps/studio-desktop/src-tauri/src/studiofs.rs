@@ -57,7 +57,9 @@ fn decode_segment(segment: &str) -> Option<String> {
     if text.is_empty()
         || text == "."
         || text == ".."
-        || text.chars().any(|c| c < '\u{20}' || c == '\\' || c == '\u{7f}')
+        || text
+            .chars()
+            .any(|c| c < '\u{20}' || c == '\\' || c == '\u{7f}')
     {
         return None;
     }
@@ -105,7 +107,9 @@ fn build_response(
     for (key, value) in extra_headers {
         builder = builder.header(*key, value);
     }
-    builder.body(body).unwrap_or_else(|_| Response::new(Vec::new()))
+    builder
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
 fn error_response(status: StatusCode) -> Response<Vec<u8>> {
@@ -162,17 +166,12 @@ fn parse_range(header: Option<&str>, len: u64) -> Result<Option<(u64, u64)>, ()>
     Ok(Some((start, end)))
 }
 
-fn resolve_request(
-    app: &AppHandle,
-    uri_path: &str,
-) -> Result<(PathBuf, String), StatusCode> {
+fn resolve_request(app: &AppHandle, uri_path: &str) -> Result<(PathBuf, String), StatusCode> {
     let trimmed = uri_path.trim_start_matches('/');
     let mut segments = trimmed.split('/');
     let root_id = segments.next().unwrap_or("");
     let registry = app.state::<RootRegistry>();
-    let root = registry
-        .resolve(root_id)
-        .ok_or(StatusCode::FORBIDDEN)?;
+    let root = registry.resolve(root_id).ok_or(StatusCode::FORBIDDEN)?;
 
     let mut path = root.clone();
     let mut rel_parts = Vec::new();
@@ -199,10 +198,7 @@ fn resolve_request(
     Ok((canonical, rel_parts.join("/")))
 }
 
-pub fn handle_request(
-    app: &AppHandle,
-    request: Request<Vec<u8>>,
-) -> Response<Vec<u8>> {
+pub fn handle_request(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let method = request.method().clone();
     if method != Method::GET && method != Method::HEAD {
         return error_response(StatusCode::METHOD_NOT_ALLOWED);
@@ -228,10 +224,7 @@ pub fn handle_request(
         );
     }
 
-    let range_header = request
-        .headers()
-        .get("range")
-        .and_then(|v| v.to_str().ok());
+    let range_header = request.headers().get("range").and_then(|v| v.to_str().ok());
 
     let (status, start, end) = match parse_range(range_header, len) {
         Ok(None) => (StatusCode::OK, 0u64, len.saturating_sub(1)),
@@ -258,10 +251,7 @@ pub fn handle_request(
     let content_len = if len == 0 { 0 } else { end - start + 1 };
     let mut extra: Vec<(&str, String)> = vec![("Content-Length", content_len.to_string())];
     if status == StatusCode::PARTIAL_CONTENT {
-        extra.push((
-            "Content-Range",
-            format!("bytes {start}-{end}/{len}"),
-        ));
+        extra.push(("Content-Range", format!("bytes {start}-{end}/{len}")));
     }
     build_response(status, mime, body, &extra)
 }

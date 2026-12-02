@@ -38,6 +38,8 @@ if not exist "%~dp0bin" mkdir "%~dp0bin"
 echo Building eff_mod_switcher.dll ...
 cl /nologo /std:c++17 /O2 /MT /utf-8 /EHsc /LD ^
    "%~dp0src\eff_mod_switcher.cpp" ^
+   "%~dp0src\eff_control_api.cpp" ^
+   "%~dp0src\eff_hotkey_bridge.cpp" ^
    "%~dp0src\switcher_manager_activation.cpp" ^
    "%~dp0src\switcher_manager_control.cpp" ^
    "%~dp0src\switcher_manager_files.cpp" ^
@@ -54,6 +56,8 @@ if errorlevel 1 exit /b 1
 echo Building eff_mod_switcher_preview.exe ...
 cl /nologo /std:c++17 /O2 /MT /utf-8 /EHsc ^
    "%~dp0src\preview_main.cpp" ^
+   "%~dp0src\eff_control_api.cpp" ^
+   "%~dp0src\eff_hotkey_bridge.cpp" ^
    "%~dp0src\switcher_manager_activation.cpp" ^
    "%~dp0src\switcher_manager_control.cpp" ^
    "%~dp0src\switcher_manager_files.cpp" ^
@@ -70,6 +74,8 @@ if errorlevel 1 exit /b 1
 echo Building test_core.exe (offline regression harness) ...
 cl /nologo /std:c++17 /O2 /MT /utf-8 /EHsc ^
    "%~dp0src\test_core.cpp" ^
+   "%~dp0src\eff_control_api.cpp" ^
+   "%~dp0src\eff_hotkey_bridge.cpp" ^
    "%~dp0src\switcher_manager_activation.cpp" ^
    "%~dp0src\switcher_manager_control.cpp" ^
    "%~dp0src\switcher_manager_files.cpp" ^

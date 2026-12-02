@@ -22,7 +22,7 @@ fn main() {
             native::decode_eff_dds
         ])
         .setup(|app| {
-            sidecar::spawn_backend(&app.handle());
+            sidecar::spawn_backend(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

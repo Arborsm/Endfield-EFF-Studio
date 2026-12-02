@@ -22,6 +22,12 @@ pub struct SidecarState {
     child: Mutex<Option<Child>>,
 }
 
+impl Default for SidecarState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SidecarState {
     pub fn new() -> Self {
         Self {
@@ -51,7 +57,12 @@ fn dev_repo_root() -> Option<PathBuf> {
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo = manifest.ancestors().nth(3)?.to_path_buf();
-    if repo.join("studio").join("server").join("__main__.py").is_file() {
+    if repo
+        .join("studio")
+        .join("server")
+        .join("__main__.py")
+        .is_file()
+    {
         Some(repo)
     } else {
         None
@@ -223,14 +234,12 @@ pub fn spawn_backend(app: &AppHandle) {
     let child_stdout = child.stdout.take();
     let child_stderr = child.stderr.take();
 
-    {
-        let state = app.state::<SidecarState>();
-        if let Ok(mut guard) = state.stdin.lock() {
-            *guard = child_stdin;
-        }
-        if let Ok(mut guard) = state.child.lock() {
-            *guard = Some(child);
-        };
+    let state = app.state::<SidecarState>();
+    if let Ok(mut guard) = state.stdin.lock() {
+        *guard = child_stdin;
+    }
+    if let Ok(mut guard) = state.child.lock() {
+        *guard = Some(child);
     }
 
     // stdout reader: the only protocol channel.
@@ -268,10 +277,7 @@ pub fn spawn_backend(app: &AppHandle) {
         thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
-                let _ = handle.emit(
-                    "studio-backend-stderr",
-                    serde_json::json!({ "line": line }),
-                );
+                let _ = handle.emit("studio-backend-stderr", serde_json::json!({ "line": line }));
             }
         });
     }
