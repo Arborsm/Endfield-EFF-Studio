@@ -282,6 +282,14 @@ def _infer_ps_slot_kind(
     return kind
 
 
+def _is_backup_or_null_resource(name: str) -> bool:
+    """Return True when ``name`` is ``null`` or a transient backup/alias slot."""
+    low = str(name or '').strip().lower()
+    return not low or low == 'null' or any(
+        tok in low for tok in ('backup', 'saved', 'slotentry', 'cutoutselected')
+    )
+
+
 def _is_cutout_resource(resource_name: str, slot_tok: str = '') -> bool:
     low = resource_name.lower()
     if any(bad in low for bad in ('backup', 'saved', 'selected', 'outlinemask')):
@@ -858,8 +866,7 @@ def collect_component_draws(
                     if k == 'FXMap' and _is_cutout_resource(rname):
                         _set_cutout(user_conds, rname)
                     elif (
-                        rname in resources
-                        and resources[rname].normalized_filename
+                        not _is_backup_or_null_resource(rname)
                         and default_condition_visible(full_conds, defaults, dynamic_set)
                     ):
                         _record_tex_binding(k, rname)
@@ -1275,10 +1282,7 @@ def collect_component_draws(
                 if kind == 'FXMap' and _is_cutout_resource(resource_name):
                     user_conds = _filter_user_conditions(condition_stack, dynamic_cf)
                     _set_cutout(user_conds, resource_name)
-                elif (
-                    resource_name in resources
-                    and resources[resource_name].normalized_filename
-                ):
+                elif not _is_backup_or_null_resource(resource_name):
                     _record_tex_binding(kind, resource_name)
                 continue
 
@@ -1697,7 +1701,7 @@ def replay_external_draws(
             tex = texture_bind_re.search(code)
             if tex:
                 kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
-                if tex.group(2) in resources and resources[tex.group(2)].normalized_filename:
+                if not _is_backup_or_null_resource(tex.group(2)):
                     target_texture_refs[kind] = tex.group(2)
                 continue
 
@@ -2004,62 +2008,96 @@ def harvest_variable_dispatch_textures(
     return var_dispatch_textures, var_dispatch_all
 
 
-_SHADER_PREDICATE_RE = re.compile(
-    r'^\s*(?:(?:ps|vs)\s*==\s*\S+.*)\s*$', re.IGNORECASE
-)
-_SHADER_PREDICATE_NEGATED_RE = re.compile(
-    r'^\s*!\s*\(\s*(?:ps|vs)\s*==\s*\S+.*\)\s*$', re.IGNORECASE
-)
+_SHADER_EQ_TOKEN_RE = re.compile(r'\b(?:ps|vs)\s*==\s*\S+', re.IGNORECASE)
 
 
-def _shader_terms(conditions: list[str]) -> tuple[list[str], tuple[str, ...]]:
-    """Split draw conditions into shader-predicate terms and the rest."""
-    shader: list[str] = []
+def _classify_shader_term(term: str) -> tuple[bool, str] | None:
+    """Return ``(is_positive, normalized_predicate)`` for a shader guard, or ``None``."""
+    s = str(term or '').strip()
+    if not s:
+        return None
+    if s.startswith('!'):
+        inner = _strip_parens(s[1:])
+        if _SHADER_EQ_TOKEN_RE.search(inner):
+            return False, inner
+        return None
+    inner = _strip_parens(s)
+    if _SHADER_EQ_TOKEN_RE.search(inner):
+        return True, inner
+    return None
+
+
+def _shader_terms(
+    conditions: list[str],
+) -> tuple[dict[str, str], dict[str, str], tuple[str, ...]]:
+    """Split draw conditions into positive shader map, negated shader map, and the rest."""
+    pos_shader: dict[str, str] = {}
+    neg_shader: dict[str, str] = {}
     rest: list[str] = []
     for condition in conditions or ():
         text = str(condition).strip()
-        if _SHADER_PREDICATE_RE.match(text) or _SHADER_PREDICATE_NEGATED_RE.match(
-            text
-        ):
-            shader.append(text)
-        else:
+        classified = _classify_shader_term(text)
+        if classified is None:
             rest.append(text)
-    return shader, tuple(sorted(rest))
+        elif classified[0]:
+            pos_shader.setdefault(classified[1], text)
+        else:
+            neg_shader.setdefault(classified[1], text)
+    return pos_shader, neg_shader, tuple(sorted(rest))
 
 
 def drop_shader_variant_draws(components: dict) -> int:
     """Drop custom-shader draws when their plain fallback draws the same range."""
     dropped = 0
     for component in components.values():
-        groups: dict[tuple[int, int, bool], list] = {}
+        groups: dict[tuple[int, int, bool, str], list] = {}
         for draw in component.draws:
+            ib_name = str((getattr(draw, 'resources', None) or {}).get('ib', ''))
             groups.setdefault(
-                (int(draw.first), int(draw.count), bool(draw.ttl)), []
+                (int(draw.first), int(draw.count), bool(draw.ttl), ib_name), []
             ).append(draw)
         drop_ids: set[int] = set()
+        strip_terms_by_id: dict[int, set[str]] = {}
+        draw_by_id: dict[int, Any] = {}
         for draws in groups.values():
             if len(draws) < 2:
                 continue
             variants = []
             for draw in draws:
-                shader, rest = _shader_terms(draw.conditions)
-                variants.append((draw, shader, rest))
-            for draw, shader, rest in variants:
-                positive = [
-                    term
-                    for term in shader
-                    if not _SHADER_PREDICATE_NEGATED_RE.match(term)
-                ]
-                if not positive:
+                draw_by_id[id(draw)] = draw
+                pos_s, neg_s, rest = _shader_terms(draw.conditions)
+                variants.append((draw, pos_s, neg_s, rest))
+            for draw, pos_s, _neg_s, rest in variants:
+                if not pos_s:
                     continue
-                if any(
-                    _SHADER_PREDICATE_NEGATED_RE.match(term)
-                    and other_rest == rest
-                    for other, other_shader, other_rest in variants
-                    if other is not draw
-                    for term in other_shader
-                ):
-                    drop_ids.add(id(draw))
+                rest_set = set(rest)
+                for other, _other_pos, other_neg, other_rest in variants:
+                    if other is draw or id(other) in drop_ids:
+                        continue
+                    shared_preds = [
+                        pred for pred in pos_s if pred in other_neg
+                    ]
+                    if not shared_preds:
+                        continue
+                    exact_match = other_rest == rest
+                    subset_match = (
+                        set(other_rest).issubset(rest_set)
+                        and dict(other.texture_refs) == dict(draw.texture_refs)
+                    )
+                    if exact_match or subset_match:
+                        drop_ids.add(id(draw))
+                        for pred in shared_preds:
+                            strip_terms_by_id.setdefault(
+                                id(other), set()
+                            ).add(other_neg[pred])
+                        break
+        for other_id, raw_terms in strip_terms_by_id.items():
+            if other_id in drop_ids:
+                continue
+            other_draw = draw_by_id[other_id]
+            other_draw.conditions = [
+                c for c in other_draw.conditions if c.strip() not in raw_terms
+            ]
         if drop_ids:
             component.draws = [
                 draw for draw in component.draws if id(draw) not in drop_ids

@@ -741,6 +741,281 @@ class TgEfmiParserTests(unittest.TestCase):
         self.assertEqual(sc['$no_suit_weight'].driver_var, '$jacket_mode')
         self.assertEqual(sc['$no_suit_weight'].driver_values, {0: 0.0, 1: 1.0})
 
+    def test_shader_variant_subbranches_collapsed_and_negated_guard_stripped(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_dummy_dds(root / 'Textures' / 'sock.dds')
+            _write_dummy_dds(root / 'Textures' / 'mask.dds')
+            (root / 'mod.ini').write_text(
+                '[Constants]\n'
+                'global persist $stocking_mode = 0\n'
+                'global persist $stocking_opacity = 0.7\n'
+                'global $stocking_highlight_mode = 0\n'
+                'global $stocking_debug = 0\n'
+                '[KeySock]\n'
+                'key = 8\n'
+                'type = cycle\n'
+                '$stocking_mode = 0,1\n'
+                '[KeyOpacity]\n'
+                'key = ctrl alt ,\n'
+                'type = cycle\n'
+                '$stocking_opacity = 1,0.85,0.7\n'
+                '[KeyHi]\n'
+                'key = ctrl alt .\n'
+                'type = cycle\n'
+                '$stocking_highlight_mode = 0,1\n'
+                '[TextureOverride_EntryPoint_Component0]\n'
+                'hash = 11112222\n'
+                'match_index_count = 60\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component0\n'
+                '[CommandList_Draw_Component0]\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'vb1 = ref Resource_VB1\n'
+                'vb2 = ref Resource_VB2\n'
+                'ps-t16 = ref Resource_Sock\n'
+                'if $stocking_mode == 0\n'
+                '    run = CommandListStockingSilkDraw\n'
+                'endif\n'
+                '[CommandListStockingSilkDraw]\n'
+                'if $stocking_opacity < 1\n'
+                '    Resource\\EFMITTL\\Mask = ref Resource_Mask\n'
+                '    $\\EFMITTL\\first = 0\n'
+                '    $\\EFMITTL\\count = 60\n'
+                '    $\\EFMITTL\\alpha = $stocking_opacity / 0.3\n'
+                '    if vs == 202 && ps == 1718.1 && $stocking_highlight_mode == 1\n'
+                '        if $stocking_debug == 1\n'
+                '            run = CustomShaderStockingAnisoTTLCheck\n'
+                '        else\n'
+                '            run = CustomShaderStockingAnisoTTL\n'
+                '        endif\n'
+                '    else\n'
+                '        run = CommandList\\EFMITTL\\Draw\n'
+                '    endif\n'
+                'else\n'
+                '    if vs == 202 && ps == 1718.1 && $stocking_highlight_mode == 1\n'
+                '        if $stocking_debug == 1\n'
+                '            run = CustomShaderStockingAnisoCheck\n'
+                '        else\n'
+                '            run = CustomShaderStockingAniso\n'
+                '        endif\n'
+                '    else\n'
+                '        drawindexed = 60, 0, 0\n'
+                '    endif\n'
+                'endif\n'
+                '[CustomShaderStockingAnisoTTLCheck]\n'
+                'ps = .\\res\\aniso\\ty_aniso_probe.hlsl\n'
+                'run = CommandList\\EFMITTL\\Draw\n'
+                '[CustomShaderStockingAnisoTTL]\n'
+                'ps = .\\res\\aniso\\ty_aniso_stocking.hlsl\n'
+                'run = CommandList\\EFMITTL\\Draw\n'
+                '[CustomShaderStockingAnisoCheck]\n'
+                'ps = .\\res\\aniso\\ty_aniso_probe.hlsl\n'
+                'drawindexed = 60, 0, 0\n'
+                '[CustomShaderStockingAniso]\n'
+                'ps = .\\res\\aniso\\ty_aniso_stocking.hlsl\n'
+                'drawindexed = 60, 0, 0\n'
+                '[Resource_Sock]\n'
+                'filename = Textures/sock.dds\n'
+                '[Resource_Mask]\n'
+                'filename = Textures/mask.dds\n'
+                '[Resource_IB]\n'
+                'filename = ib.buf\n'
+                '[Resource_VB0]\n'
+                'filename = vb0.buf\n'
+                '[Resource_VB1]\n'
+                'filename = vb1.buf\n'
+                '[Resource_VB2]\n'
+                'filename = vb2.buf\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+        draws = parsed.components[0].draws
+        self.assertEqual(len(draws), 2)
+        ttl_draws = [d for d in draws if d.ttl]
+        non_ttl = [d for d in draws if not d.ttl]
+        self.assertEqual(len(ttl_draws), 1)
+        self.assertEqual(len(non_ttl), 1)
+        self.assertEqual(
+            ttl_draws[0].conditions,
+            ['$stocking_mode == 0', '$stocking_opacity < 1'],
+        )
+        self.assertEqual(
+            non_ttl[0].conditions,
+            ['$stocking_mode == 0', '!($stocking_opacity < 1)'],
+        )
+
+    def test_key_swap_labels_ignore_commented_assigns_and_trailing_comments(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(
+                '[KeySaveComment]\n'
+                ';$save1 = $six1\n'
+                'key = 6\n'
+                'type = cycle\n'
+                '$six1 = 0,1\n'
+                '\n'
+                '[KeyHighlight]\n'
+                'key = ctrl alt .\n'
+                'type = cycle\n'
+                '$hi_mode = 0,1\n'
+                '; Next section header comment that belongs to KeyOpacity\n'
+                '[KeyOpacity]\n'
+                '; Stocking opacity cycle\n'
+                'key = ctrl alt ,\n'
+                'type = cycle\n'
+                '$op_step = 0,1,2\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+        self.assertNotIn('label', parsed.key_swaps['$six1'])
+        self.assertNotIn('label', parsed.key_swaps['$hi_mode'])
+        self.assertEqual(
+            parsed.key_swaps['$op_step'].get('label'), 'Stocking opacity cycle'
+        )
+
+    def test_raw_crossib_mesh_name_preserves_explicit_tag_over_prose(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_dummy_dds(root / 'Textures' / 'd.dds')
+            (root / 'mod.ini').write_text(
+                '[TextureOverride_38faea2c_1200]\n'
+                'hash = 38faea2c\n'
+                'match_index_count = 1200\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'ps-t0 = ref Resource_D\n'
+                '; [mesh:LOD0.38faea2c-Glove] [vertex_count:80]\n'
+                '; trim = 1. Mask G = 0 on the gauze: alpha stays zero.\n'
+                '; Full opacity only; below it the body renders.\n'
+                '; ps-t1 = Resource_ModC_RightSleeve_Ef\n'
+                'drawindexed = 36, 0, 0\n'
+                '; the glove appearance.\n'
+                '; CleanPartName\n'
+                'drawindexed = 36, 36, 0\n'
+                '[Resource_D]\n'
+                'filename = Textures/d.dds\n'
+                '[Resource_IB]\n'
+                'filename = ib.buf\n'
+                '[Resource_VB0]\n'
+                'filename = vb0.buf\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+        draws = parsed.components[0].draws
+        self.assertEqual(len(draws), 2)
+        self.assertEqual(draws[0].mesh_name, 'LOD0.38faea2c-Glove')
+        self.assertEqual(draws[1].mesh_name, 'CleanPartName')
+
+    def test_missing_named_texture_binding_recorded_for_audit_unless_fallback_exists(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_dummy_dds(
+                root / 'Textures' / 'Components-1 t=aabbccdd BC7-sRGB.dds'
+            )
+            (root / 'mod.ini').write_text(
+                '[TextureOverride_EntryPoint_Component0]\n'
+                'hash = 11111111\n'
+                'match_index_count = 30\n'
+                '$\\EFMIv1\\component_id = 0\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component0\n'
+                '[TextureOverride_EntryPoint_Component1]\n'
+                'hash = 22222222\n'
+                'match_index_count = 30\n'
+                '$\\EFMIv1\\component_id = 1\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component1\n'
+                '[CommandList_Draw_Component0]\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'vb1 = ref Resource_VB1\n'
+                'vb2 = ref Resource_VB2\n'
+                'Resource\\RabbitFX\\Diffuse = ref Resource_MissingTex\n'
+                'drawindexed = 30, 0, 0\n'
+                '[CommandList_Draw_Component1]\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'vb1 = ref Resource_VB1\n'
+                'vb2 = ref Resource_VB2\n'
+                'Resource\\RabbitFX\\Diffuse = ref Resource_MissingTex2\n'
+                'drawindexed = 30, 0, 0\n'
+                '[TextureOverride_TextureFallback]\n'
+                'hash = aabbccdd\n'
+                'this = Resource_ValidFallback\n'
+                '[Resource_ValidFallback]\n'
+                'filename = Textures/Components-1 t=aabbccdd BC7-sRGB.dds\n'
+                '[Resource_IB]\n'
+                'filename = ib.buf\n'
+                '[Resource_VB0]\n'
+                'filename = vb0.buf\n'
+                '[Resource_VB1]\n'
+                'filename = vb1.buf\n'
+                '[Resource_VB2]\n'
+                'filename = vb2.buf\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+        self.assertEqual(
+            parsed.components[0].draws[0].texture_refs.get('Diffuse'),
+            'Resource_MissingTex',
+        )
+        self.assertEqual(
+            parsed.components[1].draws[0].texture_refs.get('Diffuse'),
+            'Resource_ValidFallback',
+        )
+
+    def test_official_hash_shader_roles_bootstraps_fresh_pkg_without_cache_file(
+        self,
+    ) -> None:
+        from studio.pipeline.efmi.postprocess import _official_hash_shader_roles
+
+        mip = bytes(range(16))
+        digest = texture2d_hash(mip, 4, 4, 1, 99)
+        with tempfile.TemporaryDirectory() as tmp:
+            sources_dir = Path(tmp) / 'eff-character-sources'
+            pkg = sources_dir / 'chr_test_postmodel.eff'
+            (pkg / 'source' / 'streams').mkdir(parents=True)
+            (pkg / 'materials').mkdir(parents=True)
+            (pkg / 'source' / 'streams' / 'tex.bytes').write_bytes(mip)
+            manifest = {
+                'resources': [
+                    {
+                        'type': 'Texture2D',
+                        'authorSection': 'TextureT_fx_parallax_0',
+                        'details': {
+                            'format': 'BC7',
+                            'colorSpace': 1,
+                            'width': 4,
+                            'height': 4,
+                            'mipCount': 1,
+                            'stream': {'path': 'tex', 'offset': 0, 'size': 16},
+                        },
+                    }
+                ]
+            }
+            (pkg / 'source' / 'manifest.json').write_text(
+                json.dumps(manifest), encoding='utf-8'
+            )
+            (pkg / 'materials' / 'M_test.mat').write_text(
+                'format=EFFMAT\ntexture._ParallaxTex=TextureT_fx_parallax_0\n',
+                encoding='utf-8',
+            )
+            self.assertFalse((pkg / 'source' / '.texture-hashes.json').exists())
+            roles = _official_hash_shader_roles(sources_dir)
+            self.assertEqual(roles.get(digest), {'_ParallaxTex'})
+            self.assertTrue((pkg / 'source' / '.texture-hashes.json').is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

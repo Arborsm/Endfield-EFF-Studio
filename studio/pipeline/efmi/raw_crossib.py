@@ -472,6 +472,11 @@ def parse_raw_crossib_components(
 
             pending_mesh_name = sec.name
             pending_vertex_count: int | None = None
+            has_explicit_mesh_tag = False
+            comment_code_re = re.compile(
+                r'^(?:if\s|elif\s|else\b|endif\b|run\b|drawindexed|ps-t|vs-|cs-|vb\d|ib\b|resource\b|\$)',
+                re.IGNORECASE,
+            )
             try:
                 choices: dict[str, tuple[str, dict[int, str]]] = {}
                 block_ends = buffer_choice_blocks(
@@ -486,13 +491,27 @@ def parse_raw_crossib_components(
                     if mm:
                         pending_mesh_name = mm.group(1)
                         pending_vertex_count = int(mm.group(2))
+                        has_explicit_mesh_tag = True
                         continue
                     if stripped.startswith(';'):
-                        c_txt = stripped.lstrip(';').strip()
-                        if c_txt and not c_txt.startswith(
-                            ('---', 'CrossIB', 'MARK:', 'EFMI')
-                        ):
-                            pending_mesh_name = c_txt[:36]
+                        if not has_explicit_mesh_tag:
+                            c_txt = stripped.lstrip(';').strip()
+                            if (
+                                c_txt
+                                and not c_txt.startswith(
+                                    ('---', '===', 'CrossIB', 'MARK:', 'EFMI')
+                                )
+                                and '=' not in c_txt
+                                and ';' not in c_txt
+                                and '. ' not in c_txt
+                                and not (
+                                    c_txt.endswith('.')
+                                    and not re.search(r'\.\d+$', c_txt)
+                                )
+                                and not comment_code_re.match(c_txt)
+                                and len(c_txt.split()) <= 5
+                            ):
+                                pending_mesh_name = c_txt[:36]
                         continue
 
                     code = stripped.partition(';')[0].strip()
@@ -1084,6 +1103,7 @@ def parse_raw_crossib_components(
                                     texture_refs=dict(draw_tex),
                                 )
                             )
+                        has_explicit_mesh_tag = False
             finally:
                 call_stack.discard(sec.name)
 

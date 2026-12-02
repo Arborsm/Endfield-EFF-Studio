@@ -11,6 +11,7 @@ from studio.pipeline.efmi.ini_parser import parse_ini
 from studio.pipeline.efmi.model import ComponentDef
 from studio.pipeline.efmi.model import IniSection
 from studio.pipeline.efmi.model import ResourceDef
+from studio.pipeline.efmi.texture_hash import official_texture_hashes
 
 _NON_COLOR_PASS_RE = re.compile(
     r'(?:\bvs\b|\$\w*pass\b)\s*==\s*20[0145]\b', re.IGNORECASE
@@ -19,48 +20,98 @@ _COLOR_PASS_RE = re.compile(r'\b20[23]\b')
 _TEX_PROP_RE = re.compile(r'^texture\.(\w+)\s*=\s*(\S+)\s*$')
 _HASH_IN_FILENAME_RE = re.compile(r'\bt=([0-9a-f]{8})\b', re.IGNORECASE)
 
-_OFFICIAL_HASH_ROLES_CACHE: dict[str, set[str]] | None = None
+_OFFICIAL_HASH_ROLES_CACHE: tuple[
+    tuple[tuple[str, int, int], ...], dict[str, set[str]]
+] | None = None
 
 
-def _official_hash_shader_roles() -> dict[str, set[str]]:
-    """Map streamed official 8-hex texture hashes to ``.mat`` shader property names."""
-    global _OFFICIAL_HASH_ROLES_CACHE
-    if _OFFICIAL_HASH_ROLES_CACHE is not None:
-        return _OFFICIAL_HASH_ROLES_CACHE
-    roles: dict[str, set[str]] = {}
-    sources_dir = data_root() / 'inputs' / 'eff-character-sources'
+def _sources_snapshot(sources_dir: Path) -> tuple[tuple[str, int, int], ...]:
+    """Build a cache-key snapshot of official ``.eff`` source package manifests."""
     if not sources_dir.is_dir():
-        _OFFICIAL_HASH_ROLES_CACHE = roles
-        return roles
+        return ()
+    entries: list[tuple[str, int, int]] = []
     for pkg in sorted(sources_dir.iterdir()):
         if not pkg.is_dir():
             continue
+        manifest = pkg / 'source' / 'manifest.json'
         cache_file = pkg / 'source' / '.texture-hashes.json'
-        mat_dir = pkg / 'materials'
-        if not cache_file.is_file() or not mat_dir.is_dir():
+        probe = manifest if manifest.is_file() else cache_file
+        if not probe.is_file():
             continue
         try:
-            doc = json.loads(cache_file.read_text(encoding='utf-8'))
-            hashes = doc.get('hashes') if isinstance(doc, dict) else None
-            if not isinstance(hashes, dict) or not hashes:
-                continue
-        except (OSError, UnicodeError, ValueError):
+            st = probe.stat()
+        except OSError:
             continue
-        section_props: dict[str, set[str]] = {}
-        for mat_path in sorted(mat_dir.glob('*.mat')):
-            try:
-                text = mat_path.read_text(encoding='utf-8', errors='replace')
-            except OSError:
+        entries.append((pkg.name, st.st_mtime_ns, st.st_size))
+    return tuple(entries)
+
+
+def _official_hash_shader_roles(
+    sources_dir: Path | None = None,
+) -> dict[str, set[str]]:
+    """Map streamed official 8-hex texture hashes to ``.mat`` shader property names."""
+    global _OFFICIAL_HASH_ROLES_CACHE
+    use_default = sources_dir is None
+    base_dir = (
+        (data_root() / 'inputs' / 'eff-character-sources')
+        if use_default
+        else Path(sources_dir)
+    )
+    snapshot = _sources_snapshot(base_dir)
+    if (
+        use_default
+        and _OFFICIAL_HASH_ROLES_CACHE is not None
+        and _OFFICIAL_HASH_ROLES_CACHE[0] == snapshot
+    ):
+        return _OFFICIAL_HASH_ROLES_CACHE[1]
+
+    roles: dict[str, set[str]] = {}
+    if base_dir.is_dir():
+        for pkg in sorted(base_dir.iterdir()):
+            if not pkg.is_dir():
                 continue
-            for line in text.splitlines():
-                m = _TEX_PROP_RE.match(line.strip())
-                if m:
-                    section_props.setdefault(m.group(2), set()).add(m.group(1))
-        for digest, author_sec in hashes.items():
-            props = section_props.get(str(author_sec))
-            if props:
-                roles.setdefault(str(digest).lower(), set()).update(props)
-    _OFFICIAL_HASH_ROLES_CACHE = roles
+            mat_dir = pkg / 'materials'
+            if not mat_dir.is_dir():
+                continue
+            manifest = pkg / 'source' / 'manifest.json'
+            cache_file = pkg / 'source' / '.texture-hashes.json'
+            hashes: dict[str, str] = {}
+            if manifest.is_file():
+                try:
+                    hashes = official_texture_hashes(pkg)
+                except (OSError, UnicodeError, ValueError, KeyError):
+                    hashes = {}
+            elif cache_file.is_file():
+                try:
+                    doc = json.loads(cache_file.read_text(encoding='utf-8'))
+                    raw_h = doc.get('hashes') if isinstance(doc, dict) else None
+                    if isinstance(raw_h, dict):
+                        hashes = {str(k): str(v) for k, v in raw_h.items()}
+                except (OSError, UnicodeError, ValueError):
+                    hashes = {}
+            if not hashes:
+                continue
+            section_props: dict[str, set[str]] = {}
+            for mat_path in sorted(mat_dir.glob('*.mat')):
+                try:
+                    text = mat_path.read_text(
+                        encoding='utf-8', errors='replace'
+                    )
+                except OSError:
+                    continue
+                for line in text.splitlines():
+                    m = _TEX_PROP_RE.match(line.strip())
+                    if m:
+                        section_props.setdefault(m.group(2), set()).add(
+                            m.group(1)
+                        )
+            for digest, author_sec in hashes.items():
+                props = section_props.get(str(author_sec))
+                if props:
+                    roles.setdefault(str(digest).lower(), set()).update(props)
+
+    if use_default:
+        _OFFICIAL_HASH_ROLES_CACHE = (snapshot, roles)
     return roles
 
 
@@ -175,7 +226,13 @@ def harvest_fallback_component_textures(
         if kind not in comp.texture_refs:
             comp.texture_refs[kind] = best_res
         for d in comp.draws:
-            if kind not in d.texture_refs and not any(
+            existing_res = d.texture_refs.get(kind)
+            existing_ok = bool(
+                existing_res
+                and existing_res in resources
+                and resources[existing_res].normalized_filename
+            )
+            if not existing_ok and not any(
                 kind in branch_tex for branch_tex in d.color_bindings.values()
             ):
                 d.texture_refs[kind] = best_res

@@ -185,6 +185,11 @@ def _load_or_compute_official_texture_hashes(package: Path) -> dict[str, str]:
     return by_digest
 
 
+def official_texture_hashes(package: Path) -> dict[str, str]:
+    """Return ``{digest: authorSection}`` for streamed official Texture2Ds in ``package``."""
+    return _load_or_compute_official_texture_hashes(package)
+
+
 def texture2d_hash(
     mip0: bytes,
     width: int,

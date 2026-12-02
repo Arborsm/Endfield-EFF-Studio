@@ -26,19 +26,28 @@ def _is_mouse_only_key(key_spec: str) -> bool:
     )
 
 
+_COMMENTED_ASSIGN_RE = re.compile(r'^(?:\$[\\\w]+|[A-Za-z_]\w*)\s*=')
+
+
 def _section_comment_label(section: IniSection) -> str:
-    """Extract a concise human-readable comment label from a ``[Key*]`` section."""
+    """Extract a concise human-readable leading comment label from a ``[Key*]`` section."""
     for raw in section.lines:
         stripped = raw.strip()
-        if stripped.startswith(';'):
-            text = stripped.lstrip(';').strip()
-            if (
-                text
-                and not text.startswith(('-', '=', 'MARK:'))
-                and '---' not in text
-                and '===' not in text
-            ):
-                return text[:32]
+        if not stripped:
+            continue
+        if not stripped.startswith(';'):
+            # Stop at the first non-comment statement so trailing comments that
+            # belong to the following `[Key*]` section header are never stolen.
+            break
+        text = stripped.lstrip(';').strip()
+        if (
+            text
+            and not text.startswith(('-', '=', 'MARK:'))
+            and '---' not in text
+            and '===' not in text
+            and not _COMMENTED_ASSIGN_RE.match(text)
+        ):
+            return text[:32]
     return ''
 
 
