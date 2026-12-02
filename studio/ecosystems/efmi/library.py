@@ -1,18 +1,27 @@
 """EFMI / XXMI Mods directory scanning and DISABLED-prefix lifecycle management."""
 from __future__ import annotations
 
+from pathlib import Path
 import re
 import shutil
 import tempfile
 import threading
-from pathlib import Path
 from typing import Any
 
-from studio.core.characters import auto_detect_character, list_characters
-from studio.core.mod_library.efmi_scan import looks_like_efmi_character_mod, scan_efmi_mods_dir
-from studio.core.mod_library.importer import safe_extract_archive, unique_dest
-from studio.core.mod_library.scanner import dir_size_mb, find_preview_in_dir
-from studio.ecosystems.base import ModRecord, make_thumbnail
+from studio.core.characters import auto_detect_character
+from studio.core.characters import list_characters
+from studio.core.mod_library.efmi_scan import clean_efmi_folder_name
+from studio.core.mod_library.efmi_scan import is_disabled_rel_path
+from studio.core.mod_library.efmi_scan import looks_like_efmi_character_mod
+from studio.core.mod_library.efmi_scan import meaningful_efmi_mod_name
+from studio.core.mod_library.efmi_scan import preserve_shared_namespace_assets
+from studio.core.mod_library.efmi_scan import scan_efmi_mods_dir
+from studio.core.mod_library.importer import safe_extract_archive
+from studio.core.mod_library.importer import unique_dest
+from studio.core.mod_library.scanner import dir_size_mb
+from studio.core.mod_library.scanner import find_preview_in_dir
+from studio.ecosystems.base import ModRecord
+from studio.ecosystems.base import make_thumbnail
 from studio.ecosystems.efmi.runtime import resolve_efmi_mods_dir
 
 _EFMI_MUTATION_LOCK = threading.Lock()
@@ -20,12 +29,11 @@ _DISABLED_PREFIX_RE = re.compile(r'^disabled[\s_-]*', re.IGNORECASE)
 
 
 def _is_disabled_rel(rel: Path) -> bool:
-    return any(part.lower().startswith('disabled') for part in rel.parts)
+    return is_disabled_rel_path(rel)
 
 
 def _clean_display_name(folder_name: str) -> str:
-    cleaned = _DISABLED_PREFIX_RE.sub('', folder_name).strip()
-    return cleaned or folder_name
+    return clean_efmi_folder_name(folder_name)
 
 
 def _resolve_mod_path(mods_root: Path, mod_id: str) -> Path:
@@ -40,7 +48,13 @@ def _resolve_mod_path(mods_root: Path, mod_id: str) -> Path:
     return target
 
 
-def scan_efmi_library(ctx: Any, *, explicit_dir: str | None = None, force: bool = False) -> dict[str, Any]:
+def scan_efmi_library(
+    ctx: Any,
+    *,
+    explicit_dir: str | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Scan the configured EFMI Mods directory and return active/disabled mod entries."""
     del force
     mods_root = resolve_efmi_mods_dir(ctx, explicit_dir)
     if mods_root is None or not mods_root.is_dir():
@@ -95,7 +109,10 @@ def scan_efmi_library(ctx: Any, *, explicit_dir: str | None = None, force: bool 
             p_src = Path(preview_src).resolve()
             if mods_root_id and p_src.is_file():
                 try:
-                    preview_full = {'rootId': mods_root_id, 'relativePath': p_src.relative_to(mods_root).as_posix()}
+                    preview_full = {
+                        'rootId': mods_root_id,
+                        'relativePath': p_src.relative_to(mods_root).as_posix(),
+                    }
                 except ValueError:
                     pass
             thumb = make_thumbnail(ctx, p_src)
@@ -107,7 +124,7 @@ def scan_efmi_library(ctx: Any, *, explicit_dir: str | None = None, force: bool 
         rec = ModRecord(
             id=rel_id,
             ecosystem='efmi',
-            name=_clean_display_name(mod_path.name),
+            name=meaningful_efmi_mod_name(mod_path, stop_at=mods_root),
             path=str(mod_path),
             enabled=enabled,
             char_id=char_id,
@@ -123,7 +140,8 @@ def scan_efmi_library(ctx: Any, *, explicit_dir: str | None = None, force: bool 
                 'rel_id': rel_id,
                 'ini': item.get('ini', ''),
                 'detection_reason': det_reason or '',
-                'ancestor_disabled': enabled is False and not mod_path.name.lower().startswith('disabled'),
+                'ancestor_disabled': enabled is False
+                and not mod_path.name.lower().startswith('disabled'),
             },
         )
         entries.append(rec.to_dict())
@@ -141,7 +159,14 @@ def scan_efmi_library(ctx: Any, *, explicit_dir: str | None = None, force: bool 
     }
 
 
-def set_efmi_mod_enabled(ctx: Any, mod_id: str, enabled: bool, *, explicit_dir: str | None = None) -> dict[str, Any]:
+def set_efmi_mod_enabled(
+    ctx: Any,
+    mod_id: str,
+    enabled: bool,
+    *,
+    explicit_dir: str | None = None,
+) -> dict[str, Any]:
+    """Enable or disable an EFMI mod folder by toggling its ``DISABLED `` prefix."""
     mods_root = resolve_efmi_mods_dir(ctx, explicit_dir)
     if mods_root is None or not mods_root.is_dir():
         raise ValueError('EFMI Mods directory is not configured')
@@ -150,10 +175,12 @@ def set_efmi_mod_enabled(ctx: Any, mod_id: str, enabled: bool, *, explicit_dir: 
         if not target.is_dir():
             raise FileNotFoundError(f'EFMI mod folder not found: {mod_id}')
         rel = target.relative_to(mods_root)
-        # If an ancestor directory carries DISABLED, toggling a child requires enabling the ancestor or moving out.
-        parent_disabled = any(p.lower().startswith('disabled') for p in rel.parts[:-1])
+        parent_disabled = any(bool(_DISABLED_PREFIX_RE.match(p)) for p in rel.parts[:-1])
         if enabled and parent_disabled:
-            raise ValueError('This mod sits inside a DISABLED parent folder; enable or move the parent folder first.')
+            raise ValueError(
+                'This mod sits inside a DISABLED parent folder; '
+                'enable or move the parent folder first.'
+            )
 
         base_name = _clean_display_name(target.name)
         desired_name = base_name if enabled else f'DISABLED {base_name}'
@@ -167,10 +194,16 @@ def set_efmi_mod_enabled(ctx: Any, mod_id: str, enabled: bool, *, explicit_dir: 
         except PermissionError as exc:
             raise RuntimeError('Cannot rename EFMI mod folder while files are in use.') from exc
         new_rel = dest.relative_to(mods_root).as_posix()
-        return {'id': new_rel, 'previousId': rel.as_posix(), 'enabled': enabled, 'path': str(dest)}
+        return {
+            'id': new_rel,
+            'previousId': rel.as_posix(),
+            'enabled': enabled,
+            'path': str(dest),
+        }
 
 
 def delete_efmi_mod(ctx: Any, mod_id: str, *, explicit_dir: str | None = None) -> str:
+    """Delete an EFMI mod folder under ``mods_root``."""
     mods_root = resolve_efmi_mods_dir(ctx, explicit_dir)
     if mods_root is None or not mods_root.is_dir():
         raise ValueError('EFMI Mods directory is not configured')
@@ -190,6 +223,8 @@ def import_efmi_mod(
     explicit_dir: str | None = None,
 ) -> list[str]:
     """Deploy an EFMI mod folder or archive directly into the XXMI EFMI Mods directory."""
+    if explicit_dir:
+        Path(explicit_dir).expanduser().mkdir(parents=True, exist_ok=True)
     mods_root = resolve_efmi_mods_dir(ctx, explicit_dir)
     if mods_root is None:
         raise ValueError('EFMI Mods directory is not configured; set efmi_mods_dir first')
@@ -200,7 +235,11 @@ def import_efmi_mod(
 
     imported: list[str] = []
     with _EFMI_MUTATION_LOCK:
-        def _install_dir(mod_dir: Path, preferred_name: str | None = None) -> None:
+        def _install_dir(
+            mod_dir: Path,
+            preferred_name: str | None = None,
+            tree_root: Path | None = None,
+        ) -> Path:
             name = _clean_display_name(preferred_name or mod_dir.name)
             dest = mods_root / name
             if dest.exists():
@@ -209,17 +248,39 @@ def import_efmi_mod(
                 else:
                     dest = unique_dest(mods_root, name)
             shutil.copytree(mod_dir, dest)
+            if tree_root is not None and not find_preview_in_dir(dest):
+                cur_anc = mod_dir.parent
+                tree_res = tree_root.resolve()
+                while cur_anc == tree_res or tree_res in cur_anc.parents:
+                    anc_prev = find_preview_in_dir(cur_anc)
+                    if anc_prev is not None:
+                        shutil.copy2(anc_prev, dest / f'preview{anc_prev.suffix.lower()}')
+                        break
+                    if cur_anc == tree_res:
+                        break
+                    cur_anc = cur_anc.parent
             imported.append(str(dest))
+            return dest
 
         if src.is_dir():
             if looks_like_efmi_character_mod(src) is not None:
-                _install_dir(src)
+                _install_dir(src, preferred_name=meaningful_efmi_mod_name(src))
             else:
                 nested = scan_efmi_mods_dir(src, include_disabled=True)
                 if not nested:
                     raise ValueError(f'No EFMI mod found in directory: {src}')
-                for item in nested:
-                    _install_dir(Path(item['path']))
+                src_mods = [Path(item['path']) for item in nested]
+                dst_mods = [
+                    _install_dir(
+                        p,
+                        preferred_name=meaningful_efmi_mod_name(
+                            p, stop_at=src, fallback=src.name if len(src_mods) == 1 else ''
+                        ),
+                        tree_root=src,
+                    )
+                    for p in src_mods
+                ]
+                preserve_shared_namespace_assets(src, src_mods, target_mod_dirs=dst_mods)
         elif src.is_file() and src.suffix.lower() in ('.zip', '.7z', '.rar'):
             with tempfile.TemporaryDirectory(prefix='efmi-import-') as td:
                 probe = Path(td)
@@ -230,10 +291,18 @@ def import_efmi_mod(
                     nested = scan_efmi_mods_dir(probe, include_disabled=True)
                     if not nested:
                         raise ValueError(f'No EFMI mod found in archive: {src.name}')
-                    for item in nested:
-                        p = Path(item['path'])
-                        preferred = src.stem if len(nested) == 1 and p.name.lower() in ('mod', 'mods', 'efmi') else p.name
-                        _install_dir(p, preferred_name=preferred)
+                    src_mods = [Path(item['path']) for item in nested]
+                    dst_mods: list[Path] = []
+                    for p in src_mods:
+                        preferred = meaningful_efmi_mod_name(
+                            p,
+                            stop_at=probe,
+                            fallback=src.stem if len(src_mods) == 1 else '',
+                        )
+                        dst_mods.append(
+                            _install_dir(p, preferred_name=preferred, tree_root=probe)
+                        )
+                    preserve_shared_namespace_assets(probe, src_mods, target_mod_dirs=dst_mods)
         else:
             raise ValueError(f'Unsupported EFMI import source: {src}')
     return imported

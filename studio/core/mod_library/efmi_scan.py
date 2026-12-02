@@ -1,23 +1,83 @@
-"""EFMI/XXMI source-mod directory discovery and scanning."""
+"""EFMI/XXMI source-mod directory discovery, scanning, and shared-namespace preservation."""
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 from typing import Any
 
 from studio import platform_compat as pc
-from studio.core.mod_library.scanner import SKIP_EFMI_DIR_TOKENS, SKIP_INI_TOKENS
+from studio.core.characters import clean_efmi_folder_name
+from studio.core.characters import is_generic_or_numeric_mod_leaf
+from studio.core.characters import meaningful_efmi_mod_name
+from studio.core.mod_library.scanner import SKIP_INI_TOKENS
+
+_DISABLED_PART_RE = re.compile(r'^disabled(?:$|[\s_\-].*)', re.IGNORECASE)
+_EXACT_SKIP_SCAN_DIRS = frozenset({
+    'shaderfixes',
+    'rabbitfx',
+    'efmittl',
+    'orfix',
+    'texfx',
+    'buffervalues',
+    'crossib',
+    'hairlineskip',
+    'ibskip',
+    'core',
+    'libs',
+    'lib',
+    'utils',
+    'tools',
+    'backups',
+    'backup',
+    'textures',
+    'meshes',
+    'buffers',
+    'shaders',
+    'gui',
+    '_shared_ns',
+    '__pycache__',
+})
+
+_NAMESPACE_DECL_RE = re.compile(r'^\s*namespace\s*=\s*([^\s;#]+)', re.IGNORECASE)
+_CROSS_NS_REF_RE = re.compile(
+    r'(?:^|[^A-Za-z0-9_])(?:\$|CommandList|Resource|CustomShader)\\([A-Za-z0-9_.\-]+)\\([A-Za-z0-9_.]+)',
+    re.IGNORECASE,
+)
+_ASSET_KV_RE = re.compile(
+    r'^\s*(?:filename|vs|ps|cs|gs|hs|ds)\s*=\s*([^;\r\n]+)',
+    re.IGNORECASE | re.MULTILINE,
+)
+_GLOBAL_VAR_DECL_RE = re.compile(
+    r'^\s*global\s+(?:(?:persist|locked)\s+)*(\$[A-Za-z_]\w*)(?:\s*=\s*[^;\r\n]*)?\s*(?:;.*)?$',
+    re.IGNORECASE,
+)
+_IDENTITY_RUNTIME_VARS = frozenset({
+    '$object_guid',
+    '$mesh_vertex_count',
+    '$component_count',
+    '$bones_count',
+    '$max_instance_count',
+    '$mod_id',
+    '$mod_enabled',
+    '$object_detected',
+    '$lod_level',
+    '$lod_detected',
+    '$mesh_lod',
+    '$merged_skeleton_initialized',
+    '$required_efmi_version',
+})
+
+
+def is_disabled_rel_path(rel: Path) -> bool:
+    """Return True if any path segment in ``rel`` carries a ``DISABLED`` marker."""
+    return any(bool(_DISABLED_PART_RE.match(part)) for part in rel.parts)
 
 
 def _wine_xxmi_mod_dirs() -> list[Path]:
-    """XXMI/EFMI mod directories inside Wine prefixes (Linux/macOS hosts).
-
-    The launcher is a Windows program, so its config and mod folders live in a
-    prefix and the configured ``importer_folder`` is a Windows path that has to
-    be translated back to the host.
-    """
+    """XXMI/EFMI mod directories inside Wine prefixes (Linux/macOS hosts)."""
     results: list[Path] = []
     for _label, prefix in pc.wine_prefix_roots():
         users = prefix / 'drive_c' / 'users'
@@ -39,8 +99,13 @@ def _wine_xxmi_mod_dirs() -> list[Path]:
                     if not config_file.is_file():
                         continue
                     try:
-                        config = json.loads(config_file.read_text(encoding='utf-8-sig', errors='ignore'))
-                        importer = ((config.get('Importers') or {}).get('EFMI') or {}).get('Importer') or {}
+                        config = json.loads(
+                            config_file.read_text(encoding='utf-8-sig', errors='ignore')
+                        )
+                        importer = (
+                            ((config.get('Importers') or {}).get('EFMI') or {}).get('Importer')
+                            or {}
+                        )
                         configured = str(importer.get('importer_folder') or '').strip()
                     except (OSError, ValueError, TypeError):
                         continue
@@ -51,14 +116,14 @@ def _wine_xxmi_mod_dirs() -> list[Path]:
                         results.append(translated / 'Mods')
     return results
 
+
 def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
-    """Auto-detect common EFMI / XXMI Launcher Mods directories via XXMI config, registry, and standard paths."""
+    """Auto-detect common EFMI / XXMI Launcher Mods directories."""
     cands: list[Path] = []
     env_dir = os.environ.get('EFMI_MODS_DIR')
     if env_dir:
         cands.append(Path(env_dir).expanduser())
 
-    # 1. Inspect XXMI Launcher Config.json (reads user's custom EFMI importer_folder directly)
     xxmi_roots: list[Path] = []
     for env_base in ('APPDATA', 'LOCALAPPDATA', 'USERPROFILE'):
         val = os.environ.get(env_base)
@@ -75,7 +140,10 @@ def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
             for hive, sub in (
                 (winreg.HKEY_CURRENT_USER, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
                 (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
-                (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'),
+                (
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
+                ),
             ):
                 try:
                     with winreg.OpenKey(hive, sub) as ukey:
@@ -90,7 +158,11 @@ def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
                                 with winreg.OpenKey(ukey, cn) as ckey:
                                     disp = str(winreg.QueryValueEx(ckey, 'DisplayName')[0])
                                     if 'xxmi' in disp.lower() or 'efmi' in disp.lower():
-                                        loc = str(winreg.QueryValueEx(ckey, 'InstallLocation')[0]).strip().strip('"')
+                                        loc = (
+                                            str(winreg.QueryValueEx(ckey, 'InstallLocation')[0])
+                                            .strip()
+                                            .strip('"')
+                                        )
                                         if loc:
                                             xxmi_roots.append(Path(loc))
                             except OSError:
@@ -153,12 +225,28 @@ def detect_efmi_mods_dirs(root: Path | None = None) -> list[str]:
 
 
 def looks_like_efmi_character_mod(folder: Path) -> Path | None:
-    """Return main INI path if folder looks like an EFMI/XXMI character mod root."""
+    """Return main INI path if folder looks like an EFMI/XXMI character or weapon mod root."""
     return _classify_efmi_folder(folder)[0]
 
 
+def _score_efmi_ini_text(txt: str) -> int:
+    low = txt.lower()
+    if '[mod]' in low and 'target.path=' in low:
+        return -1
+    score = 0
+    if 'textureoverride' in low:
+        score += 4
+    if 'drawindexed' in low:
+        score += 4
+    if 'commandlist_draw_' in low or 'efmiv1' in low:
+        score += 3
+    if 'vb0' in low or 'ib =' in low or 'ib=' in low:
+        score += 2
+    return score
+
+
 def _classify_efmi_folder(folder: Path) -> tuple[Path | None, bool]:
-    """Return (main INI path, matched-via-primary-pass) for an EFMI character mod folder."""
+    """Return ``(main INI path, matched-via-primary-pass)`` for an EFMI mod folder."""
     try:
         inis = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.ini']
     except OSError:
@@ -171,20 +259,7 @@ def _classify_efmi_folder(folder: Path) -> tuple[Path | None, bool]:
             txt = ini.read_text(encoding='utf-8', errors='ignore')
         except OSError:
             return -1
-        low = txt.lower()
-        # Exclude EFF Format 3 packages
-        if '[mod]' in low and 'target.path=' in low:
-            return -1
-        score = 0
-        if 'textureoverride' in low:
-            score += 4
-        if 'drawindexed' in low:
-            score += 4
-        if 'commandlist_draw_' in low or 'efmiv1' in low:
-            score += 3
-        if 'vb0' in low or 'ib =' in low or 'ib=' in low:
-            score += 2
-        return score
+        return _score_efmi_ini_text(txt)
 
     def best_of(candidates: list[Path]) -> Path | None:
         best_ini = None
@@ -200,56 +275,71 @@ def _classify_efmi_folder(folder: Path) -> tuple[Path | None, bool]:
     found = best_of(primary)
     if found is not None:
         return found, True
-    # Some single-INI mods ship their main script under an auxiliary-looking
-    # name (for example `mod_rabbitfx.ini` from the RabbitFX template). Only
-    # fall back to token-skipped names when no regular INI qualified.
     return best_of([p for p in inis if p not in primary]), False
 
 
-def scan_efmi_mods_dir(efmi_mods_dir: Path, existing_library_folders: set[str] | None = None, include_disabled: bool = False) -> list[dict[str, Any]]:
-    """Recursively discover convertible EFMI/XXMI character mods inside an EFMI Mods directory."""
+def scan_efmi_mods_dir(
+    efmi_mods_dir: Path,
+    existing_library_folders: set[str] | None = None,
+    include_disabled: bool = True,
+) -> list[dict[str, Any]]:
+    """Recursively discover convertible EFMI/XXMI mods inside an EFMI Mods directory.
+
+    Recurses cleanly into ``DISABLED`` / ``DISABLED_`` / ``DISABLED `` wrapper
+    directories and exposes ``enabled`` / ``disabled`` metadata on each entry.
+    """
     base = Path(efmi_mods_dir).resolve()
     if not base.is_dir():
         return []
-    existing_norm = {re.sub(r'[^a-z0-9\u4e00-\u9fff]+', '', n.lower().removesuffix('-eff')) for n in (existing_library_folders or set())}
-
-    skip_tokens = tuple(t for t in SKIP_EFMI_DIR_TOKENS if t != 'disabled') if include_disabled else SKIP_EFMI_DIR_TOKENS
+    existing_norm = {
+        re.sub(r'[^a-z0-9\u4e00-\u9fff]+', '', n.lower().removesuffix('-eff'))
+        for n in (existing_library_folders or set())
+    }
 
     results: list[dict[str, Any]] = []
     visited_roots: list[Path] = []
 
     def walk(cur: Path, depth: int) -> None:
-        if depth > 4:
+        if depth > 5:
             return
         name_low = cur.name.lower()
         main_ini: Path | None = None
         primary_hit = False
         if depth > 0:
+            if name_low.startswith('.'):
+                return
+            rel = cur.relative_to(base)
+            is_disabled = is_disabled_rel_path(rel)
+            if is_disabled and not include_disabled:
+                return
             main_ini, primary_hit = _classify_efmi_folder(cur)
-        # Directory-name tokens are only a noise filter for descending. A folder
-        # whose own INI positively scores as a character mod in the primary pass
-        # is real content regardless of its name (e.g. "GUI_Animation" mods);
-        # the token skip still wins for folders that only match through the
-        # auxiliary-INI fallback (RabbitFX/ShaderFixes utility dirs).
-        if depth > 0 and (name_low.startswith('.') or (any(tok in name_low for tok in skip_tokens) and not primary_hit)):
-            return
-        if depth > 0:
+            if name_low in _EXACT_SKIP_SCAN_DIRS and not primary_hit:
+                return
             if main_ini is not None:
                 if not any(r == cur or r in cur.parents for r in visited_roots):
                     visited_roots.append(cur)
-                    norm_name = re.sub(r'[^a-z0-9\u4e00-\u9fff]+', '', cur.name.lower())
+                    display_name = meaningful_efmi_mod_name(cur, stop_at=base)
+                    norm_name = re.sub(r'[^a-z0-9\u4e00-\u9fff]+', '', display_name.lower())
                     already = norm_name in existing_norm or any(
-                        norm_name and (norm_name in ex or ex in norm_name) for ex in existing_norm if len(ex) >= 5
+                        norm_name and (norm_name in ex or ex in norm_name)
+                        for ex in existing_norm
+                        if len(ex) >= 5
                     )
                     results.append({
-                        'name': cur.name,
+                        'name': display_name,
+                        'folder_name': cur.name,
                         'path': str(cur),
                         'ini': main_ini.name,
                         'already_in_library': already,
+                        'enabled': not is_disabled,
+                        'disabled': is_disabled,
                     })
                 return
         try:
-            children = sorted((p for p in cur.iterdir() if p.is_dir()), key=lambda p: p.name.lower())
+            children = sorted(
+                (p for p in cur.iterdir() if p.is_dir()),
+                key=lambda p: p.name.lower(),
+            )
         except OSError:
             return
         for child in children:
@@ -257,5 +347,302 @@ def scan_efmi_mods_dir(efmi_mods_dir: Path, existing_library_folders: set[str] |
 
     walk(base, 0)
     return results
+
+
+def _declared_ini_namespace(txt: str) -> str:
+    """Extract the top-level ``namespace = ...`` header before the first ``[Section]``."""
+    for raw_line in txt.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith(';'):
+            continue
+        if stripped.startswith('['):
+            break
+        m = _NAMESPACE_DECL_RE.match(stripped)
+        if m:
+            return m.group(1).strip()
+    return ''
+
+
+def _copy_ini_and_referenced_assets(
+    ini_path: Path,
+    ini_text: str,
+    anc_root: Path,
+    tree_root: Path,
+    dest_base: Path,
+) -> None:
+    """Copy a shared controller INI and any local assets it references into ``dest_base``."""
+    tree_resolved = tree_root.resolve()
+    rel_ini = ini_path.resolve().relative_to(anc_root.resolve())
+    dst_ini = dest_base / rel_ini
+    dst_ini.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ini_path, dst_ini)
+
+    ini_dir = ini_path.parent.resolve()
+    for m in _ASSET_KV_RE.finditer(ini_text):
+        raw_ref = m.group(1).strip().strip('"').replace('\\', '/')
+        if not raw_ref or raw_ref.lower() == 'null' or ':' in raw_ref or raw_ref.startswith('/'):
+            continue
+        src_asset = (ini_dir / raw_ref).resolve()
+        if not src_asset.is_file():
+            continue
+        if tree_resolved != src_asset and tree_resolved not in src_asset.parents:
+            continue
+        try:
+            rel_asset = src_asset.relative_to(anc_root.resolve())
+        except ValueError:
+            continue
+        dst_asset = dest_base / rel_asset
+        if not dst_asset.exists():
+            dst_asset.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_asset, dst_asset)
+
+
+def _extract_pure_namespace_stub(
+    namespace_name: str,
+    provider_text: str,
+    referenced_vars: set[str],
+) -> str:
+    """Build a non-draw ``namespace`` controller INI stub from a sibling character INI.
+
+    Preserves ``[Constants]`` user-state declarations and keyboard ``[Key*]`` / pure
+    variable-cycle ``[CommandList*]`` sections for ``namespace_name`` while excluding
+    all mesh/texture/shader/override sections so the receiving sub-mod's geometry and
+    materials are never polluted by its sibling mod.
+    """
+    sections: list[tuple[str, list[str]]] = []
+    cur_header = ''
+    cur_lines: list[str] = []
+    for line in provider_text.splitlines():
+        s = line.strip()
+        if s.startswith('[') and s.endswith(']'):
+            if cur_header:
+                sections.append((cur_header, cur_lines))
+            cur_header = s[1:-1].strip()
+            cur_lines = []
+        elif cur_header:
+            cur_lines.append(line)
+    if cur_header:
+        sections.append((cur_header, cur_lines))
+
+    constants_lines: list[str] = []
+    key_blocks: list[tuple[str, list[str]]] = []
+    needed_cmds: set[str] = set()
+    cmd_map: dict[str, tuple[str, list[str]]] = {}
+
+    for header, lines in sections:
+        h_low = header.lower()
+        if h_low == 'constants':
+            for raw in lines:
+                m = _GLOBAL_VAR_DECL_RE.match(raw)
+                if not m:
+                    continue
+                vname = m.group(1).lower()
+                if vname in _IDENTITY_RUNTIME_VARS:
+                    continue
+                if 'persist' in raw.lower() or vname in referenced_vars:
+                    constants_lines.append(raw.strip())
+        elif h_low.startswith('commandlist'):
+            cmd_map[h_low] = (header, lines)
+        elif h_low.startswith('key'):
+            joined_low = '\n'.join(lines).lower()
+            if any(btn in joined_low for btn in ('vk_lbutton', 'vk_rbutton', 'vk_mbutton')):
+                continue
+            touches_ref = any(v in joined_low for v in referenced_vars)
+            run_target = ''
+            for raw in lines:
+                kv = raw.partition(';')[0].strip()
+                if kv.lower().startswith('run'):
+                    _, _, rhs = kv.partition('=')
+                    run_target = rhs.strip().lower()
+            if touches_ref or run_target:
+                key_blocks.append((header, lines, run_target, touches_ref))  # type: ignore[arg-type]
+
+    kept_key_sections: list[tuple[str, list[str]]] = []
+    for item in key_blocks:
+        header, lines, run_target, touches_ref = item  # type: ignore[misc]
+        if touches_ref:
+            kept_key_sections.append((header, lines))
+            if run_target:
+                needed_cmds.add(run_target)
+        elif run_target and run_target in cmd_map:
+            cmd_text_low = '\n'.join(cmd_map[run_target][1]).lower()
+            if any(v in cmd_text_low for v in referenced_vars):
+                kept_key_sections.append((header, lines))
+                needed_cmds.add(run_target)
+
+    forbidden_cmd_tokens = (
+        'drawindexed',
+        'handling',
+        'ps-t',
+        'vs-t',
+        'cs-t',
+        'cs-u',
+        'customshader',
+        'ib =',
+        'ib=',
+        'vb0',
+        'vb1',
+        'vb2',
+    )
+    kept_cmd_sections: list[tuple[str, list[str]]] = []
+    for cmd_low in sorted(needed_cmds):
+        entry = cmd_map.get(cmd_low)
+        if not entry:
+            continue
+        chdr, clines = entry
+        body_low = '\n'.join(line.partition(';')[0] for line in clines).lower()
+        if any(tok in body_low for tok in forbidden_cmd_tokens):
+            continue
+        kept_cmd_sections.append((chdr, clines))
+
+    out_lines = [f'namespace = {namespace_name}', '']
+    if constants_lines:
+        out_lines.append('[Constants]')
+        out_lines.extend(constants_lines)
+        out_lines.append('')
+    for hdr, blines in kept_key_sections:
+        out_lines.append(f'[{hdr}]')
+        out_lines.extend(blines)
+        out_lines.append('')
+    for hdr, blines in kept_cmd_sections:
+        out_lines.append(f'[{hdr}]')
+        out_lines.extend(blines)
+        out_lines.append('')
+    return '\n'.join(out_lines).rstrip() + '\n'
+
+
+def preserve_shared_namespace_assets(
+    tree_root: Path,
+    mod_dirs: list[Path],
+    *,
+    target_mod_dirs: list[Path] | None = None,
+) -> bool:
+    """Copy ancestor shared controller INIs and resolve cross-mod ``namespace`` links.
+
+    Args:
+        tree_root: Extracted archive or multi-mod parent root containing ``mod_dirs``.
+        mod_dirs: Source EFMI mod root directories discovered inside ``tree_root``.
+        target_mod_dirs: Destination mod directories to receive ``_shared_ns`` files
+            (defaults to ``mod_dirs`` in-place, e.g. inside staging).
+
+    Returns:
+        True if any shared controller INI or namespace stub was materialized.
+    """
+    tree_resolved = Path(tree_root).resolve()
+    src_mods = [Path(m).resolve() for m in mod_dirs]
+    dst_mods = [Path(m).resolve() for m in (target_mod_dirs or mod_dirs)]
+    if not src_mods or len(src_mods) != len(dst_mods):
+        return False
+
+    src_mod_set = set(src_mods)
+    changed = False
+
+    # 1. Ancestor non-character shared INIs (e.g. root Menu/Controller INIs + UI assets).
+    for src_mod, dst_mod in zip(src_mods, dst_mods, strict=True):
+        ancestors: list[Path] = []
+        cur = src_mod.parent
+        while True:
+            if cur in src_mod_set:
+                break
+            if cur != tree_resolved and tree_resolved not in cur.parents:
+                break
+            ancestors.append(cur)
+            if cur == tree_resolved:
+                break
+            cur = cur.parent
+        for anc in reversed(ancestors):
+            try:
+                anc_inis = sorted(
+                    p
+                    for p in anc.iterdir()
+                    if p.is_file()
+                    and p.suffix.lower() == '.ini'
+                    and not p.stem.lower().startswith(('disabled', 'backup'))
+                )
+            except OSError:
+                continue
+            for ini in anc_inis:
+                try:
+                    txt = ini.read_text(encoding='utf-8', errors='ignore')
+                except OSError:
+                    continue
+                if _score_efmi_ini_text(txt) < 0 or _score_efmi_ini_text(txt) >= 6:
+                    continue
+                rel_anc = anc.relative_to(tree_resolved)
+                ns_dest = dst_mod / '_shared_ns' / rel_anc
+                _copy_ini_and_referenced_assets(ini, txt, anc, tree_resolved, ns_dest)
+                changed = True
+
+    # 2. Index all `namespace = <NS>` declarations across `tree_root`.
+    ns_providers: dict[str, list[tuple[Path, str, str, bool]]] = {}
+    for ini in sorted(tree_resolved.rglob('*.ini')):
+        if '_shared_ns' in ini.parts or ini.stem.lower().startswith(('disabled', 'backup')):
+            continue
+        try:
+            txt = ini.read_text(encoding='utf-8', errors='ignore')
+        except OSError:
+            continue
+        ns_name = _declared_ini_namespace(txt)
+        if not ns_name:
+            continue
+        in_mod = any(m == ini.parent or m in ini.parents for m in src_mods)
+        is_char_ini = in_mod and _score_efmi_ini_text(txt) >= 6
+        ns_providers.setdefault(ns_name.lower(), []).append(
+            (ini.resolve(), ns_name, txt, is_char_ini)
+        )
+
+    if not ns_providers:
+        return changed
+
+    # 3. Materialize missing referenced namespaces into each destination sub-mod.
+    for src_mod, dst_mod in zip(src_mods, dst_mods, strict=True):
+        declared_local: set[str] = set()
+        ref_vars_by_ns: dict[str, set[str]] = {}
+        scan_roots = [dst_mod] if dst_mod == src_mod else [src_mod, dst_mod]
+        for sroot in scan_roots:
+            if not sroot.is_dir():
+                continue
+            for ini in sorted(sroot.rglob('*.ini')):
+                if ini.stem.lower().startswith(('disabled', 'backup')):
+                    continue
+                try:
+                    txt = ini.read_text(encoding='utf-8', errors='ignore')
+                except OSError:
+                    continue
+                ns_decl = _declared_ini_namespace(txt)
+                if ns_decl:
+                    declared_local.add(ns_decl.lower())
+                for m in _CROSS_NS_REF_RE.finditer(txt):
+                    ns_key = m.group(1).strip().lower()
+                    sym = '$' + m.group(2).strip().lower()
+                    ref_vars_by_ns.setdefault(ns_key, set()).add(sym)
+
+        for ns_low, ref_vars in sorted(ref_vars_by_ns.items()):
+            if ns_low in declared_local:
+                continue
+            providers = ns_providers.get(ns_low) or []
+            if not providers:
+                continue
+            for p_ini, orig_ns, p_txt, is_char_ini in providers:
+                if p_ini == src_mod or src_mod in p_ini.parents:
+                    continue
+                if not is_char_ini:
+                    ns_dest = dst_mod / '_shared_ns' / ns_low
+                    _copy_ini_and_referenced_assets(
+                        p_ini, p_txt, p_ini.parent, tree_resolved, ns_dest
+                    )
+                    declared_local.add(ns_low)
+                    changed = True
+                    break
+                stub_txt = _extract_pure_namespace_stub(orig_ns, p_txt, ref_vars)
+                stub_path = dst_mod / '_shared_ns' / f'{ns_low}_shared.ini'
+                stub_path.parent.mkdir(parents=True, exist_ok=True)
+                stub_path.write_text(stub_txt, encoding='utf-8')
+                declared_local.add(ns_low)
+                changed = True
+                break
+
+    return changed
+
 
 _looks_like_efmi_character_mod = looks_like_efmi_character_mod

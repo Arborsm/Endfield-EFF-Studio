@@ -6,57 +6,80 @@ from typing import Any
 
 from studio.pipeline.efmi.keymap import split_key_chord
 
-EFF_SPECIAL_KEYS = frozenset(
-    {
-        'INSERT',
-        'DELETE',
-        'HOME',
-        'END',
-        'PAGEUP',
-        'PAGEDOWN',
-        'LEFT',
-        'RIGHT',
-        'UP',
-        'DOWN',
-        'SPACE',
-        'ENTER',
-        'ESC',
-        'TAB',
-        'BACKSPACE',
-        'CAPSLOCK',
-        'TILDE',
-        '/',
-        'SLASH',
-        'NUMPADPLUS',
-        'NUMPADMINUS',
-        'NUMPADMULTIPLY',
-        'NUMPADDIVIDE',
-        'NUMPADDECIMAL',
-    }
-)
+#: Exact special-key vocabulary accepted by ``reference/upstream/EFF/src/eiem_keys.h``
+#: and ``EFF_Blender`` (``eiem_blender_controls.validate_switch_key`` /
+#: ``author_format3._key_chord``).
+EFF_SPECIAL_KEYS = frozenset({
+    'INSERT',
+    'DELETE',
+    'HOME',
+    'END',
+    'PAGEUP',
+    'PAGEDOWN',
+    'LEFT',
+    'RIGHT',
+    'UP',
+    'DOWN',
+    'SPACE',
+    'ENTER',
+    'ESC',
+    'TAB',
+    'BACKSPACE',
+    'CAPSLOCK',
+    'TILDE',
+    '/',
+    'SLASH',
+    'NUMPADPLUS',
+    'NUMPADMINUS',
+    'NUMPADMULTIPLY',
+    'NUMPADDIVIDE',
+    'NUMPADDECIMAL',
+})
+
+_DISPLAY_NAMES = {
+    'CTRL': 'Ctrl',
+    'SHIFT': 'Shift',
+    'ALT': 'Alt',
+    'PAGEUP': 'PageUp',
+    'PAGEDOWN': 'PageDown',
+    'BACKSPACE': 'Backspace',
+    'CAPSLOCK': 'CapsLock',
+    'INSERT': 'Insert',
+    'DELETE': 'Delete',
+    'HOME': 'Home',
+    'END': 'End',
+    'LEFT': 'Left',
+    'RIGHT': 'Right',
+    'UP': 'Up',
+    'DOWN': 'Down',
+    'SPACE': 'Space',
+    'ENTER': 'Enter',
+    'ESC': 'Esc',
+    'TAB': 'Tab',
+    'TILDE': '~',
+    'NUMPADPLUS': 'Numpad+',
+    'NUMPADMINUS': 'Numpad-',
+    'NUMPADMULTIPLY': 'Numpad*',
+    'NUMPADDIVIDE': 'Numpad/',
+    'NUMPADDECIMAL': 'Numpad.',
+}
 
 
 def normalize_switch_chord(raw: str) -> str:
-    """Normalize EFMI/d3dx spellings (``ALT LEFT``, ``VK_UP``) to ``ALT+LEFT``/``UP``."""
+    """Normalize EFMI/d3dx spellings (``ALT LEFT``, ``no_ctrl =``, ``VK_OEM_PERIOD``) to EFF chords."""
     modifiers, key = split_key_chord(raw)
     return '+'.join(modifiers + [key]) if key else ''
 
 
 def validate_eff_key(raw: str) -> str | None:
-    """Validate and normalize a hotkey string using EFF_Blender's exact vocabulary."""
-    parts = [
-        p.strip().upper()
-        for p in re.split(r'[\s+]+', normalize_switch_chord(raw) or '')
-        if p.strip()
-    ]
-    if not parts:
+    """Validate and normalize a hotkey string using EFF & EFF_Blender's exact runtime vocabulary."""
+    modifiers, key = split_key_chord(raw)
+    if not key:
         return None
-    modifiers = parts[:-1]
     if any(m not in {'CTRL', 'SHIFT', 'ALT'} for m in modifiers):
         return None
     if len(set(modifiers)) != len(modifiers):
         return None
-    key = parts[-1]
     if not (
         re.fullmatch(r'[A-Z0-9]', key)
         or re.fullmatch(r'NUMPAD[0-9]', key)
@@ -65,15 +88,24 @@ def validate_eff_key(raw: str) -> str | None:
     ):
         return None
     ordered = [m for m in ('CTRL', 'SHIFT', 'ALT') if m in modifiers]
-    return '+'.join(ordered + ['/' if key == 'SLASH' else key])
+    canonical_key = '/' if key == 'SLASH' else key
+    return '+'.join(ordered + [canonical_key])
 
 
 def format_eff_key_display(key: str) -> str:
-    """Format canonical EFF key (e.g. ``CTRL+I`` -> ``Ctrl+I``) like the in-game panel."""
+    """Format canonical EFF key (e.g. ``CTRL+NUMPADDECIMAL`` -> ``Ctrl+Numpad.``) like the in-game panel."""
     if not key:
         return ''
-    nice = {'CTRL': 'Ctrl', 'SHIFT': 'Shift', 'ALT': 'Alt'}
-    return '+'.join(nice.get(p, p) for p in key.split('+'))
+    out_parts: list[str] = []
+    for p in key.split('+'):
+        up = p.upper()
+        if up in _DISPLAY_NAMES:
+            out_parts.append(_DISPLAY_NAMES[up])
+        elif re.fullmatch(r'NUMPAD[0-9]', up):
+            out_parts.append('Numpad' + up[6:])
+        else:
+            out_parts.append(p)
+    return '+'.join(out_parts)
 
 
 def _clean_switch_label(variable: str) -> str:
@@ -134,22 +166,20 @@ def switch_order(variable: str) -> tuple[int, str, str]:
     return (int(suffix.group()) if suffix else 9999, variable.casefold(), variable)
 
 
-RESERVED_SWITCH_KEYS = frozenset(
-    {
-        'F9',
-        'F10',
-        'F11',
-        'F12',
-        'INSERT',
-        'INS',
-        'HOME',
-        'END',
-        'ESCAPE',
-        'ESC',
-        'PRINTSCREEN',
-        'ALT+F4',
-    }
-)
+RESERVED_SWITCH_KEYS = frozenset({
+    'F9',
+    'F10',
+    'F11',
+    'F12',
+    'INSERT',
+    'INS',
+    'HOME',
+    'END',
+    'ESCAPE',
+    'ESC',
+    'PRINTSCREEN',
+    'ALT+F4',
+})
 FALLBACK_SWITCH_KEYS = tuple(
     [f'{mod}+{i}' for mod in ('CTRL+SHIFT', 'CTRL+ALT', 'SHIFT+ALT') for i in range(1, 10)]
     + [
@@ -163,7 +193,7 @@ FALLBACK_SWITCH_KEYS = tuple(
 )
 
 
-def allocate_switch_key(raw: str, used: set[str], validate) -> str:
+def allocate_switch_key(raw: str, used: set[str], validate: Any) -> str:
     """Allocate a non-conflicting EFF hotkey from ``raw`` or the fallback pool."""
     normalized = normalize_switch_chord(raw) or raw
     for candidate in (normalized, *FALLBACK_SWITCH_KEYS):

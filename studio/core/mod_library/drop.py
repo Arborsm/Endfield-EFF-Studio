@@ -6,13 +6,18 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from studio.core.mod_library.efmi_scan import looks_like_efmi_character_mod, scan_efmi_mods_dir
-from studio.core.mod_library.importer import discover_eff_packages_in_tree, safe_extract_archive
+from studio.core.mod_library.efmi_scan import looks_like_efmi_character_mod
+from studio.core.mod_library.efmi_scan import preserve_shared_namespace_assets
+from studio.core.mod_library.efmi_scan import scan_efmi_mods_dir
+from studio.core.mod_library.importer import discover_eff_packages_in_tree
+from studio.core.mod_library.importer import safe_extract_archive
 
 # progress callback signature: (phase, bytes_done, bytes_total)
 # phase is 'extract' (archive decompression) or 'stage' (copy into staging);
 # bytes_total == 0 means the total is unknown.
 DropProgress = Callable[[str, int, int], None]
+
+STAGED_MARKER = '.studio-staged'
 
 
 def _dir_file_bytes(base: Path) -> tuple[int, int]:
@@ -49,21 +54,49 @@ def _copy_tree_progress(src: Path, dst: Path, progress: DropProgress | None) -> 
             pass
         if progress:
             progress('stage', done, total)
-    # Preserve empty directories as well.
     for d in src.rglob('*'):
         if d.is_dir():
             (dst / d.relative_to(src)).mkdir(parents=True, exist_ok=True)
 
 
-STAGED_MARKER = '.studio-staged'
+def _needs_shared_namespace_staging(tree_root: Path, mod_dirs: list[Path]) -> bool:
+    """Return True if ``tree_root`` has ancestor INIs or cross-mod namespaces outside a sub-mod."""
+    if len(mod_dirs) < 1:
+        return False
+    mod_set = {m.resolve() for m in mod_dirs}
+    tree_resolved = tree_root.resolve()
+    for ini in tree_resolved.rglob('*.ini'):
+        if '_shared_ns' in ini.parts or ini.stem.lower().startswith(('disabled', 'backup')):
+            continue
+        in_mod = any(m == ini.parent.resolve() or m in ini.parents for m in mod_set)
+        if not in_mod:
+            return True
+    if len(mod_dirs) >= 2:
+        for mod_dir in mod_set:
+            for ini in mod_dir.rglob('*.ini'):
+                try:
+                    txt = ini.read_text(encoding='utf-8', errors='ignore')
+                except OSError:
+                    continue
+                if '$\\' in txt or 'CommandList\\' in txt or 'Resource\\' in txt:
+                    for line in txt.splitlines():
+                        s = line.strip()
+                        if s and not s.startswith(';') and not s.startswith('['):
+                            break
+                    return True
+    return False
 
 
-def classify_and_prepare_drop(src_path: Path, staging_root: Path, progress: DropProgress | None = None) -> tuple[str, list[Path], str]:
-    """Classify a dropped file, folder, or archive as ('eff'|'efmi'|'bem'|'bem_bundle'|'unknown', targets, reason_key).
+def classify_and_prepare_drop(
+    src_path: Path,
+    staging_root: Path,
+    progress: DropProgress | None = None,
+) -> tuple[str, list[Path], str]:
+    """Classify a dropped file, folder, or archive as ``('eff'|'efmi'|'bem'|'bem_bundle'|'unknown', targets, reason_key)``.
 
-    For EFMI archives, extracts directly inside ``staging_root`` and renames into
-    ``<staging_root>/<stem>`` (avoiding a second full-tree copy) with a
-    ``.studio-staged`` marker so completed conversions can reclaim the disk space.
+    For EFMI archives, extracts directly inside ``staging_root``, preserves
+    shared cross-mod ``namespace`` controller INIs into each sub-mod root, and
+    writes a ``.studio-staged`` marker so completed conversions can reclaim space.
     """
     from studio.ecosystems.bem.reader import classify_bem_file
 
@@ -86,7 +119,23 @@ def classify_and_prepare_drop(src_path: Path, staging_root: Path, progress: Drop
             return 'efmi', [src], ''
         nested_efmi = scan_efmi_mods_dir(src, include_disabled=True)
         if nested_efmi:
-            return 'efmi', [Path(x['path']) for x in nested_efmi], ''
+            nested_paths = [Path(x['path']) for x in nested_efmi]
+            if _needs_shared_namespace_staging(src, nested_paths):
+                staging_base = Path(staging_root).resolve()
+                staging_base.mkdir(parents=True, exist_ok=True)
+                dest_root = staging_base / src.name
+                if dest_root.exists():
+                    shutil.rmtree(dest_root, ignore_errors=True)
+                _copy_tree_progress(src, dest_root, progress)
+                try:
+                    (dest_root / STAGED_MARKER).write_text(str(src), encoding='utf-8')
+                except OSError:
+                    pass
+                staged_found = scan_efmi_mods_dir(dest_root, include_disabled=True)
+                staged_paths = [Path(x['path']) for x in staged_found]
+                preserve_shared_namespace_assets(dest_root, staged_paths)
+                return 'efmi', staged_paths, ''
+            return 'efmi', nested_paths, ''
         return 'unknown', [], 'not_mod_dir'
 
     if src.is_file() and src.suffix.lower() in ('.zip', '.7z', '.rar'):
@@ -123,7 +172,11 @@ def classify_and_prepare_drop(src_path: Path, staging_root: Path, progress: Drop
                 if looks_like_efmi_character_mod(dest_root) is not None:
                     return 'efmi', [dest_root], ''
                 found = scan_efmi_mods_dir(dest_root, include_disabled=True)
-                return ('efmi', [Path(x['path']) for x in found], '') if found else ('unknown', [], 'no_mod_in_archive')
+                if found:
+                    found_paths = [Path(x['path']) for x in found]
+                    preserve_shared_namespace_assets(dest_root, found_paths)
+                    return 'efmi', found_paths, ''
+                return 'unknown', [], 'no_mod_in_archive'
             return 'unknown', [], 'no_mod_in_archive'
         finally:
             if not moved and probe_dir.exists():

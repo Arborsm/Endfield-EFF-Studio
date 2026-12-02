@@ -1,42 +1,130 @@
-"""Three-layer character registry & per-mod profile manager.
+"""Three-layer character & weapon target registry and per-mod profile manager.
 
-Layer 1 (Character Registry):
-    Pure official character definitions (id, display_name, internal chr_xxxx,
+Layer 1 (Target Registry):
+    Official character and weapon definitions (id, display_name, internal code,
     prefab path, official .eff package path, aliases). Loaded from
-    ``config/characters.json`` and augmented automatically by scanning
-    ``inputs/eff-character-sources/chr_*_postmodel.eff``.
+    ``config/characters.json`` (both ``characters`` and ``weapons``) and
+    augmented automatically from local ``.eff`` packages and the local
+    AnimeStudio asset index (``endfield_assets.eidx``).
 
 Layer 2 (Pipeline Defaults):
     Universal conversion defaults (materials, switches, color switches,
     auto TTL transparent donor detection, LOD 0..3). Never duplicated per
-    character.
+    target.
 
 Layer 3 (Per-Mod Profile):
     Mod-specific overrides (switch key/label overrides, explicit TTL donor,
     experimental cloth weight transfer rules) stored per mod so one mod's
-    workarounds never pollute other mods of the same character.
+    workarounds never pollute other mods of the same target.
 """
 from __future__ import annotations
 
 import json
-
-from studio.i18n import tr
+from pathlib import Path
 import re
 import struct
-from pathlib import Path
 from typing import Any
 
+from studio.core.official_sources import canonical_package_path
+from studio.core.official_sources import find_official_character_source
+from studio.core.official_sources import iter_official_source_dirs
 from studio.i18n import current_language
+from studio.i18n import tr
 from studio.paths import data_root as _default_data_root
+from studio.paths import resolve_deps_dir
 from studio.paths import resource_root as _default_resource_root
+
+_DISABLED_PREFIX_RE = re.compile(r'^disabled[\s_\-]*', re.IGNORECASE)
+_GENERIC_MOD_LEAF_NAMES = frozenset({
+    'mod',
+    'mods',
+    'efmi',
+    'xxmi',
+    'main',
+    'files',
+    'data',
+    'source',
+    'src',
+    'pkg',
+    'package',
+    'release',
+    'default',
+    'normal',
+})
+_GENERIC_WRAPPER_NAMES = frozenset({
+    'dropped-efmi',
+    'efmi-mods',
+    'mods',
+    'mod_library',
+    'downloads',
+    'telegram desktop',
+    'desktop',
+    'work',
+    'inputs',
+    'outputs',
+    'exports',
+    'src',
+    'temp',
+    'tmp',
+    'users',
+})
+
+
+def clean_efmi_folder_name(name: str) -> str:
+    """Strip leading ``DISABLED`` prefixes while keeping non-empty text."""
+    cleaned = _DISABLED_PREFIX_RE.sub('', str(name or '')).strip()
+    return cleaned or str(name or '').strip()
+
+
+def is_generic_or_numeric_mod_leaf(name: str) -> bool:
+    """Return True when a directory leaf name is purely numeric or generic (e.g. ``42``, ``mod``)."""
+    cleaned = clean_efmi_folder_name(name)
+    if not cleaned:
+        return True
+    low = cleaned.lower()
+    if low in _GENERIC_MOD_LEAF_NAMES:
+        return True
+    return bool(re.fullmatch(r'[\d._\-]+', low))
+
+
+def meaningful_efmi_mod_name(
+    mod_dir: Path,
+    *,
+    stop_at: Path | None = None,
+    fallback: str = '',
+) -> str:
+    """Resolve a human-meaningful mod name, inheriting parent folder names over generic leaves."""
+    resolved = Path(mod_dir).resolve()
+    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
+    leaf = clean_efmi_folder_name(resolved.name)
+    if not is_generic_or_numeric_mod_leaf(leaf):
+        return leaf
+
+    cur = resolved.parent
+    for _ in range(3):
+        if cur == cur.parent:
+            break
+        if stop_resolved is not None and cur == stop_resolved:
+            break
+        if cur.name.startswith('.'):
+            break
+        cand = clean_efmi_folder_name(cur.name)
+        cand_low = cand.lower()
+        if cand_low in _GENERIC_WRAPPER_NAMES:
+            break
+        if not is_generic_or_numeric_mod_leaf(cand):
+            return cand
+        cur = cur.parent
+
+    if fallback:
+        fb = clean_efmi_folder_name(fallback)
+        if fb and not is_generic_or_numeric_mod_leaf(fb):
+            return fb
+    return leaf or 'mod'
 
 
 def _split_roots(root: Path | None) -> tuple[Path, Path]:
-    """Resolve ``(resource_root, data_root)`` for legacy unified-root callers.
-
-    Passing an explicit root preserves the historical unified-layout behavior
-    (both roots identical); omitting it uses the real split roots.
-    """
+    """Resolve ``(resource_root, data_root)`` for legacy unified-root callers."""
     if root is None:
         return _default_resource_root(), _default_data_root()
     unified = Path(root).resolve()
@@ -53,21 +141,35 @@ PIPELINE_DEFAULTS: dict[str, Any] = {
 }
 
 
-def _official_path_for(root: Path, internal: str, configured: str | None = None) -> Path:
-    if configured:
-        p = Path(configured)
-        return p if p.is_absolute() else (root / p).resolve()
-    return (root / 'inputs' / 'eff-character-sources' / f'{internal}_postmodel.eff').resolve()
-
-
 def _prefab_for(internal: str, configured: str | None = None) -> str:
     if configured:
         return configured
-    return f'assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/{internal}_postmodel.prefab'
+    low = internal.lower()
+    if low.startswith('wpn_'):
+        return f'assets/beyond/dynamicassets/gameplay/prefabs/weapons/{internal}.prefab'
+    if low.startswith('eny_'):
+        stem = internal if low.endswith('_postmodel') else f'{internal}_postmodel'
+        return f'assets/beyond/dynamicassets/gameplay/actors/postmodels/enemies/{stem}.prefab'
+    stem = internal if low.endswith('_postmodel') else f'{internal}_postmodel'
+    return f'assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/{stem}.prefab'
+
+
+def _official_path_for(
+    root: Path,
+    internal: str,
+    configured: str | None = None,
+    *,
+    prefab: str = '',
+) -> Path:
+    if configured:
+        p = Path(configured)
+        return p if p.is_absolute() else (root / p).resolve()
+    resolved_prefab = _prefab_for(internal, prefab or None)
+    return canonical_package_path(root, resolved_prefab).resolve()
 
 
 def localized_display_name(item: dict[str, Any], language: str | None = None) -> str:
-    """Return the localized character display name with display_name compatibility fallback."""
+    """Return the localized character/weapon display name with fallback."""
     names = item.get('display_names') if isinstance(item, dict) else None
     if isinstance(names, dict):
         lang = language or current_language()
@@ -77,111 +179,254 @@ def localized_display_name(item: dict[str, Any], language: str | None = None) ->
     return str(item.get('display_name') or item.get('id') or '')
 
 
+def _load_dynamic_weapon_names(data_root: Path, res_root: Path) -> dict[str, tuple[str, str]]:
+    """Load ``{stem: (zh_name, en_name)}`` from viewer cache or extracted VFS TableCfg."""
+    out: dict[str, tuple[str, str]] = {}
+    for base in (data_root, res_root):
+        name_file = base / 'work' / 'viewer-previews' / 'weapon-names.json'
+        if name_file.is_file():
+            try:
+                doc = json.loads(name_file.read_text(encoding='utf-8'))
+                zh_map = doc.get('zh') or {}
+                en_map = doc.get('en') or {}
+                for stem in set(zh_map) | set(en_map):
+                    zh = str(zh_map.get(stem) or en_map.get(stem) or stem)
+                    en = str(en_map.get(stem) or zh)
+                    out[str(stem).lower()] = (zh, en)
+                if out:
+                    return out
+            except (OSError, ValueError, TypeError):
+                pass
+
+    # Also check already-cached TableCfg/*.bytes under animestudio-workspace (zero DLL load).
+    try:
+        ws = resolve_deps_dir(data_root) / 'animestudio-workspace'
+        if ws.is_dir():
+            item_files = list(ws.rglob('ItemTable.bytes'))
+            cn_files = list(ws.rglob('I18nTextTable_CN.bytes'))
+            en_files = list(ws.rglob('I18nTextTable_EN.bytes'))
+            if item_files and (cn_files or en_files):
+                from studio.viewer.item_names import weapon_names
+                zh_map = weapon_names(item_files[0], cn_files[0]) if cn_files else {}
+                en_map = weapon_names(item_files[0], en_files[0]) if en_files else {}
+                for stem in set(zh_map) | set(en_map):
+                    zh = str(zh_map.get(stem) or en_map.get(stem) or stem)
+                    en = str(en_map.get(stem) or zh)
+                    out[str(stem).lower()] = (zh, en)
+    except (OSError, ValueError, ImportError):
+        pass
+    return out
+
+
 def list_characters(root: Path | None = None) -> list[dict[str, Any]]:
-    """Return the complete character roster from characters.json + local .eff sources."""
+    """Return the complete character & weapon target roster from catalog, VFS index, and .eff sources."""
     res_root, data_root = _split_roots(root)
     by_internal: dict[str, dict[str, Any]] = {}
     ordered: list[dict[str, Any]] = []
+
+    def _register_catalog_item(item: dict[str, Any], default_kind: str) -> None:
+        internal = str(item.get('internal') or '').strip()
+        prefab = str(item.get('prefab') or '').strip()
+        if not internal and prefab:
+            internal = Path(prefab).stem.removesuffix('_postmodel')
+        cid = str(item.get('id') or item.get('character') or internal).strip()
+        if not internal:
+            internal = cid
+        if not internal or internal.lower() in by_internal:
+            return
+        kind = str(
+            item.get('kind')
+            or ('weapon' if internal.lower().startswith('wpn_') else default_kind)
+        )
+        full_prefab = _prefab_for(internal, prefab or None)
+        configured_pkg = item.get('official_package') or item.get('official_source_dir')
+        off_path = _official_path_for(data_root, internal, configured_pkg, prefab=full_prefab)
+        raw_aliases = [
+            cid.lower(),
+            internal.lower(),
+            *(str(a).lower() for a in (item.get('aliases') or [])),
+        ]
+        names_dict = item.get('display_names')
+        if isinstance(names_dict, dict):
+            for loc_val in names_dict.values():
+                if loc_val:
+                    raw_aliases.append(str(loc_val).lower())
+        entry: dict[str, Any] = {
+            'id': cid,
+            'kind': kind,
+            'display_name': localized_display_name(item),
+            'internal': internal,
+            'prefab': full_prefab,
+            'official_package': str(off_path),
+            'has_source': (off_path / 'mod.ini').is_file(),
+            'aliases': list(dict.fromkeys(a for a in raw_aliases if a)),
+        }
+        if item.get('official_source_dir'):
+            entry['official_source_dir'] = str(item['official_source_dir'])
+        by_internal[internal.lower()] = entry
+        ordered.append(entry)
 
     catalog_path = res_root / 'config' / 'characters.json'
     if catalog_path.is_file():
         try:
             raw = json.loads(catalog_path.read_text(encoding='utf-8-sig'))
-            entries = raw.get('characters', raw) if isinstance(raw, dict) else raw
-            for item in entries or []:
-                internal = str(item.get('internal') or '').strip()
-                prefab = str(item.get('prefab') or '').strip()
-                if not internal and prefab:
-                    internal = Path(prefab).stem.replace('_postmodel', '')
-                cid = str(item.get('id') or item.get('character') or internal).strip()
-                if not internal:
-                    internal = cid
-                off_path = _official_path_for(data_root, internal, item.get('official_package'))
-                entry = {
-                    'id': cid,
-                    'display_name': localized_display_name(item),
-                    'internal': internal,
-                    'prefab': _prefab_for(internal, prefab),
-                    'official_package': str(off_path),
-                    'has_source': (off_path / 'mod.ini').is_file(),
-                    'aliases': list(dict.fromkeys([cid.lower(), internal.lower(), *(str(a).lower() for a in (item.get('aliases') or []))])),
-                }
-                by_internal[internal.lower()] = entry
-                ordered.append(entry)
+            if isinstance(raw, dict):
+                for item in raw.get('characters') or []:
+                    if isinstance(item, dict):
+                        _register_catalog_item(item, 'character')
+                for item in raw.get('weapons') or []:
+                    if isinstance(item, dict):
+                        _register_catalog_item(item, 'weapon')
+            elif isinstance(raw, list):
+                for item in raw:
+                    if isinstance(item, dict):
+                        _register_catalog_item(item, 'character')
         except (OSError, ValueError, TypeError, KeyError):
             pass
 
-    # Merge any legacy standalone config/<name>.json files if present
+    # Merge any legacy standalone config/<name>.json files if present.
     cfg_dir = res_root / 'config'
     if cfg_dir.is_dir():
         for path in sorted(cfg_dir.glob('*.json')):
-            if path.name.lower() == 'characters.json':
+            if path.name.lower() in ('characters.json', 'character_fingerprints.json'):
                 continue
             try:
                 data = json.loads(path.read_text(encoding='utf-8-sig'))
             except (OSError, ValueError, TypeError):
                 continue
-            if not isinstance(data, dict) or not (data.get('prefab') or data.get('official_package')):
+            if not isinstance(data, dict) or not (
+                data.get('prefab')
+                or data.get('official_package')
+                or data.get('official_source_dir')
+            ):
                 continue
-            prefab = str(data.get('prefab') or '')
-            internal = Path(prefab).stem.replace('_postmodel', '') if prefab else str(data.get('character') or path.stem)
-            if internal.lower() in by_internal:
-                continue
-            cid = str(data.get('character') or path.stem)
-            off_path = _official_path_for(data_root, internal, data.get('official_package'))
-            entry = {
-                'id': cid,
-                'display_name': localized_display_name(data),
-                'internal': internal,
-                'prefab': _prefab_for(internal, prefab),
-                'official_package': str(off_path),
-                'has_source': (off_path / 'mod.ini').is_file(),
-                'aliases': [cid.lower(), internal.lower()],
-            }
-            by_internal[internal.lower()] = entry
-            ordered.append(entry)
+            _register_catalog_item(data, 'character')
 
-    # Auto-discover any extra local chr_*_postmodel.eff packages (canonical + legacy viewer cache)
-    from studio.core.official_sources import find_official_character_source, iter_official_source_dirs
+    # Dynamically discover newly patched operators and catalog weapons from endfield_assets.eidx.
+    try:
+        from studio.viewer.index import is_catalog_weapon
+        from studio.viewer.index import is_playable_operator
+        from studio.viewer.index import prefab_catalog
+        from studio.viewer.index import weapon_sort_order
+        dyn_catalog = prefab_catalog(data_root)
+    except (OSError, ValueError, ImportError):
+        dyn_catalog = {}
+
+    if dyn_catalog:
+        dyn_wpn_names: dict[str, tuple[str, str]] | None = None
+        dyn_weapons: list[tuple[str, str]] = []
+        for prefab_path, category in sorted(dyn_catalog.items()):
+            stem = Path(prefab_path).stem
+            if category == 'operator' and is_playable_operator(stem):
+                internal = stem.removesuffix('_postmodel')
+                if internal.lower() in by_internal:
+                    continue
+                parts = internal.split('_', 2)
+                short = parts[2] if len(parts) >= 3 else internal
+                _register_catalog_item(
+                    {
+                        'id': short,
+                        'kind': 'character',
+                        'display_name': short.capitalize(),
+                        'internal': internal,
+                        'prefab': prefab_path,
+                        'aliases': [short.lower(), internal.lower()],
+                    },
+                    'character',
+                )
+            elif category in ('weapon', 'prop') and (
+                is_catalog_weapon(stem) or stem.lower().startswith('wpn_')
+            ):
+                if stem.lower() not in by_internal:
+                    dyn_weapons.append((stem, prefab_path))
+        if dyn_weapons:
+            dyn_wpn_names = _load_dynamic_weapon_names(data_root, res_root)
+            dyn_weapons.sort(key=lambda pair: weapon_sort_order(pair[0]))
+            for stem, prefab_path in dyn_weapons:
+                zh_name, en_name = dyn_wpn_names.get(stem.lower(), (stem, stem))
+                _register_catalog_item(
+                    {
+                        'id': stem.lower(),
+                        'kind': 'weapon',
+                        'display_name': zh_name,
+                        'internal': stem.lower(),
+                        'prefab': prefab_path,
+                        'aliases': [stem.lower(), zh_name.lower(), en_name.lower()],
+                        'display_names': {'zh-CN': zh_name, 'en-US': en_name},
+                    },
+                    'weapon',
+                )
+
+    # Resolve existing unpacked official packages across canonical, viewer-official, and eff-source.
     for entry in ordered:
         if not entry.get('has_source'):
-            found = find_official_character_source(data_root, internal=entry['internal'], resource_root=res_root)
+            found = find_official_character_source(
+                data_root,
+                internal=entry['internal'],
+                actor=entry['id'],
+                resource_root=res_root,
+                configured_dir=entry.get('official_source_dir'),
+                prefab=entry['prefab'],
+            )
             if found is not None:
                 entry['official_package'] = str(found)
                 entry['has_source'] = True
 
+    # Auto-discover any extra local chr_*_postmodel.eff or wpn_*.eff packages on disk.
     for eff_dir in iter_official_source_dirs(data_root, resource_root=res_root):
-        if not eff_dir.name.startswith('chr_') or not eff_dir.name.endswith('_postmodel.eff'):
+        low_name = eff_dir.name.lower()
+        if not low_name.endswith('.eff'):
             continue
-        internal = eff_dir.name[:-len('_postmodel.eff')]
-        if internal.lower() in by_internal:
-            by_internal[internal.lower()]['has_source'] = True
-            continue
-        parts = internal.split('_', 2)
-        short = parts[2] if len(parts) >= 3 else internal
-        entry = {
-            'id': short,
-            'display_name': short,
-            'internal': internal,
-            'prefab': _prefab_for(internal),
-            'official_package': str(eff_dir.resolve()),
-            'has_source': True,
-            'aliases': [short.lower(), internal.lower()],
-        }
-        by_internal[internal.lower()] = entry
-        ordered.append(entry)
+        stem = eff_dir.name[:-4]
+        if stem.lower().startswith('chr_') and stem.lower().endswith('_postmodel'):
+            internal = stem[: -len('_postmodel')]
+            if internal.lower() in by_internal:
+                by_internal[internal.lower()]['official_package'] = str(eff_dir.resolve())
+                by_internal[internal.lower()]['has_source'] = True
+                continue
+            parts = internal.split('_', 2)
+            short = parts[2] if len(parts) >= 3 else internal
+            entry = {
+                'id': short,
+                'kind': 'character',
+                'display_name': short,
+                'internal': internal,
+                'prefab': _prefab_for(internal),
+                'official_package': str(eff_dir.resolve()),
+                'has_source': True,
+                'aliases': [short.lower(), internal.lower()],
+            }
+            by_internal[internal.lower()] = entry
+            ordered.append(entry)
+        elif stem.lower().startswith('wpn_'):
+            internal = stem.lower()
+            if internal in by_internal:
+                by_internal[internal]['official_package'] = str(eff_dir.resolve())
+                by_internal[internal]['has_source'] = True
+                continue
+            entry = {
+                'id': internal,
+                'kind': 'weapon',
+                'display_name': internal,
+                'internal': internal,
+                'prefab': _prefab_for(internal),
+                'official_package': str(eff_dir.resolve()),
+                'has_source': True,
+                'aliases': [internal],
+            }
+            by_internal[internal] = entry
+            ordered.append(entry)
 
     return ordered
 
 
 def resolve_character(root: Path | None, name_or_path: str | None) -> dict[str, Any]:
-    """Resolve a character identifier, alias, internal code, or legacy JSON path."""
+    """Resolve a character or weapon identifier, alias, internal code, or JSON path."""
     if not name_or_path:
         return {}
     res_root, data_root = _split_roots(root)
     raw = str(name_or_path).strip()
 
-    # Direct existing JSON file (legacy or custom character config)
     p = Path(raw)
     if p.suffix.lower() == '.json':
         candidate = p if p.is_absolute() else (Path.cwd() / p).resolve()
@@ -190,29 +435,53 @@ def resolve_character(root: Path | None, name_or_path: str | None) -> dict[str, 
         if candidate.is_file():
             data = json.loads(candidate.read_text(encoding='utf-8-sig'))
             prefab = str(data.get('prefab') or '')
-            internal = str(data.get('internal') or (Path(prefab).stem.replace('_postmodel', '') if prefab else candidate.stem))
+            internal = str(
+                data.get('internal')
+                or (Path(prefab).stem.removesuffix('_postmodel') if prefab else candidate.stem)
+            )
             out = dict(data)
             out.setdefault('id', data.get('character') or candidate.stem)
             out.setdefault('internal', internal)
-            out.setdefault('prefab', _prefab_for(internal, prefab))
-            out['official_package'] = str(_official_path_for(data_root, internal, data.get('official_package')))
+            full_prefab = _prefab_for(internal, prefab or None)
+            out.setdefault('prefab', full_prefab)
+            configured_pkg = data.get('official_package') or data.get('official_source_dir')
+            found = find_official_character_source(
+                data_root,
+                internal=internal,
+                actor=str(out['id']),
+                resource_root=res_root,
+                configured_dir=configured_pkg,
+                prefab=full_prefab,
+            )
+            out['official_package'] = str(
+                found
+                if found is not None
+                else _official_path_for(data_root, internal, configured_pkg, prefab=full_prefab)
+            )
             return out
-        # Fallback: legacy path like config/zhuangfangyi.json -> lookup stem in registry
         raw = p.stem
 
     needle = raw.lower()
     roster = list_characters(root)
     for entry in roster:
-        if needle in (entry['id'].lower(), entry['internal'].lower(), entry['display_name'].lower()):
+        if needle in (
+            entry['id'].lower(),
+            entry['internal'].lower(),
+            entry['display_name'].lower(),
+        ):
             return dict(entry)
     for entry in roster:
         if needle in entry.get('aliases', []):
             return dict(entry)
-    raise FileNotFoundError(f'Unknown character {name_or_path!r}; not found in config/characters.json or local .eff sources')
+    raise FileNotFoundError(
+        f'Unknown target {name_or_path!r}; not found in config/characters.json or local .eff sources'
+    )
 
 
 def mod_stem(mod_dir: Path) -> str:
-    return re.sub(r'\s+', '_', Path(mod_dir).resolve().name).strip('_') or 'mod'
+    """Compute a clean output package stem, inheriting parent names over numeric/generic leaves."""
+    chosen = meaningful_efmi_mod_name(Path(mod_dir))
+    return re.sub(r'\s+', '_', chosen).strip('_') or 'mod'
 
 
 def mod_profile_path(root: Path | None, mod_dir: Path) -> Path:
@@ -220,16 +489,13 @@ def mod_profile_path(root: Path | None, mod_dir: Path) -> Path:
     return data_root / 'work' / 'mod-profiles' / f'{mod_stem(mod_dir)}.json'
 
 
-def load_mod_profile(root: Path | None, mod_dir: Path, explicit_profile: str | None = None) -> tuple[dict[str, Any], Path | None]:
-    """Load per-mod overrides (never shared across different mods of the same character).
-
-    Search order:
-    1. Explicit ``--profile`` JSON path
-    2. ``<mod_dir>/efmi2eff.json`` (travels with the mod)
-    3. ``work/mod-profiles/<mod_stem>.json`` (GUI-saved per-mod overrides)
-    4. ``config/mod-profiles/<mod_stem>.json`` (repo-shipped sample mod profiles)
-    """
-    res_root, data_root = _split_roots(root)
+def load_mod_profile(
+    root: Path | None,
+    mod_dir: Path,
+    explicit_profile: str | None = None,
+) -> tuple[dict[str, Any], Path | None]:
+    """Load per-mod overrides (never shared across different mods of the same target)."""
+    res_root, _data_root = _split_roots(root)
     mod_dir = Path(mod_dir).resolve()
     candidates: list[Path] = []
     if explicit_profile:
@@ -242,7 +508,6 @@ def load_mod_profile(root: Path | None, mod_dir: Path, explicit_profile: str | N
     ])
     merged: dict[str, Any] = {}
     chosen: Path | None = None
-    # Merge lowest-priority shipped profile first, then user/mod-local overrides on top
     for path in reversed(candidates):
         if path.is_file():
             try:
@@ -287,7 +552,14 @@ def _official_lod0_index_counts(eff_dir: Path) -> set[int]:
     meshes_dir = eff_dir / 'meshes'
     if not meshes_dir.is_dir():
         return counts
-    for mp in meshes_dir.glob('*_lod0*.mesh'):
+    is_weapon = eff_dir.name.lower().startswith('wpn_')
+    pattern = '*.mesh' if is_weapon else '*_lod0*.mesh'
+    for mp in meshes_dir.glob(pattern):
+        low_name = mp.name.lower()
+        if 'shadow' in low_name or 'vfx' in low_name or 'vxf' in low_name:
+            continue
+        if is_weapon and '_lod3' in low_name:
+            continue
         try:
             with mp.open('rb') as f:
                 if f.read(8) != b'EFFMESH\x00':
@@ -297,7 +569,6 @@ def _official_lod0_index_counts(eff_dir: Path) -> set[int]:
                 _read_varint_str(f)  # source
                 _read_varint_str(f)  # name
                 f.seek(4, 1)  # vertex_count
-                # Skip 12 float arrays: vertices, normals, tangents, colors, uv0..uv7
                 for _ in range(12):
                     raw = f.read(4)
                     if len(raw) < 4:
@@ -328,7 +599,55 @@ def _official_lod0_index_counts(eff_dir: Path) -> set[int]:
     return counts
 
 
+def _official_live_ib_hashes(eff_dir: Path) -> set[str]:
+    """Compute live DirectX R16/R32 CRC32C IB hashes from an unpacked ``.eff`` package."""
+    hashes: set[str] = set()
+    meshes_dir = eff_dir / 'meshes'
+    if not meshes_dir.is_dir():
+        return hashes
+    try:
+        from studio.pipeline.efmi.texture_hash import crc32c_append
+    except ImportError:
+        return hashes
+    is_weapon = eff_dir.name.lower().startswith('wpn_')
+    pattern = '*.mesh' if is_weapon else '*_lod0*.mesh'
+    for mp in meshes_dir.glob(pattern):
+        if 'shadow' in mp.name.lower():
+            continue
+        try:
+            with mp.open('rb') as f:
+                if f.read(8) != b'EFFMESH\x00':
+                    continue
+                f.seek(4, 1)
+                for _ in range(3):
+                    _read_varint_str(f)
+                f.seek(4, 1)
+                for _ in range(12):
+                    raw = f.read(4)
+                    if len(raw) < 4:
+                        raise ValueError('EOF')
+                    n = struct.unpack('<i', raw)[0]
+                    if n > 0:
+                        f.seek(n * 4, 1)
+                raw = f.read(4)
+                if len(raw) < 4:
+                    continue
+                icount = struct.unpack('<i', raw)[0]
+                if icount <= 0:
+                    continue
+                raw32 = f.read(icount * 4)
+                if len(raw32) < icount * 4:
+                    continue
+                idx = struct.unpack(f'<{icount}I', raw32)
+                raw_ib = struct.pack(f'<{icount}H', *idx) if max(idx, default=0) < 65536 else raw32
+                hashes.add(f'{crc32c_append(0, raw_ib):08x}')
+        except (OSError, ValueError, struct.error):
+            continue
+    return hashes
+
+
 _FINGERPRINT_CACHE: dict[str, set[int]] = {}
+_LIVE_HASH_CACHE: dict[str, set[str]] = {}
 _STATIC_FP_CACHE: dict[str, dict[str, tuple[frozenset[str], frozenset[int]]]] = {}
 
 _AUX_INI_STEMS = frozenset({
@@ -349,6 +668,7 @@ _GENERIC_PARENT_NAMES = frozenset({
     'mods',
     'mod_library',
     'downloads',
+    'telegram desktop',
     'work',
     'inputs',
     'outputs',
@@ -356,10 +676,14 @@ _GENERIC_PARENT_NAMES = frozenset({
 })
 _ASCII_ALIAS_RE = re.compile(r'^[a-z0-9_ \-]+$')
 _IB_HASH_RE = re.compile(r'^\s*hash\s*=\s*([0-9a-fA-F]{8})\b', re.MULTILINE | re.IGNORECASE)
+_REPLACE_PATTERN_RE = re.compile(
+    r'^(?P<target>.+?)(?:替换|替換|改|->|→|\s+to\s+)(?P<skin>.+)$',
+    re.IGNORECASE,
+)
 
 
 def _load_static_fingerprints(res_root: Path) -> dict[str, tuple[frozenset[str], frozenset[int]]]:
-    """Load precomputed IB-hash and LOD0 index-count fingerprints from config/character_fingerprints.json."""
+    """Load precomputed IB-hash and index-count fingerprints from character_fingerprints.json."""
     key = str(res_root.resolve())
     cached = _STATIC_FP_CACHE.get(key)
     if cached is not None:
@@ -374,8 +698,16 @@ def _load_static_fingerprints(res_root: Path) -> dict[str, tuple[frozenset[str],
                 for internal, payload in chars.items():
                     if not isinstance(payload, dict):
                         continue
-                    hashes = frozenset(str(h).lower() for h in (payload.get('ib_hashes') or ()) if len(str(h)) == 8)
-                    counts = frozenset(int(c) for c in (payload.get('index_counts') or ()) if int(c) >= 100)
+                    hashes = frozenset(
+                        str(h).lower()
+                        for h in (payload.get('ib_hashes') or ())
+                        if len(str(h)) == 8
+                    )
+                    counts = frozenset(
+                        int(c)
+                        for c in (payload.get('index_counts') or ())
+                        if int(c) >= 100
+                    )
                     out[str(internal).lower()] = (hashes, counts)
         except (OSError, ValueError, TypeError):
             pass
@@ -390,33 +722,87 @@ def _alias_matches(alias: str, raw_texts: list[str], compact_texts: list[str]) -
         return False
     is_ascii = bool(_ASCII_ALIAS_RE.fullmatch(alias_low))
     if is_ascii:
-        # Word/token boundary match prevents 'rossi' matching 'CrossIBClassifier',
-        # 'si' matching 'version'/'classic', and 'lx' matching 'llx4'.
         pattern = re.compile(r'(?<![a-z0-9])' + re.escape(alias_low) + r'(?![a-z0-9])')
         if any(pattern.search(text) for text in raw_texts):
             return True
         compact_alias = re.sub(r'[\s_\-]+', '', alias_low)
-        # Allow separator-collapsed matching only for unambiguous >= 5-char ASCII aliases
-        # (so 'Zhuang Fangyi' matches 'zhuangfangyi' and 'NEUROLINKFANGYI' matches 'fangyi').
         if len(compact_alias) >= 5:
             if any(compact_alias in text for text in compact_texts):
                 return True
         return False
-    # CJK / Hangul / non-ASCII aliases
     return any(alias_low in text for text in raw_texts)
 
 
-def auto_detect_character(root: Path | None, mod_dir: Path, parsed: Any = None) -> tuple[str | None, str]:
-    """Detect the target character for a mod by IB-hash / index-count fingerprints or safe alias match.
+def _collect_mod_name_texts(mod_dir: Path, inis: list[Path]) -> tuple[list[str], list[str], list[str]]:
+    """Collect ``(priority_target_texts, raw_texts, compact_texts)`` for safe alias matching."""
+    raw_texts = [mod_dir.name.lower()]
+    parent = mod_dir.parent
+    if parent != mod_dir and parent.name.lower() not in _GENERIC_PARENT_NAMES:
+        raw_texts.append(parent.name.lower())
+    for ini in inis[:6]:
+        stem = ini.stem.lower()
+        if stem not in _AUX_INI_STEMS:
+            raw_texts.append(stem)
 
-    Returns ``(character_id, reason)``.
+    priority_targets: list[str] = []
+    for text in raw_texts:
+        m = _REPLACE_PATTERN_RE.match(text)
+        if m:
+            prefix = m.group('target').strip()
+            if len(prefix) >= 2:
+                priority_targets.append(prefix)
+
+    compact_texts = [re.sub(r'[\s_\-]+', '', t) for t in raw_texts]
+    return priority_targets, raw_texts, compact_texts
+
+
+def _pick_best_alias(
+    candidates: list[dict[str, Any]],
+    priority_targets: list[str],
+    raw_texts: list[str],
+    compact_texts: list[str],
+) -> tuple[str, str] | None:
+    """Return ``(id, matched_alias)`` for the strongest alias match among ``candidates``."""
+    if priority_targets:
+        prio_compact = [re.sub(r'[\s_\-]+', '', t) for t in priority_targets]
+        best_prio: tuple[int, str, str] | None = None
+        for entry in candidates:
+            for alias in entry.get('aliases', []):
+                if len(alias) >= 2 and _alias_matches(alias, priority_targets, prio_compact):
+                    if best_prio is None or len(alias) > best_prio[0]:
+                        best_prio = (len(alias), entry['id'], alias)
+        if best_prio is not None:
+            return best_prio[1], best_prio[2]
+
+    best_alias: tuple[int, str, str] | None = None
+    for entry in candidates:
+        for alias in entry.get('aliases', []):
+            if len(alias) < 2:
+                continue
+            if _alias_matches(alias, raw_texts, compact_texts):
+                score = len(alias)
+                if best_alias is None or score > best_alias[0]:
+                    best_alias = (score, entry['id'], alias)
+    if best_alias is not None:
+        return best_alias[1], best_alias[2]
+    return None
+
+
+def auto_detect_character(
+    root: Path | None,
+    mod_dir: Path,
+    parsed: Any = None,
+) -> tuple[str | None, str]:
+    """Detect the target character or weapon for a mod by mesh fingerprints or alias match.
+
+    Returns ``(target_id, reason)``.
     """
     res_root, _data_root = _split_roots(root)
     mod_dir = Path(mod_dir).resolve()
     roster = list_characters(root)
+    by_id = {entry['id']: entry for entry in roster}
     static_fps = _load_static_fingerprints(res_root)
 
-    # Collect IB hashes and match_index_count values from parsed mod or top-level INIs
     mod_hashes: set[str] = set()
     mod_counts: set[int] = set()
     inis = sorted(mod_dir.glob('*.ini'), key=lambda p: p.name.lower())
@@ -433,6 +819,10 @@ def auto_detect_character(root: Path | None, mod_dir: Path, parsed: Any = None) 
             try:
                 txt = Path(ini_path).read_text(encoding='utf-8', errors='replace')
                 mod_hashes.update(m.lower() for m in _IB_HASH_RE.findall(txt))
+                for m in re.finditer(r'match_index_count\s*=\s*(\d+)', txt, re.IGNORECASE):
+                    val = int(m.group(1))
+                    if val >= 100:
+                        mod_counts.add(val)
             except OSError:
                 pass
     else:
@@ -449,15 +839,26 @@ def auto_detect_character(root: Path | None, mod_dir: Path, parsed: Any = None) 
                 if val >= 100:
                     mod_counts.add(val)
 
-    # 1 & 2. Exact EFMI IB-hash and LOD0 index-count fingerprint matching
-    #        (works even before any official .eff is unpacked).
+    priority_targets, raw_texts, compact_texts = _collect_mod_name_texts(mod_dir, inis)
+
+    # 1 & 2. Exact EFMI IB-hash and LOD index-count fingerprint matching.
     hash_scores: list[tuple[int, str]] = []
-    if mod_hashes and static_fps:
+    if mod_hashes:
         for entry in roster:
-            fp_hashes, _ = static_fps.get(entry['internal'].lower(), (frozenset(), frozenset()))
-            if not fp_hashes:
+            fp_hashes_set: set[str] = set()
+            static_h, _ = static_fps.get(entry['internal'].lower(), (frozenset(), frozenset()))
+            if static_h:
+                fp_hashes_set.update(static_h)
+            elif entry.get('has_source'):
+                eff_str = entry['official_package']
+                live_h = _LIVE_HASH_CACHE.get(eff_str)
+                if live_h is None:
+                    live_h = _official_live_ib_hashes(Path(eff_str))
+                    _LIVE_HASH_CACHE[eff_str] = live_h
+                fp_hashes_set.update(live_h)
+            if not fp_hashes_set:
                 continue
-            hits = len(mod_hashes & fp_hashes)
+            hits = len(mod_hashes & fp_hashes_set)
             if hits > 0:
                 hash_scores.append((hits, entry['id']))
         hash_scores.sort(key=lambda item: item[0], reverse=True)
@@ -483,13 +884,32 @@ def auto_detect_character(root: Path | None, mod_dir: Path, parsed: Any = None) 
                 count_scores.append((hits, entry['id']))
         count_scores.sort(key=lambda item: item[0], reverse=True)
 
-    best_hash = hash_scores[0] if (hash_scores and hash_scores[0][0] >= 2 and (len(hash_scores) == 1 or hash_scores[0][0] > hash_scores[1][0] or hash_scores[0][0] >= 3)) else None
-    best_count = count_scores[0] if (count_scores and count_scores[0][0] >= 2 and (len(count_scores) == 1 or count_scores[0][0] > count_scores[1][0] or count_scores[0][0] >= 3)) else None
+    def _select_top_score(scores: list[tuple[int, str]], *, allow_unique_single: bool) -> tuple[int, str] | None:
+        if not scores:
+            return None
+        top_hits = scores[0][0]
+        if top_hits == 1:
+            if allow_unique_single and len(scores) == 1:
+                return scores[0]
+            return None
+        if len(scores) > 1 and top_hits == scores[1][0]:
+            tied_entries = [by_id[cid] for h, cid in scores if h == top_hits and cid in by_id]
+            tie_break = _pick_best_alias(tied_entries, priority_targets, raw_texts, compact_texts)
+            if tie_break is not None:
+                return top_hits, tie_break[0]
+            if top_hits < 3:
+                return None
+        return scores[0]
 
-    # Prefer IB-hash fingerprint when decisive, unless a variant without static
-    # IB hashes (e.g. zhuangfangyi_ult) achieves a clearly stronger index-count match.
+    best_hash = _select_top_score(hash_scores, allow_unique_single=True)
+    best_count = _select_top_score(count_scores, allow_unique_single=False)
+
     if best_hash and best_count:
-        if best_count[1] != best_hash[1] and best_count[0] >= best_hash[0] + 2 and best_count[0] >= 5:
+        if (
+            best_count[1] != best_hash[1]
+            and best_count[0] >= best_hash[0] + 2
+            and best_count[0] >= 5
+        ):
             return best_count[1], tr('characters.detect.mesh_fingerprint', count=best_count[0])
         return best_hash[1], tr('characters.detect.mesh_fingerprint', count=best_hash[0])
     if best_hash:
@@ -497,26 +917,8 @@ def auto_detect_character(root: Path | None, mod_dir: Path, parsed: Any = None) 
     if best_count:
         return best_count[1], tr('characters.detect.mesh_fingerprint', count=best_count[0])
 
-    # 3. Safe normalized + word-boundary keyword match against folder name, parent wrapper, and main INI stems
-    raw_texts = [mod_dir.name.lower()]
-    parent = mod_dir.parent
-    if parent != mod_dir and parent.name.lower() not in _GENERIC_PARENT_NAMES:
-        raw_texts.append(parent.name.lower())
-    for ini in inis[:6]:
-        stem = ini.stem.lower()
-        if stem not in _AUX_INI_STEMS:
-            raw_texts.append(stem)
-    compact_texts = [re.sub(r'[\s_\-]+', '', t) for t in raw_texts]
-
-    best_alias: tuple[int, str, str] | None = None
-    for entry in roster:
-        for alias in entry.get('aliases', []):
-            if len(alias) < 2:
-                continue
-            if _alias_matches(alias, raw_texts, compact_texts):
-                score = len(alias)
-                if best_alias is None or score > best_alias[0]:
-                    best_alias = (score, entry['id'], alias)
-    if best_alias:
-        return best_alias[1], tr('characters.detect.name_match', alias=best_alias[2])
+    # 3. Safe normalized + word-boundary keyword match against folder name, parent, and INI stems.
+    matched = _pick_best_alias(roster, priority_targets, raw_texts, compact_texts)
+    if matched is not None:
+        return matched[0], tr('characters.detect.name_match', alias=matched[1])
     return None, ''

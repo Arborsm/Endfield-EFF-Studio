@@ -1,4 +1,4 @@
-"""Official ``.eff`` character source generation and AnimeStudio index verification."""
+"""Official ``.eff`` character and weapon source generation and AnimeStudio index verification."""
 from __future__ import annotations
 
 import json
@@ -10,11 +10,15 @@ import time
 from typing import Any
 
 from studio import platform_compat as pc
+from studio.core.settings import load_settings
 from studio.core.source_versions import write_source_info
 from studio.deps.progress import emit_progress
+from studio.deps.resolver import DependencyResolver
 from studio.deps.resolver import run_index_update_streamed
 from studio.i18n import tr
-from studio.paths import app_root, data_root, resolve_deps_dir
+from studio.paths import app_root
+from studio.paths import data_root
+from studio.paths import resolve_deps_dir
 
 INDEX_VERIFY_TTL_SECONDS = 24 * 3600.0
 _INDEX_VERIFY_TTL_SECONDS = INDEX_VERIFY_TTL_SECONDS
@@ -183,8 +187,8 @@ _record_index_verified = record_index_verified
 
 
 def generate_eff_source(
-    animestudio: Path | str,
-    game: Path | str,
+    animestudio: Path | str | None,
+    game: Path | str | None,
     prefab: str,
     target: Path | str,
     work: Path | str,
@@ -196,19 +200,20 @@ def generate_eff_source(
     *,
     root: Path | None = None,
 ) -> Path:
-    """Generate one unpacked official ``.eff`` source package with AnimeStudio."""
+    """Generate one unpacked official ``.eff`` source package (character or weapon) with AnimeStudio."""
     res_root = root or app_root()
+    d_root = data_root()
     log_path = Path(log)
     target_path = Path(target).resolve()
     if (target_path / 'mod.ini').is_file() and not regenerate:
         print('[source] existing', target_path, flush=True)
         return target_path
     if not regenerate and not dry:
-        from studio.core.official_sources import (
-            is_valid_official_package,
-            legacy_hashed_package_path,
-        )
-        legacy = legacy_hashed_package_path(data_root(), prefab)
+        from studio.core.official_sources import find_official_character_source
+        from studio.core.official_sources import is_valid_official_package
+        from studio.core.official_sources import legacy_hashed_package_path
+
+        legacy = legacy_hashed_package_path(d_root, prefab).resolve()
         if legacy != target_path and is_valid_official_package(legacy):
             try:
                 target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -220,10 +225,43 @@ def generate_eff_source(
                 return target_path
             except OSError:
                 pass
+
+        existing_alt = find_official_character_source(
+            d_root,
+            internal=Path(prefab).stem.removesuffix('_postmodel'),
+            resource_root=res_root,
+            prefab=prefab,
+        )
+        if existing_alt is not None and existing_alt.resolve() != target_path:
+            try:
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(existing_alt, target_path)
+                write_source_info(target_path, prefab)
+                print('[source] adopted existing unpacked official source:', existing_alt, flush=True)
+                return target_path
+            except OSError:
+                return existing_alt.resolve()
+
     if target_path.exists() and not regenerate:
         raise RuntimeError(
             f'source target exists but is not a valid unpacked .eff directory: {target_path}'
         )
+
+    active_resolver = resolver or DependencyResolver(
+        d_root, interactive=False, allow_download=False
+    )
+    saved_cfg = load_settings()
+    if not animestudio or not str(animestudio).strip():
+        if dry:
+            animestudio = Path('AnimeStudio.GUI.exe')
+        else:
+            animestudio = active_resolver.resolve_animestudio(saved_cfg.get('animestudio_path'))
+    if not game or not str(game).strip():
+        if dry:
+            game = Path('Endfield')
+        else:
+            game = active_resolver.resolve_game_dir(configured=saved_cfg.get('game_dir'))
+
     stem = Path(prefab).stem
     staging = Path(work).resolve() / 'source-generation' / stem
     ws_path = (
@@ -231,11 +269,8 @@ def generate_eff_source(
         if workspace
         else (resolve_deps_dir() / 'animestudio-workspace').resolve()
     )
-    expected = (
-        staging
-        / 'assets/beyond/dynamicassets/gameplay/actors/postmodels/characters'
-        / (stem + '.eff')
-    )
+    rel_prefab_eff = Path(str(prefab).replace('\\', '/').lstrip('/')).with_suffix('.eff')
+    expected = staging / rel_prefab_eff
     if staging.exists() and not dry:
         shutil.rmtree(staging)
 
@@ -335,7 +370,19 @@ def generate_eff_source(
     if dry:
         return target_path
     try:
-        if not (expected / 'mod.ini').is_file():
+        produced = expected
+        if not (produced / 'mod.ini').is_file() and staging.is_dir():
+            match = next(
+                (
+                    ini.parent
+                    for ini in sorted(staging.rglob('mod.ini'))
+                    if ini.parent.name.lower() == f'{stem.lower()}.eff'
+                ),
+                None,
+            )
+            if match is not None:
+                produced = match
+        if not (produced / 'mod.ini').is_file():
             raise RuntimeError(
                 f'AnimeStudio did not produce expected source package: {expected}'
             )
@@ -346,7 +393,7 @@ def generate_eff_source(
             )
             shutil.move(str(target_path), str(backup))
             print('[source] previous source moved to', backup, flush=True)
-        shutil.move(str(expected), str(target_path))
+        shutil.move(str(produced), str(target_path))
         try:
             write_source_info(target_path, prefab)
         except OSError as exc:

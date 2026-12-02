@@ -188,7 +188,13 @@ def summarize_export_health(pkg_dir: Path, logs_dir: Path | None = None) -> dict
         has_physics = bool(
             re.search(r'^\[ResourcePhysics[^\]]*\]', ini_txt, re.MULTILINE | re.IGNORECASE)
         )
-    meshes = sum(1 for _ in pkg_dir.rglob('*.mesh'))
+    mesh_files: set[Path] = {p.resolve() for p in pkg_dir.rglob('*.mesh') if p.is_file()}
+    meshes_subdir = pkg_dir / 'meshes'
+    if meshes_subdir.is_dir():
+        mesh_files.update(
+            p.resolve() for p in meshes_subdir.rglob('*.effres') if p.is_file()
+        )
+    meshes = len(mesh_files)
     textures = sum(
         1
         for p in pkg_dir.rglob('*')

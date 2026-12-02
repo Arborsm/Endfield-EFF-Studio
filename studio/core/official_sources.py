@@ -1,10 +1,4 @@
-"""Single source of truth for unpacked official EFF packages.
-
-Historically the converter/mod-viewer looked under ``inputs/eff-character-sources``
-while the official model viewer exported into ``work/viewer-official/<sha256>``.
-That split caused duplicate ~200 MB unpacks of the same character and prevented
-mod base-parts / toon-texture completion from finding characters already unpacked
-by the official viewer.
+"""Single source of truth for unpacked official EFF character, companion, and weapon packages.
 
 Canonical layout:
 - Character postmodels and character ability entities (e.g. ``chr_*``,
@@ -14,9 +8,10 @@ Canonical layout:
 - Non-character prefabs (weapons, props, generic enemies, facilities) live
   under ``<data_root>/work/viewer-official/<sha256[:20]>/<stem>.eff``.
 
-Lookups always check the canonical location first and transparently fall back
-to any legacy ``work/viewer-official/<hash>/<stem>.eff`` copy so previously
-unpacked assets are immediately reusable without re-unpacking.
+Lookups check explicit ``official_source_dir`` / ``official_package`` overrides,
+the canonical directory, ``work/viewer-official/<hash>/<stem>.eff``, and legacy
+``inputs/eff-source/**/<stem>.eff`` trees so previously unpacked assets are
+reused immediately without redundant AnimeStudio runs.
 """
 from __future__ import annotations
 
@@ -29,9 +24,6 @@ CHARACTER_PREFAB_PREFIXES = (
 )
 CHARACTER_ENEMY_STEMS = frozenset({'eny_0134_jsspsi_postmodel'})
 
-# Exclude low-LOD variants and transient combat/ultimate projectile clones from
-# persistent companion entity discovery (e.g. keep ardelia_sheep_postmodel while
-# skipping ardelia_sheep_low_postmodel, ardelia_ult_sheep_postmodel, zhuangfy_ult_mirror).
 _NON_COMPANION_ABILITY_TOKENS = (
     '_low_postmodel',
     '_ult_',
@@ -63,11 +55,13 @@ def is_companion_ability_stem(stem: str) -> bool:
 
 
 def legacy_hashed_package_path(root: Path, prefab: str) -> Path:
+    """Return the hashed ``work/viewer-official`` path for ``prefab``."""
     digest = hashlib.sha256(prefab.encode('utf-8')).hexdigest()[:20]
     return Path(root) / 'work' / 'viewer-official' / digest / (Path(prefab).stem + '.eff')
 
 
 def is_character_source_prefab(prefab: str) -> bool:
+    """Return True if ``prefab`` belongs in ``inputs/eff-character-sources``."""
     norm = str(prefab or '').replace('\\', '/').lower()
     stem = Path(norm).stem
     if norm.startswith(CHARACTER_PREFAB_PREFIXES):
@@ -87,7 +81,19 @@ def canonical_package_path(root: Path, prefab: str) -> Path:
 
 
 def is_valid_official_package(path: Path | None) -> bool:
+    """Return True if ``path`` is an unpacked official EFF directory with ``mod.ini``."""
     return bool(path and path.is_dir() and (path / 'mod.ini').is_file())
+
+
+def _distinct_roots(data_root: Path, resource_root: Path | None = None) -> list[Path]:
+    roots = [Path(data_root)]
+    if resource_root is not None:
+        try:
+            if Path(resource_root).resolve() != Path(data_root).resolve():
+                roots.append(Path(resource_root))
+        except OSError:
+            roots.append(Path(resource_root))
+    return roots
 
 
 def iter_official_source_dirs(
@@ -107,23 +113,25 @@ def iter_official_source_dirs(
             seen.add(key)
             found.append(resolved)
 
-    roots = [Path(data_root) / 'inputs' / 'eff-character-sources']
-    if resource_root and Path(resource_root).resolve() != Path(data_root).resolve():
-        roots.append(Path(resource_root) / 'inputs' / 'eff-character-sources')
+    all_roots = _distinct_roots(data_root, resource_root)
 
-    for base in roots:
-        if not base.is_dir():
-            continue
-        try:
-            children = sorted(base.iterdir(), key=lambda p: p.name.lower())
-        except OSError:
-            continue
-        for child in children:
-            if child.is_dir() and child.name.lower().endswith('.eff'):
-                _add(child)
+    for r in all_roots:
+        for sub in ('inputs/eff-character-sources', 'inputs/eff-weapon-sources'):
+            base = r / sub
+            if not base.is_dir():
+                continue
+            try:
+                children = sorted(base.iterdir(), key=lambda p: p.name.lower())
+            except OSError:
+                continue
+            for child in children:
+                if child.is_dir() and child.name.lower().endswith('.eff'):
+                    _add(child)
 
-    legacy_root = Path(data_root) / 'work' / 'viewer-official'
-    if legacy_root.is_dir():
+    for r in all_roots:
+        legacy_root = r / 'work' / 'viewer-official'
+        if not legacy_root.is_dir():
+            continue
         try:
             buckets = sorted(legacy_root.iterdir(), key=lambda p: p.name.lower())
         except OSError:
@@ -138,6 +146,22 @@ def iter_official_source_dirs(
             except OSError:
                 continue
 
+    for r in all_roots:
+        eff_src = r / 'inputs' / 'eff-source'
+        if not eff_src.is_dir():
+            continue
+        try:
+            for child in sorted(eff_src.iterdir(), key=lambda p: p.name.lower()):
+                if child.is_dir():
+                    _add(child)
+            assets_tree = eff_src / 'assets'
+            if assets_tree.is_dir():
+                for ini in sorted(assets_tree.rglob('mod.ini')):
+                    if ini.parent.name.lower().endswith('.eff'):
+                        _add(ini.parent)
+        except OSError:
+            continue
+
     return found
 
 
@@ -148,61 +172,116 @@ def find_official_character_source(
     actor: str = '',
     resource_root: Path | None = None,
     require_textures: bool = False,
+    configured_dir: str | Path | None = None,
+    prefab: str = '',
 ) -> Path | None:
-    """Locate an unpacked official character package across canonical and legacy caches."""
+    """Locate an unpacked official character, companion, or weapon package."""
     internal_clean = str(internal or '').strip()
     actor_clean = str(actor or '').strip().lower()
+    prefab_clean = str(prefab or '').strip().replace('\\', '/')
+    all_roots = _distinct_roots(data_root, resource_root)
 
     def _ok(path: Path) -> bool:
         if require_textures:
-            return path.is_dir() and (path / 'textures').is_dir()
+            return path.is_dir() and (path / 'textures').is_dir() and (path / 'mod.ini').is_file()
         return is_valid_official_package(path)
 
-    bases = [Path(data_root) / 'inputs' / 'eff-character-sources']
-    if resource_root and Path(resource_root).resolve() != Path(data_root).resolve():
-        bases.append(Path(resource_root) / 'inputs' / 'eff-character-sources')
-
-    # 1. Exact stem match in canonical directory
-    stems: list[str] = []
-    if internal_clean:
-        stems.append(internal_clean if internal_clean.endswith('_postmodel') else f'{internal_clean}_postmodel')
-        stems.append(internal_clean)
-
-    for base in bases:
-        if not base.is_dir():
-            continue
-        for stem in stems:
-            cand = base / f'{stem}.eff'
+    # 0. Explicit configured directory (e.g. CharacterRecord.official_source_dir).
+    if configured_dir:
+        raw_cfg = Path(str(configured_dir).strip())
+        cfg_cands = [raw_cfg] if raw_cfg.is_absolute() else [r / raw_cfg for r in all_roots]
+        for cand in cfg_cands:
             if _ok(cand):
                 return cand.resolve()
 
-    # 2. Exact stem match in legacy work/viewer-official/<hash>/<stem>.eff
-    legacy_root = Path(data_root) / 'work' / 'viewer-official'
-    if legacy_root.is_dir() and stems:
-        for stem in stems:
-            for cand in sorted(legacy_root.glob(f'*/{stem}.eff')):
+    # Build candidate stems (supports chr_*_postmodel, eny_*_postmodel, and wpn_*).
+    stems: list[str] = []
+    if prefab_clean:
+        p_stem = Path(prefab_clean).stem
+        if p_stem and p_stem not in stems:
+            stems.append(p_stem)
+    if internal_clean:
+        if not internal_clean.lower().startswith('wpn_'):
+            post_stem = (
+                internal_clean
+                if internal_clean.endswith('_postmodel')
+                else f'{internal_clean}_postmodel'
+            )
+            if post_stem not in stems:
+                stems.append(post_stem)
+        if internal_clean not in stems:
+            stems.append(internal_clean)
+
+    # 1. Exact stem match in canonical directories.
+    for r in all_roots:
+        for sub in ('inputs/eff-character-sources', 'inputs/eff-weapon-sources'):
+            base = r / sub
+            if not base.is_dir():
+                continue
+            for stem in stems:
+                cand = base / f'{stem}.eff'
                 if _ok(cand):
                     return cand.resolve()
 
-    # 3. Actor glob fallback across canonical then legacy directories
+    # 2. Hashed viewer-official path (O(1) when prefab is known, then glob fallback).
+    if prefab_clean:
+        for r in all_roots:
+            hashed = legacy_hashed_package_path(r, prefab_clean)
+            if _ok(hashed):
+                return hashed.resolve()
+    for r in all_roots:
+        legacy_root = r / 'work' / 'viewer-official'
+        if legacy_root.is_dir() and stems:
+            for stem in stems:
+                for cand in sorted(legacy_root.glob(f'*/{stem}.eff')):
+                    if _ok(cand):
+                        return cand.resolve()
+
+    # 3. Legacy inputs/eff-source trees (both direct folders and unpacked VFS paths).
+    for r in all_roots:
+        eff_src = r / 'inputs' / 'eff-source'
+        if not eff_src.is_dir():
+            continue
+        if prefab_clean:
+            vfs_cand = eff_src / Path(prefab_clean.lstrip('/')).with_suffix('.eff')
+            if _ok(vfs_cand):
+                return vfs_cand.resolve()
+        for stem in stems:
+            for direct in (eff_src / f'{stem}.eff', eff_src / stem):
+                if _ok(direct):
+                    return direct.resolve()
+        if actor_clean:
+            for direct in (eff_src / f'{actor_clean}-official', eff_src / actor_clean):
+                if _ok(direct):
+                    return direct.resolve()
+        assets_tree = eff_src / 'assets'
+        if assets_tree.is_dir() and stems:
+            wanted_names = {f'{s.lower()}.eff' for s in stems}
+            for ini in sorted(assets_tree.rglob('mod.ini')):
+                if ini.parent.name.lower() in wanted_names and _ok(ini.parent):
+                    return ini.parent.resolve()
+
+    # 4. Actor glob fallback across canonical and legacy viewer directories.
     if actor_clean:
         patterns = (
             f'chr_*_{actor_clean}_postmodel.eff',
             f'chr_*_{actor_clean}*_postmodel.eff',
             f'chr_*_{actor_clean}*.eff',
+            f'{actor_clean}.eff',
         )
-        for base in bases:
-            if not base.is_dir():
-                continue
-            for pat in patterns:
-                for cand in sorted(base.glob(pat)):
-                    if _ok(cand):
-                        return cand.resolve()
-        if legacy_root.is_dir():
-            for pat in patterns:
-                for cand in sorted(legacy_root.glob(f'*/{pat}')):
-                    if _ok(cand):
-                        return cand.resolve()
+        for r in all_roots:
+            base = r / 'inputs' / 'eff-character-sources'
+            if base.is_dir():
+                for pat in patterns:
+                    for cand in sorted(base.glob(pat)):
+                        if _ok(cand):
+                            return cand.resolve()
+            legacy_root = r / 'work' / 'viewer-official'
+            if legacy_root.is_dir():
+                for pat in patterns:
+                    for cand in sorted(legacy_root.glob(f'*/{pat}')):
+                        if _ok(cand):
+                            return cand.resolve()
 
     return None
 
@@ -221,13 +300,12 @@ def find_official_companions(
         f'abilityentity_chr_*_{actor_clean}_*_postmodel.eff',
         f'abilityentity_*_{actor_clean}_*_postmodel.eff',
     )
-    bases = [Path(data_root) / 'inputs' / 'eff-character-sources']
-    if resource_root and Path(resource_root).resolve() != Path(data_root).resolve():
-        bases.append(Path(resource_root) / 'inputs' / 'eff-character-sources')
+    all_roots = _distinct_roots(data_root, resource_root)
 
     results: list[Path] = []
     seen_names: set[str] = set()
-    for base in bases:
+    for r in all_roots:
+        base = r / 'inputs' / 'eff-character-sources'
         if not base.is_dir():
             continue
         for pat in patterns:
@@ -240,8 +318,10 @@ def find_official_companions(
                     seen_names.add(cand.name.casefold())
                     results.append(cand.resolve())
 
-    legacy_root = Path(data_root) / 'work' / 'viewer-official'
-    if legacy_root.is_dir():
+    for r in all_roots:
+        legacy_root = r / 'work' / 'viewer-official'
+        if not legacy_root.is_dir():
+            continue
         for pat in patterns:
             for cand in sorted(legacy_root.glob(f'*/{pat}')):
                 if (

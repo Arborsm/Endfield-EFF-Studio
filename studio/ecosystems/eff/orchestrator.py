@@ -9,38 +9,37 @@ from pathlib import Path
 from typing import Any
 
 from studio import platform_compat as pc
-from studio.core.characters import (
-    PIPELINE_DEFAULTS,
-    auto_detect_character,
-    load_mod_profile,
-    mod_stem,
-    resolve_character,
-)
+from studio.core.characters import PIPELINE_DEFAULTS
+from studio.core.characters import auto_detect_character
+from studio.core.characters import load_mod_profile
+from studio.core.characters import mod_stem
+from studio.core.characters import resolve_character
 from studio.core.export_manifest import write_export_manifest
+from studio.core.official_sources import canonical_package_path
+from studio.core.official_sources import find_official_character_source
 from studio.core.settings import apply_wine_environment
+from studio.core.settings import load_settings
 from studio.core.source_versions import source_stale_reason
 from studio.deps import native_tools
 from studio.deps.constants import ANIMESTUDIO_VERSION
 from studio.deps.progress import emit_progress
 from studio.deps.resolver import DependencyResolver
-from studio.ecosystems.eff.blender_runner import (
-    blender_scripts_root,
-    default_addon_parent,
-    default_blender,
-    normalize_switch_variable,
-    parse_switch_assignments,
-    rel_or_abs,
-)
-from studio.ecosystems.eff.post_export import (
-    bake_diffuse_variants,
-    copy_mod_preview,
-    install_exported_package,
-    summarize_export_health,
-    validate_export_audits,
-)
+from studio.ecosystems.eff.blender_runner import blender_scripts_root
+from studio.ecosystems.eff.blender_runner import default_addon_parent
+from studio.ecosystems.eff.blender_runner import default_blender
+from studio.ecosystems.eff.blender_runner import normalize_switch_variable
+from studio.ecosystems.eff.blender_runner import parse_switch_assignments
+from studio.ecosystems.eff.blender_runner import rel_or_abs
+from studio.ecosystems.eff.post_export import bake_diffuse_variants
+from studio.ecosystems.eff.post_export import copy_mod_preview
+from studio.ecosystems.eff.post_export import install_exported_package
+from studio.ecosystems.eff.post_export import summarize_export_health
+from studio.ecosystems.eff.post_export import validate_export_audits
 from studio.ecosystems.eff.source_gen import generate_eff_source
-from studio.i18n import set_language, tr
-from studio.paths import DATA_ROOT_ENV, export_data_root_env
+from studio.i18n import set_language
+from studio.i18n import tr
+from studio.paths import DATA_ROOT_ENV
+from studio.paths import export_data_root_env
 
 
 def run_conversion(
@@ -130,18 +129,36 @@ def run_conversion(
     prefab = args.prefab or char_info.get('prefab')
     if args.eff:
         eff = rel_or_abs(args.eff).resolve()
-    elif char_info.get('official_package'):
-        eff = Path(char_info['official_package']).resolve()
     else:
-        eff = None
+        existing_eff = (
+            None
+            if args.regenerate_source
+            else find_official_character_source(
+                data_dir,
+                internal=str(char_info.get('internal') or ''),
+                actor=str(char_info.get('id') or ''),
+                resource_root=root,
+                configured_dir=(
+                    char_info.get('official_source_dir')
+                    or char_info.get('official_package')
+                ),
+                prefab=str(prefab or ''),
+            )
+        )
+        if existing_eff is not None:
+            eff = existing_eff.resolve()
+        elif char_info.get('official_package'):
+            eff = Path(char_info['official_package']).resolve()
+        else:
+            eff = None
     if eff is None:
         if not prefab:
             raise SystemExit(
                 'official .eff package is required (--eff, --character, or --prefab)'
             )
-        eff = (
-            data_dir / 'inputs' / 'eff-character-sources' / (Path(prefab).stem + '.eff')
-        ).resolve()
+        eff = canonical_package_path(data_dir, prefab).resolve()
+
+    saved_settings = load_settings()
 
     needs_source = args.regenerate_source or not (eff / 'mod.ini').is_file()
     if not needs_source:
@@ -186,8 +203,13 @@ def run_conversion(
         if args.dry_run:
             print('[dry-run] would generate official source:', eff, 'from', prefab)
         else:
-            animestudio = resolver.resolve_animestudio(args.animestudio)
-            game = resolver.resolve_game_dir(args.game, char_info.get('game'))
+            animestudio = resolver.resolve_animestudio(
+                args.animestudio or saved_settings.get('animestudio_path')
+            )
+            game = resolver.resolve_game_dir(
+                args.game,
+                char_info.get('game') or saved_settings.get('game_dir'),
+            )
             ws = (
                 rel_or_abs(args.animestudio_workspace).resolve()
                 if args.animestudio_workspace

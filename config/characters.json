@@ -6,368 +6,2084 @@
       "display_name": "管理员(男)",
       "internal": "chr_0002_endminm",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0002_endminm_postmodel.prefab",
-      "aliases": ["endminm", "endministrator_m", "管理员男"],
-      "display_names": {"zh-CN": "管理员(男)", "en-US": "Endministrator (M)"}
+      "aliases": [
+        "endminm",
+        "endministrator_m",
+        "管理员男"
+      ],
+      "display_names": {
+        "zh-CN": "管理员(男)",
+        "en-US": "Endministrator (M)"
+      }
     },
     {
       "id": "endminmink",
       "display_name": "管理员(男·墨)",
       "internal": "chr_0002_endminmink",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0002_endminmink_postmodel.prefab",
-      "aliases": ["endminmink"],
-      "display_names": {"zh-CN": "管理员(男·墨)", "en-US": "Endministrator (M · Ink)"}
+      "aliases": [
+        "endminmink"
+      ],
+      "display_names": {
+        "zh-CN": "管理员(男·墨)",
+        "en-US": "Endministrator (M · Ink)"
+      }
     },
     {
       "id": "endminmunmasked",
       "display_name": "管理员(男·无面具)",
       "internal": "chr_0002_endminmunmasked",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0002_endminmunmasked_postmodel.prefab",
-      "aliases": ["endminmunmasked"],
-      "display_names": {"zh-CN": "管理员(男·无面具)", "en-US": "Endministrator (M · Unmasked)"}
+      "aliases": [
+        "endminmunmasked"
+      ],
+      "display_names": {
+        "zh-CN": "管理员(男·无面具)",
+        "en-US": "Endministrator (M · Unmasked)"
+      }
     },
     {
       "id": "endminf",
       "display_name": "管理员(女)",
       "internal": "chr_0003_endminf",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0003_endminf_postmodel.prefab",
-      "aliases": ["endminf", "endministrator_f", "管理员女", "女管"],
-      "display_names": {"zh-CN": "管理员(女)", "en-US": "Endministrator (F)"}
+      "aliases": [
+        "endminf",
+        "endministrator_f",
+        "管理员女",
+        "女管"
+      ],
+      "display_names": {
+        "zh-CN": "管理员(女)",
+        "en-US": "Endministrator (F)"
+      }
     },
     {
       "id": "endminfink",
       "display_name": "管理员(女·墨)",
       "internal": "chr_0003_endminfink",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0003_endminfink_postmodel.prefab",
-      "aliases": ["endminfink"],
-      "display_names": {"zh-CN": "管理员(女·墨)", "en-US": "Endministrator (F · Ink)"}
+      "aliases": [
+        "endminfink"
+      ],
+      "display_names": {
+        "zh-CN": "管理员(女·墨)",
+        "en-US": "Endministrator (F · Ink)"
+      }
     },
     {
       "id": "endminfunmasked",
       "display_name": "管理员(女·无面具)",
       "internal": "chr_0003_endminfunmasked",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0003_endminfunmasked_postmodel.prefab",
-      "aliases": ["endminfunmasked"],
-      "display_names": {"zh-CN": "管理员(女·无面具)", "en-US": "Endministrator (F · Unmasked)"}
+      "aliases": [
+        "endminfunmasked"
+      ],
+      "display_names": {
+        "zh-CN": "管理员(女·无面具)",
+        "en-US": "Endministrator (F · Unmasked)"
+      }
     },
     {
       "id": "perlica",
       "display_name": "佩丽卡",
       "internal": "chr_0004_pelica",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0004_pelica_postmodel.prefab",
-      "aliases": ["pelica", "perlica", "佩丽卡"],
-      "display_names": {"zh-CN": "佩丽卡", "en-US": "Perlica"}
+      "aliases": [
+        "pelica",
+        "perlica",
+        "佩丽卡"
+      ],
+      "display_names": {
+        "zh-CN": "佩丽卡",
+        "en-US": "Perlica"
+      }
     },
     {
       "id": "chen",
       "display_name": "陈千语",
       "internal": "chr_0005_chen",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0005_chen_postmodel.prefab",
-      "aliases": ["chen", "chenqianyu", "陈千语", "小陈"],
-      "display_names": {"zh-CN": "陈千语", "en-US": "Chen Qianyu"}
+      "aliases": [
+        "chen",
+        "chenqianyu",
+        "陈千语",
+        "小陈"
+      ],
+      "display_names": {
+        "zh-CN": "陈千语",
+        "en-US": "Chen Qianyu"
+      }
     },
     {
       "id": "wulfgard",
       "display_name": "狼卫",
       "internal": "chr_0006_wolfgd",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0006_wolfgd_postmodel.prefab",
-      "aliases": ["wolfgd", "wulfgard", "狼卫"],
-      "display_names": {"zh-CN": "狼卫", "en-US": "Wulfgard"}
+      "aliases": [
+        "wolfgd",
+        "wulfgard",
+        "狼卫"
+      ],
+      "display_names": {
+        "zh-CN": "狼卫",
+        "en-US": "Wulfgard"
+      }
     },
     {
       "id": "arclight",
       "display_name": "弧光",
       "internal": "chr_0007_ikut",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0007_ikut_postmodel.prefab",
-      "aliases": ["ikut", "arclight", "弧光"],
-      "display_names": {"zh-CN": "弧光", "en-US": "Arclight"}
+      "aliases": [
+        "ikut",
+        "arclight",
+        "弧光"
+      ],
+      "display_names": {
+        "zh-CN": "弧光",
+        "en-US": "Arclight"
+      }
     },
     {
       "id": "ember",
       "display_name": "余烬",
       "internal": "chr_0009_azrila",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0009_azrila_postmodel.prefab",
-      "aliases": ["ember", "azrila", "余烬"],
-      "display_names": {"zh-CN": "余烬", "en-US": "Ember"}
+      "aliases": [
+        "ember",
+        "azrila",
+        "余烬"
+      ],
+      "display_names": {
+        "zh-CN": "余烬",
+        "en-US": "Ember"
+      }
     },
     {
       "id": "xaihi",
       "display_name": "赛希",
       "internal": "chr_0011_seraph",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0011_seraph_postmodel.prefab",
-      "aliases": ["xaihi", "seraph", "赛希"],
-      "display_names": {"zh-CN": "赛希", "en-US": "Xaihi"}
+      "aliases": [
+        "xaihi",
+        "seraph",
+        "赛希"
+      ],
+      "display_names": {
+        "zh-CN": "赛希",
+        "en-US": "Xaihi"
+      }
     },
     {
       "id": "avywenna",
       "display_name": "艾维文娜",
       "internal": "chr_0012_avywen",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0012_avywen_postmodel.prefab",
-      "aliases": ["avywen", "avywenna", "艾维文娜"],
-      "display_names": {"zh-CN": "艾维文娜", "en-US": "Avywenna"}
+      "aliases": [
+        "avywen",
+        "avywenna",
+        "艾维文娜"
+      ],
+      "display_names": {
+        "zh-CN": "艾维文娜",
+        "en-US": "Avywenna"
+      }
     },
     {
       "id": "gilberta",
       "display_name": "洁尔佩塔",
       "internal": "chr_0013_aglina",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0013_aglina_postmodel.prefab",
-      "aliases": ["aglina", "gilberta", "angelina", "洁尔佩塔", "安洁莉娜"],
-      "display_names": {"zh-CN": "洁尔佩塔", "en-US": "Gilberta"}
+      "aliases": [
+        "aglina",
+        "gilberta",
+        "angelina",
+        "洁尔佩塔",
+        "安洁莉娜"
+      ],
+      "display_names": {
+        "zh-CN": "洁尔佩塔",
+        "en-US": "Gilberta"
+      }
     },
     {
       "id": "snowshine",
       "display_name": "昼雪",
       "internal": "chr_0014_aurora",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0014_aurora_postmodel.prefab",
-      "aliases": ["aurora", "snowshine", "昼雪"],
-      "display_names": {"zh-CN": "昼雪", "en-US": "Snowshine"}
+      "aliases": [
+        "aurora",
+        "snowshine",
+        "昼雪"
+      ],
+      "display_names": {
+        "zh-CN": "昼雪",
+        "en-US": "Snowshine"
+      }
     },
     {
       "id": "lifeng",
       "display_name": "黎风",
       "internal": "chr_0015_lifeng",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0015_lifeng_postmodel.prefab",
-      "aliases": ["lifeng", "黎风"],
-      "display_names": {"zh-CN": "黎风", "en-US": "Lifeng"}
+      "aliases": [
+        "lifeng",
+        "黎风"
+      ],
+      "display_names": {
+        "zh-CN": "黎风",
+        "en-US": "Lifeng"
+      }
     },
     {
       "id": "laevatain",
       "display_name": "莱万汀",
       "internal": "chr_0016_laevat",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0016_laevat_postmodel.prefab",
-      "aliases": ["laevat", "laevatain", "莱万汀", "42", "surtr", "史尔特尔"],
-      "display_names": {"zh-CN": "莱万汀", "en-US": "Laevatain"}
+      "aliases": [
+        "laevat",
+        "laevatain",
+        "莱万汀",
+        "42",
+        "surtr",
+        "史尔特尔"
+      ],
+      "display_names": {
+        "zh-CN": "莱万汀",
+        "en-US": "Laevatain"
+      }
     },
     {
       "id": "yvonne",
       "display_name": "伊冯",
       "internal": "chr_0017_yvonne",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0017_yvonne_postmodel.prefab",
-      "aliases": ["yvonne", "伊冯"],
-      "display_names": {"zh-CN": "伊冯", "en-US": "Yvonne"}
+      "aliases": [
+        "yvonne",
+        "伊冯"
+      ],
+      "display_names": {
+        "zh-CN": "伊冯",
+        "en-US": "Yvonne"
+      }
     },
     {
       "id": "dapan",
       "display_name": "大潘",
       "internal": "chr_0018_dapan",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0018_dapan_postmodel.prefab",
-      "aliases": ["dapan", "da pan", "大潘"],
-      "display_names": {"zh-CN": "大潘", "en-US": "Da Pan"}
+      "aliases": [
+        "dapan",
+        "da pan",
+        "大潘"
+      ],
+      "display_names": {
+        "zh-CN": "大潘",
+        "en-US": "Da Pan"
+      }
     },
     {
       "id": "akekuri",
       "display_name": "秋栗",
       "internal": "chr_0019_karin",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0019_karin_postmodel.prefab",
-      "aliases": ["karin", "akekuri", "秋栗"],
-      "display_names": {"zh-CN": "秋栗", "en-US": "Akekuri"}
+      "aliases": [
+        "karin",
+        "akekuri",
+        "秋栗"
+      ],
+      "display_names": {
+        "zh-CN": "秋栗",
+        "en-US": "Akekuri"
+      }
     },
     {
       "id": "catcher",
       "display_name": "卡契尔",
       "internal": "chr_0020_meurs",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0020_meurs_postmodel.prefab",
-      "aliases": ["meurs", "catcher", "卡契尔"],
-      "display_names": {"zh-CN": "卡契尔", "en-US": "Catcher"}
+      "aliases": [
+        "meurs",
+        "catcher",
+        "卡契尔"
+      ],
+      "display_names": {
+        "zh-CN": "卡契尔",
+        "en-US": "Catcher"
+      }
     },
     {
       "id": "estella",
       "display_name": "埃特拉",
       "internal": "chr_0021_whiten",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0021_whiten_postmodel.prefab",
-      "aliases": ["whiten", "estella", "埃特拉"],
-      "display_names": {"zh-CN": "埃特拉", "en-US": "Estella"}
+      "aliases": [
+        "whiten",
+        "estella",
+        "埃特拉"
+      ],
+      "display_names": {
+        "zh-CN": "埃特拉",
+        "en-US": "Estella"
+      }
     },
     {
       "id": "fluorite",
       "display_name": "萤石",
       "internal": "chr_0022_bounda",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0022_bounda_postmodel.prefab",
-      "aliases": ["bounda", "fluorite", "萤石"],
-      "display_names": {"zh-CN": "萤石", "en-US": "Fluorite"}
+      "aliases": [
+        "bounda",
+        "fluorite",
+        "萤石"
+      ],
+      "display_names": {
+        "zh-CN": "萤石",
+        "en-US": "Fluorite"
+      }
     },
     {
       "id": "antal",
       "display_name": "安塔尔",
       "internal": "chr_0023_antal",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0023_antal_postmodel.prefab",
-      "aliases": ["antal", "安塔尔"],
-      "display_names": {"zh-CN": "安塔尔", "en-US": "Antal"}
+      "aliases": [
+        "antal",
+        "安塔尔"
+      ],
+      "display_names": {
+        "zh-CN": "安塔尔",
+        "en-US": "Antal"
+      }
     },
     {
       "id": "alesh",
       "display_name": "阿列什",
       "internal": "chr_0024_deepfin",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0024_deepfin_postmodel.prefab",
-      "aliases": ["deepfin", "alesh", "阿列什"],
-      "display_names": {"zh-CN": "阿列什", "en-US": "Alesh"}
+      "aliases": [
+        "deepfin",
+        "alesh",
+        "阿列什"
+      ],
+      "display_names": {
+        "zh-CN": "阿列什",
+        "en-US": "Alesh"
+      }
     },
     {
       "id": "ardelia",
       "display_name": "艾尔黛拉",
       "internal": "chr_0025_ardelia",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0025_ardelia_postmodel.prefab",
-      "aliases": ["ardelia", "xiaoyang", "小羊", "艾尔黛拉"],
-      "display_names": {"zh-CN": "艾尔黛拉", "en-US": "Ardelia"}
+      "aliases": [
+        "ardelia",
+        "xiaoyang",
+        "小羊",
+        "艾尔黛拉"
+      ],
+      "display_names": {
+        "zh-CN": "艾尔黛拉",
+        "en-US": "Ardelia"
+      }
     },
     {
       "id": "lastrite",
       "display_name": "别礼",
       "internal": "chr_0026_lastrite",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0026_lastrite_postmodel.prefab",
-      "aliases": ["lastrite", "last rite", "别礼"],
-      "display_names": {"zh-CN": "别礼", "en-US": "Last Rite"}
+      "aliases": [
+        "lastrite",
+        "last rite",
+        "别礼"
+      ],
+      "display_names": {
+        "zh-CN": "别礼",
+        "en-US": "Last Rite"
+      }
     },
     {
       "id": "tangtang",
       "display_name": "汤汤",
       "internal": "chr_0027_tangtang",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0027_tangtang_postmodel.prefab",
-      "aliases": ["tangtang", "汤汤"],
-      "display_names": {"zh-CN": "汤汤", "en-US": "Tangtang"}
+      "aliases": [
+        "tangtang",
+        "汤汤"
+      ],
+      "display_names": {
+        "zh-CN": "汤汤",
+        "en-US": "Tangtang"
+      }
     },
     {
       "id": "rossi",
       "display_name": "洛茜",
       "internal": "chr_0028_wulfa",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0028_wulfa_postmodel.prefab",
-      "aliases": ["wulfa", "rossi", "rossina", "洛茜", "洛西", "lx"],
-      "display_names": {"zh-CN": "洛茜", "en-US": "Rossi"}
+      "aliases": [
+        "wulfa",
+        "rossi",
+        "rossina",
+        "洛茜",
+        "洛西",
+        "lx"
+      ],
+      "display_names": {
+        "zh-CN": "洛茜",
+        "en-US": "Rossi"
+      }
     },
     {
       "id": "pogranichnik",
       "display_name": "骏卫",
       "internal": "chr_0029_pograni",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0029_pograni_postmodel.prefab",
-      "aliases": ["pograni", "pogranichnik", "骏卫"],
-      "display_names": {"zh-CN": "骏卫", "en-US": "Pogranichnik"}
+      "aliases": [
+        "pograni",
+        "pogranichnik",
+        "骏卫"
+      ],
+      "display_names": {
+        "zh-CN": "骏卫",
+        "en-US": "Pogranichnik"
+      }
     },
     {
       "id": "zhuangfangyi",
       "display_name": "庄方宜",
       "internal": "chr_0030_zhuangfy",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0030_zhuangfy_postmodel.prefab",
-      "aliases": ["zhuangfangyi", "zhuang fangyi", "zhuangfy", "fangyi", "庄方宜"],
-      "display_names": {"zh-CN": "庄方宜", "en-US": "Zhuang Fangyi"}
+      "aliases": [
+        "zhuangfangyi",
+        "zhuang fangyi",
+        "zhuangfy",
+        "fangyi",
+        "庄方宜"
+      ],
+      "display_names": {
+        "zh-CN": "庄方宜",
+        "en-US": "Zhuang Fangyi"
+      }
     },
     {
       "id": "zhuangfangyi_ult",
       "display_name": "庄方宜（大招）",
       "internal": "chr_0030_zhuangfy_ult",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0030_zhuangfy_ult_postmodel.prefab",
-      "aliases": ["zhuangfy_ult", "zhuangfangyi_ult", "zhuang fangyi ultimate", "庄方宜大招"],
-      "display_names": {"zh-CN": "庄方宜（大招）", "en-US": "Zhuang Fangyi (Ultimate)"}
+      "aliases": [
+        "zhuangfy_ult",
+        "zhuangfangyi_ult",
+        "zhuang fangyi ultimate",
+        "庄方宜大招"
+      ],
+      "display_names": {
+        "zh-CN": "庄方宜（大招）",
+        "en-US": "Zhuang Fangyi (Ultimate)"
+      }
     },
     {
       "id": "mifu",
       "display_name": "弭弗",
       "internal": "chr_0031_mifu",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0031_mifu_postmodel.prefab",
-      "aliases": ["mifu", "弭弗", "弥弗"],
-      "display_names": {"zh-CN": "弭弗", "en-US": "Mifu"}
+      "aliases": [
+        "mifu",
+        "弭弗",
+        "弥弗"
+      ],
+      "display_names": {
+        "zh-CN": "弭弗",
+        "en-US": "Mifu"
+      }
     },
     {
       "id": "lizhiyan",
       "display_name": "诀",
       "internal": "chr_0032_lizhiyan",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0032_lizhiyan_postmodel.prefab",
-      "aliases": ["lizhiyan", "arcane", "诀", "李织烟", "李知燕"],
-      "display_names": {"zh-CN": "诀", "en-US": "lizhiyan"}
+      "aliases": [
+        "lizhiyan",
+        "arcane",
+        "诀",
+        "李织烟",
+        "李知燕"
+      ],
+      "display_names": {
+        "zh-CN": "诀",
+        "en-US": "lizhiyan"
+      }
     },
     {
       "id": "camille",
       "display_name": "卡缪",
       "internal": "chr_0033_camille",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0033_camille_postmodel.prefab",
-      "aliases": ["camille", "卡缪", "卡米尔"],
-      "display_names": {"zh-CN": "卡缪", "en-US": "Camille"}
+      "aliases": [
+        "camille",
+        "卡缪",
+        "卡米尔"
+      ],
+      "display_names": {
+        "zh-CN": "卡缪",
+        "en-US": "Camille"
+      }
     },
     {
       "id": "typhoea",
       "display_name": "提弗洛斯",
       "internal": "chr_0034_typhoea",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0034_typhoea_postmodel.prefab",
-      "aliases": ["typhoea", "typhoeus", "typhon", "提弗洛斯", "提丰", "티폰"],
-      "display_names": {"zh-CN": "提弗洛斯", "en-US": "Typhoea"}
+      "aliases": [
+        "typhoea",
+        "typhoeus",
+        "typhon",
+        "提弗洛斯",
+        "提丰",
+        "티폰"
+      ],
+      "display_names": {
+        "zh-CN": "提弗洛斯",
+        "en-US": "Typhoea"
+      }
     },
     {
       "id": "liino",
       "display_name": "梨诺",
       "internal": "chr_0035_liino",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0035_liino_postmodel.prefab",
-      "aliases": ["liino", "梨诺"],
-      "display_names": {"zh-CN": "梨诺", "en-US": "Liino"}
+      "aliases": [
+        "liino",
+        "梨诺"
+      ],
+      "display_names": {
+        "zh-CN": "梨诺",
+        "en-US": "Liino"
+      }
     },
     {
       "id": "jsspsi",
       "display_name": "祀",
       "internal": "chr_0036_jsspsi",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0036_jsspsi_postmodel.prefab",
-      "aliases": ["jsspsi", "si", "祀", "思"],
-      "display_names": {"zh-CN": "祀", "en-US": "jsspsi"}
+      "aliases": [
+        "jsspsi",
+        "si",
+        "祀",
+        "思"
+      ],
+      "display_names": {
+        "zh-CN": "祀",
+        "en-US": "jsspsi"
+      }
     },
     {
       "id": "si_boss",
       "display_name": "祀（首领）",
       "internal": "eny_0134_jsspsi",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/enemies/eny_0134_jsspsi_postmodel.prefab",
-      "aliases": ["jsspsi_boss", "祀Boss", "祀首领"],
-      "display_names": {"zh-CN": "祀（首领）", "en-US": "Si (Boss)"}
+      "aliases": [
+        "jsspsi_boss",
+        "祀Boss",
+        "祀首领"
+      ],
+      "display_names": {
+        "zh-CN": "祀（首领）",
+        "en-US": "Si (Boss)"
+      }
     },
     {
       "id": "chenpast",
       "display_name": "陈千语(往昔)",
       "internal": "chr_0037_chenpast",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0037_chenpast_postmodel.prefab",
-      "aliases": ["chenpast"],
-      "display_names": {"zh-CN": "陈千语(往昔)", "en-US": "chenpast"}
+      "aliases": [
+        "chenpast"
+      ],
+      "display_names": {
+        "zh-CN": "陈千语(往昔)",
+        "en-US": "chenpast"
+      }
     },
     {
       "id": "minghe",
       "display_name": "明河",
       "internal": "chr_0037_minghe",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0037_minghe_postmodel.prefab",
-      "aliases": ["minghe", "明河"],
-      "display_names": {"zh-CN": "明河", "en-US": "Minghe"}
+      "aliases": [
+        "minghe",
+        "明河"
+      ],
+      "display_names": {
+        "zh-CN": "明河",
+        "en-US": "Minghe"
+      }
     },
     {
       "id": "minghe02",
       "display_name": "明河 02",
       "internal": "chr_0037_minghe02",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0037_minghe02_postmodel.prefab",
-      "aliases": ["minghe02"],
-      "display_names": {"zh-CN": "明河 02", "en-US": "Minghe 02"}
+      "aliases": [
+        "minghe02"
+      ],
+      "display_names": {
+        "zh-CN": "明河 02",
+        "en-US": "Minghe 02"
+      }
     },
     {
       "id": "minghe03",
       "display_name": "明河 03",
       "internal": "chr_0037_minghe03",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0037_minghe03_postmodel.prefab",
-      "aliases": ["minghe03"],
-      "display_names": {"zh-CN": "明河 03", "en-US": "Minghe 03"}
+      "aliases": [
+        "minghe03"
+      ],
+      "display_names": {
+        "zh-CN": "明河 03",
+        "en-US": "Minghe 03"
+      }
     },
     {
       "id": "purrche",
       "display_name": "噗切娜",
       "internal": "chr_0038_purrche",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0038_purrche_postmodel.prefab",
-      "aliases": ["purrche", "purrchena", "噗切娜"],
-      "display_names": {"zh-CN": "噗切娜", "en-US": "Purrche"}
+      "aliases": [
+        "purrche",
+        "purrchena",
+        "噗切娜"
+      ],
+      "display_names": {
+        "zh-CN": "噗切娜",
+        "en-US": "Purrche"
+      }
     },
     {
       "id": "mimino",
       "display_name": "米米诺",
       "internal": "chr_0039_mimino",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0039_mimino_postmodel.prefab",
-      "aliases": ["mimino", "miminuo", "米米诺"],
-      "display_names": {"zh-CN": "米米诺", "en-US": "Mimino"}
+      "aliases": [
+        "mimino",
+        "miminuo",
+        "米米诺"
+      ],
+      "display_names": {
+        "zh-CN": "米米诺",
+        "en-US": "Mimino"
+      }
     },
     {
       "id": "sweetpie",
       "display_name": "小刻",
       "internal": "chr_0040_sweetpie",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0040_sweetpie_postmodel.prefab",
-      "aliases": ["sweetpie", "kay", "ceobe", "小刻", "刻俄柏"],
-      "display_names": {"zh-CN": "小刻", "en-US": "Sweetpie"}
+      "aliases": [
+        "sweetpie",
+        "kay",
+        "ceobe",
+        "小刻",
+        "刻俄柏"
+      ],
+      "display_names": {
+        "zh-CN": "小刻",
+        "en-US": "Sweetpie"
+      }
+    }
+  ],
+  "weapons": [
+    {
+      "id": "wpn_claym_0017",
+      "kind": "weapon",
+      "display_name": "赤缨",
+      "internal": "wpn_claym_0017",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0017.prefab",
+      "aliases": [
+        "wpn_claym_0017",
+        "赤缨",
+        "amaranthine tassel"
+      ],
+      "display_names": {
+        "zh-CN": "赤缨",
+        "en-US": "Amaranthine Tassel"
+      }
+    },
+    {
+      "id": "wpn_claym_0014",
+      "kind": "weapon",
+      "display_name": "古渠",
+      "internal": "wpn_claym_0014",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0014.prefab",
+      "aliases": [
+        "wpn_claym_0014",
+        "古渠",
+        "ancient canal"
+      ],
+      "display_names": {
+        "zh-CN": "古渠",
+        "en-US": "Ancient Canal"
+      }
+    },
+    {
+      "id": "wpn_claym_0010",
+      "kind": "weapon",
+      "display_name": "达尔霍夫7",
+      "internal": "wpn_claym_0010",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0010.prefab",
+      "aliases": [
+        "wpn_claym_0010",
+        "达尔霍夫7",
+        "darhoff 7"
+      ],
+      "display_names": {
+        "zh-CN": "达尔霍夫7",
+        "en-US": "Darhoff 7"
+      }
+    },
+    {
+      "id": "wpn_claym_0004",
+      "kind": "weapon",
+      "display_name": "典范",
+      "internal": "wpn_claym_0004",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0004.prefab",
+      "aliases": [
+        "wpn_claym_0004",
+        "典范",
+        "exemplar"
+      ],
+      "display_names": {
+        "zh-CN": "典范",
+        "en-US": "Exemplar"
+      }
+    },
+    {
+      "id": "wpn_claym_0012",
+      "kind": "weapon",
+      "display_name": "终点之声",
+      "internal": "wpn_claym_0012",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0012.prefab",
+      "aliases": [
+        "wpn_claym_0012",
+        "终点之声",
+        "finishing call"
+      ],
+      "display_names": {
+        "zh-CN": "终点之声",
+        "en-US": "Finishing Call"
+      }
+    },
+    {
+      "id": "wpn_claym_0006",
+      "kind": "weapon",
+      "display_name": "昔日精品",
+      "internal": "wpn_claym_0006",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0006.prefab",
+      "aliases": [
+        "wpn_claym_0006",
+        "昔日精品",
+        "former finery"
+      ],
+      "display_names": {
+        "zh-CN": "昔日精品",
+        "en-US": "Former Finery"
+      }
+    },
+    {
+      "id": "wpn_claym_0003",
+      "kind": "weapon",
+      "display_name": "工业零点一",
+      "internal": "wpn_claym_0003",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0003.prefab",
+      "aliases": [
+        "wpn_claym_0003",
+        "工业零点一",
+        "industry 0.1"
+      ],
+      "display_names": {
+        "zh-CN": "工业零点一",
+        "en-US": "Industry 0.1"
+      }
+    },
+    {
+      "id": "wpn_claym_0018",
+      "kind": "weapon",
+      "display_name": "玉中身",
+      "internal": "wpn_claym_0018",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0018.prefab",
+      "aliases": [
+        "wpn_claym_0018",
+        "玉中身",
+        "jade vessel"
+      ],
+      "display_names": {
+        "zh-CN": "玉中身",
+        "en-US": "Jade Vessel"
+      }
+    },
+    {
+      "id": "wpn_claym_0013",
+      "kind": "weapon",
+      "display_name": "赫拉芬格",
+      "internal": "wpn_claym_0013",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0013.prefab",
+      "aliases": [
+        "wpn_claym_0013",
+        "赫拉芬格",
+        "khravengger"
+      ],
+      "display_names": {
+        "zh-CN": "赫拉芬格",
+        "en-US": "Khravengger"
+      }
+    },
+    {
+      "id": "wpn_claym_0019",
+      "kind": "weapon",
+      "display_name": "悠久传承",
+      "internal": "wpn_claym_0019",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0019.prefab",
+      "aliases": [
+        "wpn_claym_0019",
+        "悠久传承",
+        "long heritage"
+      ],
+      "display_names": {
+        "zh-CN": "悠久传承",
+        "en-US": "Long Heritage"
+      }
+    },
+    {
+      "id": "wpn_claym_0015",
+      "kind": "weapon",
+      "display_name": "O.B.J.重荷",
+      "internal": "wpn_claym_0015",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0015.prefab",
+      "aliases": [
+        "wpn_claym_0015",
+        "O.B.J.重荷",
+        "obj heavy burden"
+      ],
+      "display_names": {
+        "zh-CN": "O.B.J.重荷",
+        "en-US": "OBJ Heavy Burden"
+      }
+    },
+    {
+      "id": "wpn_claym_0016",
+      "kind": "weapon",
+      "display_name": "幻想苦痛",
+      "internal": "wpn_claym_0016",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0016.prefab",
+      "aliases": [
+        "wpn_claym_0016",
+        "幻想苦痛",
+        "phantom pain"
+      ],
+      "display_names": {
+        "zh-CN": "幻想苦痛",
+        "en-US": "Phantom Pain"
+      }
+    },
+    {
+      "id": "wpn_claym_0009",
+      "kind": "weapon",
+      "display_name": "淬火者",
+      "internal": "wpn_claym_0009",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0009.prefab",
+      "aliases": [
+        "wpn_claym_0009",
+        "淬火者",
+        "quencher"
+      ],
+      "display_names": {
+        "zh-CN": "淬火者",
+        "en-US": "Quencher"
+      }
+    },
+    {
+      "id": "wpn_claym_0011",
+      "kind": "weapon",
+      "display_name": "探骊",
+      "internal": "wpn_claym_0011",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0011.prefab",
+      "aliases": [
+        "wpn_claym_0011",
+        "探骊",
+        "seeker of dark lung"
+      ],
+      "display_names": {
+        "zh-CN": "探骊",
+        "en-US": "Seeker of Dark Lung"
+      }
+    },
+    {
+      "id": "wpn_claym_0008",
+      "kind": "weapon",
+      "display_name": "破碎君王",
+      "internal": "wpn_claym_0008",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0008.prefab",
+      "aliases": [
+        "wpn_claym_0008",
+        "破碎君王",
+        "sundered prince"
+      ],
+      "display_names": {
+        "zh-CN": "破碎君王",
+        "en-US": "Sundered Prince"
+      }
+    },
+    {
+      "id": "wpn_claym_0007",
+      "kind": "weapon",
+      "display_name": "大雷斑",
+      "internal": "wpn_claym_0007",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_claym_0007.prefab",
+      "aliases": [
+        "wpn_claym_0007",
+        "大雷斑",
+        "thunderberge"
+      ],
+      "display_names": {
+        "zh-CN": "大雷斑",
+        "en-US": "Thunderberge"
+      }
+    },
+    {
+      "id": "wpn_lance_0008",
+      "kind": "weapon",
+      "display_name": "天使杀手",
+      "internal": "wpn_lance_0008",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0008.prefab",
+      "aliases": [
+        "wpn_lance_0008",
+        "天使杀手",
+        "aggeloslayer"
+      ],
+      "display_names": {
+        "zh-CN": "天使杀手",
+        "en-US": "Aggeloslayer"
+      }
+    },
+    {
+      "id": "wpn_lance_0007",
+      "kind": "weapon",
+      "display_name": "灯火使命",
+      "internal": "wpn_lance_0007",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0007.prefab",
+      "aliases": [
+        "wpn_lance_0007",
+        "灯火使命",
+        "beacon of duty"
+      ],
+      "display_names": {
+        "zh-CN": "灯火使命",
+        "en-US": "Beacon of Duty"
+      }
+    },
+    {
+      "id": "wpn_lance_0014",
+      "kind": "weapon",
+      "display_name": "曜夜的首演",
+      "internal": "wpn_lance_0014",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0014.prefab",
+      "aliases": [
+        "wpn_lance_0014",
+        "曜夜的首演",
+        "bedazzling night debut"
+      ],
+      "display_names": {
+        "zh-CN": "曜夜的首演",
+        "en-US": "Bedazzling Night Debut"
+      }
+    },
+    {
+      "id": "wpn_lance_0015",
+      "kind": "weapon",
+      "display_name": "镀红祝福",
+      "internal": "wpn_lance_0015",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0015.prefab",
+      "aliases": [
+        "wpn_lance_0015",
+        "镀红祝福",
+        "blessing of lustrous carmine"
+      ],
+      "display_names": {
+        "zh-CN": "镀红祝福",
+        "en-US": "Blessing of Lustrous Carmine"
+      }
+    },
+    {
+      "id": "wpn_lance_0004",
+      "kind": "weapon",
+      "display_name": "嵌合正义",
+      "internal": "wpn_lance_0004",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0004.prefab",
+      "aliases": [
+        "wpn_lance_0004",
+        "嵌合正义",
+        "chimeric justice"
+      ],
+      "display_names": {
+        "zh-CN": "嵌合正义",
+        "en-US": "Chimeric Justice"
+      }
+    },
+    {
+      "id": "wpn_lance_0006",
+      "kind": "weapon",
+      "display_name": "向心之引",
+      "internal": "wpn_lance_0006",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0006.prefab",
+      "aliases": [
+        "wpn_lance_0006",
+        "向心之引",
+        "cohesive traction"
+      ],
+      "display_names": {
+        "zh-CN": "向心之引",
+        "en-US": "Cohesive Traction"
+      }
+    },
+    {
+      "id": "wpn_lance_0016",
+      "kind": "weapon",
+      "display_name": "黄金时代",
+      "internal": "wpn_lance_0016",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0016.prefab",
+      "aliases": [
+        "wpn_lance_0016",
+        "黄金时代",
+        "golden age"
+      ],
+      "display_names": {
+        "zh-CN": "黄金时代",
+        "en-US": "Golden Age"
+      }
+    },
+    {
+      "id": "wpn_lance_0011",
+      "kind": "weapon",
+      "display_name": "J.E.T.",
+      "internal": "wpn_lance_0011",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0011.prefab",
+      "aliases": [
+        "wpn_lance_0011",
+        "J.E.T.",
+        "jet"
+      ],
+      "display_names": {
+        "zh-CN": "J.E.T.",
+        "en-US": "JET"
+      }
+    },
+    {
+      "id": "wpn_lance_0012",
+      "kind": "weapon",
+      "display_name": "负山",
+      "internal": "wpn_lance_0012",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0012.prefab",
+      "aliases": [
+        "wpn_lance_0012",
+        "负山",
+        "mountain bearer"
+      ],
+      "display_names": {
+        "zh-CN": "负山",
+        "en-US": "Mountain Bearer"
+      }
+    },
+    {
+      "id": "wpn_lance_0013",
+      "kind": "weapon",
+      "display_name": "O.B.J.尖峰",
+      "internal": "wpn_lance_0013",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0013.prefab",
+      "aliases": [
+        "wpn_lance_0013",
+        "O.B.J.尖峰",
+        "obj razorhorn"
+      ],
+      "display_names": {
+        "zh-CN": "O.B.J.尖峰",
+        "en-US": "OBJ Razorhorn"
+      }
+    },
+    {
+      "id": "wpn_lance_0009",
+      "kind": "weapon",
+      "display_name": "奥佩罗77",
+      "internal": "wpn_lance_0009",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0009.prefab",
+      "aliases": [
+        "wpn_lance_0009",
+        "奥佩罗77",
+        "opero 77"
+      ],
+      "display_names": {
+        "zh-CN": "奥佩罗77",
+        "en-US": "Opero 77"
+      }
+    },
+    {
+      "id": "wpn_lance_0003",
+      "kind": "weapon",
+      "display_name": "寻路者道标",
+      "internal": "wpn_lance_0003",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0003.prefab",
+      "aliases": [
+        "wpn_lance_0003",
+        "寻路者道标",
+        "pathfinder's beacon"
+      ],
+      "display_names": {
+        "zh-CN": "寻路者道标",
+        "en-US": "Pathfinder's Beacon"
+      }
+    },
+    {
+      "id": "wpn_lance_0018",
+      "kind": "weapon",
+      "display_name": "突击流星",
+      "internal": "wpn_lance_0018",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0018.prefab",
+      "aliases": [
+        "wpn_lance_0018",
+        "突击流星",
+        "raid comet"
+      ],
+      "display_names": {
+        "zh-CN": "突击流星",
+        "en-US": "Raid Comet"
+      }
+    },
+    {
+      "id": "wpn_lance_0017",
+      "kind": "weapon",
+      "display_name": "甜美交易",
+      "internal": "wpn_lance_0017",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0017.prefab",
+      "aliases": [
+        "wpn_lance_0017",
+        "甜美交易",
+        "sweet deal"
+      ],
+      "display_names": {
+        "zh-CN": "甜美交易",
+        "en-US": "Sweet Deal"
+      }
+    },
+    {
+      "id": "wpn_lance_0010",
+      "kind": "weapon",
+      "display_name": "骁勇",
+      "internal": "wpn_lance_0010",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_lance_0010.prefab",
+      "aliases": [
+        "wpn_lance_0010",
+        "骁勇",
+        "valiant"
+      ],
+      "display_names": {
+        "zh-CN": "骁勇",
+        "en-US": "Valiant"
+      }
+    },
+    {
+      "id": "wpn_pistol_0010",
+      "kind": "weapon",
+      "display_name": "艺术暴君",
+      "internal": "wpn_pistol_0010",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0010.prefab",
+      "aliases": [
+        "wpn_pistol_0010",
+        "艺术暴君",
+        "artzy tyrannical"
+      ],
+      "display_names": {
+        "zh-CN": "艺术暴君",
+        "en-US": "Artzy Tyrannical"
+      }
+    },
+    {
+      "id": "wpn_pistol_0011",
+      "kind": "weapon",
+      "display_name": "落草",
+      "internal": "wpn_pistol_0011",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0011.prefab",
+      "aliases": [
+        "wpn_pistol_0011",
+        "落草",
+        "brigand's calling"
+      ],
+      "display_names": {
+        "zh-CN": "落草",
+        "en-US": "Brigand's Calling"
+      }
+    },
+    {
+      "id": "wpn_pistol_0009",
+      "kind": "weapon",
+      "display_name": "同类相食",
+      "internal": "wpn_pistol_0009",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0009.prefab",
+      "aliases": [
+        "wpn_pistol_0009",
+        "同类相食",
+        "clannibal"
+      ],
+      "display_names": {
+        "zh-CN": "同类相食",
+        "en-US": "Clannibal"
+      }
+    },
+    {
+      "id": "wpn_pistol_0007",
+      "kind": "weapon",
+      "display_name": "望乡",
+      "internal": "wpn_pistol_0007",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0007.prefab",
+      "aliases": [
+        "wpn_pistol_0007",
+        "望乡",
+        "home longing"
+      ],
+      "display_names": {
+        "zh-CN": "望乡",
+        "en-US": "Home Longing"
+      }
+    },
+    {
+      "id": "wpn_pistol_0002",
+      "kind": "weapon",
+      "display_name": "呼啸守卫",
+      "internal": "wpn_pistol_0002",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0002.prefab",
+      "aliases": [
+        "wpn_pistol_0002",
+        "呼啸守卫",
+        "howling guard"
+      ],
+      "display_names": {
+        "zh-CN": "呼啸守卫",
+        "en-US": "Howling Guard"
+      }
+    },
+    {
+      "id": "wpn_pistol_0003",
+      "kind": "weapon",
+      "display_name": "长路",
+      "internal": "wpn_pistol_0003",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0003.prefab",
+      "aliases": [
+        "wpn_pistol_0003",
+        "长路",
+        "long road"
+      ],
+      "display_names": {
+        "zh-CN": "长路",
+        "en-US": "Long Road"
+      }
+    },
+    {
+      "id": "wpn_pistol_0005",
+      "kind": "weapon",
+      "display_name": "领航者",
+      "internal": "wpn_pistol_0005",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0005.prefab",
+      "aliases": [
+        "wpn_pistol_0005",
+        "领航者",
+        "navigator"
+      ],
+      "display_names": {
+        "zh-CN": "领航者",
+        "en-US": "Navigator"
+      }
+    },
+    {
+      "id": "wpn_pistol_0012",
+      "kind": "weapon",
+      "display_name": "O.B.J.迅极",
+      "internal": "wpn_pistol_0012",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0012.prefab",
+      "aliases": [
+        "wpn_pistol_0012",
+        "O.B.J.迅极",
+        "obj velocitous"
+      ],
+      "display_names": {
+        "zh-CN": "O.B.J.迅极",
+        "en-US": "OBJ Velocitous"
+      }
+    },
+    {
+      "id": "wpn_pistol_0006",
+      "kind": "weapon",
+      "display_name": "作品：众生",
+      "internal": "wpn_pistol_0006",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0006.prefab",
+      "aliases": [
+        "wpn_pistol_0006",
+        "作品：众生",
+        "opus: the living"
+      ],
+      "display_names": {
+        "zh-CN": "作品：众生",
+        "en-US": "Opus: The Living"
+      }
+    },
+    {
+      "id": "wpn_pistol_0001",
+      "kind": "weapon",
+      "display_name": "佩科5",
+      "internal": "wpn_pistol_0001",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0001.prefab",
+      "aliases": [
+        "wpn_pistol_0001",
+        "佩科5",
+        "peco 5"
+      ],
+      "display_names": {
+        "zh-CN": "佩科5",
+        "en-US": "Peco 5"
+      }
+    },
+    {
+      "id": "wpn_pistol_0004",
+      "kind": "weapon",
+      "display_name": "理性告别",
+      "internal": "wpn_pistol_0004",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0004.prefab",
+      "aliases": [
+        "wpn_pistol_0004",
+        "理性告别",
+        "rational farewell"
+      ],
+      "display_names": {
+        "zh-CN": "理性告别",
+        "en-US": "Rational Farewell"
+      }
+    },
+    {
+      "id": "wpn_pistol_0008",
+      "kind": "weapon",
+      "display_name": "楔子",
+      "internal": "wpn_pistol_0008",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0008.prefab",
+      "aliases": [
+        "wpn_pistol_0008",
+        "楔子",
+        "wedge"
+      ],
+      "display_names": {
+        "zh-CN": "楔子",
+        "en-US": "Wedge"
+      }
+    },
+    {
+      "id": "wpn_sword_0015",
+      "kind": "weapon",
+      "display_name": "仰止",
+      "internal": "wpn_sword_0015",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0015.prefab",
+      "aliases": [
+        "wpn_sword_0015",
+        "仰止",
+        "aspirant"
+      ],
+      "display_names": {
+        "zh-CN": "仰止",
+        "en-US": "Aspirant"
+      }
+    },
+    {
+      "id": "wpn_sword_0024",
+      "kind": "weapon",
+      "display_name": "聚合工业",
+      "internal": "wpn_sword_0024",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0024.prefab",
+      "aliases": [
+        "wpn_sword_0024",
+        "聚合工业",
+        "complexed industry"
+      ],
+      "display_names": {
+        "zh-CN": "聚合工业",
+        "en-US": "Complexed Industry"
+      }
+    },
+    {
+      "id": "wpn_sword_0023",
+      "kind": "weapon",
+      "display_name": "点心时刻",
+      "internal": "wpn_sword_0023",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0023.prefab",
+      "aliases": [
+        "wpn_sword_0023",
+        "点心时刻",
+        "dessert moment"
+      ],
+      "display_names": {
+        "zh-CN": "点心时刻",
+        "en-US": "Dessert Moment"
+      }
+    },
+    {
+      "id": "wpn_sword_0013",
+      "kind": "weapon",
+      "display_name": "显赫声名",
+      "internal": "wpn_sword_0013",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0013.prefab",
+      "aliases": [
+        "wpn_sword_0013",
+        "显赫声名",
+        "eminent repute"
+      ],
+      "display_names": {
+        "zh-CN": "显赫声名",
+        "en-US": "Eminent Repute"
+      }
+    },
+    {
+      "id": "wpn_sword_0026",
+      "kind": "weapon",
+      "display_name": "遥望",
+      "internal": "wpn_sword_0026",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0026.prefab",
+      "aliases": [
+        "wpn_sword_0026",
+        "遥望",
+        "farsight"
+      ],
+      "display_names": {
+        "zh-CN": "遥望",
+        "en-US": "Farsight"
+      }
+    },
+    {
+      "id": "wpn_sword_0020",
+      "kind": "weapon",
+      "display_name": "逐鳞3.0",
+      "internal": "wpn_sword_0020",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0020.prefab",
+      "aliases": [
+        "wpn_sword_0020",
+        "逐鳞3.0",
+        "finchaser 3.0"
+      ],
+      "display_names": {
+        "zh-CN": "逐鳞3.0",
+        "en-US": "Finchaser 3.0"
+      }
+    },
+    {
+      "id": "wpn_sword_0006",
+      "kind": "weapon",
+      "display_name": "熔铸火焰",
+      "internal": "wpn_sword_0006",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0006.prefab",
+      "aliases": [
+        "wpn_sword_0006",
+        "熔铸火焰",
+        "forgeborn scathe"
+      ],
+      "display_names": {
+        "zh-CN": "熔铸火焰",
+        "en-US": "Forgeborn Scathe"
+      }
+    },
+    {
+      "id": "wpn_sword_0007",
+      "kind": "weapon",
+      "display_name": "坚城铸造者",
+      "internal": "wpn_sword_0007",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0007.prefab",
+      "aliases": [
+        "wpn_sword_0007",
+        "坚城铸造者",
+        "fortmaker"
+      ],
+      "display_names": {
+        "zh-CN": "坚城铸造者",
+        "en-US": "Fortmaker"
+      }
+    },
+    {
+      "id": "wpn_sword_0017",
+      "kind": "weapon",
+      "display_name": "光荣记忆",
+      "internal": "wpn_sword_0017",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0017.prefab",
+      "aliases": [
+        "wpn_sword_0017",
+        "光荣记忆",
+        "glorious memory"
+      ],
+      "display_names": {
+        "zh-CN": "光荣记忆",
+        "en-US": "Glorious Memory"
+      }
+    },
+    {
+      "id": "wpn_sword_0021",
+      "kind": "weapon",
+      "display_name": "宏愿",
+      "internal": "wpn_sword_0021",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0021.prefab",
+      "aliases": [
+        "wpn_sword_0021",
+        "宏愿",
+        "grand vision"
+      ],
+      "display_names": {
+        "zh-CN": "宏愿",
+        "en-US": "Grand Vision"
+      }
+    },
+    {
+      "id": "wpn_sword_0025",
+      "kind": "weapon",
+      "display_name": "唤月",
+      "internal": "wpn_sword_0025",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0025.prefab",
+      "aliases": [
+        "wpn_sword_0025",
+        "唤月",
+        "lunar calling"
+      ],
+      "display_names": {
+        "zh-CN": "唤月",
+        "en-US": "Lunar Calling"
+      }
+    },
+    {
+      "id": "wpn_sword_0022",
+      "kind": "weapon",
+      "display_name": "狼之绯",
+      "internal": "wpn_sword_0022",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0022.prefab",
+      "aliases": [
+        "wpn_sword_0022",
+        "狼之绯",
+        "lupine scarlet"
+      ],
+      "display_names": {
+        "zh-CN": "狼之绯",
+        "en-US": "Lupine Scarlet"
+      }
+    },
+    {
+      "id": "wpn_sword_0016",
+      "kind": "weapon",
+      "display_name": "不知归",
+      "internal": "wpn_sword_0016",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0016.prefab",
+      "aliases": [
+        "wpn_sword_0016",
+        "不知归",
+        "never rest"
+      ],
+      "display_names": {
+        "zh-CN": "不知归",
+        "en-US": "Never Rest"
+      }
+    },
+    {
+      "id": "wpn_sword_0019",
+      "kind": "weapon",
+      "display_name": "O.B.J.轻芒",
+      "internal": "wpn_sword_0019",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0019.prefab",
+      "aliases": [
+        "wpn_sword_0019",
+        "O.B.J.轻芒",
+        "obj edge of lightness"
+      ],
+      "display_names": {
+        "zh-CN": "O.B.J.轻芒",
+        "en-US": "OBJ Edge of Lightness"
+      }
+    },
+    {
+      "id": "wpn_sword_0008",
+      "kind": "weapon",
+      "display_name": "显锋",
+      "internal": "wpn_sword_0008",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0008.prefab",
+      "aliases": [
+        "wpn_sword_0008",
+        "显锋",
+        "prominent edge"
+      ],
+      "display_names": {
+        "zh-CN": "显锋",
+        "en-US": "Prominent Edge"
+      }
+    },
+    {
+      "id": "wpn_sword_0011",
+      "kind": "weapon",
+      "display_name": "扶摇",
+      "internal": "wpn_sword_0011",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0011.prefab",
+      "aliases": [
+        "wpn_sword_0011",
+        "扶摇",
+        "rapid ascent"
+      ],
+      "display_names": {
+        "zh-CN": "扶摇",
+        "en-US": "Rapid Ascent"
+      }
+    },
+    {
+      "id": "wpn_sword_0005",
+      "kind": "weapon",
+      "display_name": "钢铁余音",
+      "internal": "wpn_sword_0005",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0005.prefab",
+      "aliases": [
+        "wpn_sword_0005",
+        "钢铁余音",
+        "sundering steel"
+      ],
+      "display_names": {
+        "zh-CN": "钢铁余音",
+        "en-US": "Sundering Steel"
+      }
+    },
+    {
+      "id": "wpn_sword_0003",
+      "kind": "weapon",
+      "display_name": "塔尔11",
+      "internal": "wpn_sword_0003",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0003.prefab",
+      "aliases": [
+        "wpn_sword_0003",
+        "塔尔11",
+        "tarr 11"
+      ],
+      "display_names": {
+        "zh-CN": "塔尔11",
+        "en-US": "Tarr 11"
+      }
+    },
+    {
+      "id": "wpn_sword_0012",
+      "kind": "weapon",
+      "display_name": "热熔切割器",
+      "internal": "wpn_sword_0012",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0012.prefab",
+      "aliases": [
+        "wpn_sword_0012",
+        "热熔切割器",
+        "thermite cutter"
+      ],
+      "display_names": {
+        "zh-CN": "热熔切割器",
+        "en-US": "Thermite Cutter"
+      }
+    },
+    {
+      "id": "wpn_sword_0018",
+      "kind": "weapon",
+      "display_name": "十二问",
+      "internal": "wpn_sword_0018",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0018.prefab",
+      "aliases": [
+        "wpn_sword_0018",
+        "十二问",
+        "twelve questions"
+      ],
+      "display_names": {
+        "zh-CN": "十二问",
+        "en-US": "Twelve Questions"
+      }
+    },
+    {
+      "id": "wpn_sword_0010",
+      "kind": "weapon",
+      "display_name": "黯色火炬",
+      "internal": "wpn_sword_0010",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0010.prefab",
+      "aliases": [
+        "wpn_sword_0010",
+        "黯色火炬",
+        "umbral torch"
+      ],
+      "display_names": {
+        "zh-CN": "黯色火炬",
+        "en-US": "Umbral Torch"
+      }
+    },
+    {
+      "id": "wpn_sword_0009",
+      "kind": "weapon",
+      "display_name": "浪潮",
+      "internal": "wpn_sword_0009",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0009.prefab",
+      "aliases": [
+        "wpn_sword_0009",
+        "浪潮",
+        "wave tide"
+      ],
+      "display_names": {
+        "zh-CN": "浪潮",
+        "en-US": "Wave Tide"
+      }
+    },
+    {
+      "id": "wpn_sword_0014",
+      "kind": "weapon",
+      "display_name": "白夜新星",
+      "internal": "wpn_sword_0014",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_sword_0014.prefab",
+      "aliases": [
+        "wpn_sword_0014",
+        "白夜新星",
+        "white night nova"
+      ],
+      "display_names": {
+        "zh-CN": "白夜新星",
+        "en-US": "White Night Nova"
+      }
+    },
+    {
+      "id": "wpn_funnel_0010",
+      "kind": "weapon",
+      "display_name": "骑士精神",
+      "internal": "wpn_funnel_0010",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0010.prefab",
+      "aliases": [
+        "wpn_funnel_0010",
+        "骑士精神",
+        "chivalric virtues"
+      ],
+      "display_names": {
+        "zh-CN": "骑士精神",
+        "en-US": "Chivalric Virtues"
+      }
+    },
+    {
+      "id": "wpn_funnel_0011",
+      "kind": "weapon",
+      "display_name": "使命必达",
+      "internal": "wpn_funnel_0011",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0011.prefab",
+      "aliases": [
+        "wpn_funnel_0011",
+        "使命必达",
+        "delivery guaranteed"
+      ],
+      "display_names": {
+        "zh-CN": "使命必达",
+        "en-US": "Delivery Guaranteed"
+      }
+    },
+    {
+      "id": "wpn_funnel_0008",
+      "kind": "weapon",
+      "display_name": "爆破单元",
+      "internal": "wpn_funnel_0008",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0008.prefab",
+      "aliases": [
+        "wpn_funnel_0008",
+        "爆破单元",
+        "detonation unit"
+      ],
+      "display_names": {
+        "zh-CN": "爆破单元",
+        "en-US": "Detonation Unit"
+      }
+    },
+    {
+      "id": "wpn_funnel_0013",
+      "kind": "weapon",
+      "display_name": "沧溟星梦",
+      "internal": "wpn_funnel_0013",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0013.prefab",
+      "aliases": [
+        "wpn_funnel_0013",
+        "沧溟星梦",
+        "dreams of the starry beach"
+      ],
+      "display_names": {
+        "zh-CN": "沧溟星梦",
+        "en-US": "Dreams of the Starry Beach"
+      }
+    },
+    {
+      "id": "wpn_funnel_0017",
+      "kind": "weapon",
+      "display_name": "雾中微光",
+      "internal": "wpn_funnel_0017",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0017.prefab",
+      "aliases": [
+        "wpn_funnel_0017",
+        "雾中微光",
+        "flickers in the mist"
+      ],
+      "display_names": {
+        "zh-CN": "雾中微光",
+        "en-US": "Flickers in the Mist"
+      }
+    },
+    {
+      "id": "wpn_funnel_0003",
+      "kind": "weapon",
+      "display_name": "荧光雷羽",
+      "internal": "wpn_funnel_0003",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0003.prefab",
+      "aliases": [
+        "wpn_funnel_0003",
+        "荧光雷羽",
+        "fluorescent roc"
+      ],
+      "display_names": {
+        "zh-CN": "荧光雷羽",
+        "en-US": "Fluorescent Roc"
+      }
+    },
+    {
+      "id": "wpn_funnel_0012",
+      "kind": "weapon",
+      "display_name": "布道自由",
+      "internal": "wpn_funnel_0012",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0012.prefab",
+      "aliases": [
+        "wpn_funnel_0012",
+        "布道自由",
+        "freedom to proselytize"
+      ],
+      "display_names": {
+        "zh-CN": "布道自由",
+        "en-US": "Freedom to Proselytize"
+      }
+    },
+    {
+      "id": "wpn_funnel_0001",
+      "kind": "weapon",
+      "display_name": "全自动骇新星",
+      "internal": "wpn_funnel_0001",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0001.prefab",
+      "aliases": [
+        "wpn_funnel_0001",
+        "全自动骇新星",
+        "hypernova auto"
+      ],
+      "display_names": {
+        "zh-CN": "全自动骇新星",
+        "en-US": "Hypernova Auto"
+      }
+    },
+    {
+      "id": "wpn_funnel_0002",
+      "kind": "weapon",
+      "display_name": "吉米尼12",
+      "internal": "wpn_funnel_0002",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0002.prefab",
+      "aliases": [
+        "wpn_funnel_0002",
+        "吉米尼12",
+        "jiminy 12"
+      ],
+      "display_names": {
+        "zh-CN": "吉米尼12",
+        "en-US": "Jiminy 12"
+      }
+    },
+    {
+      "id": "wpn_funnel_0018",
+      "kind": "weapon",
+      "display_name": "联结点",
+      "internal": "wpn_funnel_0018",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0018.prefab",
+      "aliases": [
+        "wpn_funnel_0018",
+        "联结点",
+        "junction point"
+      ],
+      "display_names": {
+        "zh-CN": "联结点",
+        "en-US": "Junction Point"
+      }
+    },
+    {
+      "id": "wpn_funnel_0015",
+      "kind": "weapon",
+      "display_name": "孤舟",
+      "internal": "wpn_funnel_0015",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0015.prefab",
+      "aliases": [
+        "wpn_funnel_0015",
+        "孤舟",
+        "lone barge"
+      ],
+      "display_names": {
+        "zh-CN": "孤舟",
+        "en-US": "Lone Barge"
+      }
+    },
+    {
+      "id": "wpn_funnel_0007",
+      "kind": "weapon",
+      "display_name": "莫奈何",
+      "internal": "wpn_funnel_0007",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0007.prefab",
+      "aliases": [
+        "wpn_funnel_0007",
+        "莫奈何",
+        "monaihe"
+      ],
+      "display_names": {
+        "zh-CN": "莫奈何",
+        "en-US": "Monaihe"
+      }
+    },
+    {
+      "id": "wpn_funnel_0014",
+      "kind": "weapon",
+      "display_name": "O.B.J.术识",
+      "internal": "wpn_funnel_0014",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0014.prefab",
+      "aliases": [
+        "wpn_funnel_0014",
+        "O.B.J.术识",
+        "obj arts identifier"
+      ],
+      "display_names": {
+        "zh-CN": "O.B.J.术识",
+        "en-US": "OBJ Arts Identifier"
+      }
+    },
+    {
+      "id": "wpn_funnel_0009",
+      "kind": "weapon",
+      "display_name": "遗忘",
+      "internal": "wpn_funnel_0009",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0009.prefab",
+      "aliases": [
+        "wpn_funnel_0009",
+        "遗忘",
+        "oblivion"
+      ],
+      "display_names": {
+        "zh-CN": "遗忘",
+        "en-US": "Oblivion"
+      }
+    },
+    {
+      "id": "wpn_funnel_0006",
+      "kind": "weapon",
+      "display_name": "作品：蚀迹",
+      "internal": "wpn_funnel_0006",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0006.prefab",
+      "aliases": [
+        "wpn_funnel_0006",
+        "作品：蚀迹",
+        "opus: etch figure"
+      ],
+      "display_names": {
+        "zh-CN": "作品：蚀迹",
+        "en-US": "Opus: Etch Figure"
+      }
+    },
+    {
+      "id": "wpn_funnel_0005",
+      "kind": "weapon",
+      "display_name": "悼亡诗",
+      "internal": "wpn_funnel_0005",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0005.prefab",
+      "aliases": [
+        "wpn_funnel_0005",
+        "悼亡诗",
+        "stanza of memorials"
+      ],
+      "display_names": {
+        "zh-CN": "悼亡诗",
+        "en-US": "Stanza of Memorials"
+      }
+    },
+    {
+      "id": "wpn_funnel_0020",
+      "kind": "weapon",
+      "display_name": "苦难的尽头",
+      "internal": "wpn_funnel_0020",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0020.prefab",
+      "aliases": [
+        "wpn_funnel_0020",
+        "苦难的尽头",
+        "suffering's end"
+      ],
+      "display_names": {
+        "zh-CN": "苦难的尽头",
+        "en-US": "Suffering's End"
+      }
+    },
+    {
+      "id": "wpn_funnel_0016",
+      "kind": "weapon",
+      "display_name": "四二式·肃阵",
+      "internal": "wpn_funnel_0016",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0016.prefab",
+      "aliases": [
+        "wpn_funnel_0016",
+        "四二式·肃阵",
+        "type 42: solemn phalanx"
+      ],
+      "display_names": {
+        "zh-CN": "四二式·肃阵",
+        "en-US": "Type 42: Solemn Phalanx"
+      }
+    },
+    {
+      "id": "wpn_funnel_0019",
+      "kind": "weapon",
+      "display_name": "寒夜幽影",
+      "internal": "wpn_funnel_0019",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0019.prefab",
+      "aliases": [
+        "wpn_funnel_0019",
+        "寒夜幽影",
+        "umbra of frigid eventide"
+      ],
+      "display_names": {
+        "zh-CN": "寒夜幽影",
+        "en-US": "Umbra of Frigid Eventide"
+      }
+    },
+    {
+      "id": "wpn_funnel_0004",
+      "kind": "weapon",
+      "display_name": "迷失荒野",
+      "internal": "wpn_funnel_0004",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_funnel_0004.prefab",
+      "aliases": [
+        "wpn_funnel_0004",
+        "迷失荒野",
+        "wild wanderer"
+      ],
+      "display_names": {
+        "zh-CN": "迷失荒野",
+        "en-US": "Wild Wanderer"
+      }
+    },
+    {
+      "id": "wpn_pistol_0013",
+      "kind": "weapon",
+      "display_name": "wpn_pistol_0013",
+      "internal": "wpn_pistol_0013",
+      "prefab": "assets/beyond/dynamicassets/gameplay/prefabs/weapons/wpn_pistol_0013.prefab",
+      "aliases": [
+        "wpn_pistol_0013"
+      ],
+      "display_names": {
+        "zh-CN": "wpn_pistol_0013",
+        "en-US": "wpn_pistol_0013"
+      }
     }
   ]
 }

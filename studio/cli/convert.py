@@ -17,39 +17,35 @@ from typing import Any
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from studio.core.characters import mod_stem  # noqa: E402
 from studio.deps.progress import ensure_utf8_stdio  # noqa: E402
 from studio.deps.resolver import cli_main as deps_cli_main  # noqa: E402
-from studio.ecosystems.eff.blender_runner import (  # noqa: E402
-    DEFAULT_BLENDER,
-    blender_scripts_root,
-    default_addon_parent,
-    default_blender as _default_blender_impl,
-    load_bpy_with_eff,
-    normalize_switch_variable,
-    parse_switch_assignments,
-    rel_or_abs,
-    run_blender_stage,
-    run_python_stage,
-)
+from studio.ecosystems.eff.blender_runner import DEFAULT_BLENDER  # noqa: E402
+from studio.ecosystems.eff.blender_runner import blender_scripts_root  # noqa: E402
+from studio.ecosystems.eff.blender_runner import default_addon_parent  # noqa: E402
+from studio.ecosystems.eff.blender_runner import default_blender as _default_blender_impl  # noqa: E402
+from studio.ecosystems.eff.blender_runner import load_bpy_with_eff  # noqa: E402
+from studio.ecosystems.eff.blender_runner import normalize_switch_variable  # noqa: E402
+from studio.ecosystems.eff.blender_runner import parse_switch_assignments  # noqa: E402
+from studio.ecosystems.eff.blender_runner import rel_or_abs  # noqa: E402
+from studio.ecosystems.eff.blender_runner import run_blender_stage  # noqa: E402
+from studio.ecosystems.eff.blender_runner import run_python_stage  # noqa: E402
 from studio.ecosystems.eff.orchestrator import run_conversion  # noqa: E402
-from studio.ecosystems.eff.post_export import (  # noqa: E402
-    copy_mod_preview,
-    find_mod_preview_image,
-    summarize_export_health,
-)
-from studio.ecosystems.eff.source_gen import (  # noqa: E402
-    INDEX_VERIFY_TTL_SECONDS,
-    game_exe_fingerprint,
-    generate_eff_source as _generate_eff_source_impl,
-    index_recently_verified,
-    record_index_verified,
-    run_subprocess,
-    run_windows_tool as _run_windows_tool_impl,
-    run_with_index_progress as _run_with_index_progress_impl,
-)
+from studio.ecosystems.eff.post_export import copy_mod_preview  # noqa: E402
+from studio.ecosystems.eff.post_export import find_mod_preview_image  # noqa: E402
+from studio.ecosystems.eff.post_export import summarize_export_health  # noqa: E402
+from studio.ecosystems.eff.source_gen import INDEX_VERIFY_TTL_SECONDS  # noqa: E402
+from studio.ecosystems.eff.source_gen import game_exe_fingerprint  # noqa: E402
+from studio.ecosystems.eff.source_gen import generate_eff_source as _generate_eff_source_impl  # noqa: E402
+from studio.ecosystems.eff.source_gen import index_recently_verified  # noqa: E402
+from studio.ecosystems.eff.source_gen import record_index_verified  # noqa: E402
+from studio.ecosystems.eff.source_gen import run_subprocess  # noqa: E402
+from studio.ecosystems.eff.source_gen import run_windows_tool as _run_windows_tool_impl  # noqa: E402
+from studio.ecosystems.eff.source_gen import run_with_index_progress as _run_with_index_progress_impl  # noqa: E402
 from studio.i18n import tr  # noqa: E402
 from studio.paths import app_root  # noqa: E402
-from studio.version import APP_NAME, APP_VERSION  # noqa: E402
+from studio.version import APP_NAME  # noqa: E402
+from studio.version import APP_VERSION  # noqa: E402
 
 ROOT = app_root()
 _INDEX_VERIFY_TTL_SECONDS = INDEX_VERIFY_TTL_SECONDS
