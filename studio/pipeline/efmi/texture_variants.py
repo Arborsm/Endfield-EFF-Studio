@@ -132,6 +132,18 @@ def _sanitize(text: str) -> str:
     return cleaned or 'Variant'
 
 
+def _unique_name(base: str, used: set[str], limit: int = 60) -> str:
+    """Truncate to ``limit`` characters and disambiguate against ``used``."""
+    candidate = base[:limit]
+    serial = 2
+    while candidate in used:
+        suffix = f'__{serial}'
+        candidate = base[:limit - len(suffix)] + suffix
+        serial += 1
+    used.add(candidate)
+    return candidate
+
+
 def _visible_expression(current: str, switch: str, value: int) -> str:
     term = f'(${switch} == {value})'
     current = (current or '').strip()
@@ -179,6 +191,7 @@ def apply_texture_variants(package: Path, variants: list[dict], official_package
     next_number = max(numbers) + 1
     used_keys = {str(_kv(section, 'key') or '').strip() for section in sections
                  if section.name.startswith('KeySwitch')} - {''}
+    used_sections = {section.name for section in sections}
     replacements = [section for section in sections if section.name.startswith('Replace')]
     constants = _section(sections, 'Constants')
     reports: list[dict] = []
@@ -232,7 +245,7 @@ def apply_texture_variants(package: Path, variants: list[dict], official_package
         value_materials: dict[tuple[str, int], str] = {}
         for value, texture_section in sorted(texture_sections.items()):
             for material_name, (prop, material) in candidates.items():
-                clone_name = f'{material_name[:40]}__{_sanitize(label)}{value}'
+                clone_name = _unique_name(f'{material_name}__{_sanitize(label)}{value}', used_sections, 60)
                 clone = Section(clone_name, list(material.lines))
                 _set_kv(clone, prop, texture_section)
                 sections.append(clone)
@@ -252,7 +265,7 @@ def apply_texture_variants(package: Path, variants: list[dict], official_package
             for value in sorted(texture_sections):
                 if value == base:
                     continue
-                clone_name = f'{part.name[:44]}__{_sanitize(label)}{value}'
+                clone_name = _unique_name(f'{part.name}__{_sanitize(label)}{value}', used_sections, 60)
                 clone = Section(clone_name, list(part.lines))
                 _set_kv(clone, 'material', value_materials[(material, value)])
                 _set_kv(clone, 'visible', _visible_expression(original_visible, switch.lstrip('$'), value))

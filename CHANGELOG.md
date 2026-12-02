@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- **变体 Part/材质重名导致整包注入失败**：纯贴图选择器生成的克隆名此前按固定长度截断，多个长 Part 名截断后可能重名（Ember 有 16 组重复 `[Part…]`），EFF 直接以 `invalid/duplicate section` 跳过整个 Mod——工具内预览正常、游戏内完全不注入。现在克隆名按 60 字符截断并自动追加 `__2` 等后缀去重，并补了长名回归测试。
+
 - **查看器保存的 `state.ini` 格式错误**：`viewer.saveState` 写出的是裸 `$var=value`，缺少 EFF 运行时的 `[Values]` 段；EFF 加载时报 `CONTROL-STATE-GAP … invalid state section/assignment usingDefaults=1`，开关状态不会恢复。现在写 `; EFF runtime preferences` 头 + `[Values]`，已安装的 JK/Ardelia 状态文件也已就地修复。
 
 - **纯贴图切换开关（`this = ResourceX` 选择器）**：Ember/Nude 这类 Mod 用 `[TextureOverride_<hash>]` + `if $acc == N / this = Resource_*` 按开关整体换贴图，开关既不门控 draw 也不在 `CommandListProcessToggles` 里，转换后 `$acc/$nails/$face/$hair` 四个 KeySwitch 直接消失，只能看到一张贴图。现在 `texture_hash.resolve_texture_sections()` 会解析这类选择器并在导出后按值克隆材质与 Part、用 `[KeySwitch]` 门控（默认值留在原 Part，其余值生成 `__<变量><值>` 变体并登记到同一 `[Replace]`），默认值也使用对应的贴图分支而不是固定第一张。
