@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+- **自定义头发 `_HairBrowMask` 阈值导致刘海/后脑勺二选一**：新导出的头发材质同时绑定 `_HairBrowMask` 与 `_LineMap`，官方默认阈值 `_HairBrowMaskThreshold=0.34` 会保留后脑勺覆盖却裁掉自定义前刘海；去掉 mask 则刘海正确但后脑勺缺片。导出后现在会自动保留 `_HairBrowMask`、删除 `_LineMap`，并把阈值改为 `0.0`（`repair_hair_materials()`，`tests/test_texture_variants.py` 回归）。两版 hair mesh 的三角面与蒙皮权重实际完全一致，问题不在顶点焊接。
+
+- **变体材质克隆未自动修复**：`repair_material_clone_files()` 之前只有手动调用；现在导出结束会自动执行，确保每个克隆 Material 段都有内嵌 id 匹配的独立 `.effres`，避免 `author Material edit metadata differs from mod.ini` 导致整包回退原版。
+
 - **贴图变体 section 缺少逻辑来源被 EFF 整包跳过**：纯贴图选择器生成的 `[Texture…]` 只有 `dds=`，而 EFF 清单要求每个 `dds=` 贴图带 `source.path`+`source.asset` 逻辑模板，否则报 `DDS Texture requires a logical source template` 并跳过整个 Mod（Ember 游戏内不注入）。现在从官方包对应 `[Texture…]` 读取来源路径/资产名与采样参数写入变体贴图 section，并补测试断言。
 
 - **`texopt` CLI 汇总 KeyError**：`efmi2eff-cli texopt` 在优化完成后打印结果时访问不存在的 `skipped` 字段而崩溃（纹理其实已经处理完）。改为 `.get()` 兜底。
