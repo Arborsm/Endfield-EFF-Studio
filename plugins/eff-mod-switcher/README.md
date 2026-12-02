@@ -1,8 +1,8 @@
-﻿# EFF Mod Switcher (`eff_mod_switcher.dll` v1.0.2)
+# EFF Mod Switcher (`eff_mod_switcher.dll` v1.1.0)
 
-《明日方舟：终末地》EFF 框架配套的游戏内角色换装与部件切换插件（ApplePie Plugin API）。按下 **`END`** 即可在游戏内呼出悬浮面板，支持 3 列大图卡片预览、同角色互斥换皮热重载、卡片内联部件开关以及默认开启的防冲突键盘热键屏蔽。
+《明日方舟：终末地》EFF 框架配套的游戏内角色换装与部件切换插件（ApplePie Plugin API）。按下 **`END`** 即可在游戏内呼出悬浮面板，支持 3 列大图卡片预览、同角色互斥换皮热重载、卡片内联部件开关与体型滑条，以及默认开启的防冲突键盘热键屏蔽。
 
-> 推荐使用 **Endfield EFF Studio** 的「依赖与下载」页一键安装/更新，无需手动复制文件。
+> 推荐使用 **[Endfield Studio](https://github.com/Arborsm/Endfield-Studio)** 的「依赖管理」页（EFF 分区）一键安装/更新，无需手动复制文件。
 
 ---
 
@@ -32,9 +32,9 @@
 
 ## 安装方式
 
-### 方式一：通过 Endfield EFF Studio 一键安装（推荐）
+### 方式一：通过 Endfield Studio 一键安装（推荐）
 
-打开 **Endfield EFF Studio** → 左侧「**依赖与下载**」→ 确认终末地游戏目录 → 点击 **EFF Mod Switcher** 卡片的「**一键安装**」。Studio 会自动复制 `eff_mod_switcher.dll`、43 位角色头像图标并初始化 `plugin\mod_library\` 与默认配置文件。
+打开 **Endfield Studio** → 左侧「**依赖管理**」（EFF 分区）→ 确认终末地游戏目录 → 点击 **EFF Mod Switcher** 卡片的「**一键安装**」。Studio 会自动复制 `eff_mod_switcher.dll`、44 张角色头像图标并初始化 `plugin\mod_library\` 与默认配置文件。
 
 ### 方式二：手动安装
 
@@ -82,7 +82,7 @@ cmd /c plugins\eff-mod-switcher\build.bat
 脚本会自动通过 `vswhere.exe` 定位 `vcvars64.bat`，编译：
 
 - `bin\eff_mod_switcher.dll` — 游戏内插件 DLL
-- `bin\eff_mod_switcher_preview.exe` — 桌面离线预览器（可传游戏 `plugin` 目录直接预览界面，加 `--self-test` 可执行自动化扫描与放大浮层自检，加 `--lang zh-CN|en-US` 可验证指定语言界面）
+- `bin\eff_mod_switcher_preview.exe` — 桌面离线预览器（可传游戏 `plugin` 目录直接预览界面，加 `--self-test` 可执行自动化扫描与放大浮层自检，加 `--screenshot <png>` / `--lightbox` 可导出宣传截图，加 `--lang zh-CN|en-US` 可验证指定语言界面）
 - `bin\test_core.exe` — 离线核心回归测试套件（64 项断言，覆盖互斥冲突、文件锁停用、状态持久化、`[KeySwitchN]`/`[ShapeControlN]` 解析、`state.ini` 同步、预览图检测、默认热键屏蔽、语言优先级与角色显示名）
 
 ### 源码结构
@@ -92,11 +92,11 @@ cmd /c plugins\eff-mod-switcher\build.bat
 | `src/eff_mod_switcher.cpp` | ApplePie 插件入口、`END` 热键监听、UI 线程与 Hook 生命周期 |
 | `src/switcher_core.h` | core 类型、helper 与 `Manager` 声明 |
 | `src/switcher_manager_*.cpp` | `Manager` 实现，按 scan / ini / files / control / activation 分编译单元 |
-| `src/switcher_ui.h` | overlay 类型声明与轻量布局 helper |
+| `src/switcher_ui.h` | overlay 类型声明、`NoDestructor<T>` 静态安全封装与轻量布局 helper |
 | `src/switcher_ui_*.cpp` | overlay 图片/绘制、Render、窗口过程与输入命中 |
 | `src/eff_control_api.h` | EFF v2.0.19+ 官方控制 API 客户端（`EFF_InvokeModBinding` / `EFF_SetModControlValue`）与包实例 ID 算法 |
 | `src/eff_hotkey_bridge.h` | `GetAsyncKeyState` IAT Hook 与热键屏蔽 |
 | `src/i18n/switcher_i18n.h` + `src/i18n/generated/` | 嵌入式中英 catalog、语言解析与运行时优先级；由 `scripts/generate_switcher_i18n.py` 生成并校验 |
 | `src/character_table.h` | 终末地角色 token 与中英显示名映射；表数据由 `config/characters.json` 生成 |
-| `src/preview_main.cpp` | 离线桌面预览与 `--self-test` 回归入口 |
+| `src/preview_main.cpp` | 离线桌面预览、`--screenshot` 与 `--self-test` 回归入口 |
 | `src/test_core.cpp` | 沙箱化核心逻辑单元测试 |

@@ -1,11 +1,13 @@
-"""Multi-module update checker for Endfield EFF Studio.
+"""Multi-module update checker for Endfield Studio.
 
 Checks GitHub Releases for:
-  1. Endfield EFF Studio itself (Arborsm/Endfield-EFF-Studio)
+  1. Endfield Studio itself (Arborsm/Endfield-Studio)
   2. EFF Runtime framework (ssice-a/EFF)
   3. EFF_Blender addon (ssice-a/EFF-blender)
   4. AnimeStudio (ssice-a/AnimeStudio)
   5. Bundled EFF Mod Switcher DLL (local SHA-256 comparison against installed plugin)
+  6. BEM-Tools & Better Endfield Next runtime (Dr-hydra/Better-Endfield)
+  7. XXMI Launcher (SpectrumQT/XXMI-Launcher)
 
 Uses concurrent requests with short timeouts and a disk cache so network issues
 never block the UI or exhaust GitHub unauthenticated rate limits.

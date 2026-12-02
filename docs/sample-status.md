@@ -155,11 +155,11 @@ outputs/exports/ardelia-campus-jk-test
 - `$swapkey1` 带 `ps == 1718.1` 复合条件，未作为 key switch 导出；`$swapkey16/17` 属于颜色/ shader 状态，不是当前 mesh-part switch；
 - 未做实机目视确认；physics 关闭。
 
-## 当前优先级
+## 当前维护原则（v1.1.0+）
 
-1. 完成 CLI 自动依赖、source 自动生成和发行包验证；
-2. 需要新角色时先补角色 config，再用 `studio/cli/convert.py --audit` 一键转换并通过 Blender 三件套审查；
-3. physics 只在明确需要时用 `--physics inherit` 并针对角色配置 `cloth_weight_transfer`。
+1. Endfield Studio `v1.1.0`（`https://github.com/Arborsm/Endfield-Studio`）已完成三生态统一架构（EFF / EFMI / BEM）、全目录 46 个角色/形态条目 + 87 把官方武器（`wpn_*`）自动指纹识别、以及离线优先 3D 查看器交付；
+2. 接入新干员/新武器或排查社区复杂 Mod 时，先运行 `scripts/build_character_fingerprints.py` 增量更新指纹表，再用 `python -m studio.cli.convert --audit` 执行单会话 Blender 5.2 导出与离线审计三件套；
+3. physics 默认保持 `off`，仅在明确需要继承官方物理骨链时开启 `--physics inherit` 并按 Mod 覆写配置 `cloth_weight_transfer`。
 
 ## 实机测试回归修复记录（2026-11-27）
 

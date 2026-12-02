@@ -4,11 +4,11 @@
 
 ## 1. 输入
 
-每个角色需要：
+每个角色或武器目标需要：
 
-- EFMI/XXMI mod 目录：INI、`Buffers/`、`Textures/`；
-- 官方 EFF 角色包：`inputs/eff-character-sources/chr_*.eff`（通过 `studio/core/official_sources.py` 与 3D 查看器共用同一份解包底座，自动兼容并复用旧版 `work/viewer-official/<hash>/` 中的角色包；`generate_eff_source` 通过 `index/.last-verified.json` 按 `Endfield.exe` 与 `endfield_assets.eidx` 指纹 24 小时 TTL 跳过重复索引扫描，Windows 下优先走进程内 `endfield_exporter`；官方贴图 CRC32C 哈希结果缓存于 `source/.texture-hashes.json`）；
-- 角色自动识别优先查内置静态指纹表 `config/character_fingerprints.json`（IB 哈希 + LOD0 `match_index_count`）与本地已解包官方源，兜底采用词边界 + 去空格规范化别名匹配；
+- EFMI/XXMI mod 目录：INI、`Buffers/`、`Textures/`（或经 `studio/core/mod_library/drop.py` 从 `.7z`/`.zip`/`.rar` 及多子包共享 `namespace` 归档安全解包后的暂存目录）；
+- 官方 EFF 源包：`inputs/eff-character-sources/<stem>.eff`（涵盖全部 37+ 可操作角色、特殊/首领目标如 `zhuangfangyi_ult`/`si_boss` 及全部 **87 把官方武器 `wpn_*`**；通过 `studio/core/official_sources.py` 与 3D 查看器共用同一份解包底座，自动兼容并复用旧版 `work/viewer-official/<hash>/`；`studio/ecosystems/eff/source_gen.py::generate_eff_source` 通过 `index/.last-verified.json` 按 `Endfield.exe` 与 `endfield_assets.eidx` 指纹 24 小时 TTL 跳过重复索引扫描，Windows 下优先走进程内 `endfield_exporter`；官方贴图 CRC32C 哈希结果缓存于 `source/.texture-hashes.json`）；
+- 目标自动识别优先查内置静态指纹表 `config/character_fingerprints.json`（覆盖角色与全部 87 把武器的 IB 哈希 + LOD0 `match_index_count`）与本地已解包官方源，兜底采用词边界 + 去空格规范化别名匹配；
 - 转换带 `--install` 且未显式指定 `--out` 时，导出结果直接移入目标模组库而不在 `outputs/exports/` 保留双份副本；
 - 已安装 EFF Blender addon。
 
@@ -109,11 +109,11 @@ EFMITTL 原本还会按正/背面分层捕获并排序；当前 EFF 单 pass 材
 
 ### 预览图复制与 `eff_mod_switcher` 集成控制
 
-- `studio/cli/convert.py` 在导出后会自动查找源 Mod 根目录（及最多两层包装父目录）中的 `preview.*` / `1.*` / `cover.*` 等预览图，缩放到 `<=768px` 并保存为导出包内的 `preview.jpg`（过滤 `Textures/` 与 `UI*.png` 等界面小图标）。
-- `plugins/eff-mod-switcher/`（`F9` 呼出）已集成：
-  - 每个 Mod 卡片左侧展示 `preview.jpg` 缩略图（采用内存流解码，不占用磁盘文件句柄，避免阻碍目录切换），点击缩略图可弹出放大预览；
-  - 生效中的 Mod 卡片直接**内联展开**自身的所有 `[KeySwitchN]` 部件开关胶囊（无需独立全局下拉列表，也无需再打开 EFF 的第二个 `INSERT` 面板），点击后通过 `eff_hotkey_bridge.h` 注入虚拟组合键脉冲即时切换并同步 `<mod>/state.ini`；
-  - 顶部栏提供**默认开启**的「热键已屏蔽 · 仅GUI」开关（持久化至 `eff_mod_switcher_state.ini` 的 `block_hotkeys=1/0`）：通过 Hook `eff.dll` 的 `user32.dll!GetAsyncKeyState` IAT 槽位屏蔽所有物理键盘触发的 Mod 热键（放行 `eff.ini` 中的全局热重载 `F10` 与 GUI `INSERT` 键），避免多 Mod 键位冲突；需要原生键盘热键时可手动点按关闭屏蔽。
+- `studio/ecosystems/eff/post_export.py`（由 `studio/cli/convert.py` 调用）在导出后会自动查找源 Mod 根目录（及最多两层包装父目录）中的 `preview.*` / `1.*` / `cover.*` 等预览图，缩放到 `<=768px` 并保存为导出包内的 `preview.jpg`（过滤 `Textures/` 与 `UI*.png` 等界面小图标）；桌面端 3D 查看器亦支持一键将当前 3D 镜头居中裁切为 4:3 高清 `preview.jpg`（`viewer.savePreview`）。
+- `plugins/eff-mod-switcher/`（默认 `END` 键呼出，可在 `eff_mod_switcher.ini` 自定义）已集成：
+  - 每个 Mod 卡片展示 `preview.jpg` 缩略图（采用内存流解码，不占用磁盘文件句柄，避免阻碍目录切换），点击右上角放大按钮可弹出全屏预览灯箱；
+  - 生效中的 Mod 卡片下方直接**内联展开**自身的所有 `[KeySwitchN]` 部件开关胶囊与 `[ShapeControlN]` 连续体型滑条（无需独立全局下拉列表，也无需再打开 EFF 的第二个 `INSERT` 面板），通过 EFF v2.0.19+ 官方控制 API（`EFF_InvokeModBinding` / `EFF_SetModControlValue`）即时提交并同步 `<mod>/state.ini`；
+  - 顶部栏提供**默认开启**的「热键已屏蔽 · 仅GUI」开关（持久化至 `eff_mod_switcher_state.ini` 的 `block_hotkeys=1/0`）：通过 `eff_hotkey_bridge.h` Hook `eff.dll` 的 `user32.dll!GetAsyncKeyState` IAT 槽位屏蔽所有物理键盘触发的 Mod 热键（放行 `eff.ini` 中的全局热重载 `F10` 与 GUI `INSERT` 键），避免多 Mod 键位冲突；需要原生键盘热键时可手动点按关闭屏蔽。
 
 ## 8. Physics 实验链
 
@@ -144,22 +144,22 @@ targets=ReplaceS_actor_zhuangfy_cloth_01_lod0,ReplaceS_actor_zhuangfy_hair_01_lo
 
 限制：physics 只会驱动已经绑到对应物理骨链的顶点。当前泳装上衣/纱裙主要绑在躯干、骨盆、大腿和胸部骨骼上，没有绑 `clothes_base_*` 布料链；因此显式导出 physics 不等于纱裙会自动飘动。要让新衣服有真正布料物理，还需要把服装顶点重新绑到已有物理链，或用 EFF physics authoring 新建/移植布料链。
 
-## 8. 一键转换、三层配置、依赖和 source 生成
+## 9. 一键转换、三层配置、依赖和 source 生成
 
 当前推荐入口是：
 
 ```powershell
-python studio/cli/convert.py `
+python -m studio.cli.convert `
   --mod inputs/efmi-mods/zhuangfangyi-summer-1.1
 ```
 
 配置采用三层分离结构（`studio/core/characters.py`）：
 
-1. **角色清单层 (`config/characters.json` + 自动扫描 `inputs/eff-character-sources/chr_*_postmodel.eff`)**：只描述游戏官方角色（`id`、中文名、内部编号 `chr_xxxx`、`prefab`、别名），覆盖全部 40+ 官方角色，不混入任何单个 Mod 参数；未传 `--character` 时会自动通过 EFFMESH 索引数指纹或目录名反推目标角色。
+1. **角色与武器清单层 (`config/characters.json` + 自动扫描 `inputs/eff-character-sources/*.eff`)**：只描述游戏官方目标（`id`、中英显示名、内部编号 `chr_xxxx` / `wpn_*`、`prefab`、别名），覆盖 46 个官方角色/特殊形态条目与全部 **87 把图鉴武器**，不混入任何单个 Mod 参数；未传 `--character` 时会自动通过 `config/character_fingerprints.json` IB/网格指纹或目录名反推目标。
 2. **管线通用自动层**：默认启用 `efmi_materials`、`switches`、`color_switches`、`lods=0,1,2,3` 和自动 TTL 透明导出；导出器在存在 `efmi_ttl_draw` 且未手动指定 `--ttl-material-token` 时，自动扫描该角色官方包里的透明布料材质（`_SurfaceType == 1` 且属于 `cloth`）作为 donor，找不到时回退通用近似；完全未修改的官方透传组件（如未改动的头发/脸部）自动跳过冗余替换，保留原生双材质 `hair_01 + hairt_01` 与表情 blendshapes。
 3. **Mod 专属覆写层 (`--profile` / `<mod>/efmi2eff.json` / `work/mod-profiles/<mod>.json` / `config/mod-profiles/<mod>.json`)**：仅对单个 Mod 生效，存放该 Mod 独立的 `switch_overrides`、手动 `ttl_material_token` 与实验性 `cloth_weight_transfer` 规则，绝不污染同角色的其他 Mod。
 
-orchestrator 按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出，并输出结构化 `[PROGRESS]` JSON 事件供前端（Tauri 桌面端，JSON-RPC sidecar 转发 `job.log`/`job.progress` 通知）实时展示下载速率/解压进度、索引构建进度与阶段进度。后端 JobManager 会把这些机器格式进度行同步镜像为人类可读的 `[progress] ...` 日志行，避免长时间任务在日志页看似完全无输出。
+编排层（`studio/ecosystems/eff/{orchestrator,source_gen,blender_runner,post_export,convert_cmd}.py`）按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出，并输出结构化 `[PROGRESS]` JSON 事件供前端（`apps/studio-desktop/` Tauri 桌面端，JSON-RPC sidecar 转发 `job.log`/`job.progress` 通知）实时展示下载速率/解压进度、索引构建进度与阶段进度。后端 JobManager 会把这些机器格式进度行同步镜像为人类可读的 `[progress] ...` 日志行，避免长时间任务在日志页看似完全无输出。
 
 依赖目录（`dependencies/`，含 Blender portable、AnimeStudio、EFF_Blender 副本、资产索引 workspace，体积可达数 GB）默认在数据根目录下，可通过桌面端依赖页的「依赖目录」卡片、`dependencies_dir` 设置项或 `EFMI2EFF_DEPS_DIR` 环境变量改到任意位置；已有全套依赖的用户直接指向现有目录即可，探测/安装/转换全链路统一走 `studio.paths.resolve_deps_dir()`。
 
@@ -192,7 +192,7 @@ CLI 依赖解析规则：
 
 命令行显式传入的相对路径按启动 CLI 时的当前目录解析；角色 config 里的 `official_package` 等内置相对路径仍按程序目录解析。未显式传入 `--out/--work/--reports` 时，默认输出仍放在程序目录下。
 
-## 9. 导出和安装
+## 10. 导出和安装
 
 底层通用导出脚本仍是：
 
@@ -224,9 +224,9 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 材质 Clear/Set 或颜色分支会把同一条 indexed geometry 复制成大量仅贴图/内部材质条件不同的 draw。BEM manifest 不表达这些 shader 级运行时材质变体，因此转换器使用解析器保留的展开前几何条件，把相同 `(first, count, vb0, vb1, vb2, ib)` 的 draw 折叠回一个几何 chunk，并对用户开关 predicate 取精确析取；这既不是按默认状态随便挑一条，也不会改变几何可见性的并集。
 
-## 10. 验证策略
+## 11. 验证策略
 
-`studio/cli/convert.py --audit`（Studio GUI 默认开启「Blender 三件套审查」）默认走单会话高速管线 `studio/pipeline/blender/fast_pipeline.py`（复用每角色官方 `.blend` 缓存 `work/official-blend-cache/`，单进程内完成重建、命名、挂接、导出、骨骼源审查与向量化导入几何审查），并在导出后执行完整门禁：
+`studio/cli/convert.py --audit`（Studio 桌面端默认开启「Blender 三件套审查」）默认走单会话高速管线 `studio/pipeline/blender/fast_pipeline.py`（复用每目标官方 `.blend` 缓存 `work/official-blend-cache/`，单进程内完成重建、命名、挂接、导出、骨骼源审查与向量化导入几何审查），并在导出后执行完整门禁：
 
 ```text
 studio/pipeline/blender/audits/exported_bone_sources.py   # 要求 bone_sources mismatch == 0 且 slot_collisions == 0
@@ -234,15 +234,15 @@ studio/pipeline/blender/audits/verify_import.py             # 要求官方 EFF i
 studio/pipeline/blender/audits/import_geometry.py     # 要求坏顶点/坏权重/超长畸变边 (>0.85m) 均为 0
 ```
 
-同时检查导出的 `mod.ini` 不存在 `F9`/`F10`/`INSERT`/`HOME` 等全局热键冲突，并在源包有 `.dds` 但导出 0 贴图时发出告警。批量并行转换时应为每个 worker 隔离 `TEMP`/`TMP` 并确保同角色任务落在同一队列或先预热官方 `.blend` 缓存，避免并发读写共享缓存或解包锁。
+同时检查导出的 `mod.ini` 不存在 `F9`/`F10`/`INSERT`/`HOME`/`END` 等全局热键冲突，并在源包有 `.dds` 但导出 0 贴图时发出告警。批量并行转换时应为每个 worker 隔离 `TEMP`/`TMP` 并确保同角色任务落在同一队列或先预热官方 `.blend` 缓存，避免并发读写共享缓存或解包锁。
 
-## 11. 当前限制
+## 12. 当前限制
 
 - OutfitMenu 文案/分组的进一步本地化仍未实现；当前 Format 3 只有 key switch label，没有独立 OutfitMenu section。
 - `--physics inherit` 可导出原生 physics resource；庄方宜 `.007` 布料权重转移已作为实验性配置接入，但碰撞体和更复杂衣服布料链仍是高级手工调优项，默认不启用。
 - `bpy-module` backend 已在项目 `.venv` 中验证可完整导出；发行 CLI 默认仍使用外部 Blender 5.2 `blender.exe`，因为 PyInstaller 内嵌 `bpy` 体积和复杂度过高。
-- `studio/gui/main.py` 只是简单 orchestrator 外壳，当前产品化重点是 CLI。
-- `CustomShader*`/`RabbitFx` 的自定义 HLSL、blend factor、compute shader、取色器菜单和动态换色 UI 不会转换为 EFF；转换器只提取其中的几何、buffer/texture state 和可表达的 key switch。
+- 桌面端 GUI 由 `apps/studio-desktop/`（Tauri 2 + `studio_backend` sidecar，PyInstaller 规格位于 `packaging/{studio-backend,efmi2eff-cli}.spec`）承载，旧版 PySide 外壳已移除，桌面端与 CLI 共享同一套 `studio/ecosystems/eff/` 编排实现。
+- `CustomShader*`/`RabbitFx` 的任意自定义 HLSL、blend factor、取色器菜单和 2D 动态 UI 面板本身不会原样植入游戏；转换器提取其中的几何、缓冲/贴图状态、有限域布尔可见性开关、可识别的计算着色器叠层烘焙、UV Cutout 裁切及形态滑条/联动绑定。
 - EFMITTL 透明导出仍是材质近似：alpha 常数、mask channel、lit/unlit 双 pass 和严格排序语义未完整复刻。
 ### 开关状态与源切线的验证
 

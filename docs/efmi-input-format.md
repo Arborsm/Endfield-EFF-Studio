@@ -151,7 +151,7 @@ merged skeleton 的 pose 侧语义（nahida 逆向，与本仓库全局槽位表
 - `$var == N`、`!=`、`>`、`<`、`>=`、`<=`；
 - `&&` / `||` 组合（含 `[CommandListProcessToggles]` 中的复合别名赋值，如 `$alias = ($swapvar_toggle_0 == -1) && ($swapvar_toggle_7 == -1)`）。
 
-`parse_mod()` 会从前置 `global $xxx = N`、`[Constants]` 里的 `global` 语句，以及 `[CommandListProcessToggles]` 的单变量与复合条件求值收集默认状态并生成 `toggle_aliases`（同源变量的多个互斥复合表达式自动折叠为单个多态开关）。`global` 初始值不等于最终默认值；梨诺、CB2057 等样例大量 `$draw_*`/随机别名变量会先写成 1，再由 `CommandListProcessToggles` 计算为 0/1。`default_condition_visible()` 仍只是默认状态近似：未知变量按可见处理，不猜测。
+`parse_mod()`（配合统一的开关状态解析模块 `studio/pipeline/efmi/switch_states.py`）会从前置 `global $xxx = N`、`[Constants]` 里的未注释 `global` 语句，以及 `[CommandListProcessToggles]` 的单变量与复合条件求值收集默认状态并生成 `toggle_aliases`（同源变量的多个互斥复合表达式自动折叠为单个多态开关，零值裸变量在默认态视为隐藏）。`global` 初始值不等于最终默认值；梨诺、CB2057 等样例大量 `$draw_*`/随机别名变量会先写成 1，再由 `CommandListProcessToggles` 计算为 0/1。`default_condition_visible()` 仍只是默认状态近似：未知变量按可见处理，不猜测。
 
 ## Shape Keys 池化位置缓冲（EFMIv1 ShapeKeys 系统）
 
@@ -187,10 +187,9 @@ shape key 形变是**稀疏顶点增量**，三个伴随缓冲的布局：
 - 应用方式：蒙皮**之前**对基础位置按 id 稀疏累加增量；同一 key 可跨多个
   component 的段合并。
 
-驱动语义：shape key 值由 `(sin($var+phase)+1)/2` 形式的正弦表达式驱动
-（`phase` 可省略），即自动循环形变（呼吸、摆动类），非按键切换；`$var`
-是随时间累加的变量，速率与环绕点由 INI 中的 accumulator 赋值决定。
-本解析器目前只利用 bind pose，尚未提取增量数据与驱动参数。
+驱动语义：部分呼吸/摆动类 shape key 值由 `(sin($var+phase)+1)/2` 形式的正弦表达式驱动
+（`phase` 可省略），`$var` 是随时间累加的变量，速率与环绕点由 INI 中的 accumulator 赋值决定；
+而用户可控滑条与 `[Present]` 服装联动形变则由 `studio/pipeline/efmi/packed_shapes.py` 与 `deformers.py` 提取增量数据及驱动参数，导出为 EFF Format 3 `[Control*]`/`[Binding*]` 或 BEM 1.3 `mesh_deformations`。
 
 ## merged skeleton 与非合并骨架（Non-Merged-Skeleton / CrossIB）
 
@@ -215,13 +214,13 @@ $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 **非合并骨架（无 `[CommandListInitializeMergedSkeleton]` 的 EFMI / VELO CrossIB 包）**：
 
 - 这类包（如 `CB2057` 诀、`A537D9` 弭弗、`2DD045` 莱万汀 Twin Flames、`1548EA` 弹弓比基尼、`D477A2` 洁尔佩塔）的 `VB2` 多为 `stride=12`（u8 局部骨骼索引）或 `stride=4`（u32 单骨刚性索引），索引都是**从 0 开始的组件局部编号**；
-- `efmi_mod_reconstruct.py` 在缺少 `[CommandListInitializeMergedSkeleton]` 时必须为每个 Component 分配互不重叠的全局槽位基址 `cid * 4096`，否则所有组件 `offset = 0` 会在 `apply_bone_names` / `audit_exported_bone_sources` 中相互覆盖，导致身体/服装顶点绑到其他组件的骨骼上（实机表现为严重炸模或姿态扭曲）；
+- `studio/pipeline/blender/reconstruct.py` 在缺少 `[CommandListInitializeMergedSkeleton]` 时必须为每个 Component 分配互不重叠的全局槽位基址 `cid * 4096`，否则所有组件 `offset = 0` 会在 `bone_names.py` / `audits/exported_bone_sources.py` 中相互覆盖，导致身体/服装顶点绑到其他组件的骨骼上（实机表现为严重炸模或姿态扭曲）；
 - 跨组件借用 buffer（例如 VELO CrossIB 中 Consumer `Component 3` 绑定 `vb2 = ref Resource_Component0_VB2`）在非合并骨架模式下必须按 `vb2` 源组件 ID（`src_cid * 4096`）加偏置，而不是按调用方 `cid * 4096`；
 - VELO CrossIB 的 Provider 组件在 `vs == 200 || vs == 201 || vs == 204 || vs == 205`（或 `$slot_pass` / `$efmi_guard_*_pass` 同等非主色 pass）中绘制被借用 submesh，而 Consumer 组件在 `vs == 202 || vs == 203`（主色 pass）重绘同一几何；转换器过滤纯非主色 pass 的重复绘制，避免衣服与皮肤在主色 pass 叠模 z-fighting，并在默认可见性/开关提取时忽略 `$slot_pass`/`$efmi_guard_*_pass`/`vs`/`$lod_level` 等运行时 pass 守卫变量。
 
-`studio/pipeline/blender/bone_slots.py` 负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path，并硬性校验各组件全局 slot 不可冲突。官方 mesh 匹配必须包含 `*_lod0*.mesh`，不能只匹配严格的 `*_lod0.mesh`；Ardelia 的高质量 fur mesh 文件名是 `S_actor_ardelia_fur_01_lod0_20.mesh`，component12/13 分别对应它内部两个 submesh。匹配按 lod0→lod4 全档扫描（先整 mesh、再 submesh），因此只携带 LOD1/LOD2 入口的 mod 仍能绑定到正确档位的官方 mesh 并取其 palette；若同一 mesh 族（去 `_lodN` 后缀）被多个组件分别匹配到不同 LOD 文件，保留最低 LOD 档位的组件、丢弃其余（重建几何本来就发布到全部 LOD，重复绑定会双重覆盖）。
+`studio/pipeline/shared/bone_slots.py`（`studio/pipeline/blender/bone_slots.py` 重导出）负责把全局 slot 映射到官方 EFF mesh palette 的 local index 和 bone path，并硬性校验各组件全局 slot 不可冲突。官方 mesh 匹配必须包含 `*_lod0*.mesh`，不能只匹配严格的 `*_lod0.mesh`；Ardelia 的高质量 fur mesh 文件名是 `S_actor_ardelia_fur_01_lod0_20.mesh`，component12/13 分别对应它内部两个 submesh。匹配按 lod0→lod4 全档扫描（先整 mesh、再 submesh），因此只携带 LOD1/LOD2 入口的 mod 仍能绑定到正确档位的官方 mesh 并取其 palette；若同一 mesh 族（去 `_lodN` 后缀）被多个组件分别匹配到不同 LOD 文件，保留最低 LOD 档位的组件、丢弃其余（重建几何本来就发布到全部 LOD，重复绑定会双重覆盖）。
 
-同一骨骼 path 可能重复出现在多个 Component palette。`apply_bone_names.py` 会在同一个 mesh object 内合并这些完全同 path 的重复 vertex group；否则 Blender 会自动生成 `<bone>.001` 名称，导出器会把它误当成不存在的骨骼。不同 path 但 leaf 相同的骨骼仍保留确定性后缀。
+同一骨骼 path 可能重复出现在多个 Component palette。`studio/pipeline/blender/bone_names.py` 会在同一个 mesh object 内合并这些完全同 path 的重复 vertex group；否则 Blender 会自动生成 `<bone>.001` 名称，导出器会把它误当成不存在的骨骼。不同 path 但 leaf 相同的骨骼仍保留确定性后缀。
 
 ## EFF bone_sources 约束
 
@@ -236,10 +235,10 @@ $Pool_MergedSkeleton_Component_VertexGroupCounts[$component_id] = <count>
 
 当前元数据链路：
 
-1. `build_bone_slot_map.py`：slot → Component → official palette；
-2. `apply_bone_names.py`：vertex group → slot/path/component；
-3. `export_reconstructed_efmi.py`：按对象限定 candidate catalog；
-4. `audit_exported_bone_sources.py`：导出后逐 vertex group 审计。
+1. `studio/pipeline/shared/bone_slots.py`：slot → Component → official palette；
+2. `studio/pipeline/blender/bone_names.py`：vertex group → slot/path/component；
+3. `studio/pipeline/blender/export/entry.py`：按对象限定 candidate catalog；
+4. `studio/pipeline/blender/audits/exported_bone_sources.py`：导出后逐 vertex group 审计。
 
 ## 贴图资源语义
 
@@ -286,7 +285,7 @@ mod 贴图常沿用官方命名，该表是分类器的第一优先级依据；`
 - `Emissive → _EmissionMap`（次选 `_EmissiveTex`，仅当源官方材质存在对应槽时写入）
 - `NormalMap → _BumpMap`；donor material 没有 `_BumpMap` 但有 `_SplitNormalMap` 时使用 `_SplitNormalMap`；两者都不存在时跳过并记录 warning，不能强行创建一个上游 exporter 无法证明的 normal slot
 - `LightMap → _MetallicGlossMap`（语义近似，过滤 `<512×512` 与全黑掩码图，需要实机验证）
-- `Mask`、`FXMap` 暂未证明对应槽位，跳过并记录 warning；`CommandList\RabbitFX\SetTextures`/`Run` 属于外部 XXMI 运行时辅助插件（不在 mod INI 内定义），mod 中的 `Resource\RabbitFX\Diffuse/NormalMap/LightMap` 已由直接正则解析。
+- `FXMap` / `Cutout`（绑定至 `ps-t61` / `ps-t116`）由 `studio/pipeline/blender/export/cutouts.py` 在 DirectX UV 空间采样并按开关状态裁剪紧缩三角面；其余未证明对应槽位的 `Mask` 跳过并记录 warning；`CommandList\RabbitFX\SetTextures`/`Run` 属于外部 XXMI 运行时辅助插件（不在 mod INI 内定义），mod 中的 `Resource\RabbitFX\Diffuse/NormalMap/LightMap` 已由直接正则解析。
 
 ## 空绘制/隐藏替换
 
@@ -302,7 +301,7 @@ mod 贴图常沿用官方命名，该表是分类器的第一优先级依据；`
 1. 跑 `parse_mod()` 并写 `*-parsed-summary.json`；
 2. 确认 INI 入口文件名、默认值、Component 数量、资源绑定；
 3. 检查 VB/IB format 和 stride；
-4. 跑 `build_bone_slot_map.py`，确认每个 Component 都能匹配官方 mesh 或明确属于隐藏替换；
+4. 跑 `studio/pipeline/shared/bone_slots.py`，确认每个 Component 都能匹配官方 mesh 或明确属于隐藏替换（或静态无骨骼 `wpn_*` 武器网格）；
 5. 对比 draw count、triangle count、commented vertex count 和重建 unique vertex count；
 6. 再进入 Blender 重建和导出。
 ### 已验证的面板循环与打包切线

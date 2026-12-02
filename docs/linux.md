@@ -70,9 +70,9 @@ python -m studio.cli.convert \
   --audit
 ```
 
-* `--mod` is a plain EFMI/XXMI directory (`mod.ini` + `Meshes/` + `Textures/`).
-* `--character` is optional; the character is auto-detected from the INI/mesh
-  fingerprint. Pass `--prefab` (or `--eff`) when detection cannot decide.
+* `--mod` is a plain EFMI/XXMI directory (`mod.ini` + `Buffers/`/`Meshes/` + `Textures/`).
+* `--character` is optional; the target character or `wpn_*` weapon is auto-detected offline from `config/character_fingerprints.json` mesh/IB fingerprints. Pass `--prefab` (or `--eff`) when detection cannot decide.
+* Pure-Python BEM conversion (`python -m studio.cli.convert_bem --mod /path/to/EFMI/Mod`) runs 100% natively on Linux without Wine when packing via the built-in Python Zstd writer.
 * `--game` is only needed when game auto-detection fails; on Linux the game is
   discovered inside Wine prefixes (`drive_c` layouts, `Player.log`, launcher
   registry keys are Windows-only and therefore skipped).
@@ -177,12 +177,14 @@ a distro package (`.deb`) would have to bundle the portable tree. Rebuilding
 into an existing directory keeps its user data (`dependencies/`, `inputs/`,
 `outputs/`, `work/`, caches) unless `--clean-data` is passed.
 
-The portable directory also ships `Endfield-EFF-Studio.sh`, a convenience
-launcher that fills `EFMI2EFF_DEPS_DIR` and `WINEPREFIX` from an existing
-migrated toolchain / game prefix when they are not already set:
+The portable directory also ships `Endfield-Studio.sh`, a convenience
+launcher (from `packaging/linux-launcher.sh`, which also falls back to legacy
+`Endfield-EFF-Studio` binary/data layouts) that fills `EFMI2EFF_DEPS_DIR` and
+`WINEPREFIX` from an existing migrated toolchain / game prefix when they are not
+already set:
 
 ```bash
-./Endfield-EFF-Studio.sh
+./Endfield-Studio.sh
 ```
 
 ### GUI notes

@@ -2,6 +2,8 @@
 
 调查日期：2026-12-01。本文只记录已核对的事实与明确标注的推断；所有关键结论附证据出处。
 
+> **2026-12-03 `v1.1.0` 落地注记**：本报告评估的 P0–P5 架构（品牌升级为 **Endfield Studio** `https://github.com/Arborsm/Endfield-Studio`、`studio/ecosystems/{efmi,eff,bem}` 统一适配层、纯 Python `EFMI → BEM 1.0/1.1/1.3` 转换管线、三格式全离线优先 3D 查看器、三生态统一模组库与方案预设、以及 GameBanana 多生态下载路由）已全部落地交付。当前线上架构与实现细节请参阅 [docs/ecosystem-architecture.md](ecosystem-architecture.md) 与 [docs/bem-pipeline.md](bem-pipeline.md)。
+
 ## 1. 调查范围与数据来源
 
 - 上游仓库 `github.com/Dr-hydra/Better-Endfield`（main 分支，BE Next 4.3.2 / BEM Tools 1.7.3，356 star，AGPL-3.0），稀疏克隆在 `work/better-endfield/`（本地工件，未提交；含 `docs/custom_model`、`tools/CustomModel`、`native/modules/custom_model`、`manifests`）。
