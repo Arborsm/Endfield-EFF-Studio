@@ -90,6 +90,27 @@ def _run_bem_convert_worker(argv) -> int:
     return bem_main(forwarded)
 
 
+def _isolate_protocol_stdout():
+    """Reserve the original stdout fd exclusively for JSON-RPC frames.
+
+    Any stray Python ``print()``, C ``printf()``, or .NET ``Console.WriteLine()``
+    is redirected to stderr so it can never interleave with or corrupt a JSON-RPC
+    line on the protocol pipe.
+    """
+    import os
+    try:
+        stdout_fd = sys.stdout.fileno()
+        stderr_fd = sys.stderr.fileno()
+        proto_fd = os.dup(stdout_fd)
+        os.dup2(stderr_fd, stdout_fd)
+        sys.stdout = sys.stderr
+        return os.fdopen(proto_fd, 'wb')
+    except Exception:
+        proto = getattr(sys.stdout, 'buffer', sys.stdout)
+        sys.stdout = sys.stderr
+        return proto
+
+
 def main(argv=None) -> int:
     if argv is None:
         import sys as _sys
@@ -124,8 +145,9 @@ def main(argv=None) -> int:
     from studio.core.settings import apply_wine_environment
     apply_wine_environment()
 
+    proto_stdout = _isolate_protocol_stdout()
     _prewarm_native_imports()
-    ctx = ServerContext(resource_root, data_root, sys.stdout.buffer)
+    ctx = ServerContext(resource_root, data_root, proto_stdout)
     ctx.roots.register('resource', resource_root)
     ctx.roots.register('data', data_root)
     # Well-known data subroots used by the frontend without extra roundtrips.

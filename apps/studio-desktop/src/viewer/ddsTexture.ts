@@ -58,6 +58,7 @@ export async function loadDdsTexture(renderer: THREE.WebGLRenderer, url: string,
         throw error;
     } finally {
         renderer.setRenderTarget(previous, face, activeMip);
+        quad.dispose();
         compressed.dispose();
         material.dispose();
     }

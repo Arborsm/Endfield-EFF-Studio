@@ -248,6 +248,7 @@ export function ViewerPage() {
 
     const [faceEmotionNames, setFaceEmotionNames] = useState<string[]>([]);
     const [animOffline, setAnimOffline] = useState<boolean | null>(null);
+    const [loadingClips, setLoadingClips] = useState(false);
     const [savingCover, setSavingCover] = useState(false);
     const [coverToast, setCoverToast] = useState('');
     const [compareSource, setCompareSource] = useState<{ path: string; ecosystem?: 'official' | 'eff' | 'bem' | 'efmi' } | null>(null);
@@ -519,6 +520,8 @@ export function ViewerPage() {
             setClips([]);
             setFeaturedClips([]);
             setMatchedCharacter('');
+            setAnimOffline(null);
+            setLoadingClips(false);
             setSelectedClip('');
             setClipStatus('');
             setFaceEmotionNames([]);
@@ -529,7 +532,8 @@ export function ViewerPage() {
             sceneHandle.current?.setFaceRigData(null);
             sceneHandle.current?.setClipFaceAnim(null);
             const startedAt = performance.now();
-            const texLimit = texSizeOverride ?? shading.maxTextureSize;
+            const currentShading = shadingRef.current;
+            const texLimit = texSizeOverride ?? currentShading.maxTextureSize;
             try {
                 const result = await call<PackageModel>('viewer.describe', describeParams);
                 if (request !== packageRequest.current) return;
@@ -550,7 +554,7 @@ export function ViewerPage() {
 
                 const charLight = resolveCharacterLighting(result.actor);
                 const nextShading: EffShadingConfig = {
-                    ...shading,
+                    ...currentShading,
                     maxTextureSize: texLimit,
                     lightYaw: charLight.yaw + (overrides.current?.lightYaw ?? 0),
                     lightPitch: charLight.pitch + (overrides.current?.lightPitch ?? 0),
@@ -789,6 +793,7 @@ export function ViewerPage() {
                     '';
                 if (actorHint) {
                     const shouldAutoPlay = window.localStorage.getItem('viewer.autoPlayDefaultClip') !== '0';
+                    setLoadingClips(true);
                     void Promise.all([
                         call<MotionCatalog & {
                             matched?: string;
@@ -835,6 +840,8 @@ export function ViewerPage() {
                                 if(shouldAutoPlay)void playClipFileRef.current?.(initialFile,fetched);
                             }
                         }
+                    }).finally(() => {
+                        if (request === packageRequest.current) setLoadingClips(false);
                     });
                 }
 
@@ -849,8 +856,17 @@ export function ViewerPage() {
                 if (request === packageRequest.current) setLoading(false);
             }
         },
-        [evaluateAll, loadPresetsForPackage, shading, autoBlink, followClipFace],
+        [evaluateAll, loadPresetsForPackage, autoBlink, followClipFace],
     );
+
+    const cancelLoading = useCallback(() => {
+        ++packageRequest.current;
+        ++clipRequest.current;
+        setLoading(false);
+        setLoadingClips(false);
+        setLoadProgress({ phase: '', done: 0, total: 0 });
+        setPickerOpen(true);
+    }, []);
 
     const pickFolder = useCallback(async () => {
         try {
@@ -1342,7 +1358,7 @@ export function ViewerPage() {
                             zIndex: 30,
                         }}
                     >
-                        <div className={pillCls} style={{ borderRadius: 12, padding: '12px 18px', display: 'flex', alignItems: 'center', gap: 12, minWidth: 280 }}>
+                        <div className={pillCls} style={{ borderRadius: 12, padding: '12px 18px', display: 'flex', alignItems: 'center', gap: 12, minWidth: 300, pointerEvents: 'auto' }}>
                             <Spinner size="small" />
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flex: 1 }}>
                                 <Text size={200}>{loadPhaseLabel}</Text>
@@ -1350,6 +1366,15 @@ export function ViewerPage() {
                                     <div style={{ width: `${loadPct}%` }} />
                                 </div>
                             </div>
+                            <button
+                                type="button"
+                                className="wf-icon-btn wf-labeled"
+                                onClick={cancelLoading}
+                                title={t('viewer.cancelLoad', '取消')}
+                                style={{ fontSize: 12, padding: '4px 10px', flexShrink: 0 }}
+                            >
+                                <span>{t('viewer.cancelLoad', '取消')}</span>
+                            </button>
                         </div>
                     </div>
                 ) : null}
@@ -1521,6 +1546,7 @@ export function ViewerPage() {
                         }}
                         matchedCharacter={matchedCharacter}
                         animOffline={animOffline}
+                        loadingClips={loadingClips}
                         selectedClip={selectedClip}
                         loadingClipFile={loadingClipFile}
                         clipStatus={clipStatus}

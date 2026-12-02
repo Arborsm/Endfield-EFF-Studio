@@ -41,6 +41,7 @@ class EndfieldExporter:
         self.tool_dir = Path(tool_dir)
         self.game_dir = Path(game_dir)
         self.workspace = Path(workspace)
+        self._lock = threading.RLock()
         self.runtime: AnimeStudioRuntime = animestudio_runtime(self.tool_dir)
         self.archive = self.runtime.open_vfs(self.game_dir)
         gui = self.runtime.gui_assembly
@@ -53,16 +54,31 @@ class EndfieldExporter:
         self._prefab_command = gui.GetType('AnimeStudio.GUI.EndfieldPrefabPackageCommand', True)
         self._export_one = self._prefab_command.GetMethod('ExportOne', static)
 
+    def archive_keys(self, prefix: str = '', suffix: str = '') -> list[str]:
+        with self._lock:
+            out: list[str] = []
+            for raw_key in self.archive.Entries.Keys:
+                key = str(raw_key)
+                if prefix and not key.startswith(prefix):
+                    continue
+                if suffix and not key.endswith(suffix):
+                    continue
+                out.append(key)
+            return out
+
     def read_vfs(self, vfs_path: str) -> bytes:
-        return bytes(self.archive.ReadPayload(vfs_path))
+        with self._lock:
+            return bytes(self.archive.ReadPayload(vfs_path))
 
     def extract_bundle(self, bundle: str) -> str:
-        return self.archive.ExtractToCache(bundle, str(self.workspace))
+        with self._lock:
+            return self.archive.ExtractToCache(bundle, str(self.workspace))
 
     def load_bundle(self, bundle: str):
-        manager = self.runtime.new_assets_manager()
-        self.runtime.load_files(manager, [self.extract_bundle(bundle)])
-        return manager
+        with self._lock:
+            manager = self.runtime.new_assets_manager()
+            self.runtime.load_files(manager, [self.extract_bundle(bundle)])
+            return manager
 
     @staticmethod
     def find_object(manager, path_id: int, kind: str | None = None):
@@ -99,36 +115,40 @@ class EndfieldExporter:
         from System import Array, String
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
-        self._write_mesh.Invoke(None, [str(output), mesh_obj, source, Array[String](list(bone_paths))])
+        with self._lock:
+            self._write_mesh.Invoke(None, [str(output), mesh_obj, source, Array[String](list(bone_paths))])
 
     def export_texture_png(self, texture_obj, output: Path) -> None:
-        from System.IO import File, FileMode
+        from System.IO import File
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
-        stream = File.Create(str(output))
-        try:
-            self._write_texture.Invoke(None, [texture_obj, stream])
-        finally:
-            stream.Dispose()
+        with self._lock:
+            stream = File.Create(str(output))
+            try:
+                self._write_texture.Invoke(None, [texture_obj, stream])
+            finally:
+                stream.Dispose()
 
     def export_prefab_package(self, prefab_path: str, package_dir: Path) -> None:
-        self._export_one.Invoke(None, [self.archive, str(self.workspace), prefab_path, str(package_dir), None, None])
+        with self._lock:
+            self._export_one.Invoke(None, [self.archive, str(self.workspace), prefab_path, str(package_dir), None, None])
 
     def serialize_object_json(self, obj) -> str:
         # Replicates CLI ExportJSONFile: JsonConvert.SerializeObject(item.Asset).
-        import clr
-        bin_dir = Path(self.tool_dir) / 'bin'
-        if not (bin_dir / 'Newtonsoft.Json.dll').is_file():
-            bin_dir = Path(self.tool_dir)
-        try:
-            clr.AddReference(str(bin_dir / 'Newtonsoft.Json.dll'))
-        except Exception:
-            pass
-        from Newtonsoft.Json import JsonConvert, JsonSerializerSettings, Formatting
-        from Newtonsoft.Json.Converters import StringEnumConverter
-        settings = JsonSerializerSettings()
-        settings.Converters.Add(StringEnumConverter())
-        return JsonConvert.SerializeObject(obj, Formatting.Indented, settings)
+        with self._lock:
+            import clr
+            bin_dir = Path(self.tool_dir) / 'bin'
+            if not (bin_dir / 'Newtonsoft.Json.dll').is_file():
+                bin_dir = Path(self.tool_dir)
+            try:
+                clr.AddReference(str(bin_dir / 'Newtonsoft.Json.dll'))
+            except Exception:
+                pass
+            from Newtonsoft.Json import JsonConvert, JsonSerializerSettings, Formatting
+            from Newtonsoft.Json.Converters import StringEnumConverter
+            settings = JsonSerializerSettings()
+            settings.Converters.Add(StringEnumConverter())
+            return JsonConvert.SerializeObject(obj, Formatting.Indented, settings)
 
 
 def extract_entries(exporter: EndfieldExporter, entries: list[dict], destination: Path) -> None:

@@ -157,6 +157,7 @@ export function ViewerPanels({
     onToggleAutoPlayDefaultClip,
     matchedCharacter,
     animOffline,
+    loadingClips,
     loadingClipFile,
     clipStatus,
     onSelectAndPlayClip,
@@ -225,6 +226,7 @@ export function ViewerPanels({
     onToggleAutoPlayDefaultClip: (val: boolean) => void;
     matchedCharacter: string;
     animOffline?: boolean | null;
+    loadingClips?: boolean;
     selectedClip: string;
     loadingClipFile: string;
     clipStatus: string;
@@ -855,9 +857,16 @@ export function ViewerPanels({
                         {clipViewMode === 'featured' ? (
                             <div className="wf-motion-list">
                                 {filteredFeaturedGroups.length === 0 ? (
-                                    <Text size={200} style={{ opacity: 0.6, padding: '8px 2px' }}>
-                                        {t('viewer.noClips', '当前角色暂无可用动作数据')}
-                                    </Text>
+                                    loadingClips ? (
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 4px', opacity: 0.78 }}>
+                                            <Spinner size="extra-tiny" />
+                                            <Text size={200}>{t('viewer.loadingClipsList', '正在加载动作列表…')}</Text>
+                                        </div>
+                                    ) : (
+                                        <Text size={200} style={{ opacity: 0.6, padding: '8px 2px' }}>
+                                            {t('viewer.noClips', '当前角色暂无可用动作数据')}
+                                        </Text>
+                                    )
                                 ) : (
                                     filteredFeaturedGroups.map((grp) => {
                                         const isCollapsed = collapsedAnimGroups[grp.id] ?? false;
@@ -936,9 +945,16 @@ export function ViewerPanels({
                                 </div>
                                 <div className="wf-motion-list wf-raw-list">
                                     {filteredClips.length === 0 ? (
-                                        <Text size={200} style={{ opacity: 0.6, padding: '8px 2px' }}>
-                                            {t('viewer.noClips', '当前角色暂无可用动作数据')}
-                                        </Text>
+                                        loadingClips ? (
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 4px', opacity: 0.78 }}>
+                                                <Spinner size="extra-tiny" />
+                                                <Text size={200}>{t('viewer.loadingClipsList', '正在加载动作列表…')}</Text>
+                                            </div>
+                                        ) : (
+                                            <Text size={200} style={{ opacity: 0.6, padding: '8px 2px' }}>
+                                                {t('viewer.noClips', '当前角色暂无可用动作数据')}
+                                            </Text>
+                                        )
                                     ) : (
                                         filteredClips.map((c) => {
                                             const active = c.file === selectedClip;

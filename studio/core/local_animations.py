@@ -30,7 +30,7 @@ from studio.core.local_face_rig import build_local_face_rig
 from studio.core.viewer_motion import featured_motion
 from studio.paths import resolve_deps_dir
 
-_META_CACHE_VERSION = 1
+_META_CACHE_VERSION = 2
 _INIT_LOCK = threading.RLock()
 _PYTHONNET_OK: bool | None = None
 _AUTO_GAME_DIR_CACHE: dict[str, Path | None] = {}
@@ -76,6 +76,8 @@ def _resolve_game_and_tools(data_root: Path, game_dir: str | Path | None = None,
             try:
                 from studio.deps.resolver import DependencyResolver
                 res = DependencyResolver(data_root, interactive=False, allow_download=False)
+                # Never emit diagnostic prints onto stdout (JSON-RPC channel in sidecar mode).
+                res.log = lambda _msg: None
                 gpath = res.resolve_game_dir()
             except Exception:
                 gpath = None
@@ -119,10 +121,8 @@ def _actor_facial_anim_names(exporter, actor: str) -> set[str]:
     base_len = len('Json/SkeletalMorph/SkeletalMorphAnim/MorphAnimation/data_facialmorph_anim_')
     out: set[str] = set()
     try:
-        for raw_key in exporter.archive.Entries.Keys:
-            key = str(raw_key)
-            if key.startswith(prefix) and key.endswith('.json'):
-                out.add(key[base_len:-5].lower())
+        for key in exporter.archive_keys(prefix, '.json'):
+            out.add(key[base_len:-5].lower())
     except Exception:
         pass
     return out
@@ -238,23 +238,22 @@ def _build_local_moves(clips: list[dict], actor: str) -> dict:
 
 
 def _collect_featured_candidates(clips: list[dict], actor: str) -> list[dict]:
-    """Identify the ~20 key move/battle clips whose exact duration improves multi-part playback chaining."""
+    """Identify multi-part chain clips whose exact duration is needed for part ``at`` offsets.
+
+    Single-part clips already populate their exact duration on playback via ``body.duration``,
+    so pre-scanning only multi-part chains avoids opening dozens of bundles on first load.
+    """
     suffixes = (
-        '_idle_loop', '_idle_to_relax', '_relax_loop', '_walk_loop', '_run_loop', '_sprint_loop',
-        '_interact_sit_start', '_interact_sit_loop', '_interact_sit_sp', '_interact_camera_01',
-        '_interact_receive_gift', '_idle_to_battle', '_battle_power_attack', '_battle_normal_skill',
-        '_battle_combo_skill', '_battle_skill_ult', '_battle_skill_ult_start', '_battle_skill_ult_loop',
-        '_battle_skill_ult_end', '_battle_air_atk_start', '_battle_air_atk_loop', '_battle_air_atk_end',
-        '_battle_hit_heavy', '_battle_blown_start', '_battle_blown_loop', '_battle_blown_end',
-        '_battle_stun_loop', '_battle_dead',
+        '_battle_skill_ult_start', '_battle_skill_ult_loop', '_battle_skill_ult_end',
+        '_battle_air_atk_start', '_battle_air_atk_loop', '_battle_air_atk_end',
+        '_battle_blown_start', '_battle_blown_loop', '_battle_blown_end',
     )
-    attack_re = re.compile(r'_battle_attack_0?[1-5]$', re.I)
     selected = []
     for c in clips:
         nlow = c['name'].lower()
         if '_dialog_' in nlow or '_ui_' in nlow:
             continue
-        if nlow.endswith(suffixes) or attack_re.search(nlow):
+        if nlow.endswith(suffixes):
             selected.append(c)
     return selected
 
@@ -269,8 +268,7 @@ def list_local_character_clips(
     index = load_local_anim_index(data_root, deps_dir=deps_dir)
     if index is None:
         return None
-    exporter = _get_exporter(data_root, game_dir=game_dir, deps_dir=deps_dir)
-    if exporter is None:
+    if _resolve_game_and_tools(data_root, game_dir=game_dir, deps_dir=deps_dir) is None:
         return None
 
     all_chars = sorted(index.get('postmodels', {}).keys())
@@ -286,19 +284,29 @@ def list_local_character_clips(
             'offline': True,
         }
 
+    exporter_box: list[Any] = [None]
+
+    def _need_exporter():
+        if exporter_box[0] is None:
+            exporter_box[0] = _get_exporter(data_root, game_dir=game_dir, deps_dir=deps_dir)
+        return exporter_box[0]
+
     raw_clips = _filter_character_clips(list_local_clips_for_character(index, chr_key, actor), actor)
     clips_dir = data_root / 'work' / 'local-clips' / chr_key / 'clips'
     clips_dir.mkdir(parents=True, exist_ok=True)
     cached_glbs = {f.name: f.stat().st_size for f in clips_dir.iterdir() if f.is_file() and f.suffix == '.glb'}
 
-    # Load cached per-character clip durations/loops
+    # Load cached per-character clip durations/loops & facial anim index
     meta_file = data_root / 'work' / 'local-clips' / chr_key / 'clip-meta.json'
     cached_meta: dict[str, dict] = {}
+    cached_face_anims: set[str] | None = None
     if meta_file.is_file():
         try:
             doc = json.loads(meta_file.read_text(encoding='utf-8'))
-            if doc.get('version') == _META_CACHE_VERSION and isinstance(doc.get('clips'), dict):
+            if doc.get('version') in (1, _META_CACHE_VERSION) and isinstance(doc.get('clips'), dict):
                 cached_meta = doc['clips']
+                if doc.get('version') == _META_CACHE_VERSION and isinstance(doc.get('faceAnims'), list):
+                    cached_face_anims = {str(x).lower() for x in doc['faceAnims']}
         except Exception:
             pass
 
@@ -310,21 +318,32 @@ def list_local_character_clips(
         clips_by_name[c['name'].lower()] = rec
         records.append(rec)
 
-    # Parse local UI AnimatorController menu state machine (cached to menu.json)
+    # Parse local UI AnimatorController menu state machine (hit disk cache before touching .NET/VFS)
     menu_data: dict = {}
     ctrl_bundle = (index.get('uiControllers') or {}).get(chr_key)
     if ctrl_bundle:
-        try:
-            menu_data = parse_ui_controller_menu(
-                exporter, data_root, chr_key, ctrl_bundle, clips_by_name, deps_dir=deps_dir,
-            )
-        except Exception:
-            menu_data = {}
+        menu_cache = data_root / 'work' / 'local-clips' / chr_key / 'menu.json'
+        if menu_cache.is_file():
+            try:
+                mdoc = json.loads(menu_cache.read_text(encoding='utf-8'))
+                if mdoc.get('bundle') == ctrl_bundle and isinstance(mdoc.get('states'), dict):
+                    menu_data = mdoc
+            except Exception:
+                menu_data = {}
+        if not menu_data:
+            exp = _need_exporter()
+            if exp is not None:
+                try:
+                    menu_data = parse_ui_controller_menu(
+                        exp, data_root, chr_key, ctrl_bundle, clips_by_name, deps_dir=deps_dir,
+                    )
+                except Exception:
+                    menu_data = {}
 
     menu_durations = menu_data.get('clipDurations') or {}
     menu_loops = menu_data.get('clipLoops') or {}
 
-    # Populate missing durations for featured move/battle clips once and persist to clip-meta.json
+    # Populate missing durations for multi-part chain clips once and persist to clip-meta.json
     featured_cands = _collect_featured_candidates(records, actor)
     missing_featured = [
         c for c in featured_cands
@@ -332,26 +351,40 @@ def list_local_character_clips(
     ]
     meta_dirty = False
     if missing_featured:
-        fresh = _read_clip_durations(exporter, missing_featured)
-        for fname, (dur, lp) in fresh.items():
-            cached_meta[fname] = {'duration': dur, 'loop': lp}
-            meta_dirty = True
+        exp = _need_exporter()
+        if exp is not None:
+            fresh = _read_clip_durations(exp, missing_featured)
+            for fname, (dur, lp) in fresh.items():
+                cached_meta[fname] = {'duration': dur, 'loop': lp}
+                meta_dirty = True
     for fname, dur in menu_durations.items():
         if fname not in cached_meta:
             cached_meta[fname] = {'duration': float(dur), 'loop': bool(menu_loops.get(fname, False))}
             meta_dirty = True
 
+    # Match local actor facial anims (cached in clip-meta.json to skip VFS scan on repeat opens)
+    if cached_face_anims is None:
+        exp = _need_exporter()
+        face_anims = _actor_facial_anim_names(exp, actor) if exp is not None else set()
+        meta_dirty = True
+    else:
+        face_anims = cached_face_anims
+
     if meta_dirty:
         try:
             meta_file.parent.mkdir(parents=True, exist_ok=True)
             tmp = meta_file.with_suffix(f'.{os.getpid()}.tmp')
-            tmp.write_text(json.dumps({'version': _META_CACHE_VERSION, 'clips': cached_meta}, separators=(',', ':')), encoding='utf-8')
+            tmp.write_text(
+                json.dumps(
+                    {'version': _META_CACHE_VERSION, 'clips': cached_meta, 'faceAnims': sorted(face_anims)},
+                    separators=(',', ':'),
+                ),
+                encoding='utf-8',
+            )
             tmp.replace(meta_file)
         except OSError:
             pass
 
-    # Match local actor facial anims (e.g. ardelia_anim_battle_attack_01) to clips
-    face_anims = _actor_facial_anim_names(exporter, actor)
     actor_prefix = f'a_actor_{actor}_'
 
     clips_out: list[dict] = []

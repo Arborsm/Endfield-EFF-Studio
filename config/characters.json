@@ -134,7 +134,7 @@
       "display_name": "莱万汀",
       "internal": "chr_0016_laevat",
       "prefab": "assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/chr_0016_laevat_postmodel.prefab",
-      "aliases": ["laevat", "laevatain", "莱万汀", "42"],
+      "aliases": ["laevat", "laevatain", "莱万汀", "42", "surtr", "史尔特尔"],
       "display_names": {"zh-CN": "莱万汀", "en-US": "Laevatain"}
     },
     {

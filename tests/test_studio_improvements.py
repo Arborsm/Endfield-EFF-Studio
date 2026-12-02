@@ -5,9 +5,12 @@ from __future__ import annotations
 import base64
 import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
 
 from studio.cli.convert import summarize_export_health
 from studio.core.mod_profiles import (
@@ -133,6 +136,59 @@ class TestViewerSavePreviewAndHealth(unittest.TestCase):
 
             line = 'HEALTH ' + json.dumps(health)
             self.assertEqual(parse_artifact_line(line), ('health', json.dumps(health)))
+
+
+class TestViewerStabilityAndSurtrDetection(unittest.TestCase):
+    def test_surtr_42_and_crossib_never_detect_as_rossi(self):
+        from studio.core.characters import auto_detect_character
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Nested '42' folder under Laevatain wrapper with CrossIBClassifier.ini
+            mod1 = Path(td) / 'Laevatain Red Rosa by LunarBun 1.40 FIX' / '42'
+            mod1.mkdir(parents=True)
+            (mod1 / 'CrossIBClassifier.ini').write_text('; helper\n', encoding='utf-8')
+            (mod1 / 'mod.ini').write_text('[TextureOverrideComponent0]\n', encoding='utf-8')
+            cid1, _ = auto_detect_character(REPO, mod1)
+            self.assertEqual(cid1, 'laevatain')
+
+            # 2. Standalone '42' folder with CrossIBClassifier.ini
+            mod2 = Path(td) / '42'
+            mod2.mkdir()
+            (mod2 / 'CrossIBClassifier.ini').write_text('; helper\n', encoding='utf-8')
+            (mod2 / 'mod.ini').write_text('[TextureOverrideComponent0]\n', encoding='utf-8')
+            cid2, _ = auto_detect_character(REPO, mod2)
+            self.assertEqual(cid2, 'laevatain')
+
+            # 3. '史尔特尔' / 'Surtr' alias
+            mod3 = Path(td) / '史尔特尔_红裙'
+            mod3.mkdir()
+            (mod3 / 'mod.ini').write_text('[TextureOverrideComponent0]\n', encoding='utf-8')
+            cid3, _ = auto_detect_character(REPO, mod3)
+            self.assertEqual(cid3, 'laevatain')
+
+    def test_sidecar_stdout_isolated_from_stray_prints(self):
+        """Even if backend code prints to stdout, JSON-RPC stdout must stay 100% pure JSON."""
+        import subprocess
+        script = (
+            'import json, sys\n'
+            'from studio.server.__main__ import _isolate_protocol_stdout\n'
+            'proto = _isolate_protocol_stdout()\n'
+            'print("[deps] noisy stdout message")\n'
+            'proto.write(b\'{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\\n\')\n'
+            'proto.flush()\n'
+        )
+        cp = subprocess.run(
+            [sys.executable, '-c', script],
+            cwd=str(REPO),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        lines = [ln for ln in cp.stdout.splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1, f'unexpected stdout lines: {lines!r}')
+        self.assertEqual(json.loads(lines[0]), {'jsonrpc': '2.0', 'id': 1, 'result': {'ok': True}})
+        self.assertIn('[deps] noisy stdout message', cp.stderr)
 
 
 if __name__ == '__main__':

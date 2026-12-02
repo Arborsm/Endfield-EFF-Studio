@@ -157,6 +157,8 @@ ACTOR_TO_WARFARIN_KEY: dict[str, str] = {
     'lifeng': 'chr_0015_lifeng',
     'laevat': 'chr_0016_laevat',
     'laevatain': 'chr_0016_laevat',
+    'surtr': 'chr_0016_laevat',
+    '42': 'chr_0016_laevat',
     'yvonne': 'chr_0017_yvonne',
     'dapan': 'chr_0018_dapan',
     'da-pan': 'chr_0018_dapan',

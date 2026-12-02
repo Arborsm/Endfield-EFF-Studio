@@ -72,6 +72,7 @@
     { "liino", "liino", L"\u68A8\u8BFA", L"Liino" },
     { "meurs", "catcher", L"\u5361\u5951\u5C14", L"Catcher" },
     { "rossi", "rossi", L"\u6D1B\u831C", L"Rossi" },
+    { "surtr", "laevatain", L"\u83B1\u4E07\u6C40", L"Laevatain" },
     { "wulfa", "rossi", L"\u6D1B\u831C", L"Rossi" },
     { "xaihi", "xaihi", L"\u8D5B\u5E0C", L"Xaihi" },
     { "chen", "chen", L"\u9648\u5343\u8BED", L"Chen Qianyu" },

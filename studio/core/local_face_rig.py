@@ -321,10 +321,7 @@ def _load_shared_emotions_and_blinks(exporter: EndfieldExporter) -> tuple[dict, 
     speye_names: set[str] = set()
 
     emo_prefix = 'Json/SkeletalMorph/SkeletalMorphAnim/Emotion/data_facialmorph_emotion_'
-    for raw_key in exporter.archive.Entries.Keys:
-        key = str(raw_key)
-        if not key.startswith(emo_prefix) or not key.endswith('.json'):
-            continue
+    for key in exporter.archive_keys(emo_prefix, '.json'):
         emo_id = key[len(emo_prefix):-5].lower()
         try:
             parsed = _parse_emotion(exporter, exporter.read_vfs(key))
@@ -482,10 +479,7 @@ def build_local_face_rig(
     # Actor-specific facial animations (e.g. ardelia_anim_battle_attack_01)
     anims: dict[str, dict] = {}
     anim_prefix = f'Json/SkeletalMorph/SkeletalMorphAnim/MorphAnimation/data_facialmorph_anim_{actor}_anim_'
-    for raw_key in exporter.archive.Entries.Keys:
-        key = str(raw_key)
-        if not key.startswith(anim_prefix) or not key.endswith('.json'):
-            continue
+    for key in exporter.archive_keys(anim_prefix, '.json'):
         anim_id = key[len('Json/SkeletalMorph/SkeletalMorphAnim/MorphAnimation/data_facialmorph_anim_'):-5].lower()
         try:
             parsed = _parse_morph_animation(exporter, exporter.read_vfs(key))

@@ -64,6 +64,13 @@ export function initRpc(): Promise<void> {
             await listen<RpcMessage>('studio-rpc', (event) => {
                 handleMessage(event.payload);
             });
+            await listen('studio-backend-exit', () => {
+                const err = new Error('backend process exited unexpectedly');
+                for (const [id, entry] of pending.entries()) {
+                    pending.delete(id);
+                    entry.reject(err);
+                }
+            });
         })();
     }
     return initialized;

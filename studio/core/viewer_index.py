@@ -222,6 +222,9 @@ def export_package(root: Path, prefab: str, configured_game: str | None) -> Path
     if prefab not in prefab_catalog(root):
         raise ValueError('Prefab is absent from the local AnimeStudio index')
     target = package_path(root, prefab)
+    # Fast lock-free check: already-unpacked packages must never block behind another prefab export.
+    if is_valid_official_package(target):
+        return target
     with _export_lock:
         if _adopt_legacy_package(root, prefab, target):
             return target
