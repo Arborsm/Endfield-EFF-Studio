@@ -1,4 +1,4 @@
-﻿# Endfield Studio
+# Endfield Studio
 
 **中文** | [English](README.md)
 
@@ -143,7 +143,7 @@ powershell -ExecutionPolicy Bypass -File packaging/build_tauri_release.ps1 -Zip 
 
 - [艾尔黛拉查看器复刻记录](docs/ardelia-viewer.md)
 - [EFF Mod Switcher 插件文档](plugins/eff-mod-switcher/README.md) · [转换管线技术笔记](docs/conversion-pipeline.md) · [输入格式事实](docs/efmi-input-format.md) · [样例状态](docs/sample-status.md)
-- 截图可复现：`apps/studio-desktop/e2e/capture-readme.mjs`（桌面端 UI，WebView2 CDP）、`scripts/dev/capture_gui_screenshots.py`（旧版 Qt 外壳）与 `eff_mod_switcher_preview.exe --screenshot`（游戏内面板）。
+- 截图可复现：`apps/studio-desktop/scripts/capture-readme.mjs`（桌面端 UI，WebView2 CDP）、`scripts/dev/capture_gui_screenshots.py`（旧版 Qt 外壳）与 `eff_mod_switcher_preview.exe --screenshot`（游戏内面板）。
 
 ## 许可与致谢
 

@@ -143,7 +143,7 @@ powershell -ExecutionPolicy Bypass -File packaging/build_tauri_release.ps1 -Zip 
 
 - [Ardelia viewer implementation and verification notes (Chinese)](docs/ardelia-viewer.md)
 - [EFF Mod Switcher plugin docs](plugins/eff-mod-switcher/README.md) · [Conversion pipeline notes](docs/conversion-pipeline.md) · [Input format facts](docs/efmi-input-format.md) · [Sample status](docs/sample-status.md)
-- Screenshots are reproducible: `apps/studio-desktop/e2e/capture-readme.mjs` (desktop UI over WebView2 CDP), `scripts/dev/capture_gui_screenshots.py` (legacy Qt shell) and `eff_mod_switcher_preview.exe --screenshot` (in-game overlay).
+- Screenshots are reproducible: `apps/studio-desktop/scripts/capture-readme.mjs` (desktop UI over WebView2 CDP), `scripts/dev/capture_gui_screenshots.py` (legacy Qt shell) and `eff_mod_switcher_preview.exe --screenshot` (in-game overlay).
 
 ## License and credits
 

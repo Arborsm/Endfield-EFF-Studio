@@ -1,20 +1,20 @@
 {
-  "mod": "zhuangfangyi-summer-1.1",
-  "character": "zhuangfangyi",
-  "notes": "Experimental cloth physics weight transfer specific to zhuangfangyi-summer-1.1 skirt (.007_copy).",
-  "cloth_weight_transfer": [
-    {
-      "object_pattern": ".007_copy",
-      "bone_prefixes": [
-        "clothes_base_L_a",
-        "clothes_base_R_a",
-        "clothes_base_L_b",
-        "clothes_base_R_b"
-      ],
-      "axis": "z",
-      "high": 1.06,
-      "low": 0.86,
-      "max_transfer": 0.9
-    }
-  ]
+    "mod": "zhuangfangyi-summer-1.1",
+    "character": "zhuangfangyi",
+    "notes": "Experimental cloth physics weight transfer specific to zhuangfangyi-summer-1.1 skirt (.007_copy).",
+    "cloth_weight_transfer": [
+        {
+            "object_pattern": ".007_copy",
+            "bone_prefixes": [
+                "clothes_base_L_a",
+                "clothes_base_R_a",
+                "clothes_base_L_b",
+                "clothes_base_R_b"
+            ],
+            "axis": "z",
+            "high": 1.06,
+            "low": 0.86,
+            "max_transfer": 0.9
+        }
+    ]
 }

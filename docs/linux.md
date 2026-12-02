@@ -81,7 +81,7 @@ python -m studio.cli.convert \
 
 A full run on Linux, verified with a real mod:
 
-```
+```text
 PROGRESS ... step=export
 + /usr/bin/wine-stable X:\…\blender.exe -b -noaudio --python X:\…\fast_pipeline.py -- Z:\…\fast-job.json
 DONE /tmp/effout/tangtang-eff          # 128 parts, 85 materials, 25 switches

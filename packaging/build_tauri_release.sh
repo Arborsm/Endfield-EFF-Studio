@@ -3,7 +3,7 @@
 # build_tauri_release.ps1).
 #
 # Produces a portable directory with:
-#   Endfield-EFF-Studio                            Tauri host (the shell)
+#   Endfield-Studio                                Tauri host (the shell)
 #   studio_backend-<target-triple>                 frozen JSON-RPC sidecar
 #   efmi2eff-cli                                   conversion CLI
 # plus the resource tree (studio/, tools/, locales/, config/, assets/,
@@ -15,13 +15,13 @@
 # libsoup-3.0-dev, librsvg2-dev). See docs/linux.md.
 #
 # Usage:
-#   packaging/build_tauri_release.sh [--version 1.0.8] [--output DIR] [--zip]
+#   packaging/build_tauri_release.sh [--version 1.0.11] [--output DIR] [--zip]
 #                                    [--skip-freeze] [--skip-frontend]
 #                                    [--skip-plugin] [--clean-data]
 #                                    [--seed-native-tools ZIP]
 #
 # --seed-native-tools bundles a pre-downloaded EFF shared-tools archive and its
-# SHA256 next to the launcher; Endfield-EFF-Studio.sh then exports
+# SHA256 next to the launcher; Endfield-Studio.sh then exports
 # EFMI2EFF_NATIVE_TOOLS_ARCHIVE/_SHA256 so the first dependency install works
 # offline.
 #
@@ -30,208 +30,331 @@
 # --clean-data is given: the portable layout uses the output directory as the
 # data root, so wiping it would discard the downloaded toolchain.
 #
-# The in-game overlay DLL (plugins/eff-mod-switcher/bin/eff_mod_switcher.dll) is
-# a Windows binary loaded by the game process; it is shipped as-is and must be
-# rebuilt on Windows (build.bat) when its sources change.
+# The in-game overlay DLL (plugins/eff-mod-switcher/bin/eff_mod_switcher.dll)
+# is a Windows binary loaded by the game process; it is shipped as-is and must
+# be rebuilt on Windows (build.bat) when its sources change.
 set -euo pipefail
 
-VERSION=""
-OUTPUT=""
-ZIP=0
-SKIP_FREEZE=0
-SKIP_FRONTEND=0
-SKIP_PLUGIN=0
-CLEAN_DATA=0
-SEED_NATIVE_TOOLS=""
-ADDON_SOURCE="${EFF_ADDON_SOURCE:-}"
+readonly BACKEND_SPEC="packaging/studio-backend.spec"
+readonly CLI_SPEC="packaging/efmi2eff-cli.spec"
+readonly SWITCHER_DLL="plugins/eff-mod-switcher/bin/eff_mod_switcher.dll"
+readonly HOST_BIN="apps/studio-desktop/src-tauri/target/release/studio-desktop"
+readonly PREVIEW_ADDON="blender_addons/eff_preview_materials.py"
+readonly LAUNCHER_SCRIPT="packaging/linux-launcher.sh"
+readonly -a DATA_DIRS=(
+  dependencies
+  inputs
+  outputs
+  work
+  cache
+  reports
+)
 
+# Prints the script header usage text and exits with the given code.
 usage() {
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
-    exit "${1:-0}"
+  local exit_code="${1:-0}"
+  sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit "${exit_code}"
 }
 
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --version) VERSION="${2:?}"; shift 2 ;;
-        --output) OUTPUT="${2:?}"; shift 2 ;;
-        --addon-source) ADDON_SOURCE="${2:?}"; shift 2 ;;
-        --zip) ZIP=1; shift ;;
-        --skip-freeze) SKIP_FREEZE=1; shift ;;
-        --skip-frontend) SKIP_FRONTEND=1; shift ;;
-        --skip-plugin) SKIP_PLUGIN=1; shift ;;
-        --clean-data) CLEAN_DATA=1; shift ;;
-        --seed-native-tools) SEED_NATIVE_TOOLS="${2:?}"; shift 2 ;;
-        -h|--help) usage 0 ;;
-        *) echo "unknown option: $1" >&2; usage 2 ;;
-    esac
-done
+# Copies a directory tree while excluding bytecode caches and zip archives.
+copy_tree() {
+  local src="${1}"
+  local dst="${2}"
+  mkdir -p "${dst}"
+  tar -C "${src}" \
+    --exclude '__pycache__' \
+    --exclude '*.pyc' \
+    --exclude '*.zip' \
+    -cf - . | tar -C "${dst}" -xf -
+}
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT"
-
-PY="${PYTHON:-python3}"
-if [[ -x ".venv/bin/python" ]] && .venv/bin/python -c 'import PyInstaller' >/dev/null 2>&1; then
-    PY=".venv/bin/python"
-fi
-if [[ -z "$VERSION" ]]; then
-    VERSION="$("$PY" -c 'from studio.version import APP_VERSION; print(APP_VERSION)' | tr -d '[:space:]')"
-fi
-PKG="$("$PY" -c 'from studio.version import PACKAGE_NAME; print(PACKAGE_NAME)' | tr -d '[:space:]')"
-TARGET_TRIPLE="$("$PY" - <<'PY'
+# Prints the Rust-style Linux target triple for the host architecture.
+detect_target_triple() {
+  local py_bin="${1}"
+  "${py_bin}" - <<'PY'
 import platform
 machine = platform.machine().lower()
-arch = {'x86_64': 'x86_64', 'amd64': 'x86_64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}.get(machine, machine)
+arch_map = {
+    'x86_64': 'x86_64',
+    'amd64': 'x86_64',
+    'aarch64': 'aarch64',
+    'arm64': 'aarch64',
+}
+arch = arch_map.get(machine, machine)
 print(f'{arch}-unknown-linux-gnu')
 PY
-)"
-if [[ -z "$OUTPUT" ]]; then
-    OUTPUT="release/$PKG-v$VERSION-linux-x64-tauri"
-fi
-
-echo "=== Version $VERSION, package $PKG, target $TARGET_TRIPLE ==="
-
-if [[ $SKIP_PLUGIN -eq 0 ]]; then
-    SWITCHER="plugins/eff-mod-switcher/bin/eff_mod_switcher.dll"
-    if [[ ! -f "$SWITCHER" ]]; then
-        echo "error: bundled plugin DLL not found: $SWITCHER" >&2
-        exit 1
-    fi
-fi
-
-if [[ $SKIP_FREEZE -eq 0 ]]; then
-    echo "=== Freezing studio_backend ==="
-    "$PY" -m PyInstaller --noconfirm --clean studio-backend.spec
-    echo "=== Freezing efmi2eff-cli ==="
-    "$PY" -m PyInstaller --noconfirm --clean --onefile --console --name efmi2eff-cli \
-        --specpath build --hidden-import=configparser --hidden-import=dataclasses --hidden-import=ast \
-        --hidden-import=numpy --hidden-import=PIL --hidden-import=PIL.Image \
-        --paths=. tools/convert_mod.py
-fi
-
-if [[ $SKIP_FRONTEND -eq 0 ]]; then
-    echo "=== Building Tauri host (release, no bundle) ==="
-    ( cd apps/studio-desktop && pnpm exec tauri build --no-bundle )
-else
-    echo "=== Skipping Tauri rebuild; reusing existing release binary ==="
-fi
-HOST="apps/studio-desktop/src-tauri/target/release/studio-desktop"
-if [[ ! -f "$HOST" ]]; then
-    echo "error: Tauri host binary missing: $HOST" >&2
-    exit 1
-fi
-
-echo "=== Assembling portable layout at $OUTPUT ==="
-mkdir -p "$OUTPUT"
-# The portable layout keeps its data root inside the output directory; only the
-# program files below are owned by this script.
-DATA_DIRS=(dependencies inputs outputs work cache reports)
-if [[ $CLEAN_DATA -eq 1 ]]; then
-    for dir in "${DATA_DIRS[@]}"; do
-        rm -rf "$OUTPUT/$dir"
-    done
-else
-    for dir in "${DATA_DIRS[@]}"; do
-        [[ -d "$OUTPUT/$dir" ]] && echo "    preserving user data: $dir/"
-    done
-fi
-rm -f "$OUTPUT/$PKG" "$OUTPUT/studio_backend" "$OUTPUT/studio_backend-"* "$OUTPUT/efmi2eff-cli"
-rm -rf "$OUTPUT/studio" "$OUTPUT/tools" "$OUTPUT/locales" "$OUTPUT/config" \
-       "$OUTPUT/assets" "$OUTPUT/blender_addons" "$OUTPUT/plugins" \
-       "$OUTPUT/reference" "$OUTPUT/docs"
-
-copy_tree() {
-    local src="$1" dst="$2"
-    mkdir -p "$dst"
-    tar -C "$src" \
-        --exclude '__pycache__' --exclude '*.pyc' --exclude '*.zip' \
-        -cf - . | tar -C "$dst" -xf -
 }
 
-cp -f "$HOST" "$OUTPUT/$PKG"
-cp -f "dist/studio_backend" "$OUTPUT/studio_backend-$TARGET_TRIPLE"
-cp -f "dist/studio_backend" "$OUTPUT/studio_backend"
-cp -f "dist/efmi2eff-cli" "$OUTPUT/efmi2eff-cli"
-chmod +x "$OUTPUT/$PKG" "$OUTPUT/studio_backend-$TARGET_TRIPLE" \
-    "$OUTPUT/studio_backend" "$OUTPUT/efmi2eff-cli"
-if [[ -f packaging/linux-launcher.sh ]]; then
-    cp -f packaging/linux-launcher.sh "$OUTPUT/$PKG.sh"
-    chmod +x "$OUTPUT/$PKG.sh"
-fi
-if [[ -n "$SEED_NATIVE_TOOLS" ]]; then
-    if [[ ! -f "$SEED_NATIVE_TOOLS" ]]; then
-        echo "error: --seed-native-tools file not found: $SEED_NATIVE_TOOLS" >&2
-        exit 1
+# Parses CLI flags, freezes sidecar/CLI binaries, and assembles the release.
+main() {
+  local version=""
+  local output=""
+  local zip_flag=0
+  local skip_freeze=0
+  local skip_frontend=0
+  local skip_plugin=0
+  local clean_data=0
+  local seed_native_tools=""
+  local addon_source="${EFF_ADDON_SOURCE:-}"
+
+  while [[ $# -gt 0 ]]; do
+    case "${1}" in
+      --version)
+        version="${2:?}"
+        shift 2
+        ;;
+      --output)
+        output="${2:?}"
+        shift 2
+        ;;
+      --addon-source)
+        addon_source="${2:?}"
+        shift 2
+        ;;
+      --zip)
+        zip_flag=1
+        shift
+        ;;
+      --skip-freeze)
+        skip_freeze=1
+        shift
+        ;;
+      --skip-frontend)
+        skip_frontend=1
+        shift
+        ;;
+      --skip-plugin)
+        skip_plugin=1
+        shift
+        ;;
+      --clean-data)
+        clean_data=1
+        shift
+        ;;
+      --seed-native-tools)
+        seed_native_tools="${2:?}"
+        shift 2
+        ;;
+      -h|--help)
+        usage 0
+        ;;
+      *)
+        echo "unknown option: ${1}" >&2
+        usage 2
+        ;;
+    esac
+  done
+
+  local root
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  readonly root
+  cd "${root}"
+
+  local py="${PYTHON:-python3}"
+  if [[ -x ".venv/bin/python" ]] \
+      && .venv/bin/python -c 'import PyInstaller' >/dev/null 2>&1; then
+    py=".venv/bin/python"
+  fi
+  readonly py
+
+  if [[ -z "${version}" ]]; then
+    version="$(
+      "${py}" -c 'from studio.version import APP_VERSION; print(APP_VERSION)' \
+        | tr -d '[:space:]'
+    )"
+  fi
+  readonly version
+
+  local pkg
+  pkg="$(
+    "${py}" -c 'from studio.version import PACKAGE_NAME; print(PACKAGE_NAME)' \
+      | tr -d '[:space:]'
+  )"
+  readonly pkg
+
+  local target_triple
+  target_triple="$(detect_target_triple "${py}")"
+  readonly target_triple
+
+  if [[ -z "${output}" ]]; then
+    output="release/${pkg}-v${version}-linux-x64-tauri"
+  fi
+  readonly output
+
+  echo "=== Version ${version}, package ${pkg}, target ${target_triple} ==="
+
+  if [[ "${skip_plugin}" -eq 0 && ! -f "${SWITCHER_DLL}" ]]; then
+    echo "error: bundled plugin DLL not found: ${SWITCHER_DLL}" >&2
+    exit 1
+  fi
+
+  if [[ "${skip_freeze}" -eq 0 ]]; then
+    echo "=== Freezing studio_backend ==="
+    "${py}" -m PyInstaller --noconfirm --clean "${BACKEND_SPEC}"
+    echo "=== Freezing efmi2eff-cli ==="
+    "${py}" -m PyInstaller --noconfirm --clean "${CLI_SPEC}"
+  fi
+
+  if [[ "${skip_frontend}" -eq 0 ]]; then
+    echo "=== Building Tauri host (release, no bundle) ==="
+    (cd apps/studio-desktop && pnpm exec tauri build --no-bundle)
+  else
+    echo "=== Skipping Tauri rebuild; reusing existing release binary ==="
+  fi
+  if [[ ! -f "${HOST_BIN}" ]]; then
+    echo "error: Tauri host binary missing: ${HOST_BIN}" >&2
+    exit 1
+  fi
+
+  echo "=== Assembling portable layout at ${output} ==="
+  mkdir -p "${output}"
+  # The portable layout keeps its data root inside the output directory; only
+  # the program files below are owned by this script.
+  local dir
+  if [[ "${clean_data}" -eq 1 ]]; then
+    for dir in "${DATA_DIRS[@]}"; do
+      rm -rf "${output:?}/${dir}"
+    done
+  else
+    for dir in "${DATA_DIRS[@]}"; do
+      if [[ -d "${output}/${dir}" ]]; then
+        echo "    preserving user data: ${dir}/"
+      fi
+    done
+  fi
+  rm -f \
+    "${output}/${pkg}" \
+    "${output}/studio_backend" \
+    "${output}/studio_backend-"* \
+    "${output}/efmi2eff-cli"
+  rm -rf \
+    "${output}/studio" \
+    "${output}/tools" \
+    "${output}/locales" \
+    "${output}/config" \
+    "${output}/assets" \
+    "${output}/blender_addons" \
+    "${output}/plugins" \
+    "${output}/reference" \
+    "${output}/docs"
+
+  cp -f "${HOST_BIN}" "${output}/${pkg}"
+  cp -f "dist/studio_backend" "${output}/studio_backend-${target_triple}"
+  cp -f "dist/studio_backend" "${output}/studio_backend"
+  cp -f "dist/efmi2eff-cli" "${output}/efmi2eff-cli"
+  chmod +x \
+    "${output}/${pkg}" \
+    "${output}/studio_backend-${target_triple}" \
+    "${output}/studio_backend" \
+    "${output}/efmi2eff-cli"
+
+  if [[ -f "${LAUNCHER_SCRIPT}" ]]; then
+    cp -f "${LAUNCHER_SCRIPT}" "${output}/${pkg}.sh"
+    chmod +x "${output}/${pkg}.sh"
+  fi
+
+  if [[ -n "${seed_native_tools}" ]]; then
+    if [[ ! -f "${seed_native_tools}" ]]; then
+      echo "error: --seed-native-tools not found: ${seed_native_tools}" >&2
+      exit 1
     fi
-    cp -f "$SEED_NATIVE_TOOLS" "$OUTPUT/native-tools.zip"
+    local tools_zip="${output}/native-tools.zip"
+    local tools_sha="${output}/native-tools.zip.sha256"
+    cp -f "${seed_native_tools}" "${tools_zip}"
     if command -v sha256sum >/dev/null; then
-        sha256sum "$OUTPUT/native-tools.zip" | awk '{print $1}' > "$OUTPUT/native-tools.zip.sha256"
+      sha256sum "${tools_zip}" | awk '{print $1}' > "${tools_sha}"
     else
-        shasum -a 256 "$OUTPUT/native-tools.zip" | awk '{print $1}' > "$OUTPUT/native-tools.zip.sha256"
+      shasum -a 256 "${tools_zip}" | awk '{print $1}' > "${tools_sha}"
     fi
-    echo "    seeded native tools: native-tools.zip ($(cat "$OUTPUT/native-tools.zip.sha256"))"
-fi
+    local digest
+    digest="$(cat "${tools_sha}")"
+    echo "    seeded native tools: native-tools.zip (${digest})"
+  fi
 
-for dir in studio tools locales config; do
-    if [[ -d "$dir" ]]; then
-        copy_tree "$dir" "$OUTPUT/$dir"
+  for dir in studio tools locales config; do
+    if [[ -d "${dir}" ]]; then
+      copy_tree "${dir}" "${output}/${dir}"
     fi
-done
+  done
 
-mkdir -p "$OUTPUT/assets"
-cp -f assets/app_icon.svg assets/app_icon.ico "$OUTPUT/assets/" 2>/dev/null || true
-if [[ -d assets/character_icons ]]; then
-    copy_tree assets/character_icons "$OUTPUT/assets/character_icons"
-fi
+  mkdir -p "${output}/assets"
+  cp -f assets/app_icon.svg assets/app_icon.ico "${output}/assets/" \
+    2>/dev/null || true
+  if [[ -d assets/character_icons ]]; then
+    copy_tree assets/character_icons "${output}/assets/character_icons"
+  fi
 
-if [[ $SKIP_PLUGIN -eq 0 ]]; then
-    mkdir -p "$OUTPUT/plugins/eff-mod-switcher/bin"
-    cp -f plugins/eff-mod-switcher/bin/eff_mod_switcher.dll "$OUTPUT/plugins/eff-mod-switcher/bin/"
-    [[ -f plugins/eff-mod-switcher/README.md ]] && \
-        cp -f plugins/eff-mod-switcher/README.md "$OUTPUT/plugins/eff-mod-switcher/"
-fi
-
-if [[ -d blender_addons ]]; then
-    copy_tree blender_addons "$OUTPUT/blender_addons"
-    PREVIEW_ADDON="blender_addons/eff_preview_materials.py"
-    if [[ -f "$PREVIEW_ADDON" ]] && command -v zip >/dev/null; then
-        rm -f "$OUTPUT/blender_addons/eff_preview_materials_addon.zip"
-        ( cd blender_addons && zip -q -9 "$ROOT/$OUTPUT/blender_addons/eff_preview_materials_addon.zip" eff_preview_materials.py ) \
-            2>/dev/null || true
+  if [[ "${skip_plugin}" -eq 0 ]]; then
+    mkdir -p "${output}/plugins/eff-mod-switcher/bin"
+    cp -f "${SWITCHER_DLL}" "${output}/plugins/eff-mod-switcher/bin/"
+    if [[ -f plugins/eff-mod-switcher/README.md ]]; then
+      cp -f plugins/eff-mod-switcher/README.md \
+        "${output}/plugins/eff-mod-switcher/"
     fi
-fi
+  fi
 
-if [[ -d reference/upstream/EFF-blender ]]; then
-    mkdir -p "$OUTPUT/reference/upstream"
-    copy_tree reference/upstream/EFF-blender "$OUTPUT/reference/upstream/EFF-blender"
-fi
+  if [[ -d blender_addons ]]; then
+    copy_tree blender_addons "${output}/blender_addons"
+    if [[ -f "${PREVIEW_ADDON}" ]] && command -v zip >/dev/null; then
+      local addon_zip="${root}/${output}/blender_addons"
+      addon_zip="${addon_zip}/eff_preview_materials_addon.zip"
+      rm -f "${addon_zip}"
+      (
+        cd blender_addons \
+          && zip -q -9 "${addon_zip}" eff_preview_materials.py
+      ) 2>/dev/null || true
+    fi
+  fi
 
-if [[ -z "$ADDON_SOURCE" ]]; then
+  if [[ -d reference/upstream/EFF-blender ]]; then
+    mkdir -p "${output}/reference/upstream"
+    copy_tree reference/upstream/EFF-blender \
+      "${output}/reference/upstream/EFF-blender"
+  fi
+
+  if [[ -z "${addon_source}" ]]; then
+    local candidate
     for candidate in \
         "${EFMI2EFF_DEPS_DIR:-}/addon-scripts/addons/EFF_Blender" \
-        "$ROOT/dependencies/addon-scripts/addons/EFF_Blender"; do
-        if [[ -d "$candidate" ]]; then
-            ADDON_SOURCE="$candidate"
-            break
-        fi
+        "${root}/dependencies/addon-scripts/addons/EFF_Blender"; do
+      if [[ -d "${candidate}" ]]; then
+        addon_source="${candidate}"
+        break
+      fi
     done
-fi
-if [[ -n "$ADDON_SOURCE" && -d "$ADDON_SOURCE" ]]; then
-    copy_tree "$ADDON_SOURCE" "$OUTPUT/addon-scripts/addons/EFF_Blender"
-fi
+  fi
+  if [[ -n "${addon_source}" && -d "${addon_source}" ]]; then
+    copy_tree "${addon_source}" "${output}/addon-scripts/addons/EFF_Blender"
+  fi
 
-for file in README.md README.zh-CN.md CHANGELOG.md LICENSE; do
-    [[ -f "$file" ]] && cp -f "$file" "$OUTPUT/"
-done
-[[ -d docs ]] && copy_tree docs "$OUTPUT/docs"
+  local file
+  for file in README.md README.zh-CN.md CHANGELOG.md LICENSE; do
+    if [[ -f "${file}" ]]; then
+      cp -f "${file}" "${output}/"
+    fi
+  done
+  if [[ -d docs ]]; then
+    copy_tree docs "${output}/docs"
+  fi
 
-if [[ $ZIP -eq 1 ]]; then
-    # Resolve to an absolute path first: the zip runs after ``cd`` into the
-    # output's parent, so a relative "$OUTPUT.zip" would be looked up twice.
-    OUTPUT_DIR="$(cd "$(dirname "$OUTPUT")" && pwd)"
-    ZIP_PATH="$OUTPUT_DIR/$(basename "$OUTPUT").zip"
-    rm -f "$ZIP_PATH"
-    ( cd "$OUTPUT_DIR" && zip -q -9 -r "$(basename "$ZIP_PATH")" "$(basename "$OUTPUT")" )
-    echo "ZIP_WRITTEN $ZIP_PATH"
-fi
+  if [[ "${zip_flag}" -eq 1 ]]; then
+    # Resolve to an absolute path first: zip runs after `cd` into the output's
+    # parent, so a relative "${output}.zip" would be looked up twice.
+    local output_dir
+    output_dir="$(cd "$(dirname "${output}")" && pwd)"
+    local output_base
+    output_base="$(basename "${output}")"
+    local zip_path="${output_dir}/${output_base}.zip"
+    rm -f "${zip_path}"
+    (
+      cd "${output_dir}" \
+        && zip -q -9 -r "${output_base}.zip" "${output_base}"
+    )
+    echo "ZIP_WRITTEN ${zip_path}"
+  fi
 
-echo "RELEASE_WRITTEN $OUTPUT"
+  echo "RELEASE_WRITTEN ${output}"
+}
+
+main "$@"
