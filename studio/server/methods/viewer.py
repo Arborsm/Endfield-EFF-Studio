@@ -515,6 +515,24 @@ def resolve_package_ini(pkg_dir: Path) -> Path | None:
     return None
 
 
+def package_mod_id(pkg_dir: Path) -> str:
+    """Declared ``[Mod] id`` for a package, falling back to the folder name.
+
+    The runtime keys ``state.ini`` by this id, not by the folder name: a folder
+    renamed after export otherwise reads as "state belongs to another Mod ID"
+    and every persisted switch silently falls back to defaults.
+    """
+    ini_path = resolve_package_ini(Path(pkg_dir))
+    if ini_path is not None:
+        try:
+            declared = parse_package_ini(ini_path).get('Mod', {}).get('id', '').strip()
+        except OSError:
+            declared = ''
+        if declared:
+            return declared
+    return Path(pkg_dir).name
+
+
 def describe_package(pkg_dir: Path) -> dict:
     pkg_dir = Path(pkg_dir).resolve()
     ini_path = resolve_package_ini(pkg_dir)
@@ -1026,7 +1044,8 @@ def register(registry: dict) -> None:
         # EFF reads saved controls from a ``[Values]`` section; a bare
         # ``$name=value`` file is reported as "invalid state section/assignment"
         # and the runtime falls back to defaults.
-        lines = ['; EFF runtime preferences, not Mod actions', f'; EFF Mod ID: {pkg_dir.name}', '[Values]']
+        lines = ['; EFF runtime preferences, not Mod actions',
+                 f'; EFF Mod ID: {package_mod_id(pkg_dir)}', '[Values]']
         for k, v in sorted(variables.items(), key=lambda kv: _natural_key(kv[0])):
             name = k if str(k).startswith('$') else f'${k}'
             lines.append(f'{name}={v}')

@@ -20,13 +20,21 @@ image per property.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from studio.core.effkeys import validate_eff_key
 from studio.pipeline.efmi.keymap import normalize_key_token, split_key_chord
+
+_ENVELOPE = struct.Struct('<16sIIQQ32s')
+_ENVELOPE_MAGIC = b'EFF_AUTHOR_FILE3'
+_ENVELOPE_VERSION = 3
+_KIND_MATERIAL = 2
+_MATERIAL_MARKER = 'EFF_AUTHOR_MATERIAL_EDITS/1'
 
 RESERVED_KEYS = {
     'F9', 'F10', 'F11', 'F12', 'INSERT', 'INS', 'HOME', 'END', 'ESCAPE', 'ESC',
@@ -172,6 +180,214 @@ def _unique_name(base: str, used: set[str], limit: int = 60) -> str:
     return candidate
 
 
+def _read_material_envelope(data: bytes) -> tuple[list[str], bytes] | None:
+    """Decode the EFF author envelope of a ``materials/*.effres`` file.
+
+    Returns the five metadata strings (marker, id, file, source.path,
+    source.asset) and the raw EFFMAT payload.  The stored payload hash is
+    verified so a corrupt or foreign file is never copied.
+    """
+    if len(data) < _ENVELOPE.size:
+        return None
+    magic, version, kind, meta_len, payload_len, digest = _ENVELOPE.unpack_from(data, 0)
+    if (magic != _ENVELOPE_MAGIC or version != _ENVELOPE_VERSION or kind != _KIND_MATERIAL
+            or meta_len + payload_len + _ENVELOPE.size != len(data)):
+        return None
+    meta = data[_ENVELOPE.size:_ENVELOPE.size + meta_len]
+    payload = data[_ENVELOPE.size + meta_len:_ENVELOPE.size + meta_len + payload_len]
+    if hashlib.sha256(meta).digest() != digest:
+        return None
+    values: list[str] = []
+    pos = 0
+    for _ in range(5):
+        if pos + 8 > len(meta):
+            return None
+        size = struct.unpack_from('<Q', meta, pos)[0]
+        pos += 8
+        if size > len(meta) - pos:
+            return None
+        values.append(meta[pos:pos + size].decode('utf-8', 'replace'))
+        pos += size
+    if pos + 8 > len(meta) or values[0] != _MATERIAL_MARKER:
+        return None
+    author_bytes = struct.unpack_from('<Q', meta, pos)[0]
+    pos += 8
+    if pos + 8 > len(meta):
+        return None
+    size = struct.unpack_from('<Q', meta, pos)[0]
+    pos += 8
+    if size != 64 or size > len(meta) - pos:
+        return None
+    stored_hash = meta[pos:pos + size].decode('ascii', 'replace')
+    if author_bytes != len(payload) or stored_hash.upper() != hashlib.sha256(payload).hexdigest().upper():
+        return None
+    return values, payload
+
+
+def _build_material_envelope(values: list[str], payload: bytes) -> bytes:
+    meta = bytearray()
+
+    def push_string(text: str) -> None:
+        raw = text.encode('utf-8')
+        meta.extend(struct.pack('<Q', len(raw)))
+        meta.extend(raw)
+
+    for value in values[:5]:
+        push_string(value)
+    # ``authorBytes`` sits between source.asset and the payload hash.
+    meta.extend(struct.pack('<Q', len(payload)))
+    push_string(hashlib.sha256(payload).hexdigest().upper())
+    header = _ENVELOPE.pack(_ENVELOPE_MAGIC, _ENVELOPE_VERSION, _KIND_MATERIAL,
+                            len(meta), len(payload), hashlib.sha256(meta).digest())
+    return header + bytes(meta) + payload
+
+
+def _material_clone_file(package: Path, clone_name: str, section: Section) -> str | None:
+    """Give an INI Material clone its own ``materials/*.effres`` resource.
+
+    EFF validates the resource's embedded Material id against the INI section
+    name (``OpenMaterial``: ``described.id == declaration.id``).  Cloning a
+    Material section but reusing the original file therefore fails with
+    ``author Material edit metadata differs from mod.ini``; the prefab group is
+    then left on the original game model.  A per-clone copy keeps the payload
+    byte-identical but rewrites id/file/source metadata to the clone.
+    """
+    rel = _kv(section, 'path') or ''
+    if not rel.lower().startswith('materials/'):
+        return None
+    source = package / rel
+    if not source.is_file():
+        return None
+    decoded = _read_material_envelope(source.read_bytes())
+    if decoded is None:
+        return None
+    values, payload = decoded
+    if values[1] == clone_name:
+        return rel
+    source_path = _kv(section, 'source.path') or values[3]
+    source_asset = _kv(section, 'source.asset') or values[4]
+    if source_path != values[3] or source_asset != values[4]:
+        return None
+    slug = re.sub(r'[^A-Za-z0-9_.-]+', '_', clone_name)
+    clone_rel = f'materials/{slug}.effres'
+    (package / clone_rel).write_bytes(_build_material_envelope(
+        [_MATERIAL_MARKER, clone_name, clone_rel, values[3], values[4]], payload))
+    return clone_rel
+
+
+def repair_material_clone_files(package: Path) -> int:
+    """Rewrite clone Material resources so each one carries its own id.
+
+    Returns the number of sections repaired.  Safe to run on an installed
+    package: sections whose file already names them are left untouched.
+    """
+    mod_ini = package / 'mod.ini'
+    if not mod_ini.is_file():
+        return 0
+    header, sections = _read_sections(mod_ini)
+    repaired = 0
+    for section in sections:
+        if not section.name.startswith('Material') or not _kv(section, 'path'):
+            continue
+        rel = _kv(section, 'path') or ''
+        source = package / rel
+        if not source.is_file():
+            continue
+        decoded = _read_material_envelope(source.read_bytes())
+        if decoded is None or decoded[0][1] == section.name:
+            continue
+        clone_rel = _material_clone_file(package, section.name, section)
+        if clone_rel:
+            _set_kv(section, 'path', clone_rel)
+            repaired += 1
+    if repaired:
+        _write_sections(mod_ini, header, sections)
+    return repaired
+
+
+def _repair_hair_material_payload(payload: bytes) -> bytes | None:
+    """Keep the brow mask that covers the back of the hair, without clipping bangs.
+
+    The official ``_HairBrowMask`` is required for custom hair to keep its back
+    coverage, but the source threshold (``0.34``) also cuts the front bangs on
+    the custom UVs.  Lowering the threshold to ``0`` keeps the mask's coverage
+    contribution while leaving the bangs intact.  ``_LineMap`` is not needed for
+    custom hair and is dropped by the INI repair below.
+    """
+    try:
+        text = payload.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    lines = text.splitlines()
+    line = 'float._HairBrowMaskThreshold=0.0'
+    found = False
+    changed = False
+    out: list[str] = []
+    for raw in lines:
+        if raw.strip().startswith('float._HairBrowMaskThreshold='):
+            found = True
+            if raw.strip() != line:
+                out.append(line)
+                changed = True
+            else:
+                out.append(raw)
+            continue
+        out.append(raw)
+    if not found:
+        insert_at = next((i + 1 for i, raw in enumerate(out)
+                          if raw.strip().startswith('float._DrawUnderBrow=')), None)
+        if insert_at is None:
+            insert_at = next((i for i, raw in enumerate(out)
+                              if raw.strip().startswith('render_queue=')), len(out))
+        out.insert(insert_at, line)
+        changed = True
+    if not changed:
+        return None
+    return ('\n'.join(out) + '\n').encode('utf-8')
+
+
+def repair_hair_materials(package: Path) -> dict[str, int]:
+    """Clamp custom hair brow masks and drop the unusable ``_LineMap`` override.
+
+    A fresh conversion binds both ``_HairBrowMask`` and ``_LineMap``.  The mask
+    is what keeps the back of the hair covered, but its default threshold cuts
+    the custom bangs; the line map adds nothing and can be stale.  Only Material
+    sections that already bind ``_HairBrowMask`` are touched, so non-hair
+    materials and packages that intentionally omit the mask stay unchanged.
+    """
+    mod_ini = package / 'mod.ini'
+    if not mod_ini.is_file():
+        return {'sections': 0, 'materials': 0}
+    header, sections = _read_sections(mod_ini)
+    sections_changed = 0
+    repaired_files: set[Path] = set()
+    for section in sections:
+        if not section.name.startswith('Material') or not _kv(section, 'texture._HairBrowMask'):
+            continue
+        kept = [line for line in section.lines if not line.strip().startswith('texture._LineMap=')]
+        if len(kept) != len(section.lines):
+            section.lines = kept
+            sections_changed += 1
+        rel = _kv(section, 'path') or ''
+        if not rel.lower().startswith('materials/'):
+            continue
+        material_path = package / rel
+        if material_path in repaired_files or not material_path.is_file():
+            continue
+        decoded = _read_material_envelope(material_path.read_bytes())
+        if decoded is None:
+            continue
+        values, payload = decoded
+        repaired_payload = _repair_hair_material_payload(payload)
+        if repaired_payload is None:
+            continue
+        material_path.write_bytes(_build_material_envelope(values, repaired_payload))
+        repaired_files.add(material_path)
+    if sections_changed:
+        _write_sections(mod_ini, header, sections)
+    return {'sections': sections_changed, 'materials': len(repaired_files)}
+
+
 def _visible_expression(current: str, switch: str, value: int) -> str:
     term = f'(${switch} == {value})'
     current = (current or '').strip()
@@ -283,6 +499,9 @@ def apply_texture_variants(package: Path, variants: list[dict], official_package
                 clone_name = _unique_name(f'{material_name}__{_sanitize(label)}{value}', used_sections, 60)
                 clone = Section(clone_name, list(material.lines))
                 _set_kv(clone, prop, texture_section)
+                clone_rel = _material_clone_file(package, clone_name, clone)
+                if clone_rel:
+                    _set_kv(clone, 'path', clone_rel)
                 sections.append(clone)
                 value_materials[(material_name, value)] = clone_name
         # Clone parts that reference a candidate material.
