@@ -4,8 +4,6 @@
 
 ## [Unreleased]
 
-- **`[Present]` 派生变量被当成独立开关导致部件堆叠/缺块**：Gilberta 的 `$swapvar_shoubi`/`$swapvar_shouwan`/`$gilberta_gloves` 由 `$arm_style`/`$gb_cuff_style_v1` 推导，但 draw 条件只引用派生名，转换器无法把状态映射回真实按键，于是 19 个手套/护腕变体全部 `visible=1`（同时显示、互相遮挡）。现在 `studio/pipeline/efmi/derived_vars.py` 解析 `[Present]` 的单控制器 if/elif/else 映射与布尔别名，把 draw/pass-through 条件重写回控制器变量；导出后会生成 `arm_style`/`gb_cuff_style_v1` 两个 KeySwitch，并只让对应变体可见（Gilberta 重转：13→15 switches、36→16 个 `visible=1`、268→266 parts，`switches_unmapped=[]`）。回归：`tests/test_derived_vars.py`。
-
 - **自定义头发 `_HairBrowMask` 阈值导致刘海/后脑勺二选一**：新导出的头发材质同时绑定 `_HairBrowMask` 与 `_LineMap`，官方默认阈值 `_HairBrowMaskThreshold=0.34` 会保留后脑勺覆盖却裁掉自定义前刘海；去掉 mask 则刘海正确但后脑勺缺片。导出后现在会自动保留 `_HairBrowMask`、删除 `_LineMap`，并把阈值改为 `0.0`（`repair_hair_materials()`，`tests/test_texture_variants.py` 回归）。两版 hair mesh 的三角面与蒙皮权重实际完全一致，问题不在顶点焊接。
 
 - **变体材质克隆未自动修复**：`repair_material_clone_files()` 之前只有手动调用；现在导出结束会自动执行，确保每个克隆 Material 段都有内嵌 id 匹配的独立 `.effres`，避免 `author Material edit metadata differs from mod.ini` 导致整包回退原版。修复函数现在也识别 `mod.ini.off`，可直接修复 `mod_library` 里的禁用包（Florite 的 111 个 Material 曾出现 80 个克隆 id 不匹配、25 个共享文件）；从库中启用旧包时也会先自动修复（`repair_package_materials()`）。

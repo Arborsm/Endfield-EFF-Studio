@@ -83,7 +83,6 @@ class ParsedMod:
     key_swaps: dict[str, dict]
     has_merged_skeleton: bool = False
     toggle_aliases: dict[str, list] = field(default_factory=dict)
-    derived_aliases: dict[str, dict] = field(default_factory=dict)
     # Primary + secondary INI sections (shape key shaders/pools live in sibling
     # files like KatModular/ShapekeyCtrl.ini); `sections` keeps primary-only.
     all_sections: list[IniSection] = field(default_factory=list)
