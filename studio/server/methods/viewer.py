@@ -959,26 +959,47 @@ def register(registry: dict) -> None:
         return {'rootId': root_id, 'relativePath': out.name, 'cached': True}
 
     def viewer_clips(ctx: ServerContext, params):
-        """List Warfarin animation clips for a character (local + on-demand catalog)."""
+        """List animation clips for a character (offline local game assets first, Warfarin fallback)."""
         if not isinstance(params, dict):
             raise invalid_params('viewer.clips expects an object')
         character = str(params.get('character') or '').strip()
-        result = list_character_clips(ctx.data_root, ctx.resource_root, character)
+        game_dir = ctx.settings().get('game_dir')
+        result = None
+        try:
+            from studio.core.local_animations import list_local_character_clips
+            local_res = list_local_character_clips(ctx.data_root, game_dir, character)
+            if local_res is not None and local_res.get('matched'):
+                result = local_res
+        except Exception:
+            result = None
+        if result is None:
+            result = list_character_clips(ctx.data_root, ctx.resource_root, character)
         clips_dir = result.pop('clipsDir', None)
-        root_id = ctx.register_dynamic_root('warfarin-clips', clips_dir) if clips_dir and clips_dir.is_dir() else None
+        root_key = 'local-clips' if result.get('offline') else 'warfarin-clips'
+        root_id = ctx.register_dynamic_root(root_key, clips_dir) if clips_dir and clips_dir.is_dir() else None
         for c in result.get('clips') or []:
             c['rootId'] = root_id
         result['rootId'] = root_id
         return result
 
     def viewer_fetch_clip(ctx: ServerContext, params):
-        """Download/cache one Warfarin clip on demand and return its studiofs ref."""
+        """Decode local clip GLB on demand (or download Warfarin clip fallback) and return its studiofs ref."""
         if not isinstance(params, dict):
             raise invalid_params('viewer.fetchClip expects an object')
         character = str(params.get('character') or '').strip()
         clip_file = str(params.get('file') or '').strip()
         if not character or not clip_file:
             raise invalid_params('viewer.fetchClip requires "character" and "file"')
+        game_dir = ctx.settings().get('game_dir')
+        try:
+            from studio.core.local_animations import ensure_local_character_clip
+            local_hit = ensure_local_character_clip(ctx.data_root, game_dir, character, clip_file)
+            if local_hit is not None:
+                dest, chr_key = local_hit
+                root_id = ctx.register_dynamic_root('local-clips', dest.parent)
+                return {'rootId': root_id, 'relativePath': dest.name, 'file': dest.name, 'character': chr_key, 'offline': True}
+        except Exception:
+            pass
         chr_key = resolve_character_key(character) or character
         try:
             dest = ensure_clip_downloaded(ctx.data_root, ctx.resource_root, chr_key, clip_file)
@@ -1331,12 +1352,19 @@ def register(registry: dict) -> None:
         return {'packages': packages}
 
     def viewer_face_rig(ctx: ServerContext, params):
-        """Return Warfarin bone-driven facial expression rig data for a character."""
+        """Return bone-driven facial expression rig data (offline local game assets first, Warfarin fallback)."""
         if not isinstance(params, dict):
             raise invalid_params('viewer.faceRig expects an object')
         character = str(params.get('character') or '').strip()
         if not character:
             return {'matched': None, 'face': None}
+        try:
+            from studio.core.local_animations import get_local_character_face_rig
+            local_face = get_local_character_face_rig(ctx.data_root, ctx.settings().get('game_dir'), character)
+            if local_face is not None:
+                return local_face
+        except Exception:
+            pass
         return get_character_face_rig(ctx.data_root, ctx.resource_root, character)
 
     registry['viewer.describe'] = viewer_describe

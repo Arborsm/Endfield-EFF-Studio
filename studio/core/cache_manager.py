@@ -68,7 +68,7 @@ def _bucket_paths(data_root: Path) -> dict[str, list[Path]]:
         'convert_work': [root / 'work' / 'convert'],
         'official_blend': [root / 'work' / 'official-blend-cache'],
         'viewer_tex': [root / 'work' / 'viewer-tex', root / 'work' / 'viewer-tex-v2'],
-        'viewer_cache': [root / 'work' / 'viewer-cache'],
+        'viewer_cache': [root / 'work' / 'viewer-cache', root / 'work' / 'local-clips', root / 'work' / 'warfarin-cache'],
         'viewer_official': [root / 'work' / 'viewer-official'],
         'animestudio_bundles': [deps / 'animestudio-workspace' / 'cache' / 'bundles'],
         'downloads': [deps / '_downloads', root / 'work' / 'gb-downloads'],

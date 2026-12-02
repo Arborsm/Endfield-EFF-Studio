@@ -11,6 +11,7 @@
 - **XXMI Launcher 与 Better Endfield Next 一键安装接入**：依赖页与后台任务新增 XXMI Launcher（EFMI）与 Better Endfield Next（BEM）自动探测、版本更新检测与一键安装/卸载流程。
 - **GameBanana 模组站多生态下载路由**：下载中心与详情页根据识别结果（EFF / EFMI / BEM）自动分流至对应生态库或转换队列。
 - **缓存与存储管理面板**：新增 `studio/core/cache_manager.py` 与 `app.cacheSummary` / `app.clearCache` RPC，依赖页新增「缓存与存储管理」卡片，按类别展示暂存解压、导出副本、AnimeStudio 原始 `.ab` 缓存、贴图缓存等磁盘占用，支持一键安全清理或单项清理。
+- **3D 查看器全离线本地动作与面部表情系统**：新增 `studio/core/local_anim_index.py`、`local_anim_glb.py`、`local_face_rig.py` 与 `local_animations.py`，直接从本地游戏包（`endfield_assets.eidx` + `.ab` + `Json/SkeletalMorph` + `USPC` StringPool）直解全角色 ACL v10 骨骼动画为标准 GLB（与参考 GLB 误差 `< 1e-5`）、解析本地 UI `AnimatorController` 菜单切页状态机（含总览/武器/装备/技能/升级/编队与战斗/移动分组）及骨骼面部表情系统（94 组情绪、眨眼/眼球微动与角色战斗表情曲线，与参考曲线零误差），查看器默认离线优先、免外网下载（仅在未配置本地游戏或缺少本地运行时自动回退 Warfarin）。
 
 ### 变更
 - **官方角色解包资产统一收口**：新增 `studio/core/official_sources.py` 作为唯一权威路径解析器——官方模型查看器与转换器现在共用 `inputs/eff-character-sources/<stem>.eff`（不再把角色解包到互不相通的 `work/viewer-official/<hash>/`），并自动兼容迁移旧版散落解包，彻底消除双份解包与 Mod 预览缺失原版头/发/贴图的问题。

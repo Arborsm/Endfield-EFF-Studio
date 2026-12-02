@@ -18,6 +18,7 @@ export interface ClipInfo {
     bytes?: number;
     face?: { anim?: string; emotion?: string; in?: number[]; out?: number[] };
     downloaded?: boolean;
+    local?: boolean;
 }
 
 export interface LoadedClip {

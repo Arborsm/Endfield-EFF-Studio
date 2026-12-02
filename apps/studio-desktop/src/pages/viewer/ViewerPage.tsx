@@ -909,7 +909,10 @@ export function ViewerPage() {
         const source:MotionPart[]=recipe?.routes?.[previous] ?? recipe?.parts ?? [{
             file,at:0,offset:0,length:raw!.duration,speed:1,fade:0,camera:[],
         }];
-        const pendingDownloads = new Set(source.filter(p => !clipList.find(c => c.file === p.file)?.downloaded).map(p => p.file));
+        const pendingDownloads = new Set(source.filter(p => {
+            const info = clipList.find(c => c.file === p.file);
+            return !info?.downloaded && !info?.local;
+        }).map(p => p.file));
         setLoadingClipFile(file);
         setClipStatus(t(pendingDownloads.size ? 'viewer.fetchingClip' : 'viewer.loadingClip'));
         try {
@@ -923,7 +926,8 @@ export function ViewerPage() {
                     decoration.current?.prepare(part.file,part.effectCues),
                 ]);
                 const track = library.tracks?.rows?.[page]?.parts[String(index)] ?? library.tracks?.clips?.[part.file];
-                return {...part,body,prop,decor:assets?.decor,missing:assets?.missing ?? [],track,embeddedFace:embeddedFaces.has(body),sounds:part.sounds ?? library.sounds?.[part.file],face:clipList.find(c=>c.file===part.file)?.face?.anim};
+                const partLength = part.length > 0 ? part.length : body.duration;
+                return {...part,length:partLength,body,prop,decor:assets?.decor,missing:assets?.missing ?? [],track,embeddedFace:embeddedFaces.has(body),sounds:part.sounds ?? library.sounds?.[part.file],face:clipList.find(c=>c.file===part.file)?.face?.anim};
             }));
             if(request!==clipRequest.current)return;
             const frames=library.camera.moves?.[previous+'_'+page] ?? library.camera.poses?.[page];
