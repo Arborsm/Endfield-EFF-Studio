@@ -842,7 +842,7 @@ def main(argv: list[str] | None = None) -> int:
             if ttl_alpha_expr and resolved_ttl_alpha is None:
                 eval_def = eval_scalar_expression(ttl_alpha_expr, efmi_defaults)
                 if eval_def is not None:
-                    resolved_ttl_alpha = max(0.0, min(1.0, eval_def))
+                    resolved_ttl_alpha = max(0.0, float(eval_def))
 
             if ttl_transparent and material_spec.get('_BaseMap'):
                 raw_base_map = material_spec['_BaseMap']
@@ -855,7 +855,10 @@ def main(argv: list[str] | None = None) -> int:
                 ttl_cache_dir = map_path.parent / 'ttl-textures'
 
                 # Check if `ttl_alpha_expr` is driven by a float cycle switch
-                # (`#4`, `#9` `$stocking_opacity / 0.3`).
+                # (`#4`, `#9` `$stocking_opacity / 0.3`).  Note: `$\EFMITTL\alpha`
+                # is a pre-saturation multiplier (`saturate(mask * alpha)`) that
+                # is routinely `> 1.0`, so never clamp `min(1.0, ...)` before
+                # `bake_ttl_diffuse`!
                 expr_fvars = [
                     fvar
                     for fvar in float_switch_domains
@@ -869,39 +872,93 @@ def main(argv: list[str] | None = None) -> int:
                     fvar = expr_fvars[0]
                     fvals = float_switch_domains[fvar]
                     def_idx = efmi_defaults_int.get(fvar, 0)
-                    variant_rows: list[dict[str, Any]] = []
-                    default_baked: Path | None = None
-                    for st_idx, fval in enumerate(fvals):
-                        env = dict(efmi_defaults)
-                        env[fvar] = fval
-                        st_alpha = eval_scalar_expression(ttl_alpha_expr, env)
-                        if st_alpha is None:
-                            st_alpha = float(resolved_ttl_alpha or 1.0)
-                        st_alpha = max(0.0, min(1.0, float(st_alpha)))
-                        baked_p = bake_ttl_diffuse(
-                            raw_base_map,
-                            mask_path,
-                            ttl_channel,
-                            st_alpha,
-                            ttl_cache_dir,
-                            invert=ttl_invert,
+                    ef_box = (
+                        _assignment_to_box(switchable.get(ef.name))
+                        if use_efmi_switches
+                        else {}
+                    )
+                    allowed_states: set[int] | None = None
+                    for b_var, b_vals in ef_box.items():
+                        if b_var.casefold() == fvar.casefold():
+                            allowed_states = set(b_vals)
+                            break
+                    reachable_pairs = [
+                        (st_idx, fval)
+                        for st_idx, fval in enumerate(fvals)
+                        if allowed_states is None or st_idx in allowed_states
+                    ]
+                    if len(reachable_pairs) >= 2:
+                        variant_rows: list[dict[str, Any]] = []
+                        default_baked: Path | None = None
+                        for st_idx, fval in reachable_pairs:
+                            env = dict(efmi_defaults)
+                            env[fvar] = fval
+                            st_alpha = eval_scalar_expression(
+                                ttl_alpha_expr, env
+                            )
+                            if st_alpha is None:
+                                st_alpha = float(
+                                    resolved_ttl_alpha
+                                    if resolved_ttl_alpha is not None
+                                    else 1.0
+                                )
+                            st_alpha = max(0.0, float(st_alpha))
+                            baked_p = bake_ttl_diffuse(
+                                raw_base_map,
+                                mask_path,
+                                ttl_channel,
+                                st_alpha,
+                                ttl_cache_dir,
+                                invert=ttl_invert,
+                            )
+                            variant_rows.append({
+                                'conditions': {fvar: st_idx},
+                                'texture': str(baked_p),
+                            })
+                            if st_idx == def_idx:
+                                default_baked = baked_p
+                        material_spec['_BaseMap'] = str(
+                            default_baked or variant_rows[0]['texture']
                         )
-                        variant_rows.append({
-                            'conditions': {fvar: st_idx},
-                            'texture': str(baked_p),
-                        })
-                        if st_idx == def_idx:
-                            default_baked = baked_p
-                    material_spec['_BaseMap'] = str(
-                        default_baked or variant_rows[0]['texture']
-                    )
-                    ef['efmi_baked_diffuse_variants_json'] = json.dumps(
-                        variant_rows
-                    )
-                    ttl_baked = True
+                        ef['efmi_baked_diffuse_variants_json'] = json.dumps(
+                            variant_rows
+                        )
+                        ttl_baked = True
+                    else:
+                        if len(reachable_pairs) == 1:
+                            env = dict(efmi_defaults)
+                            env[fvar] = reachable_pairs[0][1]
+                            single_alpha = eval_scalar_expression(
+                                ttl_alpha_expr, env
+                            )
+                        else:
+                            single_alpha = None
+                        alpha_scalar = max(
+                            0.0,
+                            float(
+                                single_alpha
+                                if single_alpha is not None
+                                else (
+                                    resolved_ttl_alpha
+                                    if resolved_ttl_alpha is not None
+                                    else 1.0
+                                )
+                            ),
+                        )
+                        material_spec['_BaseMap'] = str(
+                            bake_ttl_diffuse(
+                                raw_base_map,
+                                mask_path,
+                                ttl_channel,
+                                alpha_scalar,
+                                ttl_cache_dir,
+                                invert=ttl_invert,
+                            )
+                        )
+                        ttl_baked = True
                 else:
                     alpha_scalar = (
-                        float(resolved_ttl_alpha)
+                        max(0.0, float(resolved_ttl_alpha))
                         if resolved_ttl_alpha is not None
                         else 1.0
                     )
@@ -982,7 +1039,7 @@ def main(argv: list[str] | None = None) -> int:
                         clone['eiem_float._VFXColorAlpha'] = '1'
                     elif resolved_ttl_alpha is not None:
                         clone['eiem_float._VFXColorAlpha'] = str(
-                            float(resolved_ttl_alpha)
+                            max(0.0, min(1.0, float(resolved_ttl_alpha)))
                         )
                 # Apply texture overrides AFTER TTL base properties so custom
                 # emissive overrides on TTL draws still activate `_UseEmission`.
@@ -1467,7 +1524,11 @@ def main(argv: list[str] | None = None) -> int:
             if object_switch_membership(obj, switchable, True) is None
         }
         if unreachable:
+            dead_objs = [obj for obj in bound if obj.name in unreachable]
             bound = [obj for obj in bound if obj.name not in unreachable]
+            for dead_obj in dead_objs:
+                switchable.pop(dead_obj.name, None)
+                bpy.data.objects.remove(dead_obj, do_unlink=True)
             bindings = [
                 row for row in bindings if row['efmi_object'] not in unreachable
             ]

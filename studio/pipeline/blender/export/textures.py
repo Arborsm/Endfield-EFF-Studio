@@ -217,14 +217,53 @@ def _texture_dimensions(path: Path) -> tuple[int, int]:
     try:
         with path.open('rb') as stream:
             hdr = stream.read(64)
+            if len(hdr) >= 20 and hdr[:4] == b'DDS ':
+                h, w = struct.unpack_from('<II', hdr, 12)
+                return int(w), int(h)
+            if len(hdr) >= 24 and hdr[:8] == b'\x89PNG\r\n\x1a\n':
+                w, h = struct.unpack_from('>II', hdr, 16)
+                return int(w), int(h)
+            if len(hdr) >= 2 and hdr[:2] == b'\xff\xd8':
+                stream.seek(2)
+                while True:
+                    prefix = stream.read(1)
+                    if not prefix:
+                        break
+                    if prefix != b'\xff':
+                        continue
+                    while True:
+                        m_byte = stream.read(1)
+                        if not m_byte or m_byte != b'\xff':
+                            break
+                    if not m_byte:
+                        break
+                    marker = m_byte[0]
+                    if marker in (0xD9, 0xDA):
+                        break
+                    if (
+                        marker in (0x00, 0x01, 0xD8)
+                        or 0xD0 <= marker <= 0xD7
+                    ):
+                        continue
+                    len_bytes = stream.read(2)
+                    if len(len_bytes) < 2:
+                        break
+                    seg_len = struct.unpack('>H', len_bytes)[0]
+                    if seg_len < 2:
+                        break
+                    if 0xC0 <= marker <= 0xCF and marker not in (
+                        0xC4,
+                        0xC8,
+                        0xCC,
+                    ):
+                        sof = stream.read(5)
+                        if len(sof) < 5:
+                            break
+                        h, w = struct.unpack('>HH', sof[1:5])
+                        return int(w), int(h)
+                    stream.seek(seg_len - 2, 1)
     except OSError:
         return 0, 0
-    if len(hdr) >= 20 and hdr[:4] == b'DDS ':
-        h, w = struct.unpack_from('<II', hdr, 12)
-        return int(w), int(h)
-    if len(hdr) >= 24 and hdr[:8] == b'\x89PNG\r\n\x1a\n':
-        w, h = struct.unpack_from('>II', hdr, 16)
-        return int(w), int(h)
     return 0, 0
 
 

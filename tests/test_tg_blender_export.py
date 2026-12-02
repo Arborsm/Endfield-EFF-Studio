@@ -1,6 +1,7 @@
 """Unit tests for Subsystem C Blender reconstruction, visibility, cutouts, materials, shapes, and static exports."""
 from __future__ import annotations
 
+import configparser
 import itertools
 import json
 from pathlib import Path
@@ -12,6 +13,8 @@ import unittest
 import _bootstrap  # noqa: F401
 import numpy as np
 
+from studio.deps.resolver import DependencyResolver
+from studio.paths import data_root
 from studio.pipeline.blender.export.conditions import FALSE
 from studio.pipeline.blender.export.conditions import condition_alternatives
 from studio.pipeline.blender.export.conditions import disjoint_condition_boxes
@@ -28,7 +31,10 @@ from studio.pipeline.blender.export.shape_bindings import build_switch_driven_va
 from studio.pipeline.blender.export.shape_bindings import extract_shape_control_specs
 from studio.pipeline.blender.export.switches import _infer_mesh_switch_label
 from studio.pipeline.blender.export.switches import object_switch_membership
+from studio.pipeline.blender.export.textures import _decode_rgba
+from studio.pipeline.blender.export.textures import _texture_dimensions
 from studio.pipeline.blender.export.textures import activate_material_emission
+from studio.pipeline.blender.export.textures import bake_ttl_diffuse
 from studio.pipeline.blender.export.textures import emissive_texture_is_nonblack
 from studio.pipeline.blender.export.textures import material_texture_overrides
 from studio.pipeline.blender.export.textures import resolve_material_slot_for_kind
@@ -387,6 +393,90 @@ class MultiSlotMaterialAndEmissionTests(unittest.TestCase):
             self.assertEqual(prop_face, '_HighlightMap')
             self.assertIsNone(warn_face)
 
+    def test_texture_dimensions_reads_dds_png_and_jpeg_sof(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dds_path = root / 'sample.dds'
+            dds_path.write_bytes(
+                rgba8_unorm_dds(np.zeros((24, 48, 4), dtype=np.uint8))
+            )
+            self.assertEqual(_texture_dimensions(dds_path), (48, 24))
+
+            png_path = root / 'sample.png'
+            png_path.write_bytes(
+                b'\x89PNG\r\n\x1a\n'
+                + struct.pack('>I4sII5B', 13, b'IHDR', 64, 32, 8, 6, 0, 0, 0)
+                + b'\x00\x00\x00\x00'
+            )
+            self.assertEqual(_texture_dimensions(png_path), (64, 32))
+
+            # Multi-segment JPEG: SOI + APP0 + DHT (`0xFFC4`, NOT SOF!) + SOF0 (`0xFFC0`, 320x180) + EOI.
+            jpg_path = root / 'sample.jpg'
+            app0 = b'\xff\xe0' + struct.pack('>H', 16) + b'JFIF\x00' + (b'\x00' * 9)
+            dht = b'\xff\xc4' + struct.pack('>H', 6) + b'\x00\x01\x02\x03'
+            sof0 = (
+                b'\xff\xff\xc0'
+                + struct.pack('>HBHHB', 11, 8, 180, 320, 1)
+                + b'\x01\x11\x00'
+            )
+            jpg_path.write_bytes(b'\xff\xd8' + app0 + dht + sof0 + b'\xff\xd9')
+            self.assertEqual(_texture_dimensions(jpg_path), (320, 180))
+
+    def test_ttl_alpha_above_one_preserves_presaturation_multiplier(
+        self,
+    ) -> None:
+        # Verify EFMITTL `saturate(mask_channel * opacity)` with `opacity > 1.0`
+        # (`2.333` vs `1.333` on `R = 77` sheer fabric and `R = 255` opaque lace).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_px = np.full((2, 2, 4), 200, dtype=np.uint8)
+            base_dds = root / 'base.dds'
+            base_dds.write_bytes(rgba8_unorm_dds(base_px, srgb=True))
+
+            mask_px = np.zeros((2, 2, 4), dtype=np.uint8)
+            mask_px[0, :, 0] = 77   # ~0.302 sheer fabric
+            mask_px[1, :, 0] = 255  # 1.000 opaque lace
+            mask_px[..., 3] = 255
+            mask_dds = root / 'mask.dds'
+            mask_dds.write_bytes(rgba8_unorm_dds(mask_px, srgb=False))
+
+            op_high = max(
+                0.0,
+                float(
+                    eval_scalar_expression(
+                        '$stocking_opacity / 0.3', {'$stocking_opacity': 0.7}
+                    )
+                    or 0.0
+                ),
+            )
+            op_low = max(
+                0.0,
+                float(
+                    eval_scalar_expression(
+                        '$stocking_opacity / 0.3', {'$stocking_opacity': 0.4}
+                    )
+                    or 0.0
+                ),
+            )
+            self.assertGreater(op_high, 2.3)
+            self.assertGreater(op_low, 1.3)
+
+            baked_high = bake_ttl_diffuse(
+                base_dds, mask_dds, 0, op_high, root / 'cache'
+            )
+            baked_low = bake_ttl_diffuse(
+                base_dds, mask_dds, 0, op_low, root / 'cache'
+            )
+            self.assertNotEqual(baked_high, baked_low)
+
+            dec_high = _decode_rgba(baked_high)
+            dec_low = _decode_rgba(baked_low)
+            assert dec_high is not None and dec_low is not None
+            self.assertEqual(int(dec_high[0, 0, 3]), round(77 * op_high))
+            self.assertEqual(int(dec_low[0, 0, 3]), round(77 * op_low))
+            self.assertEqual(int(dec_high[1, 0, 3]), 255)
+            self.assertEqual(int(dec_low[1, 0, 3]), 255)
+
     def test_state_refinement_handles_compound_and_partial_colour_variants(
         self,
     ) -> None:
@@ -556,17 +646,22 @@ class ShapeBindingsAndCompilerTests(unittest.TestCase):
                 from nativepack import author_format3
                 from nativepack import control_program
 
-                dll = next(
-                    (
-                        p
-                        for p in (
-                            Path('dependencies/eff-native-tools/nativepack/eff_author_assets.dll'),
-                            addon_root.parent.parent / 'EFF_NativeTools' / 'eff_author_assets.dll',
-                        )
-                        if p.is_file()
-                    ),
-                    None,
-                )
+                tools_dir = DependencyResolver(
+                    data_root(),
+                    interactive=False,
+                    assume_yes=False,
+                    allow_download=False,
+                ).find_eff_native_tools()
+                candidates = []
+                if tools_dir is not None:
+                    candidates.append(
+                        Path(tools_dir) / 'nativepack' / 'eff_author_assets.dll'
+                    )
+                candidates.extend([
+                    Path('dependencies/eff-native-tools/nativepack/eff_author_assets.dll'),
+                    addon_root.parent.parent / 'EFF_NativeTools' / 'eff_author_assets.dll',
+                ])
+                dll = next((p for p in candidates if p.is_file()), None)
                 if dll is not None:
                     described = control_program.describe(text, library=dll)
                     params = {
@@ -575,12 +670,21 @@ class ShapeBindingsAndCompilerTests(unittest.TestCase):
                     self.assertTrue(
                         params['$efmi_driven_freq_no_suit']['computed']
                     )
-                    controls = author_format3.read_controls_ini(
-                        pkg, author_format3.read_ini(ini_path), native_library=dll
-                    )
-                    self.assertEqual(len(controls['bindings']), 1)
+                    self.assertEqual(len(described['bindings']), 1)
                     self.assertEqual(
-                        controls['bindings'][0]['channel'], 'No_Suit'
+                        described['bindings'][0]['channel'], 'No_Suit'
+                    )
+                    cp = configparser.ConfigParser(
+                        interpolation=None, delimiters=('=',), strict=False
+                    )
+                    cp.optionxform = str  # type: ignore[assignment]
+                    cp.read(ini_path, encoding='utf-8-sig')
+                    controls = author_format3.read_controls_ini(
+                        pkg, cp, native_library=dll
+                    )
+                    self.assertEqual(
+                        controls['parts']['PartBody']['shapes']['No_Suit'],
+                        '$binding_BindingEfmiDriven0',
                     )
 
 
