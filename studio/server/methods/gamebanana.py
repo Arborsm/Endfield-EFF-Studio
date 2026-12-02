@@ -23,7 +23,7 @@ GAME_ID = '21842'
 SKINS_CAT_ID = 35464
 OPERATORS_CAT_ID = 42770
 BASE = 'https://gamebanana.com/apiv13'
-USER_AGENT = 'Endfield-Studio/1.0 (+https://github.com/Arborsm/Endfield-EFF-Studio)'
+USER_AGENT = 'Endfield-Studio/1.1 (+https://github.com/Arborsm/Endfield-Studio)'
 RATE_LIMIT_SECONDS = 0.35
 CATEGORY_CACHE_TTL = 600.0
 

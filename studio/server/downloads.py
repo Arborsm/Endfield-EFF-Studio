@@ -29,7 +29,7 @@ import urllib.request
 if TYPE_CHECKING:
     from studio.server.context import ServerContext
 
-USER_AGENT = 'Endfield-Studio/1.0 (+https://github.com/Arborsm/Endfield-EFF-Studio)'
+USER_AGENT = 'Endfield-Studio/1.1 (+https://github.com/Arborsm/Endfield-Studio)'
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 CHUNK_BYTES = 256 * 1024
 PROGRESS_INTERVAL = 0.25
