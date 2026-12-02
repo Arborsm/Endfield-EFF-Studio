@@ -11,19 +11,21 @@
 - **XXMI Launcher 与 Better Endfield Next 一键安装接入**：依赖页与后台任务新增 XXMI Launcher（EFMI）与 Better Endfield Next（BEM）自动探测、版本更新检测与一键安装/卸载流程。
 - **GameBanana 模组站多生态下载路由**：下载中心与详情页根据识别结果（EFF / EFMI / BEM）自动分流至对应生态库或转换队列。
 - **缓存与存储管理面板**：新增 `studio/core/cache_manager.py` 与 `app.cacheSummary` / `app.clearCache` RPC，依赖页新增「缓存与存储管理」卡片，按类别展示暂存解压、导出副本、AnimeStudio 原始 `.ab` 缓存、贴图缓存等磁盘占用，支持一键安全清理或单项清理。
-- **3D 查看器全离线本地动作与面部表情系统**：新增 `studio/core/local_anim_index.py`、`local_anim_glb.py`、`local_face_rig.py` 与 `local_animations.py`，直接从本地游戏包（`endfield_assets.eidx` + `.ab` + `Json/SkeletalMorph` + `USPC` StringPool）直解全角色 ACL v10 骨骼动画为标准 GLB（与参考 GLB 误差 `< 1e-5`）、解析本地 UI `AnimatorController` 菜单切页状态机（含总览/武器/装备/技能/升级/编队与战斗/移动分组）及骨骼面部表情系统（94 组情绪、眨眼/眼球微动与角色战斗表情曲线，与参考曲线零误差），查看器默认离线优先、免外网下载（仅在未配置本地游戏或缺少本地运行时自动回退 Warfarin）；动作面板底部新增 `本地离线` / `Warfarin 在线` 来源徽章，回退时在日志页输出明确告警。
+- **3D 查看器全离线本地动作与面部表情系统**：新增 `studio/viewer/` 下的 `local_anim_index.py`、`local_anim_glb.py`、`local_face_rig.py` 与 `local_animations.py`（`studio/core/` 保留同名兼容转发垫片），直接从本地游戏包（`endfield_assets.eidx` + `.ab` + `Json/SkeletalMorph` + `USPC` StringPool）直解全角色 ACL v10 骨骼动画为标准 GLB（与参考 GLB 误差 `< 1e-5`）、解析本地 UI `AnimatorController` 菜单切页状态机（含总览/武器/装备/技能/升级/编队与战斗/移动分组）及骨骼面部表情系统（94 组情绪、眨眼/眼球微动与角色战斗表情曲线，与参考曲线零误差），查看器默认离线优先、免外网下载（仅在未配置本地游戏或缺少本地运行时自动回退 Warfarin）；动作面板底部新增 `本地离线` / `Warfarin 在线` 来源徽章，回退时在日志页输出明确告警。
 - **3D 查看器「设为封面」与「对比原版」**：新增 `viewer.savePreview` RPC，在查看 Mod 时可一键将当前 3D 镜头居中裁切为 4:3 高清 `preview.jpg` 写入模组目录并刷新库缩略图；查看 Mod 时顶部栏支持一键「对比原版 / 返回模组」切换。
 - **模组冲突检测、同角色互斥与方案预设（Profiles）**：新增 `studio/core/mod_profiles.py` 与 `library.profiles.{list,save,apply,delete}` RPC 及共享工具栏 `LibraryProfileBar`——EFF / EFMI / BEM 三个模组库均支持同角色多启用冲突提醒、持久化「同角色互斥」开关、以及一键保存/应用整套启用方案（EFF 同步保存/恢复 `state.ini` 开关状态）；EFF 卡片菜单新增「转换为 BEM」快捷入口。
 - **转换结果健康摘要与干员指纹同步工具**：`convert.py` 导出完成输出结构化 `HEALTH` 摘要（网格/贴图/开关/滑条/物理/退化三角修复计数）并在工作台展示状态胶囊；新增 `scripts/build_character_fingerprints.py` 支持从本地解包官方源增量更新 `config/character_fingerprints.json`。
-- **打包安全加固与前端路由懒加载**：`studio-backend.spec` 补齐 `pythonnet`/`clr_loader` 及本地离线动画模块隐式导入，新增 `scripts/smoke_frozen_backend.py` 并在 `build_tauri_release.ps1` 自动执行冻结后端冒烟校验；`router.tsx` 与 `vite.config.ts` 启用路由级 `React.lazy` 懒加载与 `vendor-three`/`vendor-fluent`/`vendor-react` 分包，主入口 JS 体积大幅下降；移除废弃占位 `App.tsx`。
+- **打包安全加固与前端路由懒加载**：`packaging/studio-backend.spec` 与 `packaging/efmi2eff-cli.spec` 补齐 `pythonnet`/`clr_loader` 及本地离线动画与 `studio.*` 子包自动收集，新增 `scripts/smoke_frozen_backend.py` 并在 `packaging/build_tauri_release.ps1` 自动执行冻结后端冒烟校验；`router.tsx` 与 `vite.config.ts` 启用路由级 `React.lazy` 懒加载与 `vendor-three`/`vendor-fluent`/`vendor-react` 分包，主入口 JS 体积大幅下降；移除废弃占位 `App.tsx`。
+- **前端类型化 JSON-RPC 契约与全栈 CI 门禁**：桌面前端新增集中式协议契约表 `src/rpc/schema.ts`（`RpcMethodMap` 完整覆盖全部 83 个后端 JSON-RPC 方法的参数与返回类型）并补齐 `@tanstack/react-router` 全局路由类型注册与类型安全导航；仓库根目录新增 `pyproject.toml`（统一配置 `pytest` 与 `ruff` Google 风格规则）、`.editorconfig` 与 `.clang-format`；扩展 `scripts/check_i18n.py` 同步校验桌面前端 `en.json` / `zh-CN.json` 全部 813 个键名及 `{{placeholder}}` 占位符一致性；`.github/workflows/check.yml` 新增前端 `typecheck` / `vitest` / `vite build`、Tauri Rust `cargo fmt --check` / `clippy -D warnings` 及切换器与 Blender 预览插件 i18n 生成器 `--check` 全栈门禁。
 
 ### 变更
 - **官方角色解包资产统一收口**：新增 `studio/core/official_sources.py` 作为唯一权威路径解析器——官方模型查看器与转换器现在共用 `inputs/eff-character-sources/<stem>.eff`（不再把角色解包到互不相通的 `work/viewer-official/<hash>/`），并自动兼容迁移旧版散落解包，彻底消除双份解包与 Mod 预览缺失原版头/发/贴图的问题。
 - **转换与暂存去重**：`convert.py` 使用 `--install` 且未显式指定 `--out` 时直接移入目标模组库，不再在 `outputs/exports/` 留下永久双份副本；拖入压缩包直接解压进暂存区后原子重命名（免二次全盘拷贝），批量队列转换完成或移除/清空时自动回收对应 `work/dropped-efmi/` 暂存目录；`work/viewer-tex-v2` 增加 512 MiB LRU 上限并清理废弃的 v1 `viewer-tex` 目录。
 - **首页与侧栏导航重构**：首页改为面向三加载器的统一总览，状态矩阵一目了然；侧栏采用按三加载器分组（EFF / EFMI / BEM）+ 通用工具区（3D 查看器、模组站、依赖管理、日志、设置）的导航结构，取代顶部 Tab 切换。
 - **依赖页按三加载器分栏展示**：依赖页拆分为 EFF / EFMI / BEM 三个清晰分区，直接显示各组件当前版本与最新可更新状态。
-- **EFMI / BEM 模组库 UI 与 EFF 模组库对齐**：抽离 `UnifiedLibraryView`，让 EFMI 与 BEM 模组库拥有与 EFF 模组库一致的角色筛选侧栏、4:3 卡片网格/列表双视图、启停控制与工具栏体验。
+- **EFF / EFMI / BEM 三生态模组库架构统一**：收拢为统一的 `src/pages/library/` 模块化架构（`LibraryPage` + `useLibraryController`，`UnifiedLibraryView` 保留兼容重导出），让 EFMI 与 BEM 模组库拥有与 EFF 模组库一致的角色筛选侧栏、4:3 卡片网格/列表双视图、启停控制与工具栏体验。
 - **EFF Mod Switcher 默认热键统一为 `END`**：将 `eff_mod_switcher.ini` 配置模板及界面全部提示文案从 `F9` 统一更新为 `END`（与插件默认实现及文档一致），并支持自动读取已有 `eff_mod_switcher.ini` 中的实际 `toggle_key`。
+- **后端分层解耦、前端大组件拆解与打包/全栈 Google 代码规范对齐**：抽离 `studio/viewer/` 独立子包（收拢 14 个查看器与本地动画模块）及 `studio/core/mod_library/service.py`、`studio/ecosystems/eff/{orchestrator,source_gen,blender_runner,post_export,convert_cmd}.py`，彻底消除 `ecosystems → server` 与 `server → cli` 反向依赖并保留旧路径兼容重导出；合并收敛 EFMI 开关状态计算至 `studio/pipeline/efmi/switch_states.py`，并为 `studio/pipeline/blender/` 全部脚本补齐可安全导入的 `main()` 入口守卫；统一 EFF / EFMI / BEM 模组库页面实现，将 `ViewerPage.tsx`、`ViewerPanels.tsx`、`DepsPage.tsx`、`WorkspacePage.tsx`、`GbDetailPage.tsx` 拆解为独立自定义 Hooks 与职责清晰的子组件；PyInstaller 冻结配置统一收口至 `packaging/`（通过 `collect_submodules` 自动收集子包），清理 `locales/studio/` 遗留的 494 个废弃 PySide6 翻译键、从 Git 索引移除本地 `CNKeys.json`、分离 `apps/studio-desktop/e2e/` 测试与 `scripts/` 截图工具，并将全仓 Python、TypeScript/CSS/HTML、Rust、C++ 与 Shell 代码对齐 Google Style Guides。
 
 ### 修复
 - **后端连接变慢与启动探测风暴**：`find_eff_native_tools()` 本地命中后立即返回，不再无条件扫描 `~/Games` 与 `%LOCALAPPDATA%`；`_blender_unicodedata_file()` 在 Windows 下短路返回，跳过 Linux `.so` glob；服务端为轻量握手/元数据 RPC 分配独立快车道，并通过 4 秒短 TTL 单飞缓存合并并发 `probe_all()`；首页 `HomePage` / `UpdatesCard` / `MigrationBanner` 等待 `backendState === 'ready'` 后再发起探测，消除握手排队卡顿。
@@ -41,6 +43,7 @@
 - **诊断包未打包自动探测的游戏日志**：`write_diagnostic_zip` 在 `settings.game_dir` 未手填时回退使用 `env_info.game_dir.path` 的自动探测路径，确保正常收录 `plugin/eff_log.txt` 与 `plugin/eff_mod_switcher_log.txt`。
 - **EFMI 材质分支组合爆炸**：修复 `studio/pipeline/efmi/material_setters.py::_merge_material_branches()` 未消去同守卫 `SuperSet` + `SuperRestore` 导致的 `G && !G` 逻辑矛盾，消除多层嵌套着色器条件引发的指数级绘制膨胀（实测 `xiaoyang-campus-jk` 由 118,780 条 draw / 6.28s 降至 102 条 draw / 0.43s）。
 - **EFMI 框架内部守卫变量泄漏为可切换开关**：导出条件过滤 `$\EFMIv1\merged_skeleton_connected`、`$\EFMIv1\merged_skeleton_initialized` 等未绑定 `[Key*]` 的框架守卫变量，不再生成误导用户的 `[KeySwitch*]`，同时完整保留与其相与的真实 `$swapkey*` 开关。
+- **跨平台 Shell 换行符与 Win32 DLL 卸载期析构安全**：更新 `.gitattributes` 并将 `packaging/*.sh` 统一转为 LF（`\n`）换行，修复 Windows 检出打包时 CRLF 导致 Linux 便携版/发布脚本 shebang 执行报错的问题；移除 `switcher_ui.h` 头文件级 `using namespace Gdiplus;`，并将 `eff_mod_switcher` 中非平凡析构的 Win32 DLL 全局/函数静态对象替换为 `NoDestructor<T>`，规避游戏退出 `DLL_PROCESS_DETACH` 阶段 Loader Lock 下的静态析构死锁与崩溃隐患；清理 `animestudio_runtime.py` 与 `endfield_exporter.py` 的 UTF-8 BOM，并修复 `DepsPage` 对不存在的 `ecosystem.runtime.probe` RPC 的无效调用。
 
 ## [1.0.11] - 2026-12-01
 
