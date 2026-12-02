@@ -1,12 +1,15 @@
 /** Shared GameBanana avatar chip and date formatter. */
 import { useState } from 'react';
+import i18next from 'i18next';
 
 export function fmtGbDate(ts?: number): string {
   if (!ts) {
     return '';
   }
   try {
-    return new Date(ts * 1000).toLocaleDateString(undefined, {
+    const rawLang = (i18next.language || '').trim();
+    const locale = rawLang.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US';
+    return new Date(ts * 1000).toLocaleDateString(locale, {
       year: 'numeric',
       month: 'short',
       day: 'numeric',

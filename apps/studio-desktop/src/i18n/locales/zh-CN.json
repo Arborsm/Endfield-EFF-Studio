@@ -103,7 +103,8 @@
     "colVersion": "版本",
     "colStatus": "状态",
     "colAction": "操作",
-    "updateBtn": "更新"
+    "updateBtn": "更新",
+    "manageMods": "管理模组"
   },
   "deps": {
     "title": "依赖管理",
@@ -203,7 +204,14 @@
       "animestudioBundles": "AnimeStudio 原始 .ab 包缓存",
       "downloads": "安装包与下载缓存",
       "officialSources": "官方角色解包底座 (eff-character-sources)"
-    }
+    },
+    "autoDetectPlaceholder": "留空自动探测",
+    "beLauncher": "Better Endfield 启动器路径",
+    "bemDir": "Better Endfield custom-model 目录",
+    "bemTools": "BEM-Tools (BemConverter & 角色资料库)",
+    "efmiModsDir": "EFMI Mods 目录 (XXMI)",
+    "notConfigured": "尚未配置目录",
+    "xxmiLauncher": "XXMI Launcher.exe 路径"
   },
   "logs": {
     "title": "日志",
@@ -241,7 +249,16 @@
     "dark": "深色",
     "light": "浅色",
     "system": "跟随系统",
-    "dismiss": "忽略"
+    "dismiss": "忽略",
+    "browse": "浏览",
+    "clear": "清除",
+    "delete": "删除",
+    "loading": "加载中…",
+    "more": "更多",
+    "openDir": "打开目录",
+    "refresh": "刷新",
+    "save": "保存",
+    "search": "搜索…"
   },
   "library": {
     "activate": "激活",
@@ -312,7 +329,13 @@
     "showChars": "展开角色",
     "quickPreview": "点击放大",
     "emptyFilter": "没有符合当前筛选条件的模组",
-    "clearFilters": "重置筛选"
+    "clearFilters": "重置筛选",
+    "deleteConfirmBody": "将永久删除 {{name}}，此操作不可撤销。",
+    "dropImportedBem": "已导入 {{count}} 个 BEM 包",
+    "dropImportedEfmi": "已部署 {{count}} 个 EFMI 模组",
+    "importOk": "导入完成",
+    "otherChar": "未归类",
+    "totalMods": "总数"
   },
   "queue": {
     "empty": "队列为空 — 可点击上方「添加目录 / 添加压缩包 / 扫描加入」，或从转换工作区添加任务",
@@ -419,7 +442,9 @@
       "physics": "物理",
       "export": "导出",
       "install": "安装"
-    }
+    },
+    "addToQueue": "加入批量队列",
+    "sourceMods": "源 EFMI 模组"
   },
   "gb": {
     "total": "共 {{count}} 个",
@@ -514,7 +539,16 @@
       "activeSection": "进行中",
       "historySection": "历史记录",
       "failedWith": "下载失败：{{error}}"
-    }
+    },
+    "deployFailedFallback": "部署或转换失败，可一键改部署到 EFMI 原版",
+    "deployToBem": "部署到 BEM",
+    "deployToEff": "部署到 EFF",
+    "deployToEfmi": "部署到 EFMI",
+    "deployedBem": "已部署 {{count}} 个包到 BEM 模式",
+    "deployedEfmi": "已部署 {{count}} 个模组到 EFMI (XXMI)",
+    "downloadOnly": "仅下载保存",
+    "fallbackDeployEfmi": "改部署到 EFMI 原版",
+    "queuedForEff": "已加入 EFF 转换队列（{{count}} 项）"
   },
   "viewer": {
     "axisViews": {
@@ -818,7 +852,10 @@
     },
     "sourceEff": "EFF",
     "sourceBem": "BEM",
-    "sourceEfmi": "EFMI"
+    "sourceEfmi": "EFMI",
+    "face": {
+      "autoBlink": "自动眨眼"
+    }
   },
   "eco": {
     "efmi": {

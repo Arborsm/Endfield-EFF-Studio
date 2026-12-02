@@ -154,30 +154,34 @@ try {
     25000,
   );
 
-  // If backendgui settings re-hydrated Chinese ('中'), toggle to English ('EN').
-  await page.waitForTimeout(600);
-  const switchedToEn = await page.evaluate(() => {
-    const zhBtn = Array.from(
-      document.querySelectorAll('[data-testid="studio-titlebar"] button'),
-    ).find((b) => b.textContent?.trim() === '中');
-    if (zhBtn instanceof HTMLElement) {
-      zhBtn.click();
-      return true;
-    }
-    return false;
-  });
-  if (switchedToEn) {
+  // If backend gui-settings re-hydrated Chinese ('中'), toggle to English ('EN')
+  // and wait for settings.save RPC to flush before reloading backend locale state.
+  await page.waitForTimeout(800);
+  const clickZhToggleIfPresent = async () => {
+    return page.evaluate(() => {
+      const zhBtn = Array.from(
+        document.querySelectorAll('[data-testid="studio-titlebar"] button'),
+      ).find((b) => b.textContent?.trim() === '中');
+      if (zhBtn instanceof HTMLElement) {
+        zhBtn.click();
+        return true;
+      }
+      return false;
+    });
+  };
+  if (await clickZhToggleIfPresent()) {
     await waitCondition(
       async () => {
         const text = await page
           .locator('[data-testid="studio-titlebar"]')
           .textContent()
           .catch(() => '');
-        return /Backend ready/i.test(text || '');
+        return /Backend ready/i.test(text || '') && !text?.includes('中');
       },
       'english UI applied',
       10000,
     );
+    await page.waitForTimeout(900);
     await page.reload();
     await page.waitForLoadState('domcontentloaded');
     await waitCondition(
@@ -186,10 +190,23 @@ try {
           .locator('[data-testid="studio-titlebar"]')
           .textContent()
           .catch(() => '');
-        return /Backend ready/i.test(text || '');
+        return /Backend ready|后端就绪/i.test(text || '');
       },
       'backend ready after english reload',
       25000,
+    );
+    await page.waitForTimeout(500);
+    await clickZhToggleIfPresent();
+    await waitCondition(
+      async () => {
+        const text = await page
+          .locator('[data-testid="studio-titlebar"]')
+          .textContent()
+          .catch(() => '');
+        return /Backend ready/i.test(text || '') && !text?.includes('中');
+      },
+      'english titlebar verified',
+      10000,
     );
   }
   await ensureSidebarExpanded();
@@ -399,74 +416,125 @@ try {
   }
   await dismissOverlays();
 
-  // 07-gamebanana.png: GameBanana Feed (/gamebanana).
+  // 07-gamebanana.png: GameBanana Feed (/gamebanana) filtered to clean SFW operator skins.
+  // Click "Most liked" sort BEFORE selecting the "Gilberta" operator filter so only a single
+  // Gilberta feed request runs and no stale Default-sort cards race the screenshot.
   await nav('gamebanana');
   await waitCondition(
-    async () => (await page.locator('main .studio-mod-card').count()) >= 6,
-    'gamebanana feed cards',
+    async () => (await page.locator('main aside .studio-rail-btn').count()) >= 10,
+    'gamebanana operator filter rail',
     25000,
   );
-  await waitVisibleImages('main .studio-cover-img', 6, 25000);
-  await page.waitForTimeout(500);
-  await shot('07-gamebanana.png');
-
-  // Open a mod with rich gallery + nested comments for 08 & 09.
-  const preferredNames = [
-    /kay Graffiti Girl/i,
-    /Gilberta Date Cardigan/i,
-    /Simple Arcane Bodysuit/i,
-    /Miyabi Skin/i,
-  ];
-  let openedPreferred = false;
-  for (const pattern of preferredNames) {
-    const card = page.locator('main .studio-mod-card').filter({ hasText: pattern }).first();
-    if (await card.isVisible().catch(() => false)) {
-      await card.scrollIntoViewIfNeeded().catch(() => {});
-      await card.locator('button').last().click();
-      openedPreferred = true;
-      break;
-    }
+  const mostLikedSortBtn = page.locator('main [aria-label="Sort"] button').nth(2);
+  if (await mostLikedSortBtn.isVisible().catch(() => false)) {
+    await mostLikedSortBtn.click();
+    await page.waitForTimeout(400);
   }
-  if (!openedPreferred) {
-    await page.locator('main .studio-mod-card button').first().click();
+  const gilbertaFilter = page
+    .locator('main aside .studio-rail-btn')
+    .filter({ hasText: /^Gilberta/i })
+    .first();
+  if (await gilbertaFilter.isVisible().catch(() => false)) {
+    await gilbertaFilter.scrollIntoViewIfNeeded().catch(() => {});
+    await gilbertaFilter.click();
   }
-
   await waitCondition(
     async () => {
-      const text = (await page.locator('main').textContent().catch(() => '')) || '';
-      return /Overview|Comments|介绍|评论/i.test(text);
+      return page.evaluate(() => {
+        const main = document.querySelector('main');
+        if (!main) {
+          return false;
+        }
+        const spinners = main.querySelectorAll('[role="progressbar"]').length;
+        const hasPill = /Gilberta\s*×/.test(main.textContent || '');
+        const cards = Array.from(main.querySelectorAll('.studio-mod-card'));
+        const allGilberta =
+          cards.length >= 9 &&
+          cards.every((c) => /Gilberta/i.test(c.textContent || ''));
+        return spinners === 0 && hasPill && allGilberta;
+      });
     },
-    'gb detail loaded',
+    'gamebanana gilberta most-liked sfw feed loaded',
     25000,
   );
+  await page.evaluate(() => {
+    for (const img of document.querySelectorAll('main .studio-cover-img')) {
+      if (img instanceof HTMLImageElement) {
+        img.loading = 'eager';
+      }
+    }
+  });
+  await waitCondition(
+    async () => {
+      return page.evaluate(async () => {
+        const imgs = Array.from(document.querySelectorAll('main .studio-cover-img')).filter(
+          (el) => {
+            const rect = el.getBoundingClientRect();
+            return rect.width > 8 && rect.height > 8 && rect.bottom > 0 && rect.top < 860;
+          },
+        );
+        if (imgs.length < 9) {
+          return false;
+        }
+        await Promise.all(
+          imgs.map((img) =>
+            img instanceof HTMLImageElement && img.decode ? img.decode().catch(() => {}) : null,
+          ),
+        );
+        return imgs.every(
+          (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0,
+        );
+      });
+    },
+    'all 9 gamebanana sfw cover images decoded',
+    45000,
+    400,
+  );
+  await page.waitForTimeout(600);
+  await shot('07-gamebanana.png');
+
+  // Helper for client-side route transitions to specific GameBanana mod IDs.
+  const navigateSpa = async (urlPath) => {
+    await page.evaluate((target) => {
+      window.history.pushState(null, '', target);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }, urlPath);
+    await page.waitForTimeout(300);
+  };
+
+  // 08-gb-detail.png: GameBanana Mod Detail (kay Graffiti Girl, id=745876 — gallery + description).
+  await navigateSpa('/gamebanana/745876?model=Mod');
+  const detailLoaded = await waitCondition(
+    async () => {
+      const text = (await page.locator('main').textContent().catch(() => '')) || '';
+      const spinners = await page.locator('main [role="progressbar"]').count();
+      return spinners === 0 && /Overview|介绍/i.test(text) && /Deploy to EFF|部署到 EFF/i.test(text);
+    },
+    'gb detail 745876 loaded',
+    25000,
+  );
+  if (!detailLoaded) {
+    await nav('gamebanana');
+    await waitCondition(
+      async () => (await page.locator('main .studio-mod-card').count()) >= 1,
+      'fallback gb card',
+      15000,
+    );
+    await page.locator('main .studio-mod-card button').last().click();
+    await waitCondition(
+      async () => {
+        const text = (await page.locator('main').textContent().catch(() => '')) || '';
+        return /Overview|Comments|介绍|评论/i.test(text);
+      },
+      'fallback gb detail loaded',
+      20000,
+    );
+  }
   await waitVisibleImages('main img', 2, 20000);
   await page.waitForTimeout(500);
   await shot('08-gb-detail.png');
 
-  // Start a non-intrusive "Download only" transfer so 10-download-center.png shows real activity.
-  let startedDemoDownload = false;
-  try {
-    const dlMenuTrigger = page
-      .locator('aside button[aria-haspopup="menu"], aside button')
-      .filter({ hasText: /^$/ })
-      .last();
-    if (await dlMenuTrigger.isVisible().catch(() => false)) {
-      await dlMenuTrigger.click({ timeout: 3000 });
-      const saveOnlyItem = page
-        .getByRole('menuitem', { name: /Download only|Save only|仅下载保存/i })
-        .first();
-      if (await saveOnlyItem.isVisible().catch(() => false)) {
-        await saveOnlyItem.click({ timeout: 3000 });
-        startedDemoDownload = true;
-      } else {
-        await page.keyboard.press('Escape');
-      }
-    }
-  } catch {
-    await page.keyboard.press('Escape').catch(() => {});
-  }
-
-  // 09-gb-comments.png: GameBanana Comments thread visible.
+  // 09-gb-comments.png: GameBanana Comments thread with nested replies (captured BEFORE any download).
   const commentsTab = page
     .locator('main button')
     .filter({ hasText: /^Comments|^评论/i })
@@ -484,17 +552,39 @@ try {
   await page.waitForTimeout(500);
   await shot('09-gb-comments.png');
 
-  // 10-download-center.png: Download Center drawer open with real transfer progress/history.
-  if (startedDemoDownload) {
-    await waitCondition(
+  // 10-download-center.png: Trigger a tiny (<400 KB) real EFMI mod "Download only" transfer so it completes cleanly.
+  let startedDemoDownload = false;
+  for (const tinyModId of [747751, 651557]) {
+    await navigateSpa(`/gamebanana/${tinyModId}?model=Mod`);
+    const readyTiny = await waitCondition(
       async () => {
-        const text = (await page.locator('aside').textContent().catch(() => '')) || '';
-        return /[1-9]\d*%|Done|Saved|已完成|已下载/i.test(text);
+        const spinners = await page.locator('main [role="progressbar"]').count();
+        const menuBtns = await page.locator('aside button[aria-haspopup="menu"]').count();
+        return spinners === 0 && menuBtns > 0;
       },
-      'gb download real progress or completion',
-      25000,
+      `tiny gb mod ${tinyModId} files ready`,
+      15000,
     );
+    if (!readyTiny) {
+      continue;
+    }
+    try {
+      const dlMenuTrigger = page.locator('aside button[aria-haspopup="menu"]').first();
+      await dlMenuTrigger.click({ timeout: 4000 });
+      const saveOnlyItem = page
+        .getByRole('menuitem', { name: /Download only|Save only|仅下载保存/i })
+        .first();
+      if (await saveOnlyItem.isVisible().catch(() => false)) {
+        await saveOnlyItem.click({ timeout: 4000 });
+        startedDemoDownload = true;
+        break;
+      }
+      await page.keyboard.press('Escape');
+    } catch {
+      await page.keyboard.press('Escape').catch(() => {});
+    }
   }
+
   const dlCenterBtn = page
     .locator(
       '[data-testid="studio-titlebar"] button[aria-label*="Download"], [data-testid="studio-titlebar"] button[aria-label*="下载"]',
@@ -506,8 +596,41 @@ try {
     'download center panel open',
     8000,
   );
+  if (startedDemoDownload) {
+    await waitCondition(
+      async () => {
+        const text =
+          (await page
+            .locator('[data-testid="download-center"]')
+            .textContent()
+            .catch(() => '')) || '';
+        return /Done|Saved|已完成|已保存|[1-9]\d*%/i.test(text) && !/0%\s*·\s*0\s*B/i.test(text);
+      },
+      'download center completed or non-zero transfer',
+      25000,
+      250,
+    );
+  }
   await page.waitForTimeout(500);
   await shot('10-download-center.png');
+
+  // Cancel any leftover active transfer and clear finished history so TitleBar has zero badge on 11-viewer.png.
+  const cancelDlBtns = page.locator(
+    '[data-testid="download-center"] button[title="Cancel"], [data-testid="download-center"] button[title="取消"]',
+  );
+  const cancelCount = await cancelDlBtns.count();
+  for (let i = 0; i < cancelCount; i++) {
+    await cancelDlBtns.first().click().catch(() => {});
+    await page.waitForTimeout(150);
+  }
+  const clearAfterShotBtn = page
+    .locator('[data-testid="download-center"]')
+    .getByRole('button', { name: /Clear history|清空记录/i })
+    .first();
+  if (await clearAfterShotBtn.isVisible().catch(() => false)) {
+    await clearAfterShotBtn.click().catch(() => {});
+    await page.waitForTimeout(200);
+  }
   await dismissOverlays();
   await page.waitForTimeout(250);
 

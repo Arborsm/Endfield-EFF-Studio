@@ -97,10 +97,14 @@ export function UpdatesCard() {
           <Table size="small">
             <TableHeader>
               <TableRow>
-                <TableHeaderCell>{t('home.colModule', '模块')}</TableHeaderCell>
-                <TableHeaderCell>{t('home.colVersion', '版本')}</TableHeaderCell>
+                <TableHeaderCell style={{ width: '27%' }}>
+                  {t('home.colModule', '模块')}
+                </TableHeaderCell>
+                <TableHeaderCell style={{ width: '25%' }}>
+                  {t('home.colVersion', '版本')}
+                </TableHeaderCell>
                 <TableHeaderCell>{t('home.colStatus', '状态')}</TableHeaderCell>
-                <TableHeaderCell style={{ width: 84 }}>
+                <TableHeaderCell style={{ width: 76 }}>
                   {t('home.colAction', '操作')}
                 </TableHeaderCell>
               </TableRow>
@@ -119,16 +123,26 @@ export function UpdatesCard() {
                         {shortName}
                       </Text>
                     </TableCell>
-                    <TableCell>
+                    <TableCell title={verText}>
                       <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
                         {verText}
                       </Text>
                     </TableCell>
-                    <TableCell>
+                    <TableCell style={{ overflow: 'hidden' }}>
                       <StatusPill
                         tone={m.has_update ? 'info' : m.error ? 'warning' : 'success'}
+                        title={m.status_text}
+                        style={{ maxWidth: '100%' }}
                       >
-                        {m.status_text}
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {m.status_text}
+                        </span>
                       </StatusPill>
                     </TableCell>
                     <TableCell>
