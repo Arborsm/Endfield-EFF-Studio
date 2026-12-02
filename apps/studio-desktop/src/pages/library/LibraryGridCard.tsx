@@ -1,0 +1,266 @@
+/** Unified 4:3 Mod Library grid card supporting EFF, EFMI, and BEM ecosystems. */
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Menu,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
+  Spinner,
+} from '@fluentui/react-components';
+import {
+  ConvertIcon,
+  FolderIcon,
+  KeyIcon,
+  SlidersIcon,
+  ViewerIcon,
+} from '../../components/Icons';
+import { studioFileUrl } from '../../files/studioFileUrl';
+import { ExportStaleBadge } from './EffModActions';
+import { hasBemPresetOptions, type LibraryItem } from './libraryTypes';
+
+export function LibraryGridCard({
+  item,
+  charLabel,
+  coverHeight,
+  selected,
+  pending,
+  onSelect,
+  onToggle,
+  onArchive,
+  onDelete,
+  onKeybind,
+  onOpenBemOptions,
+  onPreview3d,
+  onSendToConvert,
+  onOpenDir,
+  onLightbox,
+}: {
+  item: LibraryItem;
+  charLabel: string;
+  coverHeight: number;
+  selected: boolean;
+  pending: boolean;
+  onSelect: () => void;
+  onToggle: () => void;
+  onArchive?: () => void;
+  onDelete: () => void;
+  onKeybind?: () => void;
+  onOpenBemOptions?: () => void;
+  onPreview3d: () => void;
+  onSendToConvert: (targetEco: 'eff' | 'bem') => void;
+  onOpenDir: () => void;
+  onLightbox: (url: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [imgError, setImgError] = useState(false);
+  const previewUrl =
+    item.preview && !imgError
+      ? studioFileUrl(item.preview.rootId, item.preview.relativePath)
+      : null;
+  const fullUrl =
+    item.previewFull && !imgError
+      ? studioFileUrl(item.previewFull.rootId, item.previewFull.relativePath)
+      : previewUrl;
+  const bemVer =
+    typeof item.meta.format_version === 'string' ? item.meta.format_version : '';
+  const hasBemOpts = item.ecosystem === 'bem' && hasBemPresetOptions(item);
+
+  return (
+    <div
+      className="lib-card"
+      data-active={item.enabled}
+      data-selected={selected}
+      onClick={onSelect}
+    >
+      <div
+        className="lib-cover"
+        style={{ height: coverHeight }}
+        onClick={(e) => {
+          if (fullUrl) {
+            e.stopPropagation();
+            onLightbox(fullUrl);
+          }
+        }}
+      >
+        {previewUrl ? (
+          <img
+            className="lib-cover-img"
+            src={previewUrl}
+            loading="lazy"
+            decoding="async"
+            onError={() => setImgError(true)}
+            alt=""
+          />
+        ) : (
+          <div className="lib-cover-empty">
+            <FolderIcon size={24} />
+            <span>{t('library.noPreview', '暂无预览图')}</span>
+          </div>
+        )}
+        <div className="lib-cover-top">
+          <span className="lib-cover-pill lib-cover-pill-char">{charLabel}</span>
+          <div className="lib-cover-badges">
+            {item.enabled ? (
+              <span className="lib-cover-pill lib-cover-pill-active">
+                <span className="lib-cover-active-dot" aria-hidden="true" />
+                {t('library.active', '已激活')}
+              </span>
+            ) : null}
+            {item.ecosystem === 'eff' ? <ExportStaleBadge item={item} /> : null}
+            {item.ecosystem === 'bem' && bemVer ? (
+              <span className="lib-cover-pill lib-cover-pill-char">v{bemVer}</span>
+            ) : null}
+          </div>
+        </div>
+        {previewUrl ? (
+          <span className="lib-cover-zoom">{t('library.quickPreview', '点击放大')}</span>
+        ) : null}
+      </div>
+
+      <div className="lib-card-body">
+        <div className="lib-card-title" title={item.name}>
+          {item.name}
+        </div>
+        <div className="lib-card-meta">
+          <span>{item.sizeMb.toFixed(1)} MB</span>
+          {item.switchCount > 0 ? (
+            <span>
+              · {item.switchCount}{' '}
+              {item.ecosystem === 'bem'
+                ? t('bem.optionsBtn', '选项')
+                : t('library.keybinds', '键位')}
+            </span>
+          ) : null}
+          {item.ecosystem === 'eff' && !item.enabled && item.inActiveDir ? (
+            <span>· {t('library.inMods', '已安装')}</span>
+          ) : null}
+        </div>
+
+        <div className="lib-card-actions" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="lib-toggle-btn"
+            data-active={item.enabled}
+            disabled={pending}
+            onClick={onToggle}
+          >
+            {pending ? (
+              <Spinner size="extra-tiny" />
+            ) : item.enabled ? (
+              t('library.deactivate', '停用')
+            ) : (
+              t('library.activate', '激活')
+            )}
+          </button>
+          <button
+            type="button"
+            className="lib-icon-action"
+            onClick={onPreview3d}
+            title={t('library.preview3d', '在 3D 查看器中打开')}
+            aria-label={t('library.preview3d', '在 3D 查看器中打开')}
+          >
+            <ViewerIcon size={14} />
+          </button>
+          {item.ecosystem === 'eff' ? (
+            <button
+              type="button"
+              className="lib-icon-action"
+              disabled={item.switchCount <= 0}
+              onClick={onKeybind}
+              title={t('library.keybinds', '键位')}
+              aria-label={t('library.keybinds', '键位')}
+            >
+              <KeyIcon size={14} />
+            </button>
+          ) : item.ecosystem === 'bem' ? (
+            <button
+              type="button"
+              className="lib-icon-action"
+              disabled={!hasBemOpts}
+              onClick={onOpenBemOptions}
+              title={t('bem.optionsBtn', '选项')}
+              aria-label={t('bem.optionsBtn', '选项')}
+            >
+              <SlidersIcon size={14} />
+            </button>
+          ) : (
+            <Menu>
+              <MenuTrigger disableButtonEnhancement>
+                <button
+                  type="button"
+                  className="lib-icon-action"
+                  title={t('home.goConvert', '转换')}
+                  aria-label={t('home.goConvert', '转换')}
+                >
+                  <ConvertIcon size={14} />
+                </button>
+              </MenuTrigger>
+              <MenuPopover>
+                <MenuList>
+                  <MenuItem onClick={() => onSendToConvert('eff')}>
+                    {t('efmi.convertToEff', '发送到 EFF 转换工作台')}
+                  </MenuItem>
+                  <MenuItem onClick={() => onSendToConvert('bem')}>
+                    {t('efmi.convertToBem', '转换为 BEM')}
+                  </MenuItem>
+                </MenuList>
+              </MenuPopover>
+            </Menu>
+          )}
+          <Menu>
+            <MenuTrigger disableButtonEnhancement>
+              <button
+                type="button"
+                className="lib-icon-action"
+                aria-label={t('common.more', '更多')}
+                title={t('common.more', '更多')}
+              >
+                ⋯
+              </button>
+            </MenuTrigger>
+            <MenuPopover>
+              <MenuList>
+                <MenuItem onClick={onPreview3d}>
+                  {t('library.preview3d', '在 3D 查看器中打开')}
+                </MenuItem>
+                {item.ecosystem === 'efmi' ? (
+                  <>
+                    <MenuItem onClick={() => onSendToConvert('eff')}>
+                      {t('efmi.convertToEff', '发送到 EFF 转换工作台')}
+                    </MenuItem>
+                    <MenuItem onClick={() => onSendToConvert('bem')}>
+                      {t('efmi.convertToBem', '转换为 BEM')}
+                    </MenuItem>
+                  </>
+                ) : item.ecosystem === 'eff' && item.path ? (
+                  <MenuItem onClick={() => onSendToConvert('bem')}>
+                    {t('library.convertToBem', '转换为 BEM')}
+                  </MenuItem>
+                ) : hasBemOpts && onOpenBemOptions ? (
+                  <MenuItem onClick={onOpenBemOptions}>
+                    {t('bem.optionsBtn', '选项')}
+                  </MenuItem>
+                ) : null}
+                {item.path ? (
+                  <MenuItem onClick={onOpenDir}>
+                    {t('library.openDir', '打开目录')}
+                  </MenuItem>
+                ) : null}
+                {item.ecosystem === 'eff' && item.inActiveDir && onArchive ? (
+                  <MenuItem onClick={onArchive}>
+                    {t('library.archive', '归档')}
+                  </MenuItem>
+                ) : null}
+                <MenuItem onClick={onDelete}>
+                  {t('library.deleteTitle', '删除模组')}
+                </MenuItem>
+              </MenuList>
+            </MenuPopover>
+          </Menu>
+        </div>
+      </div>
+    </div>
+  );
+}

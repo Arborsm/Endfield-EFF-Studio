@@ -2,253 +2,259 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-    Button,
-    Input,
-    Menu,
-    MenuDivider,
-    MenuItem,
-    MenuList,
-    MenuPopover,
-    MenuTrigger,
-    Text,
+  Button,
+  Input,
+  Menu,
+  MenuDivider,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
+  Text,
 } from '@fluentui/react-components';
 import { call } from '../rpc/client';
-import { PillToggle, StatusPill } from './StudioPrimitives';
+import type {
+  LibraryConflicts,
+  ModConflictInfo,
+  ModProfileRecord,
+} from '../rpc/schema';
 import { SaveIcon, TrashIcon } from './Icons';
+import { PillToggle, StatusPill } from './StudioPrimitives';
 
-export interface ModConflictInfo {
-    character: string;
-    sameEcosystem: boolean;
-    activeCount?: number;
-    mods?: string[];
-    otherMods?: string[];
-    crossEcosystems?: string[];
-    crossMods?: string[];
-}
-
-export interface LibraryConflicts {
-    byCharacter: Record<string, ModConflictInfo>;
-    byModId: Record<string, ModConflictInfo>;
-    totalConflicts: number;
-}
-
-export interface ModProfileRecord {
-    id: string;
-    name: string;
-    ecosystem: string;
-    activeMods: string[];
-    createdAt?: number;
-    updatedAt?: number;
-}
+export type { LibraryConflicts, ModConflictInfo, ModProfileRecord };
 
 const EXCLUSIVE_STORAGE_KEY = 'studio.library.exclusivePerChar';
 
 export function useExclusivePerCharacter(): [boolean, (next: boolean) => void] {
-    const [exclusive, setExclusiveState] = useState<boolean>(() => {
-        try {
-            return window.localStorage.getItem(EXCLUSIVE_STORAGE_KEY) === '1';
-        } catch {
-            return false;
-        }
-    });
-    const setExclusive = useCallback((next: boolean) => {
-        setExclusiveState(next);
-        try {
-            window.localStorage.setItem(EXCLUSIVE_STORAGE_KEY, next ? '1' : '0');
-        } catch {
-            // ignore storage errors
-        }
-    }, []);
-    return [exclusive, setExclusive];
+  const [exclusive, setExclusiveState] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(EXCLUSIVE_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setExclusive = useCallback((next: boolean) => {
+    setExclusiveState(next);
+    try {
+      window.localStorage.setItem(EXCLUSIVE_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
+  return [exclusive, setExclusive];
 }
 
 export function LibraryProfileBar({
-    ecosystem,
-    conflicts,
-    exclusive,
-    onChangeExclusive,
-    onApplied,
-    onSelectConflictChar,
+  ecosystem,
+  conflicts,
+  exclusive,
+  onChangeExclusive,
+  onApplied,
+  onSelectConflictChar,
 }: {
-    ecosystem: 'eff' | 'efmi' | 'bem';
-    conflicts?: LibraryConflicts | null;
-    exclusive: boolean;
-    onChangeExclusive: (next: boolean) => void;
-    onApplied: () => void;
-    onSelectConflictChar?: (charDisplay: string) => void;
+  ecosystem: 'eff' | 'efmi' | 'bem';
+  conflicts?: LibraryConflicts | null;
+  exclusive: boolean;
+  onChangeExclusive: (next: boolean) => void;
+  onApplied: () => void;
+  onSelectConflictChar?: (charDisplay: string) => void;
 }) {
-    const { t } = useTranslation();
-    const [profiles, setProfiles] = useState<ModProfileRecord[]>([]);
-    const [newName, setNewName] = useState('');
-    const [busy, setBusy] = useState(false);
+  const { t } = useTranslation();
+  const [profiles, setProfiles] = useState<ModProfileRecord[]>([]);
+  const [newName, setNewName] = useState('');
+  const [busy, setBusy] = useState(false);
 
-    const refreshProfiles = useCallback(() => {
-        call<{ profiles: ModProfileRecord[] }>('library.profiles.list', { ecosystem })
-            .then((res) => setProfiles(res.profiles ?? []))
-            .catch(() => setProfiles([]));
-    }, [ecosystem]);
+  const refreshProfiles = useCallback(() => {
+    call('library.profiles.list', { ecosystem })
+      .then((res) => setProfiles(res.profiles ?? []))
+      .catch(() => setProfiles([]));
+  }, [ecosystem]);
 
-    useEffect(() => {
-        refreshProfiles();
-    }, [refreshProfiles]);
+  useEffect(() => {
+    refreshProfiles();
+  }, [refreshProfiles]);
 
-    const handleSave = async () => {
-        const clean = newName.trim();
-        if (!clean || busy) return;
-        setBusy(true);
-        try {
-            const res = await call<{ profiles: ModProfileRecord[] }>('library.profiles.save', {
-                name: clean,
-                ecosystem,
-            });
-            setProfiles(res.profiles ?? []);
-            setNewName('');
-        } finally {
-            setBusy(false);
-        }
-    };
+  const handleSave = async () => {
+    const clean = newName.trim();
+    if (!clean || busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await call('library.profiles.save', {
+        name: clean,
+        ecosystem,
+      });
+      setProfiles(res.profiles ?? []);
+      setNewName('');
+    } finally {
+      setBusy(false);
+    }
+  };
 
-    const handleApply = async (id: string) => {
-        if (busy) return;
-        setBusy(true);
-        try {
-            await call('library.profiles.apply', { id, ecosystem });
-            onApplied();
-        } finally {
-            setBusy(false);
-        }
-    };
+  const handleApply = async (id: string) => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await call('library.profiles.apply', { id, ecosystem });
+      onApplied();
+    } finally {
+      setBusy(false);
+    }
+  };
 
-    const handleDelete = async (id: string) => {
-        if (busy) return;
-        setBusy(true);
-        try {
-            const res = await call<{ profiles: ModProfileRecord[] }>('library.profiles.delete', {
-                id,
-                ecosystem,
-            });
-            setProfiles(res.profiles ?? []);
-        } finally {
-            setBusy(false);
-        }
-    };
+  const handleDelete = async (id: string) => {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await call('library.profiles.delete', {
+        id,
+        ecosystem,
+      });
+      setProfiles(res.profiles ?? []);
+    } finally {
+      setBusy(false);
+    }
+  };
 
-    const conflictEntries = Object.values(conflicts?.byCharacter ?? {});
+  const conflictEntries = Object.values(conflicts?.byCharacter ?? {});
 
-    return (
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            {conflictEntries.length > 0 ? (
-                <Menu>
-                    <MenuTrigger disableButtonEnhancement>
-                        <button
-                            type="button"
-                            style={{
-                                border: 'none',
-                                background: 'transparent',
-                                padding: 0,
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                            }}
-                            title={conflictEntries.map((c) => `${c.character}: ${(c.mods ?? []).join(', ')}`).join('\n')}
-                        >
-                            <StatusPill tone="warning">
-                                {t('library.conflictCount', {
-                                    count: conflictEntries.length,
-                                    defaultValue: `${conflictEntries.length} 角色冲突`,
-                                })}
-                            </StatusPill>
-                        </button>
-                    </MenuTrigger>
-                    <MenuPopover>
-                        <MenuList>
-                            {conflictEntries.map((c) => (
-                                <MenuItem
-                                    key={c.character}
-                                    onClick={() => onSelectConflictChar?.(c.character)}
-                                >
-                                    <div>
-                                        <Text weight="semibold" size={200}>{c.character}</Text>
-                                        <div style={{ fontSize: 11, opacity: 0.72 }}>
-                                            {(c.mods ?? []).join(' / ')}
-                                        </div>
-                                    </div>
-                                </MenuItem>
-                            ))}
-                        </MenuList>
-                    </MenuPopover>
-                </Menu>
-            ) : null}
-
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
-                    {t('library.exclusivePerChar', '同角色互斥')}
-                </Text>
-                <PillToggle
-                    checked={exclusive}
-                    onChange={onChangeExclusive}
-                    label={t('library.exclusivePerChar', '同角色互斥')}
-                />
-            </span>
-
-            <Menu>
-                <MenuTrigger disableButtonEnhancement>
-                    <Button size="small" appearance="subtle" disabled={busy}>
-                        {t('library.profiles', '方案预设')}
-                        {profiles.length > 0 ? ` (${profiles.length})` : ''}
-                    </Button>
-                </MenuTrigger>
-                <MenuPopover>
-                    <div
-                        style={{ padding: '6px 8px', display: 'flex', gap: 6, alignItems: 'center', minWidth: 230 }}
-                        onClick={(e) => e.stopPropagation()}
-                    >
-                        <Input
-                            size="small"
-                            style={{ flex: 1 }}
-                            value={newName}
-                            onChange={(_e, d) => setNewName(d.value)}
-                            onKeyDown={(e) => {
-                                if (e.key === 'Enter') void handleSave();
-                            }}
-                            placeholder={t('library.profilePlaceholder', '保存当前启用为方案…')}
-                        />
-                        <Button
-                            size="small"
-                            appearance="primary"
-                            icon={<SaveIcon size={12} />}
-                            disabled={!newName.trim() || busy}
-                            onClick={() => void handleSave()}
-                        />
+  return (
+    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+      {conflictEntries.length > 0 ? (
+        <Menu>
+          <MenuTrigger disableButtonEnhancement>
+            <button
+              type="button"
+              style={{
+                border: 'none',
+                background: 'transparent',
+                padding: 0,
+                cursor: 'pointer',
+                display: 'inline-flex',
+              }}
+              title={conflictEntries
+                .map((c) => `${c.character}: ${(c.mods ?? []).join(', ')}`)
+                .join('\n')}
+            >
+              <StatusPill tone="warning">
+                {t('library.conflictCount', {
+                  count: conflictEntries.length,
+                  defaultValue: `${conflictEntries.length} 角色冲突`,
+                })}
+              </StatusPill>
+            </button>
+          </MenuTrigger>
+          <MenuPopover>
+            <MenuList>
+              {conflictEntries.map((c) => (
+                <MenuItem
+                  key={c.character}
+                  onClick={() => onSelectConflictChar?.(c.character)}
+                >
+                  <div>
+                    <Text weight="semibold" size={200}>
+                      {c.character}
+                    </Text>
+                    <div style={{ fontSize: 11, opacity: 0.72 }}>
+                      {(c.mods ?? []).join(' / ')}
                     </div>
-                    {profiles.length > 0 ? <MenuDivider /> : null}
-                    <MenuList>
-                        {profiles.length === 0 ? (
-                            <MenuItem disabled>
-                                {t('library.noProfiles', '暂无已保存方案')}
-                            </MenuItem>
-                        ) : (
-                            profiles.map((p) => (
-                                <MenuItem key={p.id} onClick={() => void handleApply(p.id)}>
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, width: '100%' }}>
-                                        <span>
-                                            {p.name} <small style={{ opacity: 0.65 }}>({p.activeMods.length})</small>
-                                        </span>
-                                        <Button
-                                            size="small"
-                                            appearance="subtle"
-                                            icon={<TrashIcon size={12} />}
-                                            onClick={(e) => {
-                                                e.stopPropagation();
-                                                void handleDelete(p.id);
-                                            }}
-                                        />
-                                    </div>
-                                </MenuItem>
-                            ))
-                        )}
-                    </MenuList>
-                </MenuPopover>
-            </Menu>
-        </div>
-    );
+                  </div>
+                </MenuItem>
+              ))}
+            </MenuList>
+          </MenuPopover>
+        </Menu>
+      ) : null}
+
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        <Text size={200} style={{ color: 'var(--studio-text-muted)' }}>
+          {t('library.exclusivePerChar', '同角色互斥')}
+        </Text>
+        <PillToggle
+          checked={exclusive}
+          onChange={onChangeExclusive}
+          label={t('library.exclusivePerChar', '同角色互斥')}
+        />
+      </span>
+
+      <Menu>
+        <MenuTrigger disableButtonEnhancement>
+          <Button size="small" appearance="subtle" disabled={busy}>
+            {t('library.profiles', '方案预设')}
+            {profiles.length > 0 ? ` (${profiles.length})` : ''}
+          </Button>
+        </MenuTrigger>
+        <MenuPopover>
+          <div
+            style={{
+              padding: '6px 8px',
+              display: 'flex',
+              gap: 6,
+              alignItems: 'center',
+              minWidth: 230,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <Input
+              size="small"
+              style={{ flex: 1 }}
+              value={newName}
+              onChange={(_ev, d) => setNewName(d.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  void handleSave();
+                }
+              }}
+              placeholder={t('library.profilePlaceholder', '保存当前启用为方案…')}
+            />
+            <Button
+              size="small"
+              appearance="primary"
+              icon={<SaveIcon size={12} />}
+              disabled={!newName.trim() || busy}
+              onClick={() => void handleSave()}
+            />
+          </div>
+          {profiles.length > 0 ? <MenuDivider /> : null}
+          <MenuList>
+            {profiles.length === 0 ? (
+              <MenuItem disabled>{t('library.noProfiles', '暂无已保存方案')}</MenuItem>
+            ) : (
+              profiles.map((p) => (
+                <MenuItem key={p.id} onClick={() => void handleApply(p.id)}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      width: '100%',
+                    }}
+                  >
+                    <span>
+                      {p.name} <small style={{ opacity: 0.65 }}>({p.activeMods.length})</small>
+                    </span>
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      icon={<TrashIcon size={12} />}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDelete(p.id);
+                      }}
+                    />
+                  </div>
+                </MenuItem>
+              ))
+            )}
+          </MenuList>
+        </MenuPopover>
+      </Menu>
+    </div>
+  );
 }

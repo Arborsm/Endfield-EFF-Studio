@@ -1,0 +1,640 @@
+/**
+ * Central JSON-RPC method contract table for Endfield Studio.
+ *
+ * Maps method names to strongly-typed `params` and `result` interfaces across
+ * app, settings, env, chars, deps, library, ecosystem, efmi, queue, jobs,
+ * logs, profile, and GameBanana endpoints.
+ */
+import type {
+  EcosystemId,
+  EcosystemScanResult,
+  EcosystemStatusSnapshot,
+  RuntimeStatus,
+} from '../ecosystems/types';
+import type { DropUnknownEntry } from '../files/dropFeedback';
+import type { PickedFiles, PickerOptions } from '../native/pickers';
+import type {
+  ConvertOptions,
+  EfmiModEntry,
+  InspectResult,
+  ModProfile,
+} from '../pages/workspace/types';
+import type { AppInfo, FsRoot } from '../stores/appStore';
+import type { DeployTarget, DownloadRecord } from '../stores/downloadStore';
+
+export interface LauncherState {
+  dataRoot: string;
+  source: string;
+  firstRunDone: boolean;
+  inherited: Record<string, boolean>;
+  frozen: boolean;
+}
+
+export interface ModuleUpdateInfo {
+  key: string;
+  name: string;
+  local_version: string;
+  remote_version: string;
+  has_update: boolean;
+  status_text: string;
+  url: string;
+  can_in_app_update?: boolean;
+  error?: string;
+}
+
+export interface UpdateCheckReport {
+  modules?: ModuleUpdateInfo[];
+  checked_at?: string;
+  update_count?: number;
+  ok?: boolean;
+  error?: string;
+}
+
+export interface CacheBucketInfo {
+  id: string;
+  bytes: number;
+  sizeMb: number;
+  files: number;
+  safeDefault: boolean;
+  paths: string[];
+}
+
+export interface CacheSummary {
+  buckets: CacheBucketInfo[];
+  totalBytes: number;
+  totalMb: number;
+  reclaimableBytes: number;
+  reclaimableMb: number;
+}
+
+export interface EnvProbeEntry {
+  ok?: boolean;
+  path?: string;
+  version?: string;
+  installed?: boolean;
+  disabled?: boolean;
+  library_dir?: string;
+  mods_dir?: string;
+  [key: string]: unknown;
+}
+
+export interface CharacterEntry {
+  id: string;
+  display_name: string;
+  internal: string;
+  has_source?: boolean;
+  icon?: { rootId: string; relativePath: string } | null;
+}
+
+export interface DepProbeEntry {
+  name?: string;
+  ok?: boolean;
+  installed?: boolean;
+  disabled?: boolean;
+  managed?: boolean;
+  needs_update?: boolean;
+  installable?: boolean;
+  path?: string;
+  version?: string;
+  hint?: string;
+}
+
+export interface WineStatusInfo {
+  prefix?: string;
+  source?: string;
+  valid?: boolean;
+  wine?: string;
+  wineSource?: string;
+  dotnetFramework?: string;
+  dotnetFrameworkVersions?: string[];
+  dotnetMono?: boolean;
+  dotnetCore?: boolean;
+  dotnetCoreVersions?: string[];
+  dotnetDesktopVersions?: string[];
+  dotnetVersions?: string[];
+  requiredDotnetMajor?: number;
+  dotnet10?: boolean;
+  dotnet10Version?: string;
+  dotnet10DesktopVersion?: string;
+  dotnetExe?: string;
+  hasDotnet?: boolean;
+  dotnetRecommended?: boolean;
+  configured?: string;
+  configuredBinary?: string;
+  summary?: string;
+}
+
+export interface ModConflictInfo {
+  character: string;
+  sameEcosystem: boolean;
+  activeCount?: number;
+  mods?: string[];
+  otherMods?: string[];
+  crossEcosystems?: string[];
+  crossMods?: string[];
+}
+
+export interface LibraryConflicts {
+  byCharacter: Record<string, ModConflictInfo>;
+  byModId: Record<string, ModConflictInfo>;
+  totalConflicts: number;
+}
+
+export interface ModProfileRecord {
+  id: string;
+  name: string;
+  ecosystem: string;
+  activeMods: string[];
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface EffModEntry {
+  folder_name: string;
+  path?: string;
+  in_mods: boolean;
+  active: boolean;
+  managed: boolean;
+  char_id?: string;
+  char_display: string;
+  switch_count: number;
+  size_mb: number;
+  preview: { rootId: string; relativePath: string } | null;
+  previewFull?: { rootId: string; relativePath: string } | null;
+  export_state?: string;
+  export_stale_reason?: string;
+  export_severity?: string;
+  export_studio_version?: string;
+  exported_at?: string;
+}
+
+export interface EffLibraryScanResult {
+  entries: EffModEntry[];
+  active_count: number;
+  library_count: number;
+  unmanaged_count?: number;
+  conflict_chars: string[];
+  conflicts?: LibraryConflicts;
+  pluginRootId: string | null;
+}
+
+export interface EffSwitchRow {
+  section: string;
+  variable?: string;
+  key?: string;
+  label?: string;
+  [key: string]: unknown;
+}
+
+export interface EffSwitchData {
+  ini_path: string;
+  key_switch_enabled: boolean;
+  switches: EffSwitchRow[];
+}
+
+export type EcosystemLibraryScanResult = EcosystemScanResult & {
+  conflicts?: LibraryConflicts;
+  raw?: EffLibraryScanResult;
+};
+
+export interface EcosystemDropOutcome {
+  kind: string;
+  path: string;
+  staged?: string[];
+  imported?: unknown[];
+  targetEcosystem?: EcosystemId;
+  reason?: string;
+  error?: string;
+}
+
+export interface PreparedEfmiItem {
+  path: string;
+  name: string;
+  character: string;
+  reason: string;
+}
+
+export interface QueueItemRecord {
+  queueId: string;
+  name: string;
+  modDir: string;
+  enabled?: boolean;
+  character?: string;
+  detectedCharacter?: string;
+  detectionReason?: string;
+  targetEcosystem?: 'eff' | 'bem';
+  status: 'pending' | 'running' | 'done' | 'error' | 'cancelled';
+  jobId?: string;
+  error?: string;
+  artifacts?: { installed?: string; out?: string };
+}
+
+export interface QueueAddItemInput {
+  modDir: string;
+  name?: string;
+  character?: string;
+  detectedCharacter?: string;
+  detectionReason?: string;
+  targetEcosystem?: 'eff' | 'bem';
+  deploy?: boolean;
+  autoEnable?: boolean;
+  installDir?: string;
+  out?: string;
+  lods?: string;
+  switches?: boolean;
+  colors?: boolean;
+  ttl?: boolean;
+  physics?: string;
+  audit?: boolean;
+  maxTextureSize?: number;
+  allowDownload?: boolean;
+  enabled?: boolean;
+}
+
+export interface QueueIngestParams {
+  paths: string[];
+  targetEcosystem?: 'eff' | 'bem';
+  deploy?: boolean;
+  installDir?: string;
+  lods?: string;
+  switches?: boolean;
+  colors?: boolean;
+  ttl?: boolean;
+  physics?: string;
+  audit?: boolean;
+  maxTextureSize?: number;
+  allowDownload?: boolean;
+}
+
+export interface GbCategoryRecord {
+  id: number;
+  name: string;
+  count: number;
+  iconUrl: string;
+}
+
+export interface GbFeedRecord {
+  id: number;
+  model: string;
+  name: string;
+  thumbnail: string;
+  thumbnailSfw?: string;
+  nsfw?: boolean;
+  likes: number;
+  views: number;
+  downloads?: number;
+  submitter: string;
+  profileUrl: string;
+  hasFiles: boolean;
+  category: string;
+  subCategory?: string;
+}
+
+export interface GbFileRecord {
+  id: number;
+  file: string;
+  downloadUrl: string;
+  md5: string;
+  version: string;
+  size: number;
+  downloads?: number;
+  description?: string;
+  dateAdded?: number;
+  avResult?: string;
+  archived?: boolean;
+}
+
+export interface GbScreenshotRecord {
+  url: string;
+  thumb: string;
+  nsfwThumb?: string;
+}
+
+export interface GbCreditRecord {
+  group: string;
+  name: string;
+  avatarUrl: string;
+  profileUrl: string;
+}
+
+export interface GbDetailRecord {
+  id: number;
+  model: string;
+  name: string;
+  description?: string;
+  textHtml?: string;
+  nsfw?: boolean;
+  thumbnail?: string;
+  submitter?: string;
+  submitterAvatar?: string;
+  submitterProfileUrl?: string;
+  category?: string;
+  subCategory?: string;
+  profileUrl?: string;
+  likes?: number;
+  views?: number;
+  downloads?: number;
+  postCount?: number;
+  updatesCount?: number;
+  version?: string;
+  dateAdded?: number;
+  dateModified?: number;
+  obsolete?: boolean;
+  screenshots: GbScreenshotRecord[];
+  credits: GbCreditRecord[];
+  files: GbFileRecord[];
+}
+
+export interface GbPostRecord {
+  id: number;
+  textHtml: string;
+  trashed: boolean;
+  dateAdded: number;
+  replyCount: number;
+  pinned: boolean;
+  labels?: string[];
+  posterName: string;
+  posterAvatar: string;
+  posterProfileUrl: string;
+  posterTitle: string;
+}
+
+export interface GbUpdateRecord {
+  id: number;
+  name: string;
+  textHtml: string;
+  dateAdded: number;
+  profileUrl: string;
+  significant: boolean;
+  changelog: Array<{ text: string; cat: string }>;
+}
+
+export interface GbDownloadStartParams {
+  downloadUrl: string;
+  file: string;
+  md5?: string;
+  modId?: number;
+  modName?: string;
+  fileId?: number;
+  targetEcosystem?: DeployTarget;
+}
+
+export interface RpcEndpoint<P, R> {
+  params: P;
+  result: R;
+}
+
+export interface RpcMethodMap {
+  // App & FS
+  'app.info': RpcEndpoint<void, AppInfo>;
+  'app.shutdown': RpcEndpoint<void, { ok?: boolean }>;
+  'app.setLanguage': RpcEndpoint<{ language: string }, { language?: string; ok?: boolean }>;
+  'app.checkUpdates': RpcEndpoint<{ force?: boolean } | void, UpdateCheckReport>;
+  'app.launcherState': RpcEndpoint<void, LauncherState>;
+  'app.setLauncherDataRoot': RpcEndpoint<
+    { dataRoot: string },
+    { dataRoot: string; requiresRestart: boolean }
+  >;
+  'app.pickDirectory': RpcEndpoint<PickerOptions | void, { path: string }>;
+  'app.pickFile': RpcEndpoint<PickerOptions | void, PickedFiles>;
+  'app.pickSaveFile': RpcEndpoint<PickerOptions | void, { path: string }>;
+  'app.openPath': RpcEndpoint<{ path: string }, { ok?: boolean }>;
+  'app.cacheSummary': RpcEndpoint<void, CacheSummary>;
+  'app.clearCache': RpcEndpoint<
+    { buckets?: string[] } | void,
+    { summary?: CacheSummary; clearedBytes?: number }
+  >;
+  'fs.roots': RpcEndpoint<void, { roots: FsRoot[] }>;
+
+  // Settings & Environment
+  'settings.get': RpcEndpoint<void, { settings: Record<string, unknown> }>;
+  'settings.set': RpcEndpoint<
+    { patch: Record<string, unknown> },
+    { settings?: Record<string, unknown>; ok?: boolean }
+  >;
+  'env.probe': RpcEndpoint<void, { env: Record<string, EnvProbeEntry> }>;
+
+  // Characters & Profiles
+  'chars.list': RpcEndpoint<Record<string, unknown> | void, { characters: CharacterEntry[] }>;
+  'chars.detect': RpcEndpoint<{ modDir: string }, { character?: string; reason?: string }>;
+  'profile.get': RpcEndpoint<{ modDir: string }, { profile: ModProfile | null }>;
+  'profile.save': RpcEndpoint<{ modDir: string; profile: ModProfile }, { ok: boolean; path?: string }>;
+
+  // Dependencies
+  'deps.list': RpcEndpoint<void, { deps: Record<string, DepProbeEntry> }>;
+  'deps.install': RpcEndpoint<
+    { component: string; components?: string[]; indexFile?: string },
+    { jobId?: string }
+  >;
+  'deps.cancel': RpcEndpoint<{ jobId: string }, { ok?: boolean }>;
+  'deps.wineStatus': RpcEndpoint<void, { wine: WineStatusInfo }>;
+
+  // Multi-Ecosystem Runtime & Unified Library
+  'ecosystem.list': RpcEndpoint<void, { ecosystems: RuntimeStatus[] }>;
+  'ecosystem.status': RpcEndpoint<void, EcosystemStatusSnapshot>;
+  'ecosystem.toggleRuntime': RpcEndpoint<
+    { ecosystem: EcosystemId; enabled: boolean },
+    RuntimeStatus
+  >;
+  'ecosystem.launchGame': RpcEndpoint<
+    { mode: 'vanilla' | 'efmi' | 'bem' },
+    { ok?: boolean; pid?: number }
+  >;
+  'ecosystem.mods.scan': RpcEndpoint<
+    { ecosystem: EcosystemId; force?: boolean },
+    EcosystemLibraryScanResult
+  >;
+  'ecosystem.mods.toggle': RpcEndpoint<
+    {
+      ecosystem: EcosystemId;
+      modId: string;
+      enabled: boolean;
+      inActiveDir?: boolean;
+      exclusive?: boolean;
+    },
+    { scan?: EcosystemLibraryScanResult; result?: { disabledPeers?: string[] } }
+  >;
+  'ecosystem.mods.delete': RpcEndpoint<
+    {
+      ecosystem: EcosystemId;
+      modId: string;
+      inActiveDir?: boolean;
+      confirm?: boolean;
+    },
+    { deleted?: string; scan?: EcosystemLibraryScanResult }
+  >;
+  'ecosystem.mods.import': RpcEndpoint<
+    { ecosystem: EcosystemId; sourcePath: string; overwrite?: boolean },
+    { imported?: string[]; scan?: EcosystemLibraryScanResult }
+  >;
+  'ecosystem.bem.saveSelection': RpcEndpoint<
+    {
+      packageId: string;
+      options?: string;
+      appearance?: string;
+      driverHotkeys?: string;
+    },
+    { scan?: EcosystemLibraryScanResult }
+  >;
+  'ecosystem.convert': RpcEndpoint<
+    {
+      ecosystem: 'bem' | 'eff';
+      modDir: string;
+      character?: string;
+      deploy?: boolean;
+      autoEnable?: boolean;
+    },
+    { jobId: string }
+  >;
+  'ecosystem.drop': RpcEndpoint<
+    { paths: string[]; ecosystem: EcosystemId },
+    { outcomes: EcosystemDropOutcome[]; ecosystem?: EcosystemId }
+  >;
+
+  // EFMI Workspace
+  'efmi.detectDirs': RpcEndpoint<void, { dirs: string[] }>;
+  'efmi.scan': RpcEndpoint<{ dir?: string } | void, { dir?: string; mods: EfmiModEntry[] }>;
+  'efmi.inspect': RpcEndpoint<{ modDir: string }, InspectResult>;
+  'efmi.convert': RpcEndpoint<ConvertOptions, { jobId: string }>;
+  'efmi.preparePaths': RpcEndpoint<
+    { paths: string[] },
+    { items: PreparedEfmiItem[]; effPaths: string[]; unknown: DropUnknownEntry[] }
+  >;
+
+  // EFF Mod Library & Profiles
+  'library.scan': RpcEndpoint<{ force?: boolean } | void, EffLibraryScanResult>;
+  'library.activate': RpcEndpoint<
+    { folder: string; inMods?: boolean; exclusive?: boolean },
+    { scan?: EffLibraryScanResult }
+  >;
+  'library.deactivate': RpcEndpoint<
+    { folder: string; inMods?: boolean },
+    { scan?: EffLibraryScanResult }
+  >;
+  'library.archive': RpcEndpoint<
+    { folder: string; inMods?: boolean },
+    { scan?: EffLibraryScanResult }
+  >;
+  'library.delete': RpcEndpoint<
+    { folder: string; inMods?: boolean; confirm?: boolean },
+    { scan?: EffLibraryScanResult }
+  >;
+  'library.import': RpcEndpoint<
+    { sourcePath: string; overwrite?: boolean },
+    { imported?: string[]; scan?: EffLibraryScanResult }
+  >;
+  'library.getSwitches': RpcEndpoint<{ folder: string; inMods: boolean }, EffSwitchData>;
+  'library.saveSwitches': RpcEndpoint<
+    {
+      iniPath: string;
+      edits: Record<string, { key?: string; label?: string }>;
+      keySwitchEnabled: boolean;
+    },
+    { ok?: boolean }
+  >;
+  'library.optimizeTextures': RpcEndpoint<
+    { folders: Array<{ folder: string; inMods: boolean }> },
+    { jobId: string; modCount: number }
+  >;
+  'library.drop': RpcEndpoint<
+    { paths: string[] },
+    { outcomes: Array<{ kind: string; imported?: string[]; path?: string }> }
+  >;
+  'library.efmiBatch': RpcEndpoint<{ installDir?: string } | void, { added: QueueItemRecord[] }>;
+  'library.profiles.list': RpcEndpoint<
+    { ecosystem: EcosystemId },
+    { profiles: ModProfileRecord[] }
+  >;
+  'library.profiles.save': RpcEndpoint<
+    { name: string; ecosystem: EcosystemId },
+    { profiles: ModProfileRecord[] }
+  >;
+  'library.profiles.apply': RpcEndpoint<{ id: string; ecosystem: EcosystemId }, { ok?: boolean }>;
+  'library.profiles.delete': RpcEndpoint<
+    { id: string; ecosystem: EcosystemId },
+    { profiles: ModProfileRecord[] }
+  >;
+
+  // Batch Queue
+  'queue.list': RpcEndpoint<void, { items: QueueItemRecord[]; running: boolean }>;
+  'queue.add': RpcEndpoint<{ items: QueueAddItemInput[] }, { added: QueueItemRecord[] }>;
+  'queue.ingest': RpcEndpoint<
+    QueueIngestParams,
+    { added: QueueItemRecord[]; effPaths: string[]; unknown: DropUnknownEntry[] }
+  >;
+  'queue.update': RpcEndpoint<
+    { queueId: string; patch: Record<string, unknown> },
+    { item?: QueueItemRecord }
+  >;
+  'queue.clear': RpcEndpoint<{ onlyFinished?: boolean }, { cleared: number }>;
+  'queue.retryFailed': RpcEndpoint<void, { retried?: number }>;
+  'queue.remove': RpcEndpoint<{ queueId: string }, { ok?: boolean }>;
+  'queue.reorder': RpcEndpoint<{ order: string[] }, { ok?: boolean }>;
+  'queue.start': RpcEndpoint<void, { ok?: boolean }>;
+  'queue.cancel': RpcEndpoint<void, { ok?: boolean }>;
+
+  // Jobs & Logs
+  'job.status': RpcEndpoint<
+    { jobId: string },
+    {
+      jobId: string;
+      status: string;
+      progress?: Record<string, unknown>;
+      error?: string;
+      artifacts?: Record<string, string>;
+    }
+  >;
+  'job.cancel': RpcEndpoint<{ jobId: string }, { ok?: boolean }>;
+  'logs.list': RpcEndpoint<void, { files: Array<{ name: string; path: string; size?: number }> }>;
+  'logs.read': RpcEndpoint<{ path: string; maxBytes?: number }, { content: string }>;
+  'logs.export': RpcEndpoint<
+    { destination: string; consoleText?: string },
+    { path: string; fileCount?: number }
+  >;
+  'logs.exportDiagnostic': RpcEndpoint<
+    { destination: string; consoleText?: string },
+    { path: string; fileCount?: number }
+  >;
+
+  // GameBanana
+  'gb.categories': RpcEndpoint<
+    Record<string, never> | void,
+    {
+      root: GbCategoryRecord[];
+      skinsSubcategories: GbCategoryRecord[];
+      operators: GbCategoryRecord[];
+    }
+  >;
+  'gb.feed': RpcEndpoint<
+    { page: number; sort: string; categoryId: number; perPage?: number },
+    { records: GbFeedRecord[]; totalRecords: number; perPage: number; isComplete?: boolean }
+  >;
+  'gb.detail': RpcEndpoint<{ id: number; model: string }, GbDetailRecord>;
+  'gb.posts': RpcEndpoint<
+    { id: number; model: string; page: number },
+    { posts: GbPostRecord[]; totalRecords: number; isComplete: boolean }
+  >;
+  'gb.postReplies': RpcEndpoint<
+    { postId: number; page: number },
+    { posts: GbPostRecord[]; totalRecords: number }
+  >;
+  'gb.updates': RpcEndpoint<{ id: number; model: string; page: number }, { updates: GbUpdateRecord[] }>;
+  'gb.download.start': RpcEndpoint<
+    GbDownloadStartParams,
+    { download?: DownloadRecord; id?: string }
+  >;
+  'gb.download.redeploy': RpcEndpoint<
+    { id: string; targetEcosystem: EcosystemId },
+    { download?: DownloadRecord }
+  >;
+  'gb.download.list': RpcEndpoint<void, { downloads: DownloadRecord[] }>;
+  'gb.download.cancel': RpcEndpoint<{ id: string }, { ok?: boolean }>;
+  'gb.download.remove': RpcEndpoint<{ id: string }, { ok?: boolean }>;
+  'gb.download.clear': RpcEndpoint<void, { ok?: boolean }>;
+}
+
+export type RpcMethodName = keyof RpcMethodMap;
+
+export type RpcOptionalParamsMethod = {
+  [M in RpcMethodName]: void extends RpcMethodMap[M]['params'] ? M : never;
+}[RpcMethodName];

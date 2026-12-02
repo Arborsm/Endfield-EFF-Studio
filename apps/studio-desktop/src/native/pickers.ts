@@ -13,32 +13,29 @@
 import { open, save } from '@tauri-apps/plugin-dialog';
 
 export interface PickerOptions {
-    title?: string;
-    initialDir?: string;
-    filter?: string;
-    multiple?: boolean;
-    defaultFileName?: string;
-    fileName?: string;
+  title?: string;
+  initialDir?: string;
+  filter?: string;
+  multiple?: boolean;
+  defaultFileName?: string;
+  fileName?: string;
 }
 
 export interface PickedFiles {
-    path: string;
-    paths?: string[];
+  path: string;
+  paths?: string[];
 }
 
 export interface DialogFilter {
-    name: string;
-    extensions: string[];
+  name: string;
+  extensions: string[];
 }
 
-const IS_WINDOWS =
-    typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
+const IS_WINDOWS = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
 
 /** True when the Tauri dialog plugin should serve `app.pick*` calls. */
 export const NATIVE_PICKERS =
-    typeof window !== 'undefined' &&
-    '__TAURI_INTERNALS__' in window &&
-    !IS_WINDOWS;
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !IS_WINDOWS;
 
 /**
  * Convert the backend's Windows filter spec
@@ -46,65 +43,71 @@ export const NATIVE_PICKERS =
  * filters. `*.*` is dropped: the plugin always offers an "all files" entry.
  */
 export function convertFilterSpec(spec?: string): DialogFilter[] {
-    if (!spec) {
-        return [];
+  if (!spec) {
+    return [];
+  }
+  const parts = spec.split('|');
+  const filters: DialogFilter[] = [];
+  for (let index = 0; index + 1 < parts.length; index += 2) {
+    const name = parts[index].trim() || 'Files';
+    const extensions = parts[index + 1]
+      .split(';')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0 && item !== '*.*' && item !== '*')
+      .map((item) => item.replace(/^\*\./, '').replace(/^\./, ''));
+    if (extensions.length > 0) {
+      filters.push({ name, extensions });
     }
-    const parts = spec.split('|');
-    const filters: DialogFilter[] = [];
-    for (let index = 0; index + 1 < parts.length; index += 2) {
-        const name = parts[index].trim() || 'Files';
-        const extensions = parts[index + 1]
-            .split(';')
-            .map((item) => item.trim())
-            .filter((item) => item.length > 0 && item !== '*.*' && item !== '*')
-            .map((item) => item.replace(/^\*\./, '').replace(/^\./, ''));
-        if (extensions.length > 0) {
-            filters.push({ name, extensions });
-        }
-    }
-    return filters;
+  }
+  return filters;
 }
 
 /** Join a directory (either separator style) with a file name. */
 export function composeDefaultPath(directory?: string, name?: string): string | undefined {
-    if (!directory) {
-        return name || undefined;
-    }
-    if (!name) {
-        return directory;
-    }
-    const separator = directory.includes('\\') && !directory.includes('/') ? '\\' : '/';
-    return directory.endsWith(separator) ? `${directory}${name}` : `${directory}${separator}${name}`;
+  if (!directory) {
+    return name || undefined;
+  }
+  if (!name) {
+    return directory;
+  }
+  const separator = directory.includes('\\') && !directory.includes('/') ? '\\' : '/';
+  return directory.endsWith(separator)
+    ? `${directory}${name}`
+    : `${directory}${separator}${name}`;
 }
 
 export async function pickDirectory(options: PickerOptions): Promise<{ path: string }> {
-    const picked = await open({
-        directory: true,
-        multiple: false,
-        title: options.title,
-        defaultPath: options.initialDir,
-    });
-    return { path: typeof picked === 'string' ? picked : '' };
+  const picked = await open({
+    directory: true,
+    multiple: false,
+    title: options.title,
+    defaultPath: options.initialDir,
+  });
+  return { path: typeof picked === 'string' ? picked : '' };
 }
 
 export async function pickFile(options: PickerOptions): Promise<PickedFiles> {
-    const picked = await open({
-        directory: false,
-        multiple: Boolean(options.multiple),
-        title: options.title,
-        defaultPath: options.initialDir,
-        filters: convertFilterSpec(options.filter),
-    });
-    const paths = (Array.isArray(picked) ? picked : picked ? [picked] : []) as string[];
-    return { path: paths[0] ?? '', paths };
+  const picked = await open({
+    directory: false,
+    multiple: Boolean(options.multiple),
+    title: options.title,
+    defaultPath: options.initialDir,
+    filters: convertFilterSpec(options.filter),
+  });
+  const paths: string[] = Array.isArray(picked)
+    ? picked.filter((item): item is string => typeof item === 'string')
+    : typeof picked === 'string'
+      ? [picked]
+      : [];
+  return { path: paths[0] ?? '', paths };
 }
 
 export async function pickSaveFile(options: PickerOptions): Promise<{ path: string }> {
-    const name = options.defaultFileName || options.fileName || '';
-    const picked = await save({
-        title: options.title,
-        defaultPath: composeDefaultPath(options.initialDir, name),
-        filters: convertFilterSpec(options.filter),
-    });
-    return { path: typeof picked === 'string' ? picked : '' };
+  const name = options.defaultFileName || options.fileName || '';
+  const picked = await save({
+    title: options.title,
+    defaultPath: composeDefaultPath(options.initialDir, name),
+    filters: convertFilterSpec(options.filter),
+  });
+  return { path: typeof picked === 'string' ? picked : '' };
 }
