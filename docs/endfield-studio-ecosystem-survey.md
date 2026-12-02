@@ -154,7 +154,7 @@ mod 入口含 `$\EFMIv1\gpu_posed = 1`：**EFMI 运行时自行完成 GPU 蒙皮
 
 ### 7.3 BEM 转换管线设计要点（P1 核心）
 
-```
+```text
 mod.ini → parse_mod()（现有）→ 静态状态求值（现有）
   → hash 身份匹配（BEM-Tools catalog）
   → vb0/vb1 字节直通 + vb2 合并槽位→原生 palette 重编码（16→12 字节）

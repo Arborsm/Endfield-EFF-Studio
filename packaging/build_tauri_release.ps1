@@ -51,14 +51,11 @@ try {
 
   if (-not $SkipFreeze) {
     Write-Host "=== Freezing studio_backend.exe ==="
-    & $py -m PyInstaller --noconfirm --clean studio-backend.spec
+    & $py -m PyInstaller --noconfirm --clean packaging/studio-backend.spec
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller backend build failed" }
 
     Write-Host "=== Freezing efmi2eff-cli.exe ==="
-    & $py -m PyInstaller --noconfirm --clean --onefile --console --name efmi2eff-cli `
-      --hidden-import=configparser --hidden-import=dataclasses --hidden-import=ast `
-      --hidden-import=numpy --hidden-import=PIL --hidden-import=PIL.Image `
-      --paths=. tools/convert_mod.py
+    & $py -m PyInstaller --noconfirm --clean packaging/efmi2eff-cli.spec
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller CLI build failed" }
   }
 
