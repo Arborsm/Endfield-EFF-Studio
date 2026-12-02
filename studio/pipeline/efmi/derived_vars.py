@@ -167,7 +167,6 @@ def collect_derived_aliases(sections: list[IniSection], defaults: dict, key_swap
             aliases[variable] = {
                 'controller': controller,
                 'domain': domain,
-                'default': defaults.get(variable, 0),
                 'values': {1: true_values, 0: false_values},
             }
             continue
@@ -246,7 +245,6 @@ def collect_derived_aliases(sections: list[IniSection], defaults: dict, key_swap
         aliases[variable] = {
             'controller': controller,
             'domain': domain,
-            'default': defaults.get(variable, 0),
             'values': {value: sorted(items) for value, items in sorted(target_map.items())},
         }
     return aliases
@@ -281,18 +279,10 @@ def expand_derived_conditions(text: str, aliases: dict[str, dict]) -> str:
             truthy = values.get(1, [])
             return _or_expression(controller, list(truthy))
         target = int(match.group(3))
-        selected = values.get(target)
+        selected = values.get(target, [])
         if operator == '==':
-            if selected is None:
-                # The derived variable's initial value can be a base/fallback
-                # state that the controller never selects after [Present] runs.
-                # Its draws still carry the unmodified donor geometry; hiding
-                # them makes arms/cuffs disappear (Gilberta's shoubi==0 parts).
-                if target == info.get('default'):
-                    return _or_expression(controller, domain)
-                return _or_expression(controller, [])
             return _or_expression(controller, list(selected))
-        remaining = [value for value in domain if value not in (selected or [])]
+        remaining = [value for value in domain if value not in selected]
         return _or_expression(controller, remaining)
 
     return pattern.sub(replace, text)
