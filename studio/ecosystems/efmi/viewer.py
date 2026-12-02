@@ -561,4 +561,9 @@ def describe_efmi_for_viewer(ctx: Any, mod_dir: Path) -> dict[str, Any]:
             base['toonTextures'] = resolve_toon_textures(ctx, base)
             model['baseParts'] = base
 
+    if has_animation and actor:
+        from studio.viewer.local_companions import attach_actor_companions
+
+        attach_actor_companions(ctx, model, actor, tex_cache_dir, tex_cache_root_id)
+
     return model

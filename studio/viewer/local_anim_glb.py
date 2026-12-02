@@ -26,7 +26,7 @@ from studio.core.endfield_exporter import EndfieldExporter, to_python
 from studio.viewer.local_anim_index import default_eidx_path, lookup_cab_bundles
 
 _SKELETON_CACHE_VERSION = 1
-_MENU_CACHE_VERSION = 1
+_MENU_CACHE_VERSION = 2
 
 _EXP_LOCK = threading.RLock()
 _BUNDLE_CACHE: OrderedDict[tuple[str, str], Any] = OrderedDict()
@@ -100,9 +100,10 @@ def load_postmodel_skeleton(
     data_root: Path,
     chr_key: str,
     postmodel_bundle: str,
+    skeleton_cache_name: str = 'skeleton.json',
 ) -> dict:
     """Extract and cache the glTF-RH node hierarchy and CRC32 bone path map for *chr_key*."""
-    cache_file = data_root / 'work' / 'local-clips' / chr_key / 'skeleton.json'
+    cache_file = data_root / 'work' / 'local-clips' / chr_key / skeleton_cache_name
     if cache_file.is_file():
         try:
             doc = json.loads(cache_file.read_text(encoding='utf-8'))
@@ -453,6 +454,7 @@ def ensure_local_clip_glb(
     chr_key: str,
     postmodel_bundle: str,
     clip_record: dict,
+    skeleton_cache_name: str = 'skeleton.json',
 ) -> tuple[Path, dict]:
     """Decode one local Unity ``AnimationClip`` into a cached binary ``.glb`` and return ``(path, meta)``."""
     clip_name = str(clip_record['name'])
@@ -465,7 +467,13 @@ def ensure_local_clip_glb(
     if out_path.is_file() and out_path.stat().st_size > 64:
         return out_path, {'name': clip_name, 'file': fname, 'bytes': out_path.stat().st_size}
 
-    skel = load_postmodel_skeleton(exporter, data_root, chr_key, postmodel_bundle)
+    skel = load_postmodel_skeleton(
+        exporter,
+        data_root,
+        chr_key,
+        postmodel_bundle,
+        skeleton_cache_name=skeleton_cache_name,
+    )
     mgr = get_bundle(exporter, clip_bundle)
 
     clip_obj = None
@@ -518,9 +526,10 @@ def parse_ui_controller_menu(
     ctrl_bundle: str,
     clips_by_name: dict[str, dict],
     deps_dir: Path | None = None,
+    cache_filename: str = 'menu.json',
 ) -> dict:
     """Decode local ``chr_*_controller.controller`` into the ``menu.json`` schema used by ``featured_motion``."""
-    cache_file = data_root / 'work' / 'local-clips' / chr_key / 'menu.json'
+    cache_file = data_root / 'work' / 'local-clips' / chr_key / cache_filename
     if cache_file.is_file():
         try:
             doc = json.loads(cache_file.read_text(encoding='utf-8'))
@@ -729,6 +738,17 @@ def parse_ui_controller_menu(
     default_idx = int(sm.get('m_DefaultState', 0) or 0)
     default_state = state_names[default_idx] if 0 <= default_idx < len(state_names) else 'Overview.OverviewIdle'
 
+    clip_records: dict[str, dict] = {}
+    for info in resolved_clips:
+        if info and info.get('file') and info.get('bundle') and info.get('pathId') is not None:
+            clip_records[str(info['file'])] = {
+                'name': str(info['name']),
+                'bundle': str(info['bundle']),
+                'pathId': int(info['pathId']),
+                'duration': float(info.get('duration') or 0.0),
+                'loop': bool(info.get('loop', False)),
+            }
+
     doc = {
         'version': _MENU_CACHE_VERSION,
         'bundle': ctrl_bundle,
@@ -738,6 +758,7 @@ def parse_ui_controller_menu(
         'any': any_out,
         'clipDurations': clip_durations,
         'clipLoops': clip_loops,
+        'clipRecords': clip_records,
     }
     try:
         cache_file.parent.mkdir(parents=True, exist_ok=True)

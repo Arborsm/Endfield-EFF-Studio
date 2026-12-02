@@ -18,7 +18,7 @@ import threading
 
 from studio.paths import resolve_deps_dir
 
-_INDEX_CACHE_VERSION = 2
+_INDEX_CACHE_VERSION = 3
 _MEM_LOCK = threading.Lock()
 _MEM_CACHE: dict[str, tuple[int, int, dict]] = {}
 
@@ -29,9 +29,21 @@ _ACTOR_CLIP_RE = re.compile(
     re.DOTALL,
 )
 
+# Matches companion / misc weapon prop AnimationClips (e.g. wpn_misc_0032 sheep clips):
+_PROP_CLIP_RE = re.compile(
+    rb'assets/beyond/arts/entity/wpn/misc/([a-z0-9_]+)/animations/([a-z0-9_/.-]{1,260}\.(?:fbx|anim))\x0dAnimationClip(.{8}).(Bundles/Windows/[^\x00-\x20]+?\.ab)',
+    re.DOTALL,
+)
+
 # Matches character postmodel prefab bundle:
 _POSTMODEL_RE = re.compile(
     rb'assets/beyond/dynamicassets/gameplay/actors/postmodels/characters/(chr_[0-9]+_[a-z0-9_]+)_postmodel\.prefab\x0aGameObject.{8}.(Bundles/Windows/[^\x00-\x20]+?\.ab)',
+    re.DOTALL,
+)
+
+# Matches ability-entity postmodel prefab bundle (e.g. abilityentity_chr_0025_ardelia_sheep_postmodel):
+_ABILITY_ENTITY_RE = re.compile(
+    rb'(assets/beyond/dynamicassets/gameplay/actors/postmodels/abilityentities/(abilityentity_[a-z0-9_]+_postmodel)\.prefab)\x0aGameObject.{8}.(Bundles/Windows/[^\x00-\x20]+?\.ab)',
     re.DOTALL,
 )
 
@@ -44,6 +56,12 @@ _UI_CTRL_RE = re.compile(
 # Matches UI deco controller bundle:
 _DECO_CTRL_RE = re.compile(
     rb'assets/beyond/dynamicassets/gameplay/prefabs/uimodels/decoitems/(chr_[0-9]+_[a-z0-9_]+_deco_[0-9]+)_controller\.controller[^\x00-\x1f]{0,4}[\x01-\x30][A-Za-z0-9_]+.{8}.(Bundles/Windows/[^\x00-\x20]+?\.ab)',
+    re.DOTALL,
+)
+
+# Matches UI deco prefab bundle:
+_DECO_PREFAB_RE = re.compile(
+    rb'(assets/beyond/dynamicassets/gameplay/prefabs/uimodels/decoitems/(chr_[0-9]+_[a-z0-9_]+_deco_[0-9]+)\.prefab)\x0aGameObject.{8}.(Bundles/Windows/[^\x00-\x20]+?\.ab)',
     re.DOTALL,
 )
 
@@ -121,12 +139,15 @@ def default_eidx_path(deps_dir: Path | None = None) -> Path:
 def _scan_eidx(eidx_path: Path) -> dict:
     """Single-pass mmap scan extracting all animation-relevant asset references."""
     postmodels: dict[str, str] = {}
+    ability_entities: dict[str, dict] = {}
     ui_controllers: dict[str, str] = {}
     deco_controllers: dict[str, list[dict]] = {}
+    deco_prefabs: dict[str, dict] = {}
     face_avatars: dict[str, dict] = {}
     actor_body_type: dict[str, str] = {}
     actor_clips: dict[str, list[dict]] = {}
     body_common_clips: dict[str, list[dict]] = {}
+    prop_clips: dict[str, list[dict]] = {}
     # Deduplicate (actor, clip_name, path_id)
     seen_clips: set[tuple[str, str, int]] = set()
 
@@ -142,6 +163,13 @@ def _scan_eidx(eidx_path: Path) -> dict:
             if chr_key not in postmodels:
                 postmodels[chr_key] = m.group(2).decode('ascii', 'ignore')
 
+        for m in _ABILITY_ENTITY_RE.finditer(data):
+            prefab_path = m.group(1).decode('ascii', 'ignore')
+            stem = m.group(2).decode('ascii', 'ignore').lower()
+            bundle = m.group(3).decode('ascii', 'ignore')
+            if stem not in ability_entities:
+                ability_entities[stem] = {'prefab': prefab_path, 'bundle': bundle}
+
         for m in _UI_CTRL_RE.finditer(data):
             chr_key = m.group(1).decode('ascii', 'ignore').lower()
             if chr_key not in ui_controllers:
@@ -154,6 +182,13 @@ def _scan_eidx(eidx_path: Path) -> dict:
             lst = deco_controllers.setdefault(chr_key, [])
             if not any(x['id'] == deco_id for x in lst):
                 lst.append({'id': deco_id, 'bundle': bundle})
+
+        for m in _DECO_PREFAB_RE.finditer(data):
+            prefab_path = m.group(1).decode('ascii', 'ignore')
+            deco_id = m.group(2).decode('ascii', 'ignore').lower()
+            bundle = m.group(3).decode('ascii', 'ignore')
+            if deco_id not in deco_prefabs:
+                deco_prefabs[deco_id] = {'prefab': prefab_path, 'bundle': bundle}
 
         for m in _FACE_AVATAR_RE.finditer(data):
             body = m.group(1).decode('ascii', 'ignore').lower()
@@ -193,21 +228,51 @@ def _scan_eidx(eidx_path: Path) -> dict:
                 actor_body_type.setdefault(actor, body)
                 actor_clips.setdefault(actor, []).append(rec)
 
+        for m in _PROP_CLIP_RE.finditer(data):
+            prop_id = m.group(1).decode('ascii', 'ignore').lower()
+            rel = m.group(2).decode('ascii', 'ignore')
+            pid = struct.unpack('<q', m.group(3))[0]
+            bundle = m.group(4).decode('ascii', 'ignore')
+            path_len = m.end(2) - m.start(0)
+            name = _extract_preceding_name(data, m.start(0), path_len) or Path(rel).stem
+            nlow = name.lower()
+            if any(skip in nlow for skip in ('onlycloth', '_curve_collection', '_uncommon_trs', '_cloth_ao', '_cam')):
+                continue
+            dedup_key = (f'prop/{prop_id}', name, pid)
+            if dedup_key in seen_clips:
+                continue
+            seen_clips.add(dedup_key)
+            prop_clips.setdefault(prop_id, []).append(
+                {
+                    'name': name,
+                    'path': rel,
+                    'bundle': bundle,
+                    'pathId': pid,
+                    'source': _classify_source(rel, name),
+                    'loop': _guess_loop(name),
+                }
+            )
+
     # Sort clips deterministically
     for lst in actor_clips.values():
         lst.sort(key=lambda r: (r['name'].lower(), r['pathId']))
     for lst in body_common_clips.values():
         lst.sort(key=lambda r: (r['name'].lower(), r['pathId']))
+    for lst in prop_clips.values():
+        lst.sort(key=lambda r: (r['name'].lower(), r['pathId']))
 
     return {
         'version': _INDEX_CACHE_VERSION,
         'postmodels': postmodels,
+        'abilityEntities': ability_entities,
         'uiControllers': ui_controllers,
         'decoControllers': deco_controllers,
+        'decoPrefabs': deco_prefabs,
         'faceAvatars': face_avatars,
         'actorBodyTypes': actor_body_type,
         'actorClips': actor_clips,
         'bodyCommonClips': body_common_clips,
+        'propClips': prop_clips,
     }
 
 

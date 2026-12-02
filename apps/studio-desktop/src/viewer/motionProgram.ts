@@ -54,6 +54,19 @@ export class MotionPlayer {
   }
   get part() { return this.program.parts[this.partIndex]; }
   get sourceTime() { return this.part.offset + (this.time - this.part.at) * this.part.speed; }
+  get hasActiveProp(): boolean {
+    const i = this.partIndex;
+    const current = this.program.parts[i];
+    if (current?.prop) {
+      return true;
+    }
+    const prev = this.program.parts[i - 1];
+    const blend =
+      prev && !this.repeatedTail && current.fade > 0
+        ? Math.min(1, (this.time - current.at) / current.fade)
+        : 1;
+    return Boolean(prev?.prop && blend < 1);
+  }
   seek(t: number) {
     this.time = THREE.MathUtils.clamp(t, 0, this.duration);
     if (this.partIndex < this.program.parts.length - 1) {
