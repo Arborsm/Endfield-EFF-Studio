@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- **`texopt` CLI 汇总 KeyError**：`efmi2eff-cli texopt` 在优化完成后打印结果时访问不存在的 `skipped` 字段而崩溃（纹理其实已经处理完）。改为 `.get()` 兜底。
+
 - **变体 Part/材质重名导致整包注入失败**：纯贴图选择器生成的克隆名此前按固定长度截断，多个长 Part 名截断后可能重名（Ember 有 16 组重复 `[Part…]`），EFF 直接以 `invalid/duplicate section` 跳过整个 Mod——工具内预览正常、游戏内完全不注入。现在克隆名按 60 字符截断并自动追加 `__2` 等后缀去重，并补了长名回归测试。
 
 - **查看器保存的 `state.ini` 格式错误**：`viewer.saveState` 写出的是裸 `$var=value`，缺少 EFF 运行时的 `[Values]` 段；EFF 加载时报 `CONTROL-STATE-GAP … invalid state section/assignment usingDefaults=1`，开关状态不会恢复。现在写 `; EFF runtime preferences` 头 + `[Values]`，已安装的 JK/Ardelia 状态文件也已就地修复。

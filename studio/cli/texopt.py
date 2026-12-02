@@ -51,7 +51,8 @@ def main() -> int:
         backup=args.backup,
         progress_cb=progress_cb,
     )
-    print(f"RESULT optimized={result['optimized']} skipped={result['skipped']} failed={result['failed']} saved_mb={result['saved_mb']:.1f}", flush=True)
+    print(f"RESULT optimized={result.get('optimized', 0)} skipped={result.get('skipped', 0)} "
+          f"failed={result.get('failed', 0)} saved_mb={result.get('saved_mb', 0.0):.1f}", flush=True)
     print(f"[PROGRESS] {json.dumps({'stage': 'texopt', 'step': 'done', 'name': 'done', 'percent': 100}, ensure_ascii=False)}", flush=True)
     return 0 if result['failed'] == 0 else 1
 
