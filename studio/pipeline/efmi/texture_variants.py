@@ -97,6 +97,34 @@ def _set_kv(section: Section, key: str, value: str) -> None:
     section.lines.append(f'{key}={value}')
 
 
+def _official_texture_sources(package: Path) -> dict[str, dict[str, str]]:
+    """Map official Texture section -> its game logical source + sampling."""
+    result: dict[str, dict[str, str]] = {}
+    ini = package / 'mod.ini'
+    if not ini.is_file():
+        return result
+    try:
+        _header, sections = _read_sections(ini)
+    except OSError:
+        return result
+    for section in sections:
+        if not section.name.startswith('Texture'):
+            continue
+        source = _kv(section, 'source') or _kv(section, 'source.path')
+        asset = _kv(section, 'name') or _kv(section, 'source.asset')
+        if not source or not asset:
+            continue
+        result[section.name] = {
+            'source': source, 'asset': asset,
+            'linear': _kv(section, 'linear') or 'false',
+            'filter': _kv(section, 'filter') or '1',
+            'wrap': _kv(section, 'wrap') or '0',
+            'aniso': _kv(section, 'aniso') or '1',
+            'mip_bias': _kv(section, 'mip_bias') or '0.0',
+        }
+    return result
+
+
 def _official_material_textures(package: Path) -> dict[str, dict[str, str]]:
     """material name -> {texture property: texture section}"""
     result: dict[str, dict[str, str]] = {}
@@ -176,6 +204,7 @@ def apply_texture_variants(package: Path, variants: list[dict], official_package
         return []
     header, sections = _read_sections(mod_ini)
     official = _official_material_textures(official_package)
+    official_textures = _official_texture_sources(official_package)
     if not official:
         return []
     textures_dir = package / 'textures'
@@ -236,9 +265,15 @@ def apply_texture_variants(package: Path, variants: list[dict], official_package
                 continue
             target_name = f'Texture{_sanitize(Path(rel).stem)}'
             shutil.copyfile(source, textures_dir / f'{_sanitize(Path(rel).stem)}.dds')
+            template = official_textures.get(section_name) or {}
             if _section(sections, target_name) is None:
-                entry = Section(target_name, [f'dds=textures/{_sanitize(Path(rel).stem)}.dds'])
-                sections.append(entry)
+                lines = [f'dds=textures/{_sanitize(Path(rel).stem)}.dds']
+                if template:
+                    lines += [f"source.path={template['source']}", f"source.asset={template['asset']}",
+                              f"linear={template['linear']}", f"filter={template['filter']}",
+                              f"wrap={template['wrap']}", f"aniso={template['aniso']}",
+                              f"mip_bias={template['mip_bias']}"]
+                sections.append(Section(target_name, lines))
             texture_sections[value] = target_name
         if not texture_sections:
             continue

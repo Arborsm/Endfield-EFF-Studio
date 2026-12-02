@@ -17,6 +17,9 @@ class TextureVariantTests(unittest.TestCase):
             (official / 'materials').mkdir(parents=True)
             (official / 'materials' / 'M_test.mat').write_text(
                 'format=EFFMAT\nname=M_test\ntexture._BaseMap=TextureT_test_D_0\n', encoding='utf-8')
+            (official / 'mod.ini').write_text(
+                '[TextureT_test_D_0]\npath=textures/T_test_D.png\n'
+                'source=assets/test/t_test_d.tga\nname=T_test_D\nlinear=false\n', encoding='utf-8')
             package = root / 'package'
             (package / 'textures').mkdir(parents=True)
             (package / 'mod.ini').write_text(
@@ -34,6 +37,8 @@ class TextureVariantTests(unittest.TestCase):
             self.assertEqual(len(reports), 1)
             text = (package / 'mod.ini').read_text(encoding='utf-8')
             self.assertIn('texture._BaseMap=Texturea', text)
+            self.assertIn('source.path=assets/test/t_test_d.tga', text)
+            self.assertIn('source.asset=T_test_D', text)
             self.assertIn('texture._BaseMap=Textureb', text)
             self.assertIn('$switch_2 == 1', text)
             self.assertIn('$switch_2 == 0', text)
@@ -54,6 +59,9 @@ class TextureVariantTests(unittest.TestCase):
             (official / 'materials').mkdir(parents=True)
             (official / 'materials' / 'M_test.mat').write_text(
                 'format=EFFMAT\nname=M_test\ntexture._BaseMap=TextureT_test_D_0\n', encoding='utf-8')
+            (official / 'mod.ini').write_text(
+                '[TextureT_test_D_0]\npath=textures/T_test_D.png\n'
+                'source=assets/test/t_test_d.tga\nname=T_test_D\nlinear=false\n', encoding='utf-8')
             package = root / 'package'
             (package / 'textures').mkdir(parents=True)
             prefix = 'Part' + 'A' * 58

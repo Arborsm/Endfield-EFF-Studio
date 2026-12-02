@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- **贴图变体 section 缺少逻辑来源被 EFF 整包跳过**：纯贴图选择器生成的 `[Texture…]` 只有 `dds=`，而 EFF 清单要求每个 `dds=` 贴图带 `source.path`+`source.asset` 逻辑模板，否则报 `DDS Texture requires a logical source template` 并跳过整个 Mod（Ember 游戏内不注入）。现在从官方包对应 `[Texture…]` 读取来源路径/资产名与采样参数写入变体贴图 section，并补测试断言。
+
 - **`texopt` CLI 汇总 KeyError**：`efmi2eff-cli texopt` 在优化完成后打印结果时访问不存在的 `skipped` 字段而崩溃（纹理其实已经处理完）。改为 `.get()` 兜底。
 
 - **变体 Part/材质重名导致整包注入失败**：纯贴图选择器生成的克隆名此前按固定长度截断，多个长 Part 名截断后可能重名（Ember 有 16 组重复 `[Part…]`），EFF 直接以 `invalid/duplicate section` 跳过整个 Mod——工具内预览正常、游戏内完全不注入。现在克隆名按 60 字符截断并自动追加 `__2` 等后缀去重，并补了长名回归测试。
