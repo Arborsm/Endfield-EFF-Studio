@@ -1,0 +1,770 @@
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { studioFileUrl } from '../../files/studioFileUrl';
+import { call, onNotification } from '../../rpc/client';
+import {
+  buildGeometry,
+  buildMorphTargets,
+  buildSkinAttributes,
+  loadEffMesh,
+  type MeshRef,
+} from '../../viewer/EffLoader';
+import type { EffMesh } from '../../viewer/effmesh';
+import { disposeSceneParts, type EffSceneHandle, type ScenePart } from '../../viewer/EffScene';
+import { type EffShadingConfig, measureEfmiFaceAxes } from '../../viewer/effToonMaterial';
+import { evaluateVisibility } from '../../viewer/expression';
+import { MaterialFactory } from '../../viewer/materials';
+import { parseEffSkeleton, rebuildSkeleton, skeletonForMesh } from '../../viewer/skeleton';
+import type {
+  DescribePackageParams,
+  PackageModel,
+  TogglePreset,
+  ViewerLoadProgress,
+} from './types';
+
+type PartEntry = PackageModel['parts'][string];
+type RebuiltSkeleton = NonNullable<ReturnType<typeof rebuildSkeleton>>;
+
+interface DecodedPart {
+  mesh: EffMesh;
+  part: PartEntry;
+  pkg: PackageModel;
+  packageIndex: number;
+  factory: MaterialFactory;
+}
+
+export function useViewerPackage({
+  sceneHandle,
+  effects,
+  potential,
+  showProps,
+  applyActorLighting,
+  resetPlaybackForNewPackage,
+  loadActorMotionAndFace,
+  cancelClipRequests,
+  onPackageDirResolved,
+  onClosePicker,
+  onOpenPicker,
+}: {
+  sceneHandle: RefObject<EffSceneHandle | null>;
+  effects: boolean;
+  potential: boolean;
+  showProps: boolean;
+  applyActorLighting: (actor: string | undefined, texSizeOverride?: number) => EffShadingConfig;
+  resetPlaybackForNewPackage: () => void;
+  loadActorMotionAndFace: (
+    actorHint: string,
+    packageSkeletons: Map<number, RebuiltSkeleton>,
+    isCurrentRequest: () => boolean,
+  ) => void;
+  cancelClipRequests: () => void;
+  onPackageDirResolved: (packageDir: string) => void;
+  onClosePicker: () => void;
+  onOpenPicker: () => void;
+}) {
+  const [model, setModel] = useState<PackageModel | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [variables, setVariables] = useState<Record<string, number>>({});
+  const [parts, setParts] = useState<ScenePart[]>([]);
+  const [savingStateIni, setSavingStateIni] = useState(false);
+  const [presets, setPresets] = useState<TogglePreset[]>([]);
+  const [partVisibility, setPartVisibility] = useState<Record<string, boolean>>({});
+  const [morphValues, setMorphValues] = useState<Record<string, number>>({});
+  const [loadProgress, setLoadProgress] = useState<ViewerLoadProgress>({
+    phase: '',
+    done: 0,
+    total: 0,
+  });
+  const [loadingTargetName, setLoadingTargetName] = useState('');
+  const [loadElapsedSec, setLoadElapsedSec] = useState(0);
+  const [firstRenderMs, setFirstRenderMs] = useState<number | null>(null);
+
+  const packageRequestRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      ++packageRequestRef.current;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!loading) {
+      setLoadElapsedSec(0);
+      return;
+    }
+    const t0 = performance.now();
+    setLoadElapsedSec(0);
+    const timer = window.setInterval(() => {
+      setLoadElapsedSec((performance.now() - t0) / 1000);
+    }, 100);
+    const off = onNotification('viewer.progress', (payload) => {
+      if (!payload || typeof payload !== 'object') {
+        return;
+      }
+      const progress = payload as { stage?: string; detail?: string };
+      if (
+        progress.stage === 'vfs' ||
+        progress.stage === 'unpack' ||
+        progress.stage === 'describe'
+      ) {
+        setLoadProgress({
+          phase: progress.stage,
+          detail: progress.detail ?? '',
+          done: 0,
+          total: 0,
+        });
+      }
+    });
+    return () => {
+      window.clearInterval(timer);
+      off();
+    };
+  }, [loading]);
+
+  const evaluateAll = useCallback((vars: Record<string, number>, modelValue: PackageModel | null) => {
+    if (!modelValue) {
+      return;
+    }
+    const visibility: Record<string, boolean> = {};
+    for (const [partName, part] of Object.entries(modelValue.parts)) {
+      if (!part.visible) {
+        visibility[partName] = part.defaultVisible !== false;
+        continue;
+      }
+      try {
+        visibility[partName] = part.defaultVisible !== false && evaluateVisibility(part.visible, vars);
+      } catch {
+        visibility[partName] = part.defaultVisible !== false;
+      }
+    }
+    setPartVisibility(visibility);
+  }, []);
+
+  const loadPresetsForPackage = useCallback((pkgId: string) => {
+    try {
+      const raw = window.localStorage.getItem(`viewer.presets.${pkgId}`);
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      setPresets(Array.isArray(parsed) ? (parsed as TogglePreset[]) : []);
+    } catch {
+      setPresets([]);
+    }
+  }, []);
+
+  const persistPresets = useCallback((pkgId: string, next: TogglePreset[]) => {
+    setPresets(next);
+    try {
+      window.localStorage.setItem(`viewer.presets.${pkgId}`, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }, []);
+
+  const loadPackage = useCallback(
+    async (
+      describeParams: DescribePackageParams,
+      texSizeOverride?: number,
+      displayLabel?: string,
+    ) => {
+      const request = ++packageRequestRef.current;
+      resetPlaybackForNewPackage();
+      setModel(null);
+      const fallbackLabel =
+        displayLabel ||
+        describeParams.npcAssembly ||
+        describeParams.folder ||
+        (describeParams.prefab
+          ? describeParams.prefab
+            .split('/')
+            .pop()
+            ?.replace(/_postmodel\.prefab$/i, '')
+            .replace(/\.prefab$/i, '')
+          : '') ||
+        (describeParams.path
+          ? describeParams.path
+            .replace(/[\\/]+$/, '')
+            .split(/[\\/]/)
+            .pop()
+          : '') ||
+        '';
+      setLoadingTargetName(fallbackLabel);
+      setLoadProgress({
+        phase: describeParams.prefab || describeParams.npcAssembly ? 'unpack' : 'describe',
+        detail: fallbackLabel,
+        done: 0,
+        total: 0,
+      });
+      setLoading(true);
+      setError('');
+      setParts([]);
+      setMorphValues({});
+      setFirstRenderMs(null);
+      onClosePicker();
+      const startedAt = performance.now();
+
+      try {
+        const result = await call<PackageModel>('viewer.describe', describeParams);
+        if (request !== packageRequestRef.current) {
+          return;
+        }
+        if (result.packageDir) {
+          onPackageDirResolved(result.packageDir);
+        }
+        loadPresetsForPackage(result.id);
+
+        const initialVars: Record<string, number> = {};
+        for (const [name, info] of Object.entries(result.constants)) {
+          initialVars[name.replace(/^\$/, '')] = info.value;
+        }
+        if (result.stateIni) {
+          for (const [key, rawVal] of Object.entries(result.stateIni)) {
+            const num = Number(rawVal);
+            if (Number.isFinite(num)) {
+              initialVars[key.replace(/^\$/, '')] = num;
+            }
+          }
+        }
+        setVariables(initialVars);
+
+        const nextShading = applyActorLighting(result.actor, texSizeOverride);
+        const texLimit = nextShading.maxTextureSize;
+
+        const packageModels = [result, ...(result.companions ?? [])];
+        const sources = result.baseParts ? [...packageModels, result.baseParts] : packageModels;
+        const texCounts = new Map<number, { done: number; started: number }>();
+        const factories = sources.map(
+          (pkg, packageIndex) =>
+            new MaterialFactory(
+              pkg.packageDir,
+              pkg.textures ?? {},
+              pkg.materialPayloads ?? {},
+              pkg.toonTextures ?? {},
+              pkg.actor || result.actor || '',
+              pkg.materialProps ?? {},
+              pkg.texCacheDir ?? '',
+              pkg.texCacheRootId ?? '',
+              texLimit,
+              pkg.rootId ?? '',
+              (doneCount, startedCount) => {
+                if (request !== packageRequestRef.current) {
+                  return;
+                }
+                texCounts.set(packageIndex, { done: doneCount, started: startedCount });
+                let totalDone = 0;
+                let totalStarted = 0;
+                for (const counts of texCounts.values()) {
+                  totalDone += counts.done;
+                  totalStarted += counts.started;
+                }
+                setLoadProgress({ phase: 'materials', done: totalDone, total: totalStarted });
+              },
+              sceneHandle.current?.renderer,
+            ),
+        );
+
+        let done = 0;
+        const decoded = new Map<string, DecodedPart>();
+        const meshJobs = sources.flatMap((pkg, sourceIndex) =>
+          Object.entries(pkg.parts).map(([name, part]) => ({
+            pkg,
+            sourceIndex,
+            packageIndex: pkg === result.baseParts ? 0 : sourceIndex,
+            partName: pkg === result.baseParts ? `base_${name}` : name,
+            part,
+          })),
+        );
+        await Promise.all(
+          meshJobs.map(async ({ pkg, sourceIndex, packageIndex, partName, part }) => {
+            const meta = pkg.meshMeta[part.mesh];
+            if (!meta || meta.error || meta.authorOffset === undefined || !meta.authorLength) {
+              done++;
+              return;
+            }
+            try {
+              const ref: MeshRef = {
+                rootId: pkg.rootId,
+                relativePath: meta.path,
+                authorOffset: meta.authorOffset,
+                authorLength: meta.authorLength,
+                authorHash: meta.authorHash ?? '',
+              };
+              const mesh = await loadEffMesh(ref);
+              const loadedName =
+                packageIndex === 0 ? partName : `companion${packageIndex - 1}_${partName}`;
+              const inherited = pkg === result ? result.inheritedMaterials?.[partName] : undefined;
+              if (inherited && result.baseParts) {
+                decoded.set(loadedName, {
+                  mesh,
+                  part: { ...part, material: inherited },
+                  pkg: result.baseParts,
+                  packageIndex,
+                  factory: factories[sources.indexOf(result.baseParts)],
+                });
+              } else {
+                decoded.set(loadedName, {
+                  mesh,
+                  part,
+                  pkg,
+                  packageIndex,
+                  factory: factories[sourceIndex],
+                });
+              }
+            } catch (err) {
+              if (request === packageRequestRef.current) {
+                setError(
+                  (prev) => prev || `mesh decode failed for ${partName}: ${String(err).slice(0, 100)}`,
+                );
+              }
+            }
+            done++;
+            if (request === packageRequestRef.current) {
+              setLoadProgress({ phase: 'meshes', done, total: meshJobs.length });
+            }
+          }),
+        );
+
+        if (request !== packageRequestRef.current) {
+          return;
+        }
+        const skeletonRestGroups = await Promise.all(
+          packageModels.map(async (pkg) => {
+            const rootId = pkg.rootId;
+            const entries = Object.values(pkg.skeletons ?? {}).filter((item) => item.path);
+            if (!entries.length || !rootId) {
+              return [];
+            }
+            const groups = await Promise.all(
+              entries.map(async (entry) => {
+                try {
+                  const response = await fetch(studioFileUrl(rootId, entry.path));
+                  if (!response.ok) {
+                    return [];
+                  }
+                  return parseEffSkeleton(await response.arrayBuffer());
+                } catch {
+                  return [];
+                }
+              }),
+            );
+            return groups.flat();
+          }),
+        );
+
+        // Character and companion packages must not share one skeleton:
+        // several rigs reuse detail bone names such as `L_ear_01_jnt`,
+        // and three.js name-based animation binding cannot disambiguate
+        // them in a merged hierarchy. Build one independent skeleton per
+        // package instead.
+        const packageSkeletons = new Map<number, RebuiltSkeleton>();
+        const perMeshSkeletons = new Map<string, RebuiltSkeleton>();
+        const conflictingPackages = new Set<number>();
+        for (let packageIndex = 0; packageIndex < packageModels.length; packageIndex++) {
+          const palettes = [...decoded.values()]
+            .filter(
+              (entry) =>
+                entry.packageIndex === packageIndex &&
+                entry.mesh.bonePaths.length &&
+                entry.mesh.bindposes.length,
+            )
+            .map((entry) => ({
+              bonePaths: entry.mesh.bonePaths,
+              bindposes: entry.mesh.bindposes,
+            }));
+          // NPC part meshes can use different authored mesh spaces even
+          // when they reference the same bone path (notably Bip001_Head).
+          // Sharing one rest bone across those incompatible inverse
+          // bindings rotates facial/ear geometry into the face. Detect
+          // the conflict and give such packages per-mesh skeletons.
+          const firstBind = new Map<string, ArrayLike<number>>();
+          for (const palette of palettes) {
+            for (let i = 0; i < palette.bonePaths.length; i++) {
+              const path = palette.bonePaths[i];
+              const bind = palette.bindposes[i];
+              const previous = firstBind.get(path);
+              if (!previous) {
+                if (bind?.length === 16) {
+                  firstBind.set(path, bind);
+                }
+                continue;
+              }
+              if (bind?.length === 16) {
+                let delta = 0;
+                for (let j = 0; j < 16; j++) {
+                  delta = Math.max(delta, Math.abs(Number(bind[j]) - Number(previous[j])));
+                }
+                if (delta > 0.0001) {
+                  conflictingPackages.add(packageIndex);
+                }
+              }
+            }
+          }
+          const rebuilt = palettes.length
+            ? rebuildSkeleton(
+              palettes,
+              skeletonRestGroups[packageIndex] ?? [],
+              packageIndex > 0 ? 'mirror-x' : 'legacy-z-up',
+            )
+            : null;
+          if (rebuilt) {
+            packageSkeletons.set(packageIndex, rebuilt);
+          }
+        }
+
+        const loaded: ScenePart[] = [];
+        if (request === packageRequestRef.current) {
+          setLoadProgress((prev) =>
+            prev.phase === 'materials' ? prev : { phase: 'materials', done: 0, total: 0 },
+          );
+        }
+        await Promise.all(
+          [...decoded.entries()].map(
+            async ([partName, { mesh, part, pkg, packageIndex, factory }]) => {
+              const slots = Math.max(1, mesh.submeshes.length);
+              let partMaterials: THREE.Material[];
+              let extraPassMaterials: THREE.Material[] | undefined;
+              if (part.materials && part.materials.length > 1) {
+                const resolvedCount = Math.max(slots, part.materials.length);
+                const resolved: THREE.Material[] = [];
+                for (let sIdx = 0; sIdx < resolvedCount; sIdx++) {
+                  const matKey = part.materials[sIdx] ?? part.material;
+                  const arr = await factory.materialsForPart(
+                    `${partName}_slot${sIdx}`,
+                    matKey,
+                    pkg.materials?.[matKey],
+                    1,
+                  );
+                  resolved.push(arr[0]);
+                }
+                partMaterials = resolved.slice(0, slots);
+                // Unity multi-material single-submesh renderers (e.g. hair_01 + hairt_01)
+                // draw extra material passes over the same submesh 0 geometry.
+                if (resolved.length > slots) {
+                  extraPassMaterials = resolved.slice(slots);
+                }
+              } else {
+                partMaterials = await factory.materialsForPart(
+                  partName,
+                  part.material,
+                  pkg.materials?.[part.material],
+                  slots,
+                );
+              }
+              const geometry = buildGeometry(mesh, packageIndex > 0 ? 'mirror-x' : 'legacy-z-up');
+              let shared = packageSkeletons.get(packageIndex) ?? null;
+              if (
+                conflictingPackages.has(packageIndex) &&
+                mesh.bonePaths.length &&
+                mesh.bindposes.length
+              ) {
+                const key = `${packageIndex}|${partName}`;
+                let perMesh = perMeshSkeletons.get(key);
+                if (!perMesh) {
+                  const built = rebuildSkeleton(
+                    [{ bonePaths: mesh.bonePaths, bindposes: mesh.bindposes }],
+                    [],
+                    packageIndex > 0 ? 'mirror-x' : 'legacy-z-up',
+                  );
+                  if (built) {
+                    perMeshSkeletons.set(key, built);
+                    perMesh = built;
+                  }
+                }
+                shared = perMesh ?? null;
+              }
+              let skeleton: THREE.Skeleton | undefined;
+              const skinningEnabled = window.localStorage.getItem('viewer.skin') !== '0';
+              const skinAttrs = skinningEnabled && shared ? buildSkinAttributes(mesh) : null;
+              if (shared && skinAttrs && mesh.bonePaths.length) {
+                geometry.setAttribute('skinIndex', skinAttrs.skinIndex);
+                geometry.setAttribute('skinWeight', skinAttrs.skinWeight);
+                skeleton = skeletonForMesh(
+                  shared,
+                  mesh.bonePaths,
+                  mesh.bindposes,
+                  packageIndex > 0 ? 'mirror-x' : 'legacy-z-up',
+                );
+              }
+              for (const mat of partMaterials) {
+                const shaderMat = mat as THREE.ShaderMaterial;
+                if (shaderMat.uniforms?.roleFace?.value === 1) {
+                  const axes = measureEfmiFaceAxes(geometry);
+                  if (axes) {
+                    shaderMat.uniforms.faceForward.value.copy(axes.forward);
+                    shaderMat.uniforms.faceRight.value.copy(axes.right);
+                  }
+                }
+              }
+              const morphs = buildMorphTargets(mesh);
+              let partMorphNames: string[] | undefined;
+              if (morphs) {
+                geometry.morphTargetsRelative = true;
+                geometry.morphAttributes.position = morphs.positions;
+                partMorphNames = morphs.names;
+              }
+              loaded.push({
+                name: partName,
+                geometry,
+                materialSlotCount: mesh.submeshes.length,
+                materials: partMaterials,
+                extraPassMaterials,
+                skeleton,
+                skeletonRoot: shared?.root,
+                packageIndex,
+                morphNames: partMorphNames,
+                shapeBindings: part.shapeBindings,
+                defaultVisible: part.defaultVisible,
+              });
+            },
+          ),
+        );
+        if (request !== packageRequestRef.current) {
+          disposeSceneParts(loaded);
+          return;
+        }
+        setModel(result);
+        setParts(loaded);
+
+        const actorHint =
+          result.actor ||
+          Object.values(result.materials ?? {})
+            .map((mat) => mat.sourcePath ?? '')
+            .join(' ')
+            .match(/actor\/[^/]+\/([a-z0-9_]+)/i)?.[1] ||
+          '';
+        if (actorHint) {
+          loadActorMotionAndFace(
+            actorHint,
+            packageSkeletons,
+            () => request === packageRequestRef.current,
+          );
+        }
+
+        setFirstRenderMs(performance.now() - startedAt);
+        evaluateAll(initialVars, result);
+        requestAnimationFrame(() => {
+          if (request === packageRequestRef.current) {
+            sceneHandle.current?.setShadingConfig(nextShading);
+          }
+        });
+      } catch (err) {
+        if (request === packageRequestRef.current) {
+          setError(String(err));
+        }
+      } finally {
+        if (request === packageRequestRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [
+      applyActorLighting,
+      evaluateAll,
+      loadActorMotionAndFace,
+      loadPresetsForPackage,
+      onClosePicker,
+      onPackageDirResolved,
+      resetPlaybackForNewPackage,
+      sceneHandle,
+    ],
+  );
+
+  const cancelLoading = useCallback(() => {
+    ++packageRequestRef.current;
+    cancelClipRequests();
+    setLoading(false);
+    setLoadProgress({ phase: '', done: 0, total: 0 });
+    onOpenPicker();
+  }, [cancelClipRequests, onOpenPicker]);
+
+  const setVariableValue = useCallback(
+    (variable: string, value: number) => {
+      const name = variable.replace(/^\$/, '');
+      const updated = { ...variables, [name]: value };
+      setVariables(updated);
+      evaluateAll(updated, model);
+    },
+    [evaluateAll, model, variables],
+  );
+
+  const previewVariable = useCallback(
+    (variable: string | null, value?: number) => {
+      if (!model) {
+        return;
+      }
+      if (!variable || value === undefined) {
+        evaluateAll(variables, model);
+        return;
+      }
+      const name = variable.replace(/^\$/, '');
+      evaluateAll({ ...variables, [name]: value }, model);
+    },
+    [evaluateAll, model, variables],
+  );
+
+  const resetVariables = useCallback(() => {
+    if (!model) {
+      return;
+    }
+    const initialVars: Record<string, number> = {};
+    for (const [name, info] of Object.entries(model.constants)) {
+      initialVars[name.replace(/^\$/, '')] = info.value;
+    }
+    setVariables(initialVars);
+    evaluateAll(initialVars, model);
+  }, [evaluateAll, model]);
+
+  const resetAndSetVariable = useCallback(
+    (name: string, value: number) => {
+      if (!model) {
+        return;
+      }
+      const clean: Record<string, number> = {};
+      for (const [key, info] of Object.entries(model.constants)) {
+        clean[key.replace(/^\$/, '')] = info.value;
+      }
+      clean[name.replace(/^\$/, '')] = value;
+      setVariables(clean);
+      evaluateAll(clean, model);
+    },
+    [evaluateAll, model],
+  );
+
+  const saveStateIni = useCallback(async () => {
+    if (!model) {
+      return;
+    }
+    setSavingStateIni(true);
+    try {
+      await call('viewer.saveState', { packageDir: model.packageDir, variables });
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingStateIni(false);
+    }
+  }, [model, variables]);
+
+  const savePreset = useCallback(
+    (name: string) => {
+      if (!model) {
+        return;
+      }
+      persistPresets(model.id, [...presets, { id: String(Date.now()), name, vars: { ...variables } }]);
+    },
+    [model, persistPresets, presets, variables],
+  );
+
+  const applyPreset = useCallback(
+    (preset: TogglePreset) => {
+      const next = { ...variables, ...preset.vars };
+      setVariables(next);
+      evaluateAll(next, model);
+    },
+    [evaluateAll, model, variables],
+  );
+
+  const deletePreset = useCallback(
+    (id: string) => {
+      if (model) {
+        persistPresets(
+          model.id,
+          presets.filter((preset) => preset.id !== id),
+        );
+      }
+    },
+    [model, persistPresets, presets],
+  );
+
+  const togglePart = useCallback((partName: string, visible: boolean) => {
+    setPartVisibility((prev) => ({ ...prev, [partName]: visible }));
+  }, []);
+
+  const showAllParts = useCallback(
+    (visible: boolean) => {
+      if (!model) {
+        return;
+      }
+      const next: Record<string, boolean> = {};
+      for (const partName of Object.keys(model.parts)) {
+        next[partName] = visible;
+      }
+      setPartVisibility(next);
+    },
+    [model],
+  );
+
+  const changeMorph = useCallback(
+    (name: string, val: number) => {
+      setMorphValues((prev) => ({ ...prev, [name]: val }));
+      sceneHandle.current?.setMorphInfluence(name, val);
+    },
+    [sceneHandle],
+  );
+
+  const resetMorphs = useCallback(() => {
+    setMorphValues({});
+    sceneHandle.current?.resetMorphs();
+  }, [sceneHandle]);
+
+  const morphNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const part of parts) {
+      for (const morphName of part.morphNames ?? []) {
+        names.add(morphName);
+      }
+    }
+    return [...names];
+  }, [parts]);
+
+  useEffect(() => {
+    for (const part of parts) {
+      const visible = partVisibility[part.name] ?? part.defaultVisible !== false;
+      const isEffect = /vfxpart|toppotential/i.test(part.name);
+      sceneHandle.current?.setPartVisible(
+        part.name,
+        (isEffect ? effects && (potential || visible) : visible) &&
+        ((part.packageIndex ?? 0) === 0 || showProps),
+      );
+    }
+  }, [sceneHandle, parts, partVisibility, potential, effects, showProps]);
+
+  useEffect(() => {
+    for (const part of parts) {
+      for (const [channel, binding] of Object.entries(part.shapeBindings ?? {})) {
+        const variable = binding.replace(/^\$/, '');
+        sceneHandle.current?.setMorphInfluence(channel, variables[variable] ?? 0, part.name);
+      }
+    }
+  }, [sceneHandle, parts, variables]);
+
+  return {
+    model,
+    loading,
+    error,
+    setError,
+    variables,
+    parts,
+    savingStateIni,
+    presets,
+    partVisibility,
+    morphValues,
+    morphNames,
+    loadProgress,
+    loadingTargetName,
+    loadElapsedSec,
+    firstRenderMs,
+    loadPackage,
+    cancelLoading,
+    setVariableValue,
+    previewVariable,
+    resetVariables,
+    resetAndSetVariable,
+    saveStateIni,
+    savePreset,
+    applyPreset,
+    deletePreset,
+    togglePart,
+    showAllParts,
+    changeMorph,
+    resetMorphs,
+  };
+}

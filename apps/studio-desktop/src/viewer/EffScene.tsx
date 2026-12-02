@@ -19,167 +19,183 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ViewerAnimator, type PlaybackState } from './animation';
 import { FaceExpressionRig, type WarfarinFaceRigData } from './faceRig';
 import {
-    applyShadingConfig,
-    computeLightDirection,
-    createEffOutlineMaterial,
-    DEFAULT_SHADING_CONFIG,
-    measureEfmiFaceAxes,
-    STENCIL_ACTOR,
-    STENCIL_ALL,
-    STENCIL_CHAR,
-    STENCIL_EYE,
-    STENCIL_HAIR,
-    STENCIL_UNDER_BROW,
-    updateEffToonFrame,
-    type EffLighting,
-    type EffShadingConfig,
+  applyShadingConfig,
+  computeLightDirection,
+  createEffOutlineMaterial,
+  DEFAULT_SHADING_CONFIG,
+  measureEfmiFaceAxes,
+  STENCIL_ACTOR,
+  STENCIL_ALL,
+  STENCIL_CHAR,
+  STENCIL_EYE,
+  STENCIL_HAIR,
+  STENCIL_UNDER_BROW,
+  updateEffToonFrame,
+  type EffLighting,
+  type EffShadingConfig,
 } from './effToonMaterial';
 
 export interface ScenePart {
-    catalogMesh?: THREE.Mesh;
-    name: string;
-    geometry: THREE.BufferGeometry;
-    materialSlotCount: number;
-    materials?: THREE.Material[];
-    /** Extra Unity multi-material passes over the same geometry (e.g. hairt_01 over hair_01). */
-    extraPassMaterials?: THREE.Material[];
-    skeleton?: THREE.Skeleton;
-    skeletonRoot?: THREE.Bone;
-    /** 0 is the character package; positive indices are companion packages. */
-    packageIndex?: number;
-    morphNames?: string[];
-    shapeBindings?: Record<string, string>;
-    defaultVisible?: boolean;
+  catalogMesh?: THREE.Mesh;
+  name: string;
+  geometry: THREE.BufferGeometry;
+  materialSlotCount: number;
+  materials?: THREE.Material[];
+  /** Extra Unity multi-material passes over the same geometry (e.g. hairt_01 over hair_01). */
+  extraPassMaterials?: THREE.Material[];
+  skeleton?: THREE.Skeleton;
+  skeletonRoot?: THREE.Bone;
+  /** 0 is the character package; positive indices are companion packages. */
+  packageIndex?: number;
+  morphNames?: string[];
+  shapeBindings?: Record<string, string>;
+  defaultVisible?: boolean;
 }
 
 function applyEyeThroughHairState(
-    eyeClearHairMats: Iterable<THREE.Material>,
-    hairOutlineMats: Iterable<THREE.Material>,
-    enabled: boolean,
+  eyeClearHairMats: Iterable<THREE.Material>,
+  hairOutlineMats: Iterable<THREE.Material>,
+  enabled: boolean,
 ) {
-    for (const mat of eyeClearHairMats) {
-        mat.stencilFunc = enabled ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc;
-        mat.stencilFuncMask = enabled ? STENCIL_EYE : 0xff;
-    }
-    for (const mat of hairOutlineMats) {
-        mat.stencilWrite = enabled;
-        mat.stencilWriteMask = 0;
-        mat.stencilRef = STENCIL_EYE;
-        mat.stencilFuncMask = enabled ? STENCIL_EYE : 0xff;
-        mat.stencilFunc = enabled ? THREE.NotEqualStencilFunc : THREE.AlwaysStencilFunc;
-    }
+  for (const mat of eyeClearHairMats) {
+    mat.stencilFunc = enabled ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc;
+    mat.stencilFuncMask = enabled ? STENCIL_EYE : 0xff;
+  }
+  for (const mat of hairOutlineMats) {
+    mat.stencilWrite = enabled;
+    mat.stencilWriteMask = 0;
+    mat.stencilRef = STENCIL_EYE;
+    mat.stencilFuncMask = enabled ? STENCIL_EYE : 0xff;
+    mat.stencilFunc = enabled ? THREE.NotEqualStencilFunc : THREE.AlwaysStencilFunc;
+  }
 }
 
 export function disposeSceneParts(parts: ScenePart[]) {
-    const materials = new Set<THREE.Material>();
-    const textures = new Set<THREE.Texture>();
-    for (const part of parts) {
-        part.geometry.dispose();
-        part.skeleton?.dispose();
-        for (const material of part.materials ?? []) materials.add(material);
-        for (const material of part.extraPassMaterials ?? []) materials.add(material);
-        if (part.catalogMesh) {
-            for (const material of part.materials ?? [])
-                for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value);
-            if (part.catalogMesh instanceof THREE.SkinnedMesh) part.catalogMesh.skeleton.dispose();
-        }
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  for (const part of parts) {
+    part.geometry.dispose();
+    part.skeleton?.dispose();
+    for (const material of part.materials ?? []) {
+      materials.add(material);
     }
-    for (const material of materials) {
-        const uniforms = (material as THREE.ShaderMaterial).uniforms ?? {};
-        for (const { value } of Object.values(uniforms)) {
-            if (value instanceof THREE.Texture) textures.add(value);
-        }
-        material.dispose();
+    for (const material of part.extraPassMaterials ?? []) {
+      materials.add(material);
     }
-    for (const texture of textures) texture.dispose();
+    if (part.catalogMesh) {
+      for (const material of part.materials ?? []) {
+        for (const value of Object.values(material)) {
+          if (value instanceof THREE.Texture) {
+            textures.add(value);
+          }
+        }
+      }
+      if (part.catalogMesh instanceof THREE.SkinnedMesh) {
+        part.catalogMesh.skeleton.dispose();
+      }
+    }
+  }
+  for (const material of materials) {
+    const uniforms = (material as THREE.ShaderMaterial).uniforms ?? {};
+    for (const { value } of Object.values(uniforms)) {
+      if (value instanceof THREE.Texture) {
+        textures.add(value);
+      }
+    }
+    material.dispose();
+  }
+  for (const texture of textures) {
+    texture.dispose();
+  }
 }
 
 export interface PerfStats {
-    cpuMs: number;
-    gpuMs: number | null;
-    frameAvgMs: number;
-    frameP95Ms: number;
-    fps: number;
-    drawCalls: number;
-    triangles: number;
-    geometries: number;
-    textures: number;
-    programs: number;
-    width: number;
-    height: number;
-    dpr: number;
+  cpuMs: number;
+  gpuMs: number | null;
+  frameAvgMs: number;
+  frameP95Ms: number;
+  fps: number;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  programs: number;
+  width: number;
+  height: number;
+  dpr: number;
 }
 
 export type CameraPreset = 'portrait' | 'full' | 'upper' | 'face' | 'back' | 'left' | 'right';
 
 export interface StageOptions {
-    studioLight: boolean;
-    studioBackground?: boolean;
-    showFloorRings: boolean;
-    showGroundShadow: boolean;
-    showGrid: boolean;
-    shadows?:boolean;
-    skeleton?:boolean;
-    orbitCenter?:boolean;
-    backgroundCss?: string;
+  studioLight: boolean;
+  studioBackground?: boolean;
+  showFloorRings: boolean;
+  showGroundShadow: boolean;
+  showGrid: boolean;
+  shadows?: boolean;
+  skeleton?: boolean;
+  orbitCenter?: boolean;
+  backgroundCss?: string;
 }
 
 export interface EffSceneHandle {
-    renderer: THREE.WebGLRenderer;
-    getVisiblePartNames: () => string[];
-    setPartVisible: (name: string, visible: boolean) => void;
-    setMorphInfluence: (name: string, value: number, partName?: string) => void;
-    resetMorphs: () => void;
-    setShadingConfig: (cfg: EffShadingConfig) => void;
-    setStageOptions: (opts: StageOptions) => void;
-    setFov: (fov: number) => void;
-    setCameraLocked: (locked: boolean) => void;
-    setCameraFrozen: (value: boolean) => void;
-    setOrthographic: (value:boolean) => void;
-    setUseCameraTracks: (value:boolean) => void;
-    setDecorVisibility: (props: boolean, effects: boolean, particles: boolean) => void;
-    setAudio: (muted: boolean, language: string, volume:number) => void;
-    setResolution: (scale:number) => void;
-    setParticles: (rootId:string,specs:Emitter[])=>void;
-    playProgram: (program:MotionPlayback) => void;
-    setTurntable: (enabled: boolean, speed?: number) => void;
-    setCameraPreset: (preset: CameraPreset, smooth?: boolean) => void;
-    fitView: () => void;
-    screenshot: (backgroundCss?: string, scale?: 1 | 2) => string | null;
-    playClip: (clip: THREE.AnimationClip, loop: boolean, frameOpening?: boolean) => void;
-    stopClip: () => void;
-    togglePause: () => boolean;
-    setPaused: (paused: boolean) => void;
-    stepFrame: (direction: number) => void;
-    seekClip: (seconds: number) => void;
-    setTimeScale: (scale: number) => void;
-    setLoop: (loop: boolean) => void;
-    setFaceRigData: (data: WarfarinFaceRigData | null) => number;
-    setExpression: (name: string | null) => void;
-    setAutoBlink: (enabled: boolean) => void;
-    setFollowClipFace: (enabled: boolean) => void;
-    setClipFaceAnim: (animName: string | null) => void;
-    setCompanionClip: (clip: THREE.AnimationClip | null, loop?: boolean) => void;
+  renderer: THREE.WebGLRenderer;
+  getVisiblePartNames: () => string[];
+  setPartVisible: (name: string, visible: boolean) => void;
+  setMorphInfluence: (name: string, value: number, partName?: string) => void;
+  resetMorphs: () => void;
+  setShadingConfig: (cfg: EffShadingConfig) => void;
+  setStageOptions: (opts: StageOptions) => void;
+  setFov: (fov: number) => void;
+  setCameraLocked: (locked: boolean) => void;
+  setCameraFrozen: (value: boolean) => void;
+  setOrthographic: (value: boolean) => void;
+  setUseCameraTracks: (value: boolean) => void;
+  setDecorVisibility: (props: boolean, effects: boolean, particles: boolean) => void;
+  setAudio: (muted: boolean, language: string, volume: number) => void;
+  setResolution: (scale: number) => void;
+  setParticles: (rootId: string, specs: Emitter[]) => void;
+  playProgram: (program: MotionPlayback) => void;
+  setTurntable: (enabled: boolean, speed?: number) => void;
+  setCameraPreset: (preset: CameraPreset, smooth?: boolean) => void;
+  fitView: () => void;
+  screenshot: (backgroundCss?: string, scale?: 1 | 2) => string | null;
+  playClip: (clip: THREE.AnimationClip, loop: boolean, frameOpening?: boolean) => void;
+  stopClip: () => void;
+  togglePause: () => boolean;
+  setPaused: (paused: boolean) => void;
+  stepFrame: (direction: number) => void;
+  seekClip: (seconds: number) => void;
+  setTimeScale: (scale: number) => void;
+  setLoop: (loop: boolean) => void;
+  setFaceRigData: (data: WarfarinFaceRigData | null) => number;
+  setExpression: (name: string | null) => void;
+  setAutoBlink: (enabled: boolean) => void;
+  setFollowClipFace: (enabled: boolean) => void;
+  setClipFaceAnim: (animName: string | null) => void;
+  setCompanionClip: (clip: THREE.AnimationClip | null, loop?: boolean) => void;
 }
 
 function createFloorRingsTexture(lightMode: boolean): THREE.CanvasTexture {
-    const size = 1024;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d')!;
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
     const cx = size / 2;
     const cy = size / 2;
 
     const bgGrad = ctx.createRadialGradient(cx, cy, 40, cx, cy, size * 0.49);
     if (lightMode) {
-        bgGrad.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
-        bgGrad.addColorStop(0.55, 'rgba(225, 230, 238, 0.16)');
-        bgGrad.addColorStop(1, 'rgba(225, 230, 238, 0)');
+      bgGrad.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
+      bgGrad.addColorStop(0.55, 'rgba(225, 230, 238, 0.16)');
+      bgGrad.addColorStop(1, 'rgba(225, 230, 238, 0)');
     } else {
-        bgGrad.addColorStop(0, 'rgba(56, 68, 92, 0.28)');
-        bgGrad.addColorStop(0.55, 'rgba(30, 36, 48, 0.14)');
-        bgGrad.addColorStop(1, 'rgba(20, 24, 32, 0)');
+      bgGrad.addColorStop(0, 'rgba(56, 68, 92, 0.28)');
+      bgGrad.addColorStop(0.55, 'rgba(30, 36, 48, 0.14)');
+      bgGrad.addColorStop(1, 'rgba(20, 24, 32, 0)');
     }
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, size, size);
@@ -187,22 +203,24 @@ function createFloorRingsTexture(lightMode: boolean): THREE.CanvasTexture {
     ctx.strokeStyle = lightMode ? 'rgba(255, 255, 255, 0.65)' : 'rgba(148, 163, 184, 0.22)';
     ctx.lineWidth = 1.6;
     for (const r of [size * 0.17, size * 0.29, size * 0.42]) {
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
     }
+  }
 
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.needsUpdate = true;
-    return tex;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function createContactShadowTexture(): THREE.CanvasTexture {
-    const size = 256;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d')!;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
     const cx = size / 2;
     const grad = ctx.createRadialGradient(cx, cx, 8, cx, cx, cx);
     grad.addColorStop(0, 'rgba(15, 23, 42, 0.40)');
@@ -210,1056 +228,1238 @@ function createContactShadowTexture(): THREE.CanvasTexture {
     grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.needsUpdate = true;
-    return tex;
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
 }
 
 export function EffScene({
-    parts,
-    materials,
-    onReady,
-    onStats,
-    onPlayback,
-    onProgressFrame,
+  parts,
+  materials,
+  onReady,
+  onStats,
+  onPlayback,
+  onProgressFrame,
 }: {
-    parts: ScenePart[];
-    materials: THREE.Material[];
-    onReady: (handle: EffSceneHandle) => void;
-    onStats?: (stats: PerfStats) => void;
-    onPlayback?: (state: PlaybackState) => void;
-    onProgressFrame?: (time: number, duration: number) => void;
+  parts: ScenePart[];
+  materials: THREE.Material[];
+  onReady: (handle: EffSceneHandle) => void;
+  onStats?: (stats: PerfStats) => void;
+  onPlayback?: (state: PlaybackState) => void;
+  onProgressFrame?: (time: number, duration: number) => void;
 }) {
-    const [orbit, setOrbit] = useState<StudioCamera | null>(null);
-    const mountRef = useRef<HTMLDivElement>(null);
-    const onStatsRef = useRef(onStats);
-    const onPlaybackRef = useRef(onPlayback);
-    const onProgressFrameRef = useRef(onProgressFrame);
-    onStatsRef.current = onStats;
-    onPlaybackRef.current = onPlayback;
-    onProgressFrameRef.current = onProgressFrame;
+  const [orbit, setOrbit] = useState<StudioCamera | null>(null);
+  const mountRef = useRef<HTMLDivElement>(null);
+  const onStatsRef = useRef(onStats);
+  const onPlaybackRef = useRef(onPlayback);
+  const onProgressFrameRef = useRef(onProgressFrame);
+  onStatsRef.current = onStats;
+  onPlaybackRef.current = onPlayback;
+  onProgressFrameRef.current = onProgressFrame;
 
-    const stateRef = useRef<{
-        scene: THREE.Scene;
-        camera: THREE.PerspectiveCamera;
-        renderer: THREE.WebGLRenderer;
-        controls: OrbitControls;
-        shadowLight: THREE.DirectionalLight;
-        shadowPlane: THREE.Mesh;
-        meshes: Map<string, THREE.Mesh>;
-        outlines: Map<string, THREE.Mesh>;
-        extraPasses: Map<string, THREE.Mesh[]>;
-        preDepths: Map<string, THREE.Mesh>;
-        eyeClearHairMats: Set<THREE.Material>;
-        hairOutlineMats: Set<THREE.Material>;
-        partVisibility: Map<string, boolean>;
-        skeletonRootRef?: THREE.Bone;
-        skeletonRoots?: Set<THREE.Bone>;
-        companionSkeletonRootRef?: THREE.Bone;
-        faceAxes: {
-            bone: THREE.Bone;
-            restInverse: THREE.Matrix4;
-            forward0: THREE.Vector3;
-            right0: THREE.Vector3;
-            forward: THREE.Vector3;
-            right: THREE.Vector3;
-            delta: THREE.Matrix4;
-        } | null;
-        faceRigData: WarfarinFaceRigData | null;
-        faceRig: FaceExpressionRig | null;
-        shading: EffShadingConfig;
-        stage: StageOptions;
-        floorMesh: THREE.Mesh;
-        shadowMesh: THREE.Mesh;
-        grid: THREE.GridHelper;
-        floorLightTex: THREE.CanvasTexture;
-        floorDarkTex: THREE.CanvasTexture;
-        framePortrait: () => void;
-    } | null>(null);
+  const stateRef = useRef<{
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    renderer: THREE.WebGLRenderer;
+    controls: OrbitControls;
+    shadowLight: THREE.DirectionalLight;
+    shadowPlane: THREE.Mesh;
+    meshes: Map<string, THREE.Mesh>;
+    outlines: Map<string, THREE.Mesh>;
+    extraPasses: Map<string, THREE.Mesh[]>;
+    preDepths: Map<string, THREE.Mesh>;
+    eyeClearHairMats: Set<THREE.Material>;
+    hairOutlineMats: Set<THREE.Material>;
+    partVisibility: Map<string, boolean>;
+    skeletonRootRef?: THREE.Bone;
+    skeletonRoots?: Set<THREE.Bone>;
+    companionSkeletonRootRef?: THREE.Bone;
+    faceAxes: {
+      bone: THREE.Bone;
+      restInverse: THREE.Matrix4;
+      forward0: THREE.Vector3;
+      right0: THREE.Vector3;
+      forward: THREE.Vector3;
+      right: THREE.Vector3;
+      delta: THREE.Matrix4;
+    } | null;
+    faceRigData: WarfarinFaceRigData | null;
+    faceRig: FaceExpressionRig | null;
+    shading: EffShadingConfig;
+    stage: StageOptions;
+    floorMesh: THREE.Mesh;
+    shadowMesh: THREE.Mesh;
+    grid: THREE.GridHelper;
+    floorLightTex: THREE.CanvasTexture;
+    floorDarkTex: THREE.CanvasTexture;
+    framePortrait: () => void;
+  } | null>(null);
 
-    useEffect(() => {
-        const mount = mountRef.current;
-        if (!mount) return;
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) {
+      return;
+    }
 
-        const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(20, 1, 0.01, 200);
-        camera.position.set(0.9, 1.35, 4.7);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(20, 1, 0.01, 200);
+    camera.position.set(0.9, 1.35, 4.7);
 
-        const renderer = new THREE.WebGLRenderer({
-            stencil: true,
-            alpha: true,
-            antialias: true,
-            preserveDrawingBuffer: false,
-        });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-        renderer.outputColorSpace = THREE.SRGBColorSpace;
-        renderer.setClearColor(0x000000, 0);
-        renderer.shadowMap.enabled = true;
-        renderer.shadowMap.type = THREE.PCFShadowMap;
-        mount.appendChild(renderer.domElement);
+    const renderer = new THREE.WebGLRenderer({
+      stencil: true,
+      alpha: true,
+      antialias: true,
+      preserveDrawingBuffer: false,
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.setClearColor(0x000000, 0);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    mount.appendChild(renderer.domElement);
 
-        const controls = new OrbitControls(camera, renderer.domElement);
-        controls.target.set(0, 0.9, 0);
-        controls.enableDamping = true;
-        const studioCam = new StudioCamera(camera, controls, renderer.domElement);
-        let motion: MotionPlayer | null = null;
-        let particles:PotentialParticles | null=null;
-        const audio = new MotionAudio();
-        let showProps=true, showEffects=true, showParticles=true;
-        let cameraTracks = true;
-        let lastFacePart = -1;
-        setOrbit(studioCam);
-        controls.dampingFactor = 0.08;
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0.9, 0);
+    controls.enableDamping = true;
+    const studioCam = new StudioCamera(camera, controls, renderer.domElement);
+    let motion: MotionPlayer | null = null;
+    let particles: PotentialParticles | null = null;
+    const audio = new MotionAudio();
+    let showProps = true, showEffects = true, showParticles = true;
+    let cameraTracks = true;
+    let lastFacePart = -1;
+    setOrbit(studioCam);
+    controls.dampingFactor = 0.08;
 
-        const hemi = new THREE.HemisphereLight(0xffffff, 0x3a3f4a, 1.15);
-        scene.add(hemi);
-        const shadowLight = new THREE.DirectionalLight(0xffffff, 1.4);
-        shadowLight.position.set(2, 4, 3);
-        shadowLight.castShadow = true;
-        shadowLight.shadow.mapSize.set(2048, 2048);
-        shadowLight.shadow.camera.near = 0.2;
-        shadowLight.shadow.camera.far = 12;
-        const d = 1.6;
-        shadowLight.shadow.camera.left = -d;
-        shadowLight.shadow.camera.right = d;
-        shadowLight.shadow.camera.top = d;
-        shadowLight.shadow.camera.bottom = -d;
-        // The character pass offsets receivers by 3 texels towards the light
-        // and 6 along the normal. Three's depth bias is in normalized units.
-        const shadowCamera = shadowLight.shadow.camera;
-        const worldTexel = (shadowCamera.right - shadowCamera.left) / shadowLight.shadow.mapSize.x;
-        shadowLight.shadow.bias = -3 * worldTexel / (shadowCamera.far - shadowCamera.near);
-        shadowLight.shadow.normalBias = 6 * worldTexel;
-        scene.add(shadowLight);
-        const fill = new THREE.DirectionalLight(0xcfd8ff, 0.5);
-        fill.position.set(-3, 1.5, -2);
-        scene.add(fill);
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x3a3f4a, 1.15);
+    scene.add(hemi);
+    const shadowLight = new THREE.DirectionalLight(0xffffff, 1.4);
+    shadowLight.position.set(2, 4, 3);
+    shadowLight.castShadow = true;
+    shadowLight.shadow.mapSize.set(2048, 2048);
+    shadowLight.shadow.camera.near = 0.2;
+    shadowLight.shadow.camera.far = 12;
+    const d = 1.6;
+    shadowLight.shadow.camera.left = -d;
+    shadowLight.shadow.camera.right = d;
+    shadowLight.shadow.camera.top = d;
+    shadowLight.shadow.camera.bottom = -d;
+    // The character pass offsets receivers by 3 texels towards the light
+    // and 6 along the normal. Three's depth bias is in normalized units.
+    const shadowCamera = shadowLight.shadow.camera;
+    const worldTexel = (shadowCamera.right - shadowCamera.left) / shadowLight.shadow.mapSize.x;
+    shadowLight.shadow.bias = -3 * worldTexel / (shadowCamera.far - shadowCamera.near);
+    shadowLight.shadow.normalBias = 6 * worldTexel;
+    scene.add(shadowLight);
+    const fill = new THREE.DirectionalLight(0xcfd8ff, 0.5);
+    fill.position.set(-3, 1.5, -2);
+    scene.add(fill);
 
-        const floorLightTex = createFloorRingsTexture(true);
-        const floorDarkTex = createFloorRingsTexture(false);
-        const floorGeo = new THREE.PlaneGeometry(18, 18);
-        floorGeo.rotateX(-Math.PI / 2);
-        const floorMat = new THREE.MeshBasicMaterial({
-            map: floorLightTex,
-            toneMapped: false,
-            transparent: true,
-            depthWrite: false,
-        });
-        const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-        floorMesh.position.y = 0.0005;
-        scene.add(floorMesh);
-        let studioStage: Awaited<ReturnType<typeof loadStudioStage>> = null;
-        let stageDisposed = false;
-        const syncStudio = (opts: StageOptions) => {
-            const active = opts.studioBackground ?? true;
-            studioStage?.configure(active, opts.studioLight, opts.showFloorRings);
-            floorMesh.visible = opts.showFloorRings && !(active && studioStage);
-        };
-        void loadStudioStage().then(loaded => {
-            if (stageDisposed) { loaded?.dispose(); return; }
-            if (!loaded || !stateRef.current) return;
-            studioStage = loaded;
-            scene.add(loaded.model);
-            syncStudio(stateRef.current.stage);
-        }).catch(() => { /* The procedural floor also works offline without a cached studio. */ });
+    const floorLightTex = createFloorRingsTexture(true);
+    const floorDarkTex = createFloorRingsTexture(false);
+    const floorGeo = new THREE.PlaneGeometry(18, 18);
+    floorGeo.rotateX(-Math.PI / 2);
+    const floorMat = new THREE.MeshBasicMaterial({
+      map: floorLightTex,
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+    });
+    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    floorMesh.position.y = 0.0005;
+    scene.add(floorMesh);
+    let studioStage: Awaited<ReturnType<typeof loadStudioStage>> = null;
+    let stageDisposed = false;
+    const syncStudio = (opts: StageOptions) => {
+      const active = opts.studioBackground ?? true;
+      studioStage?.configure(active, opts.studioLight, opts.showFloorRings);
+      floorMesh.visible = opts.showFloorRings && !(active && studioStage);
+    };
+    void loadStudioStage().then(loaded => {
+      if (stageDisposed) {
+        loaded?.dispose();
+        return;
+      }
+      if (!loaded || !stateRef.current) {
+        return;
+      }
+      studioStage = loaded;
+      scene.add(loaded.model);
+      syncStudio(stateRef.current.stage);
+    }).catch(() => { /* The procedural floor also works offline without a cached studio. */ });
 
-        const shadowPlaneGeo = new THREE.PlaneGeometry(4.5, 4.5);
-        shadowPlaneGeo.rotateX(-Math.PI / 2);
-        const shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.10 });
-        const shadowPlane = new THREE.Mesh(shadowPlaneGeo, shadowPlaneMat);
-        shadowPlane.position.y = 0.0008;
-        shadowPlane.receiveShadow = true;
-        scene.add(shadowPlane);
+    const shadowPlaneGeo = new THREE.PlaneGeometry(4.5, 4.5);
+    shadowPlaneGeo.rotateX(-Math.PI / 2);
+    const shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.10 });
+    const shadowPlane = new THREE.Mesh(shadowPlaneGeo, shadowPlaneMat);
+    shadowPlane.position.y = 0.0008;
+    shadowPlane.receiveShadow = true;
+    scene.add(shadowPlane);
 
-        const shadowTex = createContactShadowTexture();
-        const shadowGeo = new THREE.PlaneGeometry(1.5, 1.5);
-        shadowGeo.rotateX(-Math.PI / 2);
-        const shadowMat = new THREE.MeshBasicMaterial({
-            map: shadowTex,
-            toneMapped: false,
-            transparent: true,
-            depthWrite: false,
-        });
-        const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
-        shadowMesh.position.y = 0.0012;
-        scene.add(shadowMesh);
+    const shadowTex = createContactShadowTexture();
+    const shadowGeo = new THREE.PlaneGeometry(1.5, 1.5);
+    shadowGeo.rotateX(-Math.PI / 2);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+    });
+    const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+    shadowMesh.position.y = 0.0012;
+    scene.add(shadowMesh);
 
-        const grid = new THREE.GridHelper(4, 16, 0x64748b, 0x475569);
-        grid.position.y = -0.001;
-        grid.visible = false;
-        scene.add(grid);
+    const grid = new THREE.GridHelper(4, 16, 0x64748b, 0x475569);
+    grid.position.y = -0.001;
+    grid.visible = false;
+    scene.add(grid);
 
-        const meshes = new Map<string, THREE.Mesh>();
-        const outlines = new Map<string, THREE.Mesh>();
-        const extraPasses = new Map<string, THREE.Mesh[]>();
-        const preDepths = new Map<string, THREE.Mesh>();
-        const eyeClearHairMats = new Set<THREE.Material>();
-        const hairOutlineMats = new Set<THREE.Material>();
-        const partVisibility = new Map<string, boolean>();
-        const centerMark = new THREE.Mesh(new THREE.SphereGeometry(.016,12,8),
-            new THREE.MeshBasicMaterial({color:0x448eff,depthTest:false}));
-        centerMark.visible = false;
-        centerMark.renderOrder = 4000;
-        centerMark.name = 'Orbit center';
-        scene.add(centerMark);
-        let bones: THREE.SkeletonHelper | undefined;
-        const syncHelpers = () => {
-            const st=stateRef.current;
-            if (!st) return;
-            if (bones && bones.root!==st.skeletonRootRef) {
-                bones.removeFromParent();bones.dispose();bones=undefined;
+    const meshes = new Map<string, THREE.Mesh>();
+    const outlines = new Map<string, THREE.Mesh>();
+    const extraPasses = new Map<string, THREE.Mesh[]>();
+    const preDepths = new Map<string, THREE.Mesh>();
+    const eyeClearHairMats = new Set<THREE.Material>();
+    const hairOutlineMats = new Set<THREE.Material>();
+    const partVisibility = new Map<string, boolean>();
+    const centerMark = new THREE.Mesh(new THREE.SphereGeometry(.016, 12, 8),
+      new THREE.MeshBasicMaterial({ color: 0x448eff, depthTest: false }));
+    centerMark.visible = false;
+    centerMark.renderOrder = 4000;
+    centerMark.name = 'Orbit center';
+    scene.add(centerMark);
+    let bones: THREE.SkeletonHelper | undefined;
+    const syncHelpers = () => {
+      const st = stateRef.current;
+      if (!st) {
+        return;
+      }
+      if (bones && bones.root !== st.skeletonRootRef) {
+        bones.removeFromParent();
+        bones.dispose();
+        bones = undefined;
+      }
+      if (st.stage.skeleton && st.skeletonRootRef && !bones) {
+        bones = new THREE.SkeletonHelper(st.skeletonRootRef);
+        bones.name = 'Character skeleton';
+        st.scene.add(bones);
+      }
+      if (bones) {
+        bones.visible = Boolean(st.stage.skeleton);
+      }
+      centerMark.visible = Boolean(st.stage.orbitCenter);
+    };
+    const animator = new ViewerAnimator();
+    let companionMixer: THREE.AnimationMixer | null = null;
+    let companionAction: THREE.AnimationAction | null = null;
+    let companionLoop = true;
+
+    const shading: EffShadingConfig = { ...DEFAULT_SHADING_CONFIG };
+    const stage: StageOptions = {
+      studioLight: true,
+      showFloorRings: true,
+      showGroundShadow: true,
+      showGrid: false,
+    };
+
+    stateRef.current = {
+      scene,
+      camera,
+      renderer,
+      controls,
+      shadowLight,
+      shadowPlane,
+      meshes,
+      outlines,
+      extraPasses,
+      preDepths,
+      eyeClearHairMats,
+      hairOutlineMats,
+      partVisibility,
+      faceAxes: null,
+      faceRigData: null,
+      faceRig: null,
+      shading,
+      stage,
+      floorMesh,
+      shadowMesh,
+      grid,
+      floorLightTex,
+      floorDarkTex,
+      framePortrait: () => { cachedBounds.clear(); syncHelpers(); applyPreset('portrait'); },
+    };
+    (window as unknown as { __effScene: unknown }).__effScene = { scene, meshes };
+
+    const resize = () => {
+      const width = mount.clientWidth || 1;
+      const height = mount.clientHeight || 1;
+      studioCam.resize(width / height);
+      renderer.setSize(width, height);
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(mount);
+
+    const cachedBounds = new Map<boolean, THREE.Box3>();
+    const computeBounds = (characterOnly: boolean) => {
+      const cached = cachedBounds.get(characterOnly);
+      if (cached) {
+        return cached;
+      }
+      scene.updateMatrixWorld(true);
+      const box = new THREE.Box3();
+      for (const mesh of meshes.values()) {
+        if (!mesh.visible || (characterOnly && mesh.userData.packageIndex > 0)) {
+          continue;
+        }
+        // expandByObject normally reuses the rest-pose bounding box. A clip can
+        // rotate the root and move facial/cloth bones before this camera cut.
+        box.expandByObject(mesh, true);
+      }
+      cachedBounds.set(characterOnly, box);
+      return box;
+    };
+
+    const applyPreset = (preset: CameraPreset, animate = false) => {
+      const box = computeBounds(preset === 'portrait' || preset === 'upper' || preset === 'face');
+      if (box.isEmpty()) {
+        return;
+      }
+      const center = box.getCenter(new THREE.Vector3());
+      const sizeVec = box.getSize(new THREE.Vector3());
+      const height = Math.max(sizeVec.y, 0.4);
+      const halfFov = Math.max(THREE.MathUtils.degToRad(camera.fov * 0.5), 0.01);
+      const verticalDist = (height * 1.12) / (2 * Math.tan(halfFov));
+      const horizontalDist = (Math.max(sizeVec.x, 0.2) * 1.12) / (2 * Math.tan(halfFov) * Math.max(camera.aspect, 0.1));
+      const dist = Math.max(verticalDist, horizontalDist, 0.6);
+
+      let target = center.clone();
+      let offset = new THREE.Vector3(dist * 0.25, height * 0.08, dist);
+      if (preset === 'portrait') {
+        target.y = box.max.y - height * 0.25;
+        if (stateRef.current?.companionSkeletonRootRef) {
+          target.x -= height * 0.055;
+        }
+        // A level front camera keeps the coat, companion and face in the overview.
+        offset.set(verticalDist * 0.075, height * 0.015, verticalDist * 0.67);
+      } else if (preset === 'upper') {
+        target = new THREE.Vector3(center.x, box.min.y + height * 0.68, center.z);
+        offset = new THREE.Vector3(dist * 0.16, height * 0.05, dist * 0.56);
+      } else if (preset === 'face') {
+        target = new THREE.Vector3(center.x, box.min.y + height * 0.84, center.z);
+        offset = new THREE.Vector3(dist * 0.08, height * 0.02, dist * 0.32);
+      } else if (preset === 'back') {
+        offset = new THREE.Vector3(-dist * 0.2, height * 0.08, -dist);
+      } else if (preset === 'left') {
+        offset = new THREE.Vector3(-dist, height * 0.08, dist * 0.15);
+      } else if (preset === 'right') {
+        offset = new THREE.Vector3(dist, height * 0.08, dist * 0.15);
+      }
+
+      if (preset === 'portrait' && !animate) {
+        studioCam.setHome(stateRef.current?.skeletonRootRef, target, offset.length());
+      }
+      studioCam.transition(offset.add(target), target, animate);
+      camera.near = Math.max(0.005, dist / 120);
+      camera.far = Math.max(50, dist * 12);
+      camera.updateProjectionMatrix();
+      controls.update();
+    };
+
+    const frameTimes: number[] = [];
+    const softDepth = new ParticleDepth();
+    depthByRenderer.set(renderer, softDepth);
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    let timer: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null | undefined;
+    let query: WebGLQuery | null = null;
+    let pending = false;
+    let cpuTotal = 0, cpuSamples = 0, gpuTotal = 0, gpuSamples = 0;
+    const resetTiming = () => {
+      if (query) {
+        gl.deleteQuery(query);
+      }
+      query = null;
+      pending = false;
+      timer = undefined;
+      cpuTotal = cpuSamples = gpuTotal = gpuSamples = 0;
+    };
+    renderer.domElement.addEventListener('webglcontextlost', resetTiming);
+    let lastFrameAt = performance.now();
+    let lastStatsPush = 0;
+    let lastPlaybackPush = 0;
+    let raf = 0;
+
+    const tick = () => {
+      const now = performance.now();
+      const dt = now - lastFrameAt;
+      lastFrameAt = now;
+      frameTimes.push(dt);
+      if (frameTimes.length > 60) {
+        frameTimes.shift();
+      }
+
+      const st = stateRef.current;
+      if (st) {
+        if (motion) {
+          motion.tick(Math.min(dt / 1000, 0.1));
+        } else {
+          animator.update();
+        }
+        if (motion) {
+          motion.updateDecor(showProps, showEffects, showParticles);
+          audio.tick(motion);
+        }
+        const playback = motion?.state() ?? animator.getPlaybackState();
+        particles?.update(motion?.time ?? (playback.active ? playback.currentTime : now / 1000));
+        if (motion && lastFacePart !== motion.partIndex) {
+          lastFacePart = motion.partIndex;
+          st.faceRig?.setClipFaceAnim(motion.part.face ?? null);
+        }
+        if (companionAction && companionMixer) {
+          const clipDuration = companionAction.getClip().duration || 1;
+          const sourceTime = playback.active ? playback.currentTime : 0;
+          companionAction.time = companionLoop ? sourceTime % clipDuration : Math.min(sourceTime, clipDuration);
+          companionMixer.update(0);
+        }
+        if (st.faceRig) {
+          st.faceRig.update(dt / 1000, motion?.sourceTime ?? (playback.active ? playback.currentTime : 0), motion?.part.embeddedFace);
+        }
+        const activeMotion = motion;
+        const cue =
+          cameraTracks && activeMotion
+            ? (activeMotion.part.camera.find(
+              (c) =>
+                activeMotion.sourceTime >= c.at &&
+                activeMotion.sourceTime < c.at + c.duration,
+            ) ?? activeMotion.program.camera)
+            : undefined;
+        studioCam.tick(Math.min(dt / 1000, 0.1), cue, cue === motion?.program.camera ? (motion?.time ?? 0) : (motion?.sourceTime ?? 0));
+
+        const dpr = st.renderer.getPixelRatio();
+        const vw = Math.max(1, (mount.clientWidth || 1) * dpr);
+        const vh = Math.max(1, (mount.clientHeight || 1) * dpr);
+
+        const lDir = computeLightDirection(studioCam.active, st.shading);
+        st.shadowLight.position.copy(st.controls.target).addScaledVector(lDir, 4.5);
+        st.shadowLight.target.position.copy(st.controls.target);
+        st.shadowLight.target.updateMatrixWorld();
+
+        if (st.faceAxes) {
+          const axes = st.faceAxes;
+          axes.bone.updateWorldMatrix(true, false);
+          axes.delta.copy(axes.bone.matrixWorld).multiply(axes.restInverse);
+          axes.forward.copy(axes.forward0).transformDirection(axes.delta).normalize();
+          axes.right.copy(axes.right0).transformDirection(axes.delta).normalize();
+        }
+
+        for (const mesh of [
+          ...st.meshes.values(),
+          ...st.outlines.values(),
+          ...Array.from(st.extraPasses.values()).flat(),
+        ]) {
+          if (!mesh.visible) {
+            continue;
+          }
+
+          if (mesh.isMesh) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const mat of mats) {
+              const shader = mat as THREE.ShaderMaterial;
+              if (st.faceAxes && shader.uniforms?.faceForward && shader.uniforms?.faceRight) {
+                shader.uniforms.faceForward.value.copy(st.faceAxes.forward);
+                shader.uniforms.faceRight.value.copy(st.faceAxes.right);
+                shader.uniforms.hairHeadBasis?.value.setFromMatrix4(st.faceAxes.delta);
+              }
+              updateEffToonFrame(mat, studioCam.active, st.shading, vw, vh, lDir);
             }
-            if (st.stage.skeleton && st.skeletonRootRef && !bones) {
-                bones=new THREE.SkeletonHelper(st.skeletonRootRef);
-                bones.name='Character skeleton';
-                st.scene.add(bones);
-            }
-            if (bones) bones.visible=Boolean(st.stage.skeleton);
-            centerMark.visible=Boolean(st.stage.orbitCenter);
-        };
-        const animator = new ViewerAnimator();
-        let companionMixer: THREE.AnimationMixer | null = null;
-        let companionAction: THREE.AnimationAction | null = null;
-        let companionLoop = true;
-
-        const shading: EffShadingConfig = { ...DEFAULT_SHADING_CONFIG };
-        const stage: StageOptions = {
-            studioLight: true,
-            showFloorRings: true,
-            showGroundShadow: true,
-            showGrid: false,
-        };
-
-        stateRef.current = {
-            scene,
-            camera,
-            renderer,
-            controls,
-            shadowLight,
-            shadowPlane,
-            meshes,
-            outlines,
-            extraPasses,
-            preDepths,
-            eyeClearHairMats,
-            hairOutlineMats,
-            partVisibility,
-            faceAxes: null,
-            faceRigData: null,
-            faceRig: null,
-            shading,
-            stage,
-            floorMesh,
-            shadowMesh,
-            grid,
-            floorLightTex,
-            floorDarkTex,
-            framePortrait: () => { cachedBounds.clear(); syncHelpers(); applyPreset('portrait'); },
-        };
-        (window as unknown as { __effScene: unknown }).__effScene = { scene, meshes };
-
-        const resize = () => {
-            const width = mount.clientWidth || 1;
-            const height = mount.clientHeight || 1;
-            studioCam.resize(width / height);
-            renderer.setSize(width, height);
-        };
-        resize();
-        const observer = new ResizeObserver(resize);
-        observer.observe(mount);
-
-        const cachedBounds = new Map<boolean, THREE.Box3>();
-        const computeBounds = (characterOnly: boolean) => {
-            const cached = cachedBounds.get(characterOnly);
-            if (cached) return cached;
-            scene.updateMatrixWorld(true);
-            const box = new THREE.Box3();
-            for (const mesh of meshes.values()) {
-                if (!mesh.visible || (characterOnly && mesh.userData.packageIndex > 0)) continue;
-                // expandByObject normally reuses the rest-pose bounding box. A clip can
-                // rotate the root and move facial/cloth bones before this camera cut.
-                box.expandByObject(mesh, true);
-            }
-            cachedBounds.set(characterOnly, box);
-            return box;
-        };
-
-        const applyPreset = (preset: CameraPreset, animate = false) => {
-            const box = computeBounds(preset === 'portrait' || preset === 'upper' || preset === 'face');
-            if (box.isEmpty()) return;
-            const center = box.getCenter(new THREE.Vector3());
-            const sizeVec = box.getSize(new THREE.Vector3());
-            const height = Math.max(sizeVec.y, 0.4);
-            const halfFov = Math.max(THREE.MathUtils.degToRad(camera.fov * 0.5), 0.01);
-            const verticalDist = (height * 1.12) / (2 * Math.tan(halfFov));
-            const horizontalDist = (Math.max(sizeVec.x, 0.2) * 1.12) / (2 * Math.tan(halfFov) * Math.max(camera.aspect, 0.1));
-            const dist = Math.max(verticalDist, horizontalDist, 0.6);
-
-            let target = center.clone();
-            let offset = new THREE.Vector3(dist * 0.25, height * 0.08, dist);
-            if (preset === 'portrait') {
-                target.y = box.max.y - height * 0.25;
-                if (stateRef.current?.companionSkeletonRootRef) target.x -= height * 0.055;
-                // A level front camera keeps the coat, companion and face in the overview.
-                offset.set(verticalDist * 0.075, height * 0.015, verticalDist * 0.67);
-            } else if (preset === 'upper') {
-                target = new THREE.Vector3(center.x, box.min.y + height * 0.68, center.z);
-                offset = new THREE.Vector3(dist * 0.16, height * 0.05, dist * 0.56);
-            } else if (preset === 'face') {
-                target = new THREE.Vector3(center.x, box.min.y + height * 0.84, center.z);
-                offset = new THREE.Vector3(dist * 0.08, height * 0.02, dist * 0.32);
-            } else if (preset === 'back') {
-                offset = new THREE.Vector3(-dist * 0.2, height * 0.08, -dist);
-            } else if (preset === 'left') {
-                offset = new THREE.Vector3(-dist, height * 0.08, dist * 0.15);
-            } else if (preset === 'right') {
-                offset = new THREE.Vector3(dist, height * 0.08, dist * 0.15);
-            }
-
-            if (preset === 'portrait' && !animate) studioCam.setHome(stateRef.current?.skeletonRootRef, target, offset.length());
-            studioCam.transition(offset.add(target),target,animate);
-            camera.near = Math.max(0.005, dist / 120);
-            camera.far = Math.max(50, dist * 12);
-            camera.updateProjectionMatrix();
-            controls.update();
-        };
-
-        const frameTimes: number[] = [];
-        const softDepth = new ParticleDepth();
-        depthByRenderer.set(renderer,softDepth);
-        const gl = renderer.getContext() as WebGL2RenderingContext;
-        let timer: {TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number} | null | undefined;
-        let query: WebGLQuery | null = null;
-        let pending = false;
-        let cpuTotal = 0, cpuSamples = 0, gpuTotal = 0, gpuSamples = 0;
-        const resetTiming = () => {
-            if (query) gl.deleteQuery(query);
-            query = null;
+          }
+        }
+        if (centerMark.visible) {
+          centerMark.position.copy(controls.target);
+        }
+        const measuring = Boolean(onStatsRef.current);
+        if (!measuring && timer !== undefined) {
+          resetTiming();
+        }
+        if (measuring && timer === undefined && !gl.isContextLost()) {
+          timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+          if (timer) {
+            query = gl.createQuery();
+          }
+        }
+        if (timer && query && pending) {
+          if (gl.getParameter(timer.GPU_DISJOINT_EXT)) {
+            gl.deleteQuery(query);
+            query = gl.createQuery();
+            gpuTotal = gpuSamples = 0;
             pending = false;
-            timer = undefined;
-            cpuTotal = cpuSamples = gpuTotal = gpuSamples = 0;
-        };
-        renderer.domElement.addEventListener('webglcontextlost', resetTiming);
-        let lastFrameAt = performance.now();
-        let lastStatsPush = 0;
-        let lastPlaybackPush = 0;
-        let raf = 0;
+          } else if (gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
+            gpuTotal += gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;
+            gpuSamples++;
+            pending = false;
+          }
+        }
+        const activeQuery = pending ? null : query;
+        if (timer && activeQuery) {
+          gl.beginQuery(timer.TIME_ELAPSED_EXT, activeQuery);
+        }
+        softDepth.capture(st.renderer, st.scene, studioCam.active);
+        st.renderer.render(st.scene, studioCam.active);
+        if (timer && activeQuery) {
+          gl.endQuery(timer.TIME_ELAPSED_EXT);
+          pending = true;
+        }
+        if (measuring) {
+          cpuTotal += performance.now() - now;
+          cpuSamples++;
+        }
 
-        const tick = () => {
-            const now = performance.now();
-            const dt = now - lastFrameAt;
-            lastFrameAt = now;
-            frameTimes.push(dt);
-            if (frameTimes.length > 60) frameTimes.shift();
+        if (onStatsRef.current && now - lastStatsPush > 240) {
+          lastStatsPush = now;
+          const sorted = [...frameTimes].sort((a, b) => a - b);
+          const avg = sorted.reduce((acc, v) => acc + v, 0) / Math.max(1, sorted.length);
+          const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? avg;
+          onStatsRef.current({
+            cpuMs: cpuTotal / cpuSamples,
+            gpuMs: gpuSamples ? gpuTotal / gpuSamples : null,
+            frameAvgMs: avg,
+            frameP95Ms: p95,
+            fps: avg > 0 ? Math.round(1000 / avg) : 0,
+            drawCalls: st.renderer.info.render.calls,
+            triangles: st.renderer.info.render.triangles,
+            geometries: st.renderer.info.memory.geometries,
+            textures: st.renderer.info.memory.textures,
+            programs: st.renderer.info.programs?.length ?? 0,
+            width: mount.clientWidth || 1,
+            height: mount.clientHeight || 1,
+            dpr,
+          });
+          cpuTotal = cpuSamples = gpuTotal = gpuSamples = 0;
+        }
 
-            const st = stateRef.current;
-            if (st) {
-                if(motion) motion.tick(Math.min(dt/1000,0.1)); else animator.update();
-                if (motion) {
-                    motion.updateDecor(showProps,showEffects,showParticles);
-                    audio.tick(motion);
-                }
-                const playback = motion?.state() ?? animator.getPlaybackState();
-                particles?.update(motion?.time ?? (playback.active ? playback.currentTime : now/1000));
-                if(motion && lastFacePart!==motion.partIndex){
-                    lastFacePart=motion.partIndex;
-                    st.faceRig?.setClipFaceAnim(motion.part.face ?? null);
-                }
-                if (companionAction && companionMixer) {
-                    const clipDuration = companionAction.getClip().duration || 1;
-                    const sourceTime = playback.active ? playback.currentTime : 0;
-                    companionAction.time = companionLoop ? sourceTime % clipDuration : Math.min(sourceTime, clipDuration);
-                    companionMixer.update(0);
-                }
-                if (st.faceRig) {
-                    st.faceRig.update(dt / 1000, motion?.sourceTime ?? (playback.active ? playback.currentTime : 0), motion?.part.embeddedFace);
-                }
-                const cue = cameraTracks && motion ? (motion.part.camera.find(c=>motion!.sourceTime>=c.at && motion!.sourceTime<c.at+c.duration) ?? motion.program.camera) : undefined;
-                studioCam.tick(Math.min(dt/1000,0.1),cue,cue === motion?.program.camera ? (motion?.time ?? 0) : (motion?.sourceTime ?? 0));
+        // The timeline slider and clip progress bar need per-frame DOM
+        // updates to feel continuous; the React state push stays throttled
+        // because it re-renders the whole clip list.
+        onProgressFrameRef.current?.(playback.currentTime, playback.duration);
+        if (onPlaybackRef.current && now - lastPlaybackPush > 66) {
+          lastPlaybackPush = now;
+          onPlaybackRef.current(playback);
+        }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
 
-                const dpr = st.renderer.getPixelRatio();
-                const vw = Math.max(1, (mount.clientWidth || 1) * dpr);
-                const vh = Math.max(1, (mount.clientHeight || 1) * dpr);
-
-                const lDir = computeLightDirection(studioCam.active, st.shading);
-                st.shadowLight.position.copy(st.controls.target).addScaledVector(lDir, 4.5);
-                st.shadowLight.target.position.copy(st.controls.target);
-                st.shadowLight.target.updateMatrixWorld();
-
-                if (st.faceAxes) {
-                    const axes = st.faceAxes;
-                    axes.bone.updateWorldMatrix(true, false);
-                    axes.delta.copy(axes.bone.matrixWorld).multiply(axes.restInverse);
-                    axes.forward.copy(axes.forward0).transformDirection(axes.delta).normalize();
-                    axes.right.copy(axes.right0).transformDirection(axes.delta).normalize();
-                }
-
-                for (const mesh of [
-                    ...st.meshes.values(),
-                    ...st.outlines.values(),
-                    ...Array.from(st.extraPasses.values()).flat(),
-                ]) {
-                    if (!mesh.visible) continue;
-
-                    if (mesh.isMesh) {
-                        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-                        for (const mat of mats) {
-                            const shader = mat as THREE.ShaderMaterial;
-                            if (st.faceAxes && shader.uniforms?.faceForward && shader.uniforms?.faceRight) {
-                                shader.uniforms.faceForward.value.copy(st.faceAxes.forward);
-                                shader.uniforms.faceRight.value.copy(st.faceAxes.right);
-                                shader.uniforms.hairHeadBasis?.value.setFromMatrix4(st.faceAxes.delta);
-                            }
-                            updateEffToonFrame(mat, studioCam.active, st.shading, vw, vh, lDir);
-                        }
-                    }
-                }
-                if(centerMark.visible)centerMark.position.copy(controls.target);
-                const measuring = Boolean(onStatsRef.current);
-                if (!measuring && timer !== undefined) resetTiming();
-                if (measuring && timer === undefined && !gl.isContextLost()) {
-                    timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
-                    if (timer) query = gl.createQuery();
-                }
-                if (timer && query && pending) {
-                    if (gl.getParameter(timer.GPU_DISJOINT_EXT)) {
-                        gl.deleteQuery(query);
-                        query = gl.createQuery();
-                        gpuTotal = gpuSamples = 0;
-                        pending = false;
-                    } else if (gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
-                        gpuTotal += gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;
-                        gpuSamples++;
-                        pending = false;
-                    }
-                }
-                const activeQuery = pending ? null : query;
-                if (timer && activeQuery) gl.beginQuery(timer.TIME_ELAPSED_EXT, activeQuery);
-                softDepth.capture(st.renderer,st.scene,studioCam.active);
-                st.renderer.render(st.scene, studioCam.active);
-                if (timer && activeQuery) {
-                    gl.endQuery(timer.TIME_ELAPSED_EXT);
-                    pending = true;
-                }
-                if (measuring) {
-                    cpuTotal += performance.now() - now;
-                    cpuSamples++;
-                }
-
-                if (onStatsRef.current && now - lastStatsPush > 240) {
-                    lastStatsPush = now;
-                    const sorted = [...frameTimes].sort((a, b) => a - b);
-                    const avg = sorted.reduce((acc, v) => acc + v, 0) / Math.max(1, sorted.length);
-                    const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? avg;
-                    onStatsRef.current({
-                        cpuMs: cpuTotal / cpuSamples,
-                        gpuMs: gpuSamples ? gpuTotal / gpuSamples : null,
-                        frameAvgMs: avg,
-                        frameP95Ms: p95,
-                        fps: avg > 0 ? Math.round(1000 / avg) : 0,
-                        drawCalls: st.renderer.info.render.calls,
-                        triangles: st.renderer.info.render.triangles,
-                        geometries: st.renderer.info.memory.geometries,
-                        textures: st.renderer.info.memory.textures,
-                        programs: st.renderer.info.programs?.length ?? 0,
-                        width: mount.clientWidth || 1,
-                        height: mount.clientHeight || 1,
-                        dpr,
-                    });
-                    cpuTotal = cpuSamples = gpuTotal = gpuSamples = 0;
-                }
-
-                // The timeline slider and clip progress bar need per-frame DOM
-                // updates to feel continuous; the React state push stays throttled
-                // because it re-renders the whole clip list.
-                onProgressFrameRef.current?.(playback.currentTime, playback.duration);
-                if (onPlaybackRef.current && now - lastPlaybackPush > 66) {
-                    lastPlaybackPush = now;
-                    onPlaybackRef.current(playback);
-                }
-            }
-            raf = requestAnimationFrame(tick);
-        };
-        tick();
-
-        onReady({
-            renderer,
-            getVisiblePartNames: () => Array.from(stateRef.current?.meshes ?? [])
-                .filter(([, mesh]) => mesh.visible)
-                .map(([name]) => name),
-            setPartVisible: (name, visible) => {
-                const st = stateRef.current;
-                if (!st) return;
-                st.partVisibility.set(name, visible);
-                const mesh = st.meshes.get(name);
-                if (mesh) mesh.visible = visible;
-                const outline = st.outlines.get(name);
-                if (outline) outline.visible = visible && st.shading.outlineEnabled;
-                const extras = st.extraPasses.get(name);
-                if (extras) for (const extra of extras) extra.visible = visible;
-                const preDepth = st.preDepths.get(name);
-                if (preDepth) preDepth.visible = visible;
-            },
-            setMorphInfluence: (name, value, partName) => {
-                const st = stateRef.current;
-                if (!st) return;
-                for (const [part, mesh] of st.meshes) {
-                    if (partName !== undefined && part !== partName) continue;
-                    const idx = mesh.morphTargetDictionary?.[name];
-                    if (idx !== undefined && mesh.morphTargetInfluences) {
-                        mesh.morphTargetInfluences[idx] = value;
-                    }
-                }
-            },
-            resetMorphs: () => {
-                const st = stateRef.current;
-                if (!st) return;
-                for (const mesh of st.meshes.values()) {
-                    if (mesh.morphTargetInfluences) mesh.morphTargetInfluences.fill(0);
-                }
-            },
-            setShadingConfig: (cfg) => {
-                const st = stateRef.current;
-                if (!st) return;
-                st.shading = { ...cfg };
-                for (const [partName, mesh] of st.meshes) {
-                    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-                    for (const mat of mats) applyShadingConfig(mat, cfg);
-                    const partVis = st.partVisibility.get(partName) ?? mesh.visible;
-                    const outline = st.outlines.get(partName);
-                    if (outline) {
-                        outline.visible = partVis && cfg.outlineEnabled;
-                        const oMats = Array.isArray(outline.material) ? outline.material : [outline.material];
-                        for (const mat of oMats) applyShadingConfig(mat, cfg);
-                    }
-                    const extras = st.extraPasses.get(partName);
-                    if (extras) {
-                        for (const extra of extras) {
-                            extra.visible = partVis;
-                            const eMats = Array.isArray(extra.material) ? extra.material : [extra.material];
-                            for (const mat of eMats) applyShadingConfig(mat, cfg);
-                        }
-                    }
-                }
-                applyEyeThroughHairState(st.eyeClearHairMats, st.hairOutlineMats, cfg.eyeThroughHair);
-            },
-            setStageOptions: (opts) => {
-                const st = stateRef.current;
-                if (!st) return;
-                st.stage = { ...opts };
-                syncStudio(opts);
-                (st.floorMesh.material as THREE.MeshBasicMaterial).map = opts.studioLight
-                    ? st.floorLightTex
-                    : st.floorDarkTex;
-                (st.floorMesh.material as THREE.MeshBasicMaterial).needsUpdate = true;
-                st.shadowLight.castShadow = opts.shadows ?? true;
-                syncHelpers();
-                st.shadowMesh.visible = opts.showGroundShadow;
-                st.shadowPlane.visible = opts.showGroundShadow;
-                st.grid.visible = opts.showGrid;
-            },
-            setFov: (fov) => {
-                const st = stateRef.current;
-                if (!st) return;
-                st.camera.fov = THREE.MathUtils.clamp(fov, 10, 80);
-                st.camera.updateProjectionMatrix();
-            },
-            setCameraLocked: (locked) => {
-                const st = stateRef.current;
-                if (st) studioCam.setLocked(locked);
-            },
-            setDecorVisibility: (props,effects,emitters) => {showProps=props;showEffects=effects;showParticles=emitters;},
-            setAudio: (muted,language,volume) => audio.configure(muted,language,volume),
-            setParticles:(rootId,specs)=>{
-                particles?.dispose();particles=null;
-                const root=stateRef.current?.skeletonRootRef;
-                if(root && specs.length)particles=new PotentialParticles(root,rootId,specs);
-            },
-            setOrthographic: value=>studioCam.setProjection(value),
-            setUseCameraTracks: value=>{cameraTracks=value;if(value)studioCam.beginCue();},
-            setResolution: scale=>{renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1,2)*scale);resize();},
-            playProgram: program=>{
-                const st=stateRef.current;
-                if(!st?.skeletonRootRef)return;
-                const speed=motion?.speed ?? animator.getPlaybackState().timeScale;
-                motion?.dispose();animator.stop();companionMixer?.stopAllAction();companionMixer=null;companionAction=null;
-                motion=new MotionPlayer(program,st.skeletonRootRef,st.companionSkeletonRootRef);motion.speed=speed;
-                lastFacePart=-1;motion.seek(0);studioCam.beginCue();onPlaybackRef.current?.(motion.state());
-            },
-            setTurntable: (enabled, speed = 0.6) => studioCam.setTurntable(enabled, speed),
-            setCameraFrozen: value => studioCam.setFrozen(value),
-            setCameraPreset: (preset, smooth = true) => applyPreset(preset, smooth),
-            fitView: () => applyPreset('portrait',true),
-            screenshot: (backgroundCss, scale = 1) => {
-                const st = stateRef.current;
-                if (!st) return null;
-                const origDpr = st.renderer.getPixelRatio();
-                const width = mount.clientWidth || 1;
-                const height = mount.clientHeight || 1;
-                try {
-                    if (scale > 1) {
-                        st.renderer.setPixelRatio(Math.min(origDpr * scale, 4));
-                        st.renderer.setSize(width, height, false);
-                    }
-                    st.renderer.render(st.scene, studioCam.active);
-                    const glCanvas = st.renderer.domElement;
-                    if (!backgroundCss) return glCanvas.toDataURL('image/png');
-                    const out = document.createElement('canvas');
-                    out.width = glCanvas.width;
-                    out.height = glCanvas.height;
-                    const ctx = out.getContext('2d');
-                    if (!ctx) return glCanvas.toDataURL('image/png');
-                    ctx.fillStyle = captureBackdrop(ctx, backgroundCss, out.height);
-                    ctx.fillRect(0, 0, out.width, out.height);
-                    ctx.drawImage(glCanvas, 0, 0);
-                    return out.toDataURL('image/png');
-                } catch {
-                    return null;
-                } finally {
-                    if (scale > 1) {
-                        st.renderer.setPixelRatio(origDpr);
-                        st.renderer.setSize(width, height, false);
-                    }
-                }
-            },
-            playClip: (clip, loop, frameOpening) => {
-                const st = stateRef.current;
-                if (!st) return;
-                const rootBone = st.skeletonRootRef ?? st.scene;
-                animator.attach(rootBone);
-                animator.play(clip, loop);
-                if (frameOpening && st.controls.enabled) {
-                    animator.seek(0);
-                    st.framePortrait();
-                }
-                onPlaybackRef.current?.(animator.getPlaybackState());
-            },
-            stopClip: () => {
-                motion?.dispose();motion=null;audio.stop();studioCam.beginCue();
-                animator.stop();
-                onPlaybackRef.current?.(animator.getPlaybackState());
-            },
-            togglePause: () => {
-                if(motion){if(motion.paused && motion.time>=motion.duration)motion.seek(0);motion.paused=!motion.paused;onPlaybackRef.current?.(motion.state());return !motion.paused;}
-                const playing = animator.togglePause();
-                onPlaybackRef.current?.(animator.getPlaybackState());
-                return playing;
-            },
-            setPaused: (paused: boolean) => {
-                if (motion) {
-                    motion.paused = paused;
-                    onPlaybackRef.current?.(motion.state());
-                    return;
-                }
-                const st = animator.getPlaybackState();
-                if (st.active && st.paused !== paused) {
-                    animator.togglePause();
-                }
-                onPlaybackRef.current?.(animator.getPlaybackState());
-            },
-            stepFrame: direction => {
-                motion?.stepFrame(direction);
-                if (motion) onPlaybackRef.current?.(motion.state());
-            },
-            seekClip: (seconds) => {
-                if(motion){motion.seekVisible(seconds);onPlaybackRef.current?.(motion.state());return;}
-                animator.seek(seconds);
-                onPlaybackRef.current?.(animator.getPlaybackState());
-            },
-            setTimeScale: (scale) => {
-                if(motion) {motion.speed=scale;onPlaybackRef.current?.(motion.state());return;}
-                animator.setTimeScale(scale);
-                onPlaybackRef.current?.(animator.getPlaybackState());
-            },
-            setLoop: (loop) => {
-                if(motion){motion.loop=loop;onPlaybackRef.current?.(motion.state());return;}
-                animator.setLoop(loop);
-                onPlaybackRef.current?.(animator.getPlaybackState());
-            },
-            setFaceRigData: (data) => {
-                const st = stateRef.current;
-                if (!st) return 0;
-                st.faceRig?.dispose();
-                st.faceRig = null;
-                st.faceRigData = data;
-                if (data && st.skeletonRootRef) {
-                    st.faceRig = new FaceExpressionRig(data, st.skeletonRootRef);
-                    return st.faceRig.matchedBoneCount;
-                }
-                return 0;
-            },
-            setExpression: (name) => {
-                stateRef.current?.faceRig?.setPickedExpression(name);
-                motion?.refreshPose();
-            },
-            setAutoBlink: (enabled) => {
-                stateRef.current?.faceRig?.setAutoBlink(enabled);
-            },
-            setFollowClipFace: (enabled) => {
-                stateRef.current?.faceRig?.setFollowClipFace(enabled);
-                motion?.refreshPose();
-            },
-            setClipFaceAnim: (animName) => {
-                stateRef.current?.faceRig?.setClipFaceAnim(animName);
-            },
-            setCompanionClip: (clip, loop = true) => {
-                const st = stateRef.current;
-                companionMixer?.stopAllAction();
-                companionMixer = null;
-                companionAction = null;
-                companionLoop = loop;
-                const companionRoot = st?.companionSkeletonRootRef;
-                if (!st || !clip || !companionRoot) return;
-                // Companion packages have their own skeleton root. Warfarin clips
-                // also contain a `Root` node, but that transform is identity for
-                // the ability-entity rigs and is filtered defensively.
-                const tracks = clip.tracks.filter((track) => !track.name.startsWith('Root.'));
-                if (!tracks.length) return;
-                const branchClip = new THREE.AnimationClip(`${clip.name}:companion`, clip.duration, tracks);
-                companionMixer = new THREE.AnimationMixer(companionRoot);
-                companionAction = companionMixer.clipAction(branchClip);
-                companionAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
-                companionAction.clampWhenFinished = true;
-                companionAction.play();
-            },
-        });
-
-        return () => {
-            cancelAnimationFrame(raf);
-            softDepth.dispose();
-            renderer.domElement.removeEventListener('webglcontextlost', resetTiming);
-            resetTiming();
-            observer.disconnect();
-            animator.stop();
-            stateRef.current?.faceRig?.dispose();
-            for (const mesh of meshes.values()) {
-                scene.remove(mesh);
-            }
-            for (const outline of outlines.values()) scene.remove(outline);
-            for (const extras of extraPasses.values()) for (const extra of extras) scene.remove(extra);
-            for (const preDepth of preDepths.values()) {
-                scene.remove(preDepth);
-                const pMats = Array.isArray(preDepth.material) ? preDepth.material : [preDepth.material];
-                for (const m of pMats) m.dispose();
-            }
-            meshes.clear();
-            outlines.clear();
-            extraPasses.clear();
-            preDepths.clear();
-            eyeClearHairMats.clear();
-            hairOutlineMats.clear();
-            bones?.dispose();centerMark.geometry.dispose();centerMark.material.dispose();
-            floorGeo.dispose();
-            stageDisposed = true;
-            studioStage?.dispose();
-            floorMat.dispose();
-            floorLightTex.dispose();
-            floorDarkTex.dispose();
-            shadowPlaneGeo.dispose();
-            shadowPlaneMat.dispose();
-            shadowGeo.dispose();
-            shadowMat.dispose();
-            shadowTex.dispose();
-            audio.dispose();particles?.dispose();motion?.dispose();studioCam.dispose();
-            controls.dispose();
-            renderer.dispose();
-            mount.removeChild(renderer.domElement);
-            stateRef.current = null;
-        };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
-
-    // Rebuild meshes + outline hulls + extra material passes when part list changes.
-    useEffect(() => {
+    onReady({
+      renderer,
+      getVisiblePartNames: () => Array.from(stateRef.current?.meshes ?? [])
+        .filter(([, mesh]) => mesh.visible)
+        .map(([name]) => name),
+      setPartVisible: (name, visible) => {
         const st = stateRef.current;
-        if (!st) return;
-        for (const mesh of st.meshes.values()) st.scene.remove(mesh);
-        for (const outline of st.outlines.values()) {
-            st.scene.remove(outline);
+        if (!st) {
+          return;
+        }
+        st.partVisibility.set(name, visible);
+        const mesh = st.meshes.get(name);
+        if (mesh) {
+          mesh.visible = visible;
+        }
+        const outline = st.outlines.get(name);
+        if (outline) {
+          outline.visible = visible && st.shading.outlineEnabled;
+        }
+        const extras = st.extraPasses.get(name);
+        if (extras) {
+          for (const extra of extras) {
+            extra.visible = visible;
+          }
+        }
+        const preDepth = st.preDepths.get(name);
+        if (preDepth) {
+          preDepth.visible = visible;
+        }
+      },
+      setMorphInfluence: (name, value, partName) => {
+        const st = stateRef.current;
+        if (!st) {
+          return;
+        }
+        for (const [part, mesh] of st.meshes) {
+          if (partName !== undefined && part !== partName) {
+            continue;
+          }
+          const idx = mesh.morphTargetDictionary?.[name];
+          if (idx !== undefined && mesh.morphTargetInfluences) {
+            mesh.morphTargetInfluences[idx] = value;
+          }
+        }
+      },
+      resetMorphs: () => {
+        const st = stateRef.current;
+        if (!st) {
+          return;
+        }
+        for (const mesh of st.meshes.values()) {
+          if (mesh.morphTargetInfluences) {
+            mesh.morphTargetInfluences.fill(0);
+          }
+        }
+      },
+      setShadingConfig: (cfg) => {
+        const st = stateRef.current;
+        if (!st) {
+          return;
+        }
+        st.shading = { ...cfg };
+        for (const [partName, mesh] of st.meshes) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const mat of mats) {
+            applyShadingConfig(mat, cfg);
+          }
+          const partVis = st.partVisibility.get(partName) ?? mesh.visible;
+          const outline = st.outlines.get(partName);
+          if (outline) {
+            outline.visible = partVis && cfg.outlineEnabled;
             const oMats = Array.isArray(outline.material) ? outline.material : [outline.material];
-            for (const m of oMats) m.dispose();
+            for (const mat of oMats) {
+              applyShadingConfig(mat, cfg);
+            }
+          }
+          const extras = st.extraPasses.get(partName);
+          if (extras) {
+            for (const extra of extras) {
+              extra.visible = partVis;
+              const eMats = Array.isArray(extra.material) ? extra.material : [extra.material];
+              for (const mat of eMats) {
+                applyShadingConfig(mat, cfg);
+              }
+            }
+          }
         }
-        for (const extras of st.extraPasses.values()) {
-            for (const extra of extras) st.scene.remove(extra);
+        applyEyeThroughHairState(st.eyeClearHairMats, st.hairOutlineMats, cfg.eyeThroughHair);
+      },
+      setStageOptions: (opts) => {
+        const st = stateRef.current;
+        if (!st) {
+          return;
         }
-        for (const preDepth of st.preDepths.values()) {
-            st.scene.remove(preDepth);
-            const pMats = Array.isArray(preDepth.material) ? preDepth.material : [preDepth.material];
-            for (const m of pMats) m.dispose();
+        st.stage = { ...opts };
+        syncStudio(opts);
+        (st.floorMesh.material as THREE.MeshBasicMaterial).map = opts.studioLight
+          ? st.floorLightTex
+          : st.floorDarkTex;
+        (st.floorMesh.material as THREE.MeshBasicMaterial).needsUpdate = true;
+        st.shadowLight.castShadow = opts.shadows ?? true;
+        syncHelpers();
+        st.shadowMesh.visible = opts.showGroundShadow;
+        st.shadowPlane.visible = opts.showGroundShadow;
+        st.grid.visible = opts.showGrid;
+      },
+      setFov: (fov) => {
+        const st = stateRef.current;
+        if (!st) {
+          return;
         }
-        st.meshes.clear();
-        st.outlines.clear();
-        st.extraPasses.clear();
-        st.preDepths.clear();
-        st.eyeClearHairMats.clear();
-        st.hairOutlineMats.clear();
-        st.partVisibility.clear();
+        st.camera.fov = THREE.MathUtils.clamp(fov, 10, 80);
+        st.camera.updateProjectionMatrix();
+      },
+      setCameraLocked: (locked) => {
+        const st = stateRef.current;
+        if (st) {
+          studioCam.setLocked(locked);
+        }
+      },
+      setDecorVisibility: (props, effects, emitters) => { showProps = props; showEffects = effects; showParticles = emitters; },
+      setAudio: (muted, language, volume) => audio.configure(muted, language, volume),
+      setParticles: (rootId, specs) => {
+        particles?.dispose();
+        particles = null;
+        const root = stateRef.current?.skeletonRootRef;
+        if (root && specs.length) {
+          particles = new PotentialParticles(root, rootId, specs);
+        }
+      },
+      setOrthographic: value => studioCam.setProjection(value),
+      setUseCameraTracks: value => {
+        cameraTracks = value;
+        if (value) {
+          studioCam.beginCue();
+        }
+      },
+      setResolution: scale => { renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * scale); resize(); },
+      playProgram: program => {
+        const st = stateRef.current;
+        if (!st?.skeletonRootRef) {
+          return;
+        }
+        const speed = motion?.speed ?? animator.getPlaybackState().timeScale;
+        motion?.dispose();
+        animator.stop();
+        companionMixer?.stopAllAction();
+        companionMixer = null;
+        companionAction = null;
+        motion = new MotionPlayer(program, st.skeletonRootRef, st.companionSkeletonRootRef);
+        motion.speed = speed;
+        lastFacePart = -1;
+        motion.seek(0);
+        studioCam.beginCue();
+        onPlaybackRef.current?.(motion.state());
+      },
+      setTurntable: (enabled, speed = 0.6) => studioCam.setTurntable(enabled, speed),
+      setCameraFrozen: value => studioCam.setFrozen(value),
+      setCameraPreset: (preset, smooth = true) => applyPreset(preset, smooth),
+      fitView: () => applyPreset('portrait', true),
+      screenshot: (backgroundCss, scale = 1) => {
+        const st = stateRef.current;
+        if (!st) {
+          return null;
+        }
+        const origDpr = st.renderer.getPixelRatio();
+        const width = mount.clientWidth || 1;
+        const height = mount.clientHeight || 1;
+        try {
+          if (scale > 1) {
+            st.renderer.setPixelRatio(Math.min(origDpr * scale, 4));
+            st.renderer.setSize(width, height, false);
+          }
+          st.renderer.render(st.scene, studioCam.active);
+          const glCanvas = st.renderer.domElement;
+          if (!backgroundCss) {
+            return glCanvas.toDataURL('image/png');
+          }
+          const out = document.createElement('canvas');
+          out.width = glCanvas.width;
+          out.height = glCanvas.height;
+          const ctx = out.getContext('2d');
+          if (!ctx) {
+            return glCanvas.toDataURL('image/png');
+          }
+          ctx.fillStyle = captureBackdrop(ctx, backgroundCss, out.height);
+          ctx.fillRect(0, 0, out.width, out.height);
+          ctx.drawImage(glCanvas, 0, 0);
+          return out.toDataURL('image/png');
+        } catch {
+          return null;
+        } finally {
+          if (scale > 1) {
+            st.renderer.setPixelRatio(origDpr);
+            st.renderer.setSize(width, height, false);
+          }
+        }
+      },
+      playClip: (clip, loop, frameOpening) => {
+        const st = stateRef.current;
+        if (!st) {
+          return;
+        }
+        const rootBone = st.skeletonRootRef ?? st.scene;
+        animator.attach(rootBone);
+        animator.play(clip, loop);
+        if (frameOpening && st.controls.enabled) {
+          animator.seek(0);
+          st.framePortrait();
+        }
+        onPlaybackRef.current?.(animator.getPlaybackState());
+      },
+      stopClip: () => {
+        motion?.dispose();
+        motion = null;
+        audio.stop();
+        studioCam.beginCue();
+        animator.stop();
+        onPlaybackRef.current?.(animator.getPlaybackState());
+      },
+      togglePause: () => {
+        if (motion) {
+          if (motion.paused && motion.time >= motion.duration) {
+            motion.seek(0);
+          }
+          motion.paused = !motion.paused;
+          onPlaybackRef.current?.(motion.state());
+          return !motion.paused;
+        }
+        const playing = animator.togglePause();
+        onPlaybackRef.current?.(animator.getPlaybackState());
+        return playing;
+      },
+      setPaused: (paused: boolean) => {
+        if (motion) {
+          motion.paused = paused;
+          onPlaybackRef.current?.(motion.state());
+          return;
+        }
+        const st = animator.getPlaybackState();
+        if (st.active && st.paused !== paused) {
+          animator.togglePause();
+        }
+        onPlaybackRef.current?.(animator.getPlaybackState());
+      },
+      stepFrame: direction => {
+        motion?.stepFrame(direction);
+        if (motion) {
+          onPlaybackRef.current?.(motion.state());
+        }
+      },
+      seekClip: (seconds) => {
+        if (motion) {
+          motion.seekVisible(seconds);
+          onPlaybackRef.current?.(motion.state());
+          return;
+        }
+        animator.seek(seconds);
+        onPlaybackRef.current?.(animator.getPlaybackState());
+      },
+      setTimeScale: (scale) => {
+        if (motion) {
+          motion.speed = scale;
+          onPlaybackRef.current?.(motion.state());
+          return;
+        }
+        animator.setTimeScale(scale);
+        onPlaybackRef.current?.(animator.getPlaybackState());
+      },
+      setLoop: (loop) => {
+        if (motion) {
+          motion.loop = loop;
+          onPlaybackRef.current?.(motion.state());
+          return;
+        }
+        animator.setLoop(loop);
+        onPlaybackRef.current?.(animator.getPlaybackState());
+      },
+      setFaceRigData: (data) => {
+        const st = stateRef.current;
+        if (!st) {
+          return 0;
+        }
         st.faceRig?.dispose();
         st.faceRig = null;
-        if (st.skeletonRoots) for (const root of st.skeletonRoots) root.removeFromParent();
-        st.skeletonRootRef?.removeFromParent();
-        st.companionSkeletonRootRef?.removeFromParent();
-        st.skeletonRoots = new Set();
-        st.skeletonRootRef = undefined;
-        st.companionSkeletonRootRef = undefined;
-        st.faceAxes = null;
-        const addedSkeletonRoots = new Set<THREE.Bone>();
-        const catalogRoots = new Set<THREE.Object3D>();
-        const hasHairtPass = parts.some((p) => {
-            const all = [...(p.materials ?? []), ...(p.extraPassMaterials ?? [])];
-            return all.some((m) => m.userData?.role === 'hairt');
+        st.faceRigData = data;
+        if (data && st.skeletonRootRef) {
+          st.faceRig = new FaceExpressionRig(data, st.skeletonRootRef);
+          return st.faceRig.matchedBoneCount;
+        }
+        return 0;
+      },
+      setExpression: (name) => {
+        stateRef.current?.faceRig?.setPickedExpression(name);
+        motion?.refreshPose();
+      },
+      setAutoBlink: (enabled) => {
+        stateRef.current?.faceRig?.setAutoBlink(enabled);
+      },
+      setFollowClipFace: (enabled) => {
+        stateRef.current?.faceRig?.setFollowClipFace(enabled);
+        motion?.refreshPose();
+      },
+      setClipFaceAnim: (animName) => {
+        stateRef.current?.faceRig?.setClipFaceAnim(animName);
+      },
+      setCompanionClip: (clip, loop = true) => {
+        const st = stateRef.current;
+        companionMixer?.stopAllAction();
+        companionMixer = null;
+        companionAction = null;
+        companionLoop = loop;
+        const companionRoot = st?.companionSkeletonRootRef;
+        if (!st || !clip || !companionRoot) {
+          return;
+        }
+        // Companion packages have their own skeleton root. Warfarin clips
+        // also contain a `Root` node, but that transform is identity for
+        // the ability-entity rigs and is filtered defensively.
+        const tracks = clip.tracks.filter((track) => !track.name.startsWith('Root.'));
+        if (!tracks.length) {
+          return;
+        }
+        const branchClip = new THREE.AnimationClip(`${clip.name}:companion`, clip.duration, tracks);
+        companionMixer = new THREE.AnimationMixer(companionRoot);
+        companionAction = companionMixer.clipAction(branchClip);
+        companionAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+        companionAction.clampWhenFinished = true;
+        companionAction.play();
+      },
+    });
+
+    return () => {
+      cancelAnimationFrame(raf);
+      softDepth.dispose();
+      renderer.domElement.removeEventListener('webglcontextlost', resetTiming);
+      resetTiming();
+      observer.disconnect();
+      animator.stop();
+      stateRef.current?.faceRig?.dispose();
+      for (const mesh of meshes.values()) {
+        scene.remove(mesh);
+      }
+      for (const outline of outlines.values()) {
+        scene.remove(outline);
+      }
+      for (const extras of extraPasses.values()) {
+        for (const extra of extras) {
+          scene.remove(extra);
+        }
+      }
+      for (const preDepth of preDepths.values()) {
+        scene.remove(preDepth);
+        const pMats = Array.isArray(preDepth.material) ? preDepth.material : [preDepth.material];
+        for (const m of pMats) {
+          m.dispose();
+        }
+      }
+      meshes.clear();
+      outlines.clear();
+      extraPasses.clear();
+      preDepths.clear();
+      eyeClearHairMats.clear();
+      hairOutlineMats.clear();
+      bones?.dispose();
+      centerMark.geometry.dispose();
+      centerMark.material.dispose();
+      floorGeo.dispose();
+      stageDisposed = true;
+      studioStage?.dispose();
+      floorMat.dispose();
+      floorLightTex.dispose();
+      floorDarkTex.dispose();
+      shadowPlaneGeo.dispose();
+      shadowPlaneMat.dispose();
+      shadowGeo.dispose();
+      shadowMat.dispose();
+      shadowTex.dispose();
+      audio.dispose();
+      particles?.dispose();
+      motion?.dispose();
+      studioCam.dispose();
+      controls.dispose();
+      renderer.dispose();
+      mount.removeChild(renderer.domElement);
+      stateRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Rebuild meshes + outline hulls + extra material passes when part list changes.
+  useEffect(() => {
+    const st = stateRef.current;
+    if (!st) {
+      return;
+    }
+    for (const mesh of st.meshes.values()) {
+      st.scene.remove(mesh);
+    }
+    for (const outline of st.outlines.values()) {
+      st.scene.remove(outline);
+      const oMats = Array.isArray(outline.material) ? outline.material : [outline.material];
+      for (const m of oMats) {
+        m.dispose();
+      }
+    }
+    for (const extras of st.extraPasses.values()) {
+      for (const extra of extras) {
+        st.scene.remove(extra);
+      }
+    }
+    for (const preDepth of st.preDepths.values()) {
+      st.scene.remove(preDepth);
+      const pMats = Array.isArray(preDepth.material) ? preDepth.material : [preDepth.material];
+      for (const m of pMats) {
+        m.dispose();
+      }
+    }
+    st.meshes.clear();
+    st.outlines.clear();
+    st.extraPasses.clear();
+    st.preDepths.clear();
+    st.eyeClearHairMats.clear();
+    st.hairOutlineMats.clear();
+    st.partVisibility.clear();
+    st.faceRig?.dispose();
+    st.faceRig = null;
+    if (st.skeletonRoots) {
+      for (const root of st.skeletonRoots) {
+        root.removeFromParent();
+      }
+    }
+    st.skeletonRootRef?.removeFromParent();
+    st.companionSkeletonRootRef?.removeFromParent();
+    st.skeletonRoots = new Set();
+    st.skeletonRootRef = undefined;
+    st.companionSkeletonRootRef = undefined;
+    st.faceAxes = null;
+    const addedSkeletonRoots = new Set<THREE.Bone>();
+    const catalogRoots = new Set<THREE.Object3D>();
+    const hasHairtPass = parts.some((p) => {
+      const all = [...(p.materials ?? []), ...(p.extraPassMaterials ?? [])];
+      return all.some((m) => m.userData?.role === 'hairt');
+    });
+
+    for (const part of parts) {
+      if (part.catalogMesh) {
+        const mesh = part.catalogMesh;
+        let root: THREE.Object3D = mesh;
+        while (root.parent && root.parent !== st.scene) {
+          root = root.parent;
+        }
+        if (!catalogRoots.has(root)) {
+          st.scene.add(root);
+          catalogRoots.add(root);
+        }
+        st.meshes.set(part.name, mesh);
+        st.partVisibility.set(part.name, mesh.visible);
+        continue;
+      }
+      const partMats = part.materials ?? materials;
+      // Align opaque stencil writes with Endfield/Warfarin bit layout:
+      //   bit 0 (1): _DrawUnderBrow, bit 1 (2): hair, bit 2 (4): character,
+      //   bit 4 (16): eye/brow (PreZStencilRef=52), bit 5 (32): actor.
+      // Opaque hair preserves bit 16 and stencils itself out where eyes/brows
+      // are visible, letting the transparent hairt pass (LessDepth) blend front
+      // bangs over them using the hair diffuse alpha channel.
+      for (const material of partMats) {
+        if (material.transparent || material.userData?.isOverlay) {
+          continue;
+        }
+        const role = material.userData?.role;
+        const baseRef = STENCIL_ACTOR | STENCIL_CHAR;
+        let stencilRef = baseRef;
+        let writeMask = STENCIL_ALL;
+        if (role === 'eye' || role === 'brow') {
+          stencilRef = Number(material.userData?.preZStencilRef ?? (baseRef | STENCIL_EYE));
+        } else if (role === 'hair') {
+          stencilRef = baseRef | STENCIL_HAIR | (material.userData?.drawUnderBrow ? STENCIL_UNDER_BROW : 0);
+          writeMask = STENCIL_ALL & ~STENCIL_EYE;
+        } else if (role === 'cloth' || role === 'fur') {
+          stencilRef = Number(material.userData?.preZStencilRef ?? baseRef);
+        }
+        material.stencilWrite = true;
+        material.stencilFunc = THREE.AlwaysStencilFunc;
+        material.stencilFuncMask = 0xff;
+        material.stencilRef = stencilRef;
+        material.stencilWriteMask = writeMask;
+        material.stencilFail = THREE.KeepStencilOp;
+        material.stencilZFail = THREE.KeepStencilOp;
+        material.stencilZPass = THREE.ReplaceStencilOp;
+
+        const explicitHairRef = material.userData?.hairStencilRef as number | undefined;
+        const isEyeClearHair =
+          role === 'hair' &&
+          hasHairtPass &&
+          material.userData?.drawUnderBrow !== false &&
+          (explicitHairRef !== undefined ? (explicitHairRef & STENCIL_EYE) === 0 : true);
+        if (isEyeClearHair) {
+          st.eyeClearHairMats.add(material);
+        }
+      }
+      let mesh: THREE.Mesh;
+      if (part.skeleton) {
+        const skinned = new THREE.SkinnedMesh(part.geometry, partMats);
+        const root = part.skeletonRoot;
+        if (root && !addedSkeletonRoots.has(root)) {
+          if (root.parent) {
+            root.parent.remove(root);
+          }
+          st.scene.add(root);
+          addedSkeletonRoots.add(root);
+          st.skeletonRoots?.add(root);
+          if ((part.packageIndex ?? 0) === 0) {
+            st.skeletonRootRef ??= root;
+          } else {
+            st.companionSkeletonRootRef ??= root;
+          }
+        }
+        skinned.bind(part.skeleton, new THREE.Matrix4());
+        mesh = skinned;
+      } else {
+        mesh = new THREE.Mesh(part.geometry, partMats);
+      }
+      if (part.morphNames?.length) {
+        mesh.morphTargetDictionary = Object.fromEntries(part.morphNames.map((n, idx) => [n, idx]));
+        mesh.morphTargetInfluences = new Array(part.morphNames.length).fill(0);
+      }
+      for (const mat of partMats) {
+        applyShadingConfig(mat, st.shading);
+      }
+      const primaryMat = partMats[0];
+      const initialVisible = part.defaultVisible !== false;
+      mesh.castShadow = !primaryMat?.userData?.noCast;
+      // Prop programs render outside the character shadow pass. The Ardelia
+      // sheep has the same 21,303 indices in both the reference draw and EFF.
+      mesh.receiveShadow = !part.packageIndex && primaryMat?.userData?.role !== 'brow';
+      const primaryRole = primaryMat?.userData?.role;
+      if (primaryMat?.userData?.isOverlay) {
+        mesh.renderOrder = Number(primaryMat.userData.renderQueue ?? 2900);
+      } else if (primaryRole === 'hairt') {
+        mesh.renderOrder = 3000 + Number(primaryMat?.userData?.transparentSortPriority ?? -15);
+      } else if (primaryMat?.transparent) {
+        mesh.renderOrder = 3000 + Number(primaryMat?.userData?.transparentSortPriority ?? 0);
+      } else if (primaryRole === 'hair') {
+        // Opaque hair must render after face/brow/iris (2000) so it reads eye/brow stencil bit 16.
+        mesh.renderOrder = 2000 + Math.max(15, Number(primaryMat?.userData?.queueOffset ?? 15));
+      } else {
+        mesh.renderOrder = 2000 + Number(primaryMat?.userData?.queueOffset ?? 0);
+      }
+      mesh.name = part.name;
+      // The per-mesh bind sphere can sit below the camera after an overview
+      // or prop clip moves the rig. All passes must use the same visibility.
+      mesh.frustumCulled = !part.skeleton;
+      mesh.userData.packageIndex = part.packageIndex ?? 0;
+      mesh.visible = initialVisible;
+      st.scene.add(mesh);
+      st.meshes.set(part.name, mesh);
+      st.partVisibility.set(part.name, initialVisible);
+
+      // Optional depth pre-pass for shadow overlays with _EnablePreDepthPass=1 (e.g. hairshadow).
+      if (primaryMat?.userData?.isOverlay && primaryMat.userData.enablePreDepthPass && part.skeleton) {
+        const preDepthMat = new THREE.MeshBasicMaterial({
+          colorWrite: false,
+          depthWrite: true,
+          depthTest: true,
+          transparent: true,
+          side: THREE.FrontSide,
+          polygonOffset: primaryMat.polygonOffset,
+          polygonOffsetFactor: primaryMat.polygonOffsetFactor,
+          polygonOffsetUnits: primaryMat.polygonOffsetUnits,
+          stencilWrite: true,
+          stencilFunc: THREE.EqualStencilFunc,
+          stencilRef: primaryMat.stencilRef,
+          stencilFuncMask: STENCIL_CHAR | STENCIL_EYE,
+          stencilWriteMask: 0,
         });
-
-        for (const part of parts) {
-            if (part.catalogMesh) {
-                const mesh = part.catalogMesh;
-                let root: THREE.Object3D = mesh;
-                while (root.parent && root.parent !== st.scene) root = root.parent;
-                if (!catalogRoots.has(root)) {st.scene.add(root); catalogRoots.add(root);}
-                st.meshes.set(part.name, mesh);
-                st.partVisibility.set(part.name, mesh.visible);
-                continue;
-            }
-            const partMats = part.materials ?? materials;
-            // Align opaque stencil writes with Endfield/Warfarin bit layout:
-            //   bit 0 (1): _DrawUnderBrow, bit 1 (2): hair, bit 2 (4): character,
-            //   bit 4 (16): eye/brow (PreZStencilRef=52), bit 5 (32): actor.
-            // Opaque hair preserves bit 16 and stencils itself out where eyes/brows
-            // are visible, letting the transparent hairt pass (LessDepth) blend front
-            // bangs over them using the hair diffuse alpha channel.
-            for (const material of partMats) {
-                if (material.transparent || material.userData?.isOverlay) continue;
-                const role = material.userData?.role;
-                const baseRef = STENCIL_ACTOR | STENCIL_CHAR;
-                let stencilRef = baseRef;
-                let writeMask = STENCIL_ALL;
-                if (role === 'eye' || role === 'brow') {
-                    stencilRef = Number(material.userData?.preZStencilRef ?? (baseRef | STENCIL_EYE));
-                } else if (role === 'hair') {
-                    stencilRef = baseRef | STENCIL_HAIR | (material.userData?.drawUnderBrow ? STENCIL_UNDER_BROW : 0);
-                    writeMask = STENCIL_ALL & ~STENCIL_EYE;
-                } else if (role === 'cloth' || role === 'fur') {
-                    stencilRef = Number(material.userData?.preZStencilRef ?? baseRef);
-                }
-                material.stencilWrite = true;
-                material.stencilFunc = THREE.AlwaysStencilFunc;
-                material.stencilFuncMask = 0xff;
-                material.stencilRef = stencilRef;
-                material.stencilWriteMask = writeMask;
-                material.stencilFail = THREE.KeepStencilOp;
-                material.stencilZFail = THREE.KeepStencilOp;
-                material.stencilZPass = THREE.ReplaceStencilOp;
-
-                const explicitHairRef = material.userData?.hairStencilRef as number | undefined;
-                const isEyeClearHair =
-                    role === 'hair' &&
-                    hasHairtPass &&
-                    material.userData?.drawUnderBrow !== false &&
-                    (explicitHairRef !== undefined ? (explicitHairRef & STENCIL_EYE) === 0 : true);
-                if (isEyeClearHair) {
-                    st.eyeClearHairMats.add(material);
-                }
-            }
-            let mesh: THREE.Mesh;
-            if (part.skeleton) {
-                const skinned = new THREE.SkinnedMesh(part.geometry, partMats);
-                const root = part.skeletonRoot;
-                if (root && !addedSkeletonRoots.has(root)) {
-                    if (root.parent) root.parent.remove(root);
-                    st.scene.add(root);
-                    addedSkeletonRoots.add(root);
-                    st.skeletonRoots?.add(root);
-                    if ((part.packageIndex ?? 0) === 0) {
-                        st.skeletonRootRef ??= root;
-                    } else {
-                        st.companionSkeletonRootRef ??= root;
-                    }
-                }
-                skinned.bind(part.skeleton, new THREE.Matrix4());
-                mesh = skinned;
-            } else {
-                mesh = new THREE.Mesh(part.geometry, partMats);
-            }
-            if (part.morphNames?.length) {
-                mesh.morphTargetDictionary = Object.fromEntries(part.morphNames.map((n, idx) => [n, idx]));
-                mesh.morphTargetInfluences = new Array(part.morphNames.length).fill(0);
-            }
-            for (const mat of partMats) applyShadingConfig(mat, st.shading);
-            const primaryMat = partMats[0];
-            const initialVisible = part.defaultVisible !== false;
-            mesh.castShadow = !primaryMat?.userData?.noCast;
-            // Prop programs render outside the character shadow pass. The Ardelia
-            // sheep has the same 21,303 indices in both the reference draw and EFF.
-            mesh.receiveShadow = !part.packageIndex && primaryMat?.userData?.role !== 'brow';
-            const primaryRole = primaryMat?.userData?.role;
-            if (primaryMat?.userData?.isOverlay) {
-                mesh.renderOrder = Number(primaryMat.userData.renderQueue ?? 2900);
-            } else if (primaryRole === 'hairt') {
-                mesh.renderOrder = 3000 + Number(primaryMat?.userData?.transparentSortPriority ?? -15);
-            } else if (primaryMat?.transparent) {
-                mesh.renderOrder = 3000 + Number(primaryMat?.userData?.transparentSortPriority ?? 0);
-            } else if (primaryRole === 'hair') {
-                // Opaque hair must render after face/brow/iris (2000) so it reads eye/brow stencil bit 16.
-                mesh.renderOrder = 2000 + Math.max(15, Number(primaryMat?.userData?.queueOffset ?? 15));
-            } else {
-                mesh.renderOrder = 2000 + Number(primaryMat?.userData?.queueOffset ?? 0);
-            }
-            mesh.name = part.name;
-            // The per-mesh bind sphere can sit below the camera after an overview
-            // or prop clip moves the rig. All passes must use the same visibility.
-            mesh.frustumCulled = !part.skeleton;
-            mesh.userData.packageIndex = part.packageIndex ?? 0;
-            mesh.visible = initialVisible;
-            st.scene.add(mesh);
-            st.meshes.set(part.name, mesh);
-            st.partVisibility.set(part.name, initialVisible);
-
-            // Optional depth pre-pass for shadow overlays with _EnablePreDepthPass=1 (e.g. hairshadow).
-            if (primaryMat?.userData?.isOverlay && primaryMat.userData.enablePreDepthPass && part.skeleton) {
-                const preDepthMat = new THREE.MeshBasicMaterial({
-                    colorWrite: false,
-                    depthWrite: true,
-                    depthTest: true,
-                    transparent: true,
-                    side: THREE.FrontSide,
-                    polygonOffset: primaryMat.polygonOffset,
-                    polygonOffsetFactor: primaryMat.polygonOffsetFactor,
-                    polygonOffsetUnits: primaryMat.polygonOffsetUnits,
-                    stencilWrite: true,
-                    stencilFunc: THREE.EqualStencilFunc,
-                    stencilRef: primaryMat.stencilRef,
-                    stencilFuncMask: STENCIL_CHAR | STENCIL_EYE,
-                    stencilWriteMask: 0,
-                });
-                primaryMat.polygonOffsetUnits -= 4;
-                const preDepthMesh = new THREE.SkinnedMesh(part.geometry, preDepthMat);
-                preDepthMesh.bind(part.skeleton, new THREE.Matrix4());
-                if (mesh.morphTargetInfluences) {
-                    preDepthMesh.morphTargetDictionary = mesh.morphTargetDictionary;
-                    preDepthMesh.morphTargetInfluences = mesh.morphTargetInfluences;
-                }
-                preDepthMesh.renderOrder = mesh.renderOrder - 0.001;
-                preDepthMesh.frustumCulled = mesh.frustumCulled;
-                preDepthMesh.name = `${part.name}__predepth`;
-                preDepthMesh.visible = initialVisible;
-                st.scene.add(preDepthMesh);
-                st.preDepths.set(part.name, preDepthMesh);
-            }
-
-            // Outline hull: skip hairt / eye / brow / shadow-overlay / noCast parts
-            const skipOutline = Boolean(primaryMat?.userData?.noCast || primaryMat?.userData?.isOverlay);
-            if (!skipOutline) {
-                const outlineMats = partMats.map((m) => {
-                    const om = createEffOutlineMaterial({
-                        diffuse: (m.userData?.diffuse as THREE.Texture | null) ?? null,
-                        diffuseSrgb: m.userData?.diffuseSrgb !== false,
-                        ramp: (m.userData?.ramp as THREE.Texture | null) ?? null,
-                        outlineMask: (m.userData?.outlineMask as THREE.Texture | null) ?? null,
-                        alphaCutoff: Number(m.userData?.alphaCutoff ?? 0),
-                        role: m.userData?.role,
-                        lighting: m.userData?.lighting as EffLighting | undefined,
-                        width: st.shading.outlineWidth,
-                        brightness: st.shading.outlineBrightness,
-                        widthScale: Number(m.userData?.outlineWidthScale ?? 1.0),
-                        brightnessScale: Number(m.userData?.outlineBrightnessScale ?? 1.0),
-                        saturation: Number(m.userData?.outlineSaturation ?? 1.2),
-                    });
-                    if (m.userData?.role === 'hair') {
-                        om.depthFunc = THREE.LessDepth;
-                        if (hasHairtPass && m.userData?.drawUnderBrow !== false) {
-                            st.hairOutlineMats.add(om);
-                        }
-                    }
-                    return om;
-                });
-                outlineMats.forEach((om) => applyShadingConfig(om, st.shading));
-                let outlineMesh: THREE.Mesh;
-                if (part.skeleton) {
-                    const skinnedOutline = new THREE.SkinnedMesh(part.geometry, outlineMats);
-                    skinnedOutline.bind(part.skeleton, new THREE.Matrix4());
-                    outlineMesh = skinnedOutline;
-                } else {
-                    outlineMesh = new THREE.Mesh(part.geometry, outlineMats);
-                }
-                if (mesh.morphTargetInfluences) {
-                    outlineMesh.morphTargetDictionary = mesh.morphTargetDictionary;
-                    outlineMesh.morphTargetInfluences = mesh.morphTargetInfluences;
-                }
-                outlineMesh.frustumCulled = mesh.frustumCulled;
-                outlineMesh.renderOrder = mesh.renderOrder;
-                outlineMesh.name = `${part.name}__outline`;
-                outlineMesh.visible = initialVisible && st.shading.outlineEnabled;
-                st.scene.add(outlineMesh);
-                st.outlines.set(part.name, outlineMesh);
-            }
-
-            // Extra Unity multi-material passes over the same geometry (e.g. transparent hairt_01
-            // drawn with LessDepth over the stencil-cleared eye/brow regions of opaque hair_01).
-            if (part.extraPassMaterials?.length) {
-                const extraMeshes: THREE.Mesh[] = [];
-                part.extraPassMaterials.forEach((extraMat, passIdx) => {
-                    applyShadingConfig(extraMat, st.shading);
-                    let extraMesh: THREE.Mesh;
-                    if (part.skeleton) {
-                        const skinnedExtra = new THREE.SkinnedMesh(part.geometry, extraMat);
-                        skinnedExtra.bind(part.skeleton, new THREE.Matrix4());
-                        extraMesh = skinnedExtra;
-                    } else {
-                        extraMesh = new THREE.Mesh(part.geometry, extraMat);
-                    }
-                    if (mesh.morphTargetInfluences) {
-                        extraMesh.morphTargetDictionary = mesh.morphTargetDictionary;
-                        extraMesh.morphTargetInfluences = mesh.morphTargetInfluences;
-                    }
-                    extraMesh.castShadow = false;
-                    extraMesh.receiveShadow = !part.packageIndex;
-                    extraMesh.frustumCulled = mesh.frustumCulled;
-                    const extraRole = extraMat.userData?.role;
-                    extraMesh.renderOrder = extraRole === 'hairt'
-                        ? 3000 + Number(extraMat.userData?.transparentSortPriority ?? -15)
-                        : 3000 + Number(extraMat.userData?.transparentSortPriority ?? 0);
-                    extraMesh.name = `${part.name}__pass${passIdx + 1}`;
-                    extraMesh.visible = initialVisible;
-                    st.scene.add(extraMesh);
-                    extraMeshes.push(extraMesh);
-                });
-                st.extraPasses.set(part.name, extraMeshes);
-            }
+        primaryMat.polygonOffsetUnits -= 4;
+        const preDepthMesh = new THREE.SkinnedMesh(part.geometry, preDepthMat);
+        preDepthMesh.bind(part.skeleton, new THREE.Matrix4());
+        if (mesh.morphTargetInfluences) {
+          preDepthMesh.morphTargetDictionary = mesh.morphTargetDictionary;
+          preDepthMesh.morphTargetInfluences = mesh.morphTargetInfluences;
         }
-        applyEyeThroughHairState(st.eyeClearHairMats, st.hairOutlineMats, st.shading.eyeThroughHair);
-        const facePart = parts.find((part) => {
-            const mats = part.materials ?? materials;
-            return mats.some((mat) => mat.userData?.role === 'face') && part.skeleton;
+        preDepthMesh.renderOrder = mesh.renderOrder - 0.001;
+        preDepthMesh.frustumCulled = mesh.frustumCulled;
+        preDepthMesh.name = `${part.name}__predepth`;
+        preDepthMesh.visible = initialVisible;
+        st.scene.add(preDepthMesh);
+        st.preDepths.set(part.name, preDepthMesh);
+      }
+
+      // Outline hull: skip hairt / eye / brow / shadow-overlay / noCast parts
+      const skipOutline = Boolean(primaryMat?.userData?.noCast || primaryMat?.userData?.isOverlay);
+      if (!skipOutline) {
+        const outlineMats = partMats.map((m) => {
+          const om = createEffOutlineMaterial({
+            diffuse: (m.userData?.diffuse as THREE.Texture | null) ?? null,
+            diffuseSrgb: m.userData?.diffuseSrgb !== false,
+            ramp: (m.userData?.ramp as THREE.Texture | null) ?? null,
+            outlineMask: (m.userData?.outlineMask as THREE.Texture | null) ?? null,
+            alphaCutoff: Number(m.userData?.alphaCutoff ?? 0),
+            role: m.userData?.role,
+            lighting: m.userData?.lighting as EffLighting | undefined,
+            width: st.shading.outlineWidth,
+            brightness: st.shading.outlineBrightness,
+            widthScale: Number(m.userData?.outlineWidthScale ?? 1.0),
+            brightnessScale: Number(m.userData?.outlineBrightnessScale ?? 1.0),
+            saturation: Number(m.userData?.outlineSaturation ?? 1.2),
+          });
+          if (m.userData?.role === 'hair') {
+            om.depthFunc = THREE.LessDepth;
+            if (hasHairtPass && m.userData?.drawUnderBrow !== false) {
+              st.hairOutlineMats.add(om);
+            }
+          }
+          return om;
         });
-        if (facePart?.skeleton) {
-            const measured = measureEfmiFaceAxes(facePart.geometry);
-            const head = facePart.skeleton.bones.find((bone) => /head/i.test(bone.name));
-            if (measured && head) {
-                head.updateWorldMatrix(true, false);
-                st.faceAxes = {
-                    bone: head,
-                    restInverse: head.matrixWorld.clone().invert(),
-                    forward0: measured.forward.clone().normalize(),
-                    right0: measured.right.clone().normalize(),
-                    forward: measured.forward.clone().normalize(),
-                    right: measured.right.clone().normalize(),
-                    delta: new THREE.Matrix4(),
-                };
-            }
+        outlineMats.forEach((om) => applyShadingConfig(om, st.shading));
+        let outlineMesh: THREE.Mesh;
+        if (part.skeleton) {
+          const skinnedOutline = new THREE.SkinnedMesh(part.geometry, outlineMats);
+          skinnedOutline.bind(part.skeleton, new THREE.Matrix4());
+          outlineMesh = skinnedOutline;
+        } else {
+          outlineMesh = new THREE.Mesh(part.geometry, outlineMats);
         }
+        if (mesh.morphTargetInfluences) {
+          outlineMesh.morphTargetDictionary = mesh.morphTargetDictionary;
+          outlineMesh.morphTargetInfluences = mesh.morphTargetInfluences;
+        }
+        outlineMesh.frustumCulled = mesh.frustumCulled;
+        outlineMesh.renderOrder = mesh.renderOrder;
+        outlineMesh.name = `${part.name}__outline`;
+        outlineMesh.visible = initialVisible && st.shading.outlineEnabled;
+        st.scene.add(outlineMesh);
+        st.outlines.set(part.name, outlineMesh);
+      }
 
-        if (parts.length) st.framePortrait();
-        if (st.faceRigData && st.skeletonRootRef) {
-            st.faceRig = new FaceExpressionRig(st.faceRigData, st.skeletonRootRef);
-        }
-        return () => {
-            for (const root of catalogRoots) root.removeFromParent();
-            disposeSceneParts(parts);
+      // Extra Unity multi-material passes over the same geometry (e.g. transparent hairt_01
+      // drawn with LessDepth over the stencil-cleared eye/brow regions of opaque hair_01).
+      if (part.extraPassMaterials?.length) {
+        const extraMeshes: THREE.Mesh[] = [];
+        part.extraPassMaterials.forEach((extraMat, passIdx) => {
+          applyShadingConfig(extraMat, st.shading);
+          let extraMesh: THREE.Mesh;
+          if (part.skeleton) {
+            const skinnedExtra = new THREE.SkinnedMesh(part.geometry, extraMat);
+            skinnedExtra.bind(part.skeleton, new THREE.Matrix4());
+            extraMesh = skinnedExtra;
+          } else {
+            extraMesh = new THREE.Mesh(part.geometry, extraMat);
+          }
+          if (mesh.morphTargetInfluences) {
+            extraMesh.morphTargetDictionary = mesh.morphTargetDictionary;
+            extraMesh.morphTargetInfluences = mesh.morphTargetInfluences;
+          }
+          extraMesh.castShadow = false;
+          extraMesh.receiveShadow = !part.packageIndex;
+          extraMesh.frustumCulled = mesh.frustumCulled;
+          const extraRole = extraMat.userData?.role;
+          extraMesh.renderOrder = extraRole === 'hairt'
+            ? 3000 + Number(extraMat.userData?.transparentSortPriority ?? -15)
+            : 3000 + Number(extraMat.userData?.transparentSortPriority ?? 0);
+          extraMesh.name = `${part.name}__pass${passIdx + 1}`;
+          extraMesh.visible = initialVisible;
+          st.scene.add(extraMesh);
+          extraMeshes.push(extraMesh);
+        });
+        st.extraPasses.set(part.name, extraMeshes);
+      }
+    }
+    applyEyeThroughHairState(st.eyeClearHairMats, st.hairOutlineMats, st.shading.eyeThroughHair);
+    const facePart = parts.find((part) => {
+      const mats = part.materials ?? materials;
+      return mats.some((mat) => mat.userData?.role === 'face') && part.skeleton;
+    });
+    if (facePart?.skeleton) {
+      const measured = measureEfmiFaceAxes(facePart.geometry);
+      const head = facePart.skeleton.bones.find((bone) => /head/i.test(bone.name));
+      if (measured && head) {
+        head.updateWorldMatrix(true, false);
+        st.faceAxes = {
+          bone: head,
+          restInverse: head.matrixWorld.clone().invert(),
+          forward0: measured.forward.clone().normalize(),
+          right0: measured.right.clone().normalize(),
+          forward: measured.forward.clone().normalize(),
+          right: measured.right.clone().normalize(),
+          delta: new THREE.Matrix4(),
         };
-    }, [parts, materials]);
+      }
+    }
 
-    return <>
-        <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
-        {orbit && parts.length > 0 && <ViewAxes rig={orbit} />}
-    </>;
+    if (parts.length) {
+      st.framePortrait();
+    }
+    if (st.faceRigData && st.skeletonRootRef) {
+      st.faceRig = new FaceExpressionRig(st.faceRigData, st.skeletonRootRef);
+    }
+    return () => {
+      for (const root of catalogRoots) {
+        root.removeFromParent();
+      }
+      disposeSceneParts(parts);
+    };
+  }, [parts, materials]);
+
+  return <>
+    <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
+    {orbit && parts.length > 0 && <ViewAxes rig={orbit} />}
+  </>;
 }
