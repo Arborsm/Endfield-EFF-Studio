@@ -60,9 +60,16 @@ class DerivedVariableTests(unittest.TestCase):
         gloves = expand_derived_conditions('$gilberta_gloves == 1', aliases)
         self.assertEqual(gloves, '($arm_style == 4)')
 
-    def test_unreachable_derived_value_becomes_false(self):
+    def test_unreachable_default_derived_value_stays_as_base(self):
         aliases = self._aliases()
         expanded = expand_derived_conditions('$swapvar_shoubi == 0', aliases)
+        self.assertNotIn('-2147483648', expanded)
+        self.assertIn('$arm_style == 0', expanded)
+        self.assertIn('$arm_style == 4', expanded)
+
+    def test_other_unreachable_derived_value_becomes_false(self):
+        aliases = self._aliases()
+        expanded = expand_derived_conditions('$swapvar_shoubi == 99', aliases)
         self.assertIn('-2147483648', expanded)
 
 
