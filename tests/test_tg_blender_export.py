@@ -28,6 +28,8 @@ from studio.pipeline.blender.export.cutouts import parse_object_cutout_refs
 from studio.pipeline.blender.export.cutouts import partition_cutout_states
 from studio.pipeline.blender.export.entry import _normalize_color_binding_arms
 from studio.pipeline.blender.export.entry import _refine_state_partition
+from studio.pipeline.blender.export.entry import apply_material_slot_overrides
+from studio.pipeline.blender.export.entry import snapshot_material_donor_state
 from studio.pipeline.blender.export.shape_bindings import bind_switch_driven_shapes_in_ini
 from studio.pipeline.blender.export.shape_bindings import build_switch_driven_value_expr
 from studio.pipeline.blender.export.shape_bindings import extract_shape_control_specs
@@ -394,6 +396,78 @@ class MultiSlotMaterialAndEmissionTests(unittest.TestCase):
             )
             self.assertEqual(prop_face, '_HighlightMap')
             self.assertIsNone(warn_face)
+
+    def test_empty_string_slot_reset_disables_emission_and_reverts_donor_texture(
+        self,
+    ) -> None:
+        raw_arms = {
+            '$glowToggle == 0': {'Emissive': 'Resource_TextureA'},
+            '$glowToggle == 1': {'Emissive': ''},
+        }
+        arms = _normalize_color_binding_arms(raw_arms)
+        self.assertEqual(
+            arms,
+            [
+                ('$glowToggle == 0', {'Emissive': 'Resource_TextureA'}),
+                ('$glowToggle == 1', {'Emissive': ''}),
+            ],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            glow_dds = root / 'glow.dds'
+            glow_px = np.zeros((4, 4, 4), dtype=np.uint8)
+            glow_px[..., 1] = 220
+            glow_px[..., 3] = 255
+            glow_dds.write_bytes(rgba8_unorm_dds(glow_px, srgb=True))
+
+            # Case A: donor originally had vanilla emission active (`M_actor_aglina_cloth_01`).
+            clone_with_donor_em = {
+                'eiem_texture._BaseMap': 'cloth_d.dds',
+                'eiem_texture._EmissionMap': 'vanilla_cloth_e.png',
+                'eiem_texture_scale._EmissionMap': '1,1',
+                'eiem_float._UseEmission': '1',
+                'eiem_keyword._EMISSION': '1',
+                'eiem_value4._EmissionColor': '0,1.2,1.0,1',
+            }
+            snapshot_material_donor_state(clone_with_donor_em)
+            apply_material_slot_overrides(
+                clone_with_donor_em, {'_EmissionMap': str(glow_dds)}
+            )
+            self.assertEqual(
+                clone_with_donor_em['eiem_texture._EmissionMap'],
+                str(glow_dds),
+            )
+            self.assertEqual(clone_with_donor_em['eiem_float._UseEmission'], '1')
+
+            variant_off = dict(clone_with_donor_em)
+            apply_material_slot_overrides(variant_off, {'_EmissionMap': ''})
+            self.assertEqual(
+                variant_off['eiem_texture._EmissionMap'], 'vanilla_cloth_e.png'
+            )
+            self.assertEqual(variant_off['eiem_float._UseEmission'], '0')
+            self.assertEqual(variant_off['eiem_keyword._EMISSION'], '0')
+
+            # Case B: donor originally had no `_EmissionMap` and `_UseEmission == 0`.
+            clone_no_donor_em = {
+                'eiem_texture._BaseMap': 'body_d.dds',
+                'eiem_texture_scale._EmissionMap': '1,1',
+                'eiem_float._UseEmission': '0',
+                'eiem_keyword._NORMALMAP': '1',
+            }
+            snapshot_material_donor_state(clone_no_donor_em)
+            apply_material_slot_overrides(
+                clone_no_donor_em, {'_EmissionMap': str(glow_dds)}
+            )
+            self.assertIn('eiem_texture._EmissionMap', clone_no_donor_em)
+            self.assertEqual(clone_no_donor_em['eiem_float._UseEmission'], '1')
+
+            variant_off_b = dict(clone_no_donor_em)
+            apply_material_slot_overrides(variant_off_b, {'_EmissionMap': ''})
+            self.assertNotIn('eiem_texture._EmissionMap', variant_off_b)
+            self.assertEqual(variant_off_b['eiem_float._UseEmission'], '0')
+            self.assertEqual(variant_off_b['eiem_keyword._EMISSION'], '0')
+            self.assertNotIn('eiem_value4._EmissionColor', variant_off_b)
 
     def test_texture_dimensions_reads_dds_png_and_jpeg_sof(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

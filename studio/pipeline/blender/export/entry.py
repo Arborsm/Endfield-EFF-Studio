@@ -67,6 +67,103 @@ from studio.pipeline.blender.export.transfer import sanitize_vertex_groups  # no
 from studio.pipeline.blender.runtime import ensure_eff_addon  # noqa: E402
 
 _EMISSIVE_PROPS = frozenset({'_EmissionMap', '_EmissiveTex', '_EmissionTex'})
+_DONOR_SNAPSHOT_PREFIXES = (
+    'eiem_texture.',
+    'eiem_float._UseEmission',
+    'eiem_keyword._EMISSION',
+    'eiem_value4._EmissionColor',
+    'eiem_color._EmissionColor',
+    'eiem_float._EmissionBrightness',
+)
+
+
+def snapshot_material_donor_state(material: Any) -> str:
+    """Record pre-override donor texture and emission properties onto ``material``."""
+    snap = {
+        str(k): str(material[k])
+        for k in material.keys()
+        if str(k).startswith(_DONOR_SNAPSHOT_PREFIXES)
+    }
+    encoded = json.dumps(snap, sort_keys=True)
+    material['efmi_donor_snapshot_json'] = encoded
+    return encoded
+
+
+def apply_material_slot_overrides(
+    clone: Any,
+    overrides: Mapping[str, str],
+    addon: Any = None,
+) -> None:
+    """Apply texture ``overrides`` onto ``clone``, resetting slots when ``path == ''``."""
+    raw_snap = clone.get('efmi_donor_snapshot_json', '')
+    donor_snap: dict[str, str] = {}
+    if isinstance(raw_snap, str) and raw_snap:
+        try:
+            parsed = json.loads(raw_snap)
+            if isinstance(parsed, dict):
+                donor_snap = {str(k): str(v) for k, v in parsed.items()}
+        except (TypeError, ValueError):
+            donor_snap = {}
+
+    for prop, path in overrides.items():
+        tex_key = 'eiem_texture.' + prop
+        if not path:
+            if tex_key in donor_snap:
+                clone[tex_key] = donor_snap[tex_key]
+            elif tex_key in clone:
+                del clone[tex_key]
+            if prop in _EMISSIVE_PROPS:
+                switched_off = False
+                if addon is not None:
+                    try:
+                        addon.material_editor.features.set_switch(
+                            clone, '_UseEmission', False
+                        )
+                        switched_off = True
+                    except (
+                        AttributeError,
+                        KeyError,
+                        RuntimeError,
+                        TypeError,
+                        ValueError,
+                    ):
+                        switched_off = False
+                if not switched_off:
+                    if (
+                        'eiem_float._UseEmission' in clone
+                        or 'eiem_float._UseEmission' in donor_snap
+                        or any(
+                            str(k).startswith(
+                                (
+                                    'eiem_texture._Emission',
+                                    'eiem_texture_scale._Emission',
+                                    'eiem_texture._Emissive',
+                                    'eiem_texture_scale._Emissive',
+                                )
+                            )
+                            for k in clone.keys()
+                        )
+                    ):
+                        clone['eiem_float._UseEmission'] = '0'
+                    if 'eiem_keyword._EMISSION' in clone or any(
+                        str(k).startswith('eiem_keyword.')
+                        for k in clone.keys()
+                    ):
+                        clone['eiem_keyword._EMISSION'] = '0'
+                for em_key in (
+                    'eiem_value4._EmissionColor',
+                    'eiem_color._EmissionColor',
+                    'eiem_float._EmissionBrightness',
+                ):
+                    if em_key in donor_snap:
+                        clone[em_key] = donor_snap[em_key]
+                    elif em_key in clone:
+                        del clone[em_key]
+            continue
+
+        clone[tex_key] = path
+        if prop in _EMISSIVE_PROPS and emissive_texture_is_nonblack(path):
+            activate_material_emission(clone, addon)
 
 
 def _parse_json_scene_prop(scene: Any, key: str, default: Any) -> Any:
@@ -110,9 +207,9 @@ def _normalize_color_binding_arms(raw: Any) -> list[tuple[str, dict[str, str]]]:
             if not isinstance(slot_map, dict):
                 continue
             clean = {
-                str(k): str(v)
+                str(k).strip(): ('' if v is None else str(v).strip())
                 for k, v in slot_map.items()
-                if str(k).strip() and str(v).strip()
+                if str(k).strip()
             }
             if clean:
                 arms.append((str(cond_expr).strip(), clean))
@@ -627,11 +724,8 @@ def main(argv: list[str] | None = None) -> int:
     def apply_overrides_to_material_clone(
         clone: Any, overrides: Mapping[str, str]
     ) -> None:
-        """Write texture overrides onto ``clone`` and activate emission when needed."""
-        for prop, path in overrides.items():
-            clone['eiem_texture.' + prop] = path
-            if prop in _EMISSIVE_PROPS and emissive_texture_is_nonblack(path):
-                activate_material_emission(clone, addon)
+        """Write texture overrides onto ``clone`` and activate/reset emission as needed."""
+        apply_material_slot_overrides(clone, overrides, addon)
 
     def find_auto_ttl_donor() -> tuple[Any, Any]:
         """Locate a native transparent cloth material on the imported character."""
@@ -1041,6 +1135,10 @@ def main(argv: list[str] | None = None) -> int:
                         clone['eiem_float._VFXColorAlpha'] = str(
                             max(0.0, min(1.0, float(resolved_ttl_alpha)))
                         )
+                # Snapshot pre-override donor state so empty-string `color_bindings`
+                # resets (e.g. `$glowToggle == 1 -> {'Emissive': ''}`) can cleanly
+                # revert overridden slots and disable emission on non-glow variants.
+                snapshot_material_donor_state(clone)
                 # Apply texture overrides AFTER TTL base properties so custom
                 # emissive overrides on TTL draws still activate `_UseEmission`.
                 apply_overrides_to_material_clone(clone, material_spec)
@@ -1355,6 +1453,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             if base_variant_mat is None:
                 continue
+            if 'efmi_donor_snapshot_json' not in base_variant_mat:
+                snapshot_material_donor_state(base_variant_mat)
 
             parent_boxes = (
                 [_assignment_to_box(switchable.get(obj.name))]
@@ -1385,6 +1485,13 @@ def main(argv: list[str] | None = None) -> int:
             for box, kind_map in flat_cells:
                 prop_overrides: dict[str, str] = {}
                 for kind, res_name in kind_map.items():
+                    if not res_name:
+                        prop, _ = resolve_material_slot_for_kind(
+                            kind, base_variant_mat, Path('__reset__.dds')
+                        )
+                        if prop is not None:
+                            prop_overrides[prop] = ''
+                        continue
                     raw_path = efmi_resource_raw_path(res_name)
                     if raw_path is None:
                         cell_warnings.append(
