@@ -11,127 +11,131 @@ export type ToonRole = 'cloth' | 'skin' | 'face' | 'brow' | 'hair' | 'hairt' | '
 
 /** Warfarin's material extras store Unity inspector colors in sRGB; shaders receive linear values. */
 function unityColorChannelToLinear(value: number): number {
-    if (value <= 0.04045) return value / 12.92;
-    if (value < 1) return Math.pow((value + 0.055) / 1.055, 2.4);
-    return Math.pow(value, 2.2);
+  if (value <= 0.04045) {
+    return value / 12.92;
+  }
+  if (value < 1) {
+    return Math.pow((value + 0.055) / 1.055, 2.4);
+  }
+  return Math.pow(value, 2.2);
 }
 
 function unityColor4ToLinear(color: [number, number, number, number]): [number, number, number, number] {
-    return [
-        unityColorChannelToLinear(color[0]),
-        unityColorChannelToLinear(color[1]),
-        unityColorChannelToLinear(color[2]),
-        color[3],
-    ];
+  return [
+    unityColorChannelToLinear(color[0]),
+    unityColorChannelToLinear(color[1]),
+    unityColorChannelToLinear(color[2]),
+    color[3],
+  ];
 }
 
 export interface EffLighting {
-    yaw: number;
-    pitch: number;
-    bias: number;
-    ambient: number;
-    strength: number;
-    light: [number, number, number];
-    skinLight: [number, number, number];
-    shadow: [number, number, number];
-    skinShadow: [number, number, number];
-    rim: Array<{
-        position: [number, number, number];
-        range: number;
-        color: [number, number, number];
-        falloff: number;
-        width: number;
-        albedo: number;
-        direction?: [number, number, number];
-        cone?: [number, number];
-    }>;
+  yaw: number;
+  pitch: number;
+  bias: number;
+  ambient: number;
+  strength: number;
+  light: [number, number, number];
+  skinLight: [number, number, number];
+  shadow: [number, number, number];
+  skinShadow: [number, number, number];
+  rim: Array<{
+    position: [number, number, number];
+    range: number;
+    color: [number, number, number];
+    falloff: number;
+    width: number;
+    albedo: number;
+    direction?: [number, number, number];
+    cone?: [number, number];
+  }>;
 }
 
 export interface EffShadingConfig {
-    toonEnabled: boolean;
-    outlineEnabled: boolean;
-    litOutlines: boolean;
-    overlayShadows: boolean;
-    outlineWidth: number;
-    outlineBrightness: number;
-    toneMapping: boolean;
-    exposure: number;
-    saturationLift: boolean;
-    useRamp: boolean;
-    useLightMap: boolean;
-    useNormalMap: boolean;
-    useHairHighlight: boolean;
-    eyeThroughHair: boolean;
-    useSdf: boolean;
-    specularEnabled: boolean;
-    specularStrength: number;
-    useEmission: boolean;
-    emissionStrength: number;
-    rimEnabled: boolean;
-    rimStrength: number;
-    brightness: number;
-    shadowBrightness: number;
-    softness: number;
-    lightArea: number;
-    ambient: number;
-    strength: number;
-    lockLight: boolean;
-    lightYaw: number;
-    lightPitch: number;
-    wireframe: boolean;
-    maxTextureSize: number;
+  toonEnabled: boolean;
+  outlineEnabled: boolean;
+  litOutlines: boolean;
+  overlayShadows: boolean;
+  outlineWidth: number;
+  outlineBrightness: number;
+  toneMapping: boolean;
+  exposure: number;
+  saturationLift: boolean;
+  useRamp: boolean;
+  useLightMap: boolean;
+  useNormalMap: boolean;
+  useHairHighlight: boolean;
+  eyeThroughHair: boolean;
+  useSdf: boolean;
+  specularEnabled: boolean;
+  specularStrength: number;
+  useEmission: boolean;
+  emissionStrength: number;
+  rimEnabled: boolean;
+  rimStrength: number;
+  brightness: number;
+  shadowBrightness: number;
+  softness: number;
+  lightArea: number;
+  ambient: number;
+  strength: number;
+  lockLight: boolean;
+  lightYaw: number;
+  lightPitch: number;
+  wireframe: boolean;
+  maxTextureSize: number;
 }
 
 export const DEFAULT_SHADING_CONFIG: EffShadingConfig = {
-    toonEnabled: true,
-    outlineEnabled: true,
-    litOutlines: true,
-    overlayShadows: true,
-    outlineWidth: 0.28,
-    outlineBrightness: 0.4,
-    toneMapping: true,
-    exposure: 1.0,
-    saturationLift: true,
-    useRamp: true,
-    useLightMap: true,
-    useNormalMap: true,
-    useHairHighlight: true,
-    eyeThroughHair: true,
-    useSdf: true,
-    specularEnabled: true,
-    specularStrength: 1.0,
-    useEmission: true,
-    emissionStrength: 1.0,
-    rimEnabled: true,
-    rimStrength: 0.85,
-    brightness: 2.0,
-    shadowBrightness: 0.55,
-    softness: 0.02,
-    lightArea: 0.4,
-    ambient: 0.54,
-    strength: 1.05,
-    lockLight: false,
-    lightYaw: -19,
-    lightPitch: 32,
-    wireframe: false,
-    maxTextureSize: 0,
+  toonEnabled: true,
+  outlineEnabled: true,
+  litOutlines: true,
+  overlayShadows: true,
+  outlineWidth: 0.28,
+  outlineBrightness: 0.4,
+  toneMapping: true,
+  exposure: 1.0,
+  saturationLift: true,
+  useRamp: true,
+  useLightMap: true,
+  useNormalMap: true,
+  useHairHighlight: true,
+  eyeThroughHair: true,
+  useSdf: true,
+  specularEnabled: true,
+  specularStrength: 1.0,
+  useEmission: true,
+  emissionStrength: 1.0,
+  rimEnabled: true,
+  rimStrength: 0.85,
+  brightness: 2.0,
+  shadowBrightness: 0.55,
+  softness: 0.02,
+  lightArea: 0.4,
+  ambient: 0.54,
+  strength: 1.05,
+  lockLight: false,
+  lightYaw: -19,
+  lightPitch: 32,
+  wireframe: false,
+  maxTextureSize: 0,
 };
 
 /** Default liino lighting fallback from nahida efmi_lighting.json (GPL-3.0). */
 export const LIINO_LIGHTING: EffLighting = {
-    yaw: -19,
-    pitch: 32,
-    bias: -0.1,
-    ambient: 0.54,
-    strength: 1.1,
-    light: [1, 1, 1],
-    skinLight: [1, 0.8924, 0.8887],
-    shadow: [0.8491, 0.8958, 1.1509],
-    skinShadow: [1.2604, 0.7396, 0.7396],
-    rim: [
-        { position: [0.2245, 1.4672, 0.0962], range: 0.1216, color: [13, 12.1394, 9.5693], falloff: -1, width: 0.35, albedo: 1 },
-        { position: [0.7032, 1.6823, -0.0555], range: 0.76, color: [12, 10.6884, 8.3256], falloff: -1, width: 0.35, albedo: 0.8, direction: [-0.6477, -0.7187, -0.2529], cone: [111.7754, 104.4048] },
-    ],
+  yaw: -19,
+  pitch: 32,
+  bias: -0.1,
+  ambient: 0.54,
+  strength: 1.1,
+  light: [1, 1, 1],
+  skinLight: [1, 0.8924, 0.8887],
+  shadow: [0.8491, 0.8958, 1.1509],
+  skinShadow: [1.2604, 0.7396, 0.7396],
+  rim: [
+    { position: [0.2245, 1.4672, 0.0962], range: 0.1216, color: [13, 12.1394, 9.5693], falloff: -1, width: 0.35, albedo: 1 },
+    { position: [0.7032, 1.6823, -0.0555], range: 0.76, color: [12, 10.6884, 8.3256], falloff: -1, width: 0.35, albedo: 0.8, direction: [-0.6477, -0.7187, -0.2529], cone: [111.7754, 104.4048] },
+  ],
 };
 
 const vertexShader = /* glsl */ `
@@ -870,274 +874,280 @@ void main() {
 `;
 
 export interface EffToonMaterialOptions {
-    diffuse: THREE.Texture | null;
-    diffuseSrgb?: boolean;
-    ramp: THREE.Texture | null;
-    light: THREE.Texture | null;
-    normal?: THREE.Texture | null;
-    splitNormal?: THREE.Texture | null;
-    specBumpScale?: number;
-    furMap?: THREE.Texture | null;
-    furMix?: number;
-    sdf: THREE.Texture | null;
-    materialMap?: THREE.Texture | null;
-    highlightMap?: THREE.Texture | null;
-    outlineMask?: THREE.Texture | null;
-    emissionMap?: THREE.Texture | null;
-    shadowLut?: THREE.Texture | null;
-    shadowLutInvertV?: boolean;
-    specRamp?: THREE.Texture | null;
-    lineMap?: THREE.Texture | null;
-    lineMapScale?: [number, number];
-    lineMapOffset?: [number, number];
-    matcap?: THREE.Texture | null;
-    alphaCutoff?: number;
-    transparent?: boolean;
-    depthWrite?: boolean;
-    zTest?: number;
-    preZStencilRef?: number;
-    hairStencilRef?: number;
-    drawUnderBrow?: boolean;
-    queueOffset?: number;
-    transparentSortPriority?: number;
-    renderQueue?: number;
-    side?: THREE.Side;
-    noCast?: boolean;
-    role: ToonRole;
-    lighting: EffLighting;
-    baseColor?: [number, number, number, number];
-    avatarCustomize?: boolean;
-    customizeBaseColor?: [number, number, number, number];
-    customizeBaseTintColor?: [number, number, number, number];
-    customizeAddTintColor?: [number, number, number, number];
-    hairBaseTintColor?: [number, number, number, number];
-    hairAddTintColor?: [number, number, number, number];
-    useEmission?: boolean;
-    emissionColor?: [number, number, number, number];
-    emissionBrightness?: number;
-    shadowBrightness?: number;
-    shadowSaturation?: number;
-    bumpScale?: number;
-    specular?: number;
-    specRampIridescence?: number;
-    metallic?: number;
-    sdfRimColor?: [number, number, number, number];
-    eyeMatcapColor?: [number, number, number, number];
-    silkStockings?: boolean;
-    stockingMin?: number;
-    stockingMax?: number;
-    stockingColor?: [number, number, number, number];
-    stockingDryColor?: [number, number, number, number];
-    eyeMatcapScale?: number;
-    eyeHighlightColor?: [number, number, number, number];
-    eyeScatteringColor?: [number, number, number, number];
-    anisotropyIntensity?: number;
-    anisotropyValue?: number;
-    anisotropyValue2?: number;
-    anisotropyEdgeFade?: number;
-    anisotropyDirectionX?: number;
-    anisotropyRange2?: number;
-    anisotropyColor2?: [number, number, number, number];
-    lineAmount?: number;
-    lineValue?: number;
-    lineIntensity?: number;
-    lineRange?: number;
-    lineSaturation?: number;
-    useLineTexture?: boolean;
-    enableOutline?: boolean;
-    outlineWidthScale?: number;
-    outlineBrightnessScale?: number;
-    outlineSaturation?: number;
+  diffuse: THREE.Texture | null;
+  diffuseSrgb?: boolean;
+  ramp: THREE.Texture | null;
+  light: THREE.Texture | null;
+  normal?: THREE.Texture | null;
+  splitNormal?: THREE.Texture | null;
+  specBumpScale?: number;
+  furMap?: THREE.Texture | null;
+  furMix?: number;
+  sdf: THREE.Texture | null;
+  materialMap?: THREE.Texture | null;
+  highlightMap?: THREE.Texture | null;
+  outlineMask?: THREE.Texture | null;
+  emissionMap?: THREE.Texture | null;
+  shadowLut?: THREE.Texture | null;
+  shadowLutInvertV?: boolean;
+  specRamp?: THREE.Texture | null;
+  lineMap?: THREE.Texture | null;
+  lineMapScale?: [number, number];
+  lineMapOffset?: [number, number];
+  matcap?: THREE.Texture | null;
+  alphaCutoff?: number;
+  transparent?: boolean;
+  depthWrite?: boolean;
+  zTest?: number;
+  preZStencilRef?: number;
+  hairStencilRef?: number;
+  drawUnderBrow?: boolean;
+  queueOffset?: number;
+  transparentSortPriority?: number;
+  renderQueue?: number;
+  side?: THREE.Side;
+  noCast?: boolean;
+  role: ToonRole;
+  lighting: EffLighting;
+  baseColor?: [number, number, number, number];
+  avatarCustomize?: boolean;
+  customizeBaseColor?: [number, number, number, number];
+  customizeBaseTintColor?: [number, number, number, number];
+  customizeAddTintColor?: [number, number, number, number];
+  hairBaseTintColor?: [number, number, number, number];
+  hairAddTintColor?: [number, number, number, number];
+  useEmission?: boolean;
+  emissionColor?: [number, number, number, number];
+  emissionBrightness?: number;
+  shadowBrightness?: number;
+  shadowSaturation?: number;
+  bumpScale?: number;
+  specular?: number;
+  specRampIridescence?: number;
+  metallic?: number;
+  sdfRimColor?: [number, number, number, number];
+  eyeMatcapColor?: [number, number, number, number];
+  silkStockings?: boolean;
+  stockingMin?: number;
+  stockingMax?: number;
+  stockingColor?: [number, number, number, number];
+  stockingDryColor?: [number, number, number, number];
+  eyeMatcapScale?: number;
+  eyeHighlightColor?: [number, number, number, number];
+  eyeScatteringColor?: [number, number, number, number];
+  anisotropyIntensity?: number;
+  anisotropyValue?: number;
+  anisotropyValue2?: number;
+  anisotropyEdgeFade?: number;
+  anisotropyDirectionX?: number;
+  anisotropyRange2?: number;
+  anisotropyColor2?: [number, number, number, number];
+  lineAmount?: number;
+  lineValue?: number;
+  lineIntensity?: number;
+  lineRange?: number;
+  lineSaturation?: number;
+  useLineTexture?: boolean;
+  enableOutline?: boolean;
+  outlineWidthScale?: number;
+  outlineBrightnessScale?: number;
+  outlineSaturation?: number;
 }
 
 export function createEffToonMaterial(opts: EffToonMaterialOptions): THREE.ShaderMaterial {
-    const { lighting } = opts;
-    const rimPos = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
-    const rimColor = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
-    const rimDir = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
-    const rimCone = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
-    const count = Math.min(3, lighting.rim.length);
-    for (let i = 0; i < count; i++) {
-        const r = lighting.rim[i];
-        rimPos[i].set(r.position[0], r.position[1], r.position[2], 1 / Math.max(r.range, 0.001));
-        rimColor[i].set(r.color[0], r.color[1], r.color[2], r.falloff);
-        const dir = r.direction ?? [0, 0, 1];
-        rimDir[i].set(dir[0], dir[1], dir[2], r.width);
-        const outer = ((r.cone?.[0] ?? 120) * Math.PI) / 360;
-        const inner = ((r.cone?.[1] ?? 100) * Math.PI) / 360;
-        const cosOuter = Math.cos(outer);
-        const cosInner = Math.cos(inner);
-        rimCone[i].set(cosOuter, 1 / Math.max(cosInner - cosOuter, 0.001), r.albedo, 0);
-    }
+  const { lighting } = opts;
+  const rimPos = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
+  const rimColor = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
+  const rimDir = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
+  const rimCone = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()];
+  const count = Math.min(3, lighting.rim.length);
+  for (let i = 0; i < count; i++) {
+    const r = lighting.rim[i];
+    rimPos[i].set(r.position[0], r.position[1], r.position[2], 1 / Math.max(r.range, 0.001));
+    rimColor[i].set(r.color[0], r.color[1], r.color[2], r.falloff);
+    const dir = r.direction ?? [0, 0, 1];
+    rimDir[i].set(dir[0], dir[1], dir[2], r.width);
+    const outer = ((r.cone?.[0] ?? 120) * Math.PI) / 360;
+    const inner = ((r.cone?.[1] ?? 100) * Math.PI) / 360;
+    const cosOuter = Math.cos(outer);
+    const cosInner = Math.cos(inner);
+    rimCone[i].set(cosOuter, 1 / Math.max(cosInner - cosOuter, 0.001), r.albedo, 0);
+  }
 
-    const isTransparent = opts.transparent ?? (opts.role === 'hairt');
-    const hasEmission = Boolean(opts.emissionMap) && opts.useEmission !== false;
-    const bc = unityColor4ToLinear(opts.baseColor ?? [1, 1, 1, 1]);
-    const customBase = unityColor4ToLinear(opts.customizeBaseColor ?? [1, 1, 1, 1]);
-    const customBaseTint = unityColor4ToLinear(opts.customizeBaseTintColor ?? [1, 1, 1, 1]);
-    const customAddTint = unityColor4ToLinear(opts.customizeAddTintColor ?? [1, 1, 1, 1]);
-    const hairBaseTint = unityColor4ToLinear(opts.hairBaseTintColor ?? [1, 1, 1, 1]);
-    const hairAddTint = unityColor4ToLinear(opts.hairAddTintColor ?? [1, 1, 1, 1]);
-    const ec = unityColor4ToLinear(opts.emissionColor ?? [1, 1, 1, 1]);
-    const sdfRim = unityColor4ToLinear(opts.sdfRimColor ?? [0.637, 0.376, 0.296, 1]);
-    const eyeHi = opts.eyeHighlightColor ?? [1, 1, 1, 1];
-    const eyeSc = opts.eyeScatteringColor ?? [1, 1, 1, 1];
-    const lms = opts.lineMapScale ?? [15, 1];
-    const lmo = opts.lineMapOffset ?? [0.4, 0];
+  const isTransparent = opts.transparent ?? (opts.role === 'hairt');
+  const hasEmission = Boolean(opts.emissionMap) && opts.useEmission !== false;
+  const bc = unityColor4ToLinear(opts.baseColor ?? [1, 1, 1, 1]);
+  const customBase = unityColor4ToLinear(opts.customizeBaseColor ?? [1, 1, 1, 1]);
+  const customBaseTint = unityColor4ToLinear(opts.customizeBaseTintColor ?? [1, 1, 1, 1]);
+  const customAddTint = unityColor4ToLinear(opts.customizeAddTintColor ?? [1, 1, 1, 1]);
+  const hairBaseTint = unityColor4ToLinear(opts.hairBaseTintColor ?? [1, 1, 1, 1]);
+  const hairAddTint = unityColor4ToLinear(opts.hairAddTintColor ?? [1, 1, 1, 1]);
+  const ec = unityColor4ToLinear(opts.emissionColor ?? [1, 1, 1, 1]);
+  const sdfRim = unityColor4ToLinear(opts.sdfRimColor ?? [0.637, 0.376, 0.296, 1]);
+  const eyeHi = opts.eyeHighlightColor ?? [1, 1, 1, 1];
+  const eyeSc = opts.eyeScatteringColor ?? [1, 1, 1, 1];
+  const lms = opts.lineMapScale ?? [15, 1];
+  const lmo = opts.lineMapOffset ?? [0.4, 0];
 
-    const hair = opts.role === 'hair' || opts.role === 'hairt';
-    const secondary = unityColor4ToLinear(opts.anisotropyColor2 ?? [0, 0, 0, 1]);
-    const material = new THREE.ShaderMaterial({
-        defines: {
-            ...(opts.role === 'cloth' && opts.silkStockings ? { SILK_STOCKINGS: 1 } : {}),
-            ...(opts.normal ? { SURFACE_NORMAL: 1 } : {}),
-            ...(hair ? { HAIR_SHINE: 1 } : {}),
-            ...(hair && opts.splitNormal ? { SPLIT_HAIR_NORMAL: 1 } : {}),
+  const hair = opts.role === 'hair' || opts.role === 'hairt';
+  const secondary = unityColor4ToLinear(opts.anisotropyColor2 ?? [0, 0, 0, 1]);
+  const material = new THREE.ShaderMaterial({
+    defines: {
+      ...(opts.role === 'cloth' && opts.silkStockings ? { SILK_STOCKINGS: 1 } : {}),
+      ...(opts.normal ? { SURFACE_NORMAL: 1 } : {}),
+      ...(hair ? { HAIR_SHINE: 1 } : {}),
+      ...(hair && opts.splitNormal ? { SPLIT_HAIR_NORMAL: 1 } : {}),
+    },
+    vertexShader,
+    fragmentShader,
+    side: opts.side ?? THREE.DoubleSide,
+    lights: true,
+    transparent: isTransparent,
+    depthWrite: opts.depthWrite ?? !isTransparent,
+    depthFunc: isTransparent && opts.zTest === 2 ? THREE.LessDepth : THREE.LessEqualDepth,
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
+      diffuseMap: { value: opts.diffuse },
+      rampMap: { value: opts.ramp },
+      lightMap: { value: opts.light },
+      normalMap: { value: opts.normal ?? null },
+      furMap: { value: opts.furMap ?? null },
+      sdfMap: { value: opts.sdf },
+      materialMap: { value: opts.materialMap ?? null },
+      highlightMap: { value: opts.highlightMap ?? null },
+      emissionMap: { value: opts.emissionMap ?? null },
+      shadowLutMap: { value: opts.shadowLut ?? null },
+      shadowLutSize: { value: (opts.shadowLut?.image as { height?: number } | undefined)?.height || 32 },
+      shadowLutInvertV: { value: Number(opts.shadowLutInvertV === true) },
+      specRampMap: { value: opts.specRamp ?? null },
+      lineMap: { value: opts.lineMap ?? null },
+      matcapMap: { value: opts.matcap ?? null },
+      useToon: { value: 1 },
+      useDiffuse: { value: opts.diffuse ? 1 : 0 },
+      diffuseSrgb: { value: opts.diffuseSrgb === false ? 0 : 1 },
+      useRamp: { value: opts.ramp ? 1 : 0 },
+      useLightMap: { value: opts.light ? 1 : 0 },
+      useNormalMap: { value: opts.normal || (hair && opts.splitNormal) ? 1 : 0 },
+      useFurMap: { value: opts.furMap ? 1 : 0 },
+      furMix: { value: opts.furMix ?? 0 },
+      useHairHighlight: { value: 1 },
+      useSdf: { value: opts.sdf ? 1 : 0 },
+      useMaterialMap: { value: opts.materialMap ? 1 : 0 },
+      useHighlightMap: { value: opts.highlightMap ? 1 : 0 },
+      useEmission: { value: hasEmission ? 1 : 0 },
+      emissionStrength: { value: DEFAULT_SHADING_CONFIG.emissionStrength },
+      emissionColor: { value: new THREE.Vector3(ec[0], ec[1], ec[2]) },
+      emissionBrightness: { value: opts.emissionBrightness ?? 1.0 },
+      useShadowLut: { value: opts.shadowLut ? 1 : 0 },
+      useSpecRamp: { value: opts.specRamp ? 1 : 0 },
+      useLineMap: { value: opts.lineMap ? 1 : 0 },
+      lineMapST: { value: new THREE.Vector4(lms[0], lms[1], lmo[0], lmo[1]) },
+      useMatcap: { value: opts.matcap ? 1 : 0 },
+      alphaTestCutoff: { value: opts.alphaCutoff ?? 0 },
+      roleOpacity: { value: !isTransparent ? 1 : bc[3] },
+      blendDiffuseAlpha: { value: isTransparent },
+      stockingColor: { value: new THREE.Vector4(...unityColor4ToLinear(opts.stockingColor ?? [0, 0, 0, 1])) },
+      stockingDryColor: { value: new THREE.Vector3().fromArray(unityColor4ToLinear(opts.stockingDryColor ?? [1, 1, 1, 1])) },
+      stockingRange: { value: new THREE.Vector2(opts.stockingMin ?? 0, opts.stockingMax ?? 0.9) },
+      baseColor: { value: new THREE.Vector4(bc[0], bc[1], bc[2], bc[3]) },
+      useAvatarCustomize: { value: opts.avatarCustomize ? 1 : 0 },
+      customizeBaseColor: { value: new THREE.Vector4(...customBase) },
+      customizeBaseTintColor: { value: new THREE.Vector4(...customBaseTint) },
+      customizeAddTintColor: { value: new THREE.Vector4(...customAddTint) },
+      hairBaseTintColor: { value: new THREE.Vector4(...hairBaseTint) },
+      hairAddTintColor: { value: new THREE.Vector4(...hairAddTint) },
+      bumpScale: { value: opts.bumpScale ?? 1.0 },
+      matShadowBrightness: { value: opts.shadowBrightness ?? 1.0 },
+      matShadowSaturation: { value: opts.shadowSaturation ?? 1.0 },
+      matSpecular: { value: opts.specular ?? 1.0 },
+      specRampIridescence: { value: opts.specRampIridescence ?? 0.0 },
+      matMetallic: { value: opts.metallic ?? 0.0 },
+      sdfRimColor: { value: new THREE.Vector3(sdfRim[0], sdfRim[1], sdfRim[2]) },
+      eyeMatcapColor: { value: new THREE.Vector4(...(opts.eyeMatcapColor ?? [0, 0, 0, 1] as const)) },
+      eyeMatcapScale: { value: opts.eyeMatcapScale ?? 1 },
+      eyeHighlightColor: { value: new THREE.Vector3(eyeHi[0], eyeHi[1], eyeHi[2]) },
+      eyeScatteringColor: { value: new THREE.Vector3(eyeSc[0], eyeSc[1], eyeSc[2]) },
+      ...(hair ? {
+        splitNormalMap: { value: opts.splitNormal ?? null },
+        specBumpScale: { value: opts.specBumpScale ?? 1 },
+        hairHeadBasis: { value: new THREE.Matrix3() },
+        hairAnisotropy: {
+          value: new THREE.Vector4(opts.anisotropyValue ?? 0.5, opts.anisotropyValue2 ?? 0.5,
+            opts.anisotropyIntensity ?? 1, opts.anisotropyEdgeFade ?? 1)
         },
-        vertexShader,
-        fragmentShader,
-        side: opts.side ?? THREE.DoubleSide,
-        lights: true,
-        transparent: isTransparent,
-        depthWrite: opts.depthWrite ?? !isTransparent,
-        depthFunc: isTransparent && opts.zTest === 2 ? THREE.LessDepth : THREE.LessEqualDepth,
-        uniforms: {
-            ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
-            diffuseMap: { value: opts.diffuse },
-            rampMap: { value: opts.ramp },
-            lightMap: { value: opts.light },
-            normalMap: { value: opts.normal ?? null },
-            furMap: { value: opts.furMap ?? null },
-            sdfMap: { value: opts.sdf },
-            materialMap: { value: opts.materialMap ?? null },
-            highlightMap: { value: opts.highlightMap ?? null },
-            emissionMap: { value: opts.emissionMap ?? null },
-            shadowLutMap: { value: opts.shadowLut ?? null },
-            shadowLutSize: { value: (opts.shadowLut?.image as {height?: number} | undefined)?.height || 32 },
-            shadowLutInvertV: { value: Number(opts.shadowLutInvertV === true) },
-            specRampMap: { value: opts.specRamp ?? null },
-            lineMap: { value: opts.lineMap ?? null },
-            matcapMap: { value: opts.matcap ?? null },
-            useToon: { value: 1 },
-            useDiffuse: { value: opts.diffuse ? 1 : 0 },
-            diffuseSrgb: { value: opts.diffuseSrgb === false ? 0 : 1 },
-            useRamp: { value: opts.ramp ? 1 : 0 },
-            useLightMap: { value: opts.light ? 1 : 0 },
-            useNormalMap: { value: opts.normal || (hair && opts.splitNormal) ? 1 : 0 },
-            useFurMap: { value: opts.furMap ? 1 : 0 },
-            furMix: { value: opts.furMix ?? 0 },
-            useHairHighlight: { value: 1 },
-            useSdf: { value: opts.sdf ? 1 : 0 },
-            useMaterialMap: { value: opts.materialMap ? 1 : 0 },
-            useHighlightMap: { value: opts.highlightMap ? 1 : 0 },
-            useEmission: { value: hasEmission ? 1 : 0 },
-            emissionStrength: { value: DEFAULT_SHADING_CONFIG.emissionStrength },
-            emissionColor: { value: new THREE.Vector3(ec[0], ec[1], ec[2]) },
-            emissionBrightness: { value: opts.emissionBrightness ?? 1.0 },
-            useShadowLut: { value: opts.shadowLut ? 1 : 0 },
-            useSpecRamp: { value: opts.specRamp ? 1 : 0 },
-            useLineMap: { value: opts.lineMap ? 1 : 0 },
-            lineMapST: { value: new THREE.Vector4(lms[0], lms[1], lmo[0], lmo[1]) },
-            useMatcap: { value: opts.matcap ? 1 : 0 },
-            alphaTestCutoff: { value: opts.alphaCutoff ?? 0 },
-            roleOpacity: { value: !isTransparent ? 1 : bc[3] },
-            blendDiffuseAlpha: { value: isTransparent },
-            stockingColor: { value: new THREE.Vector4(...unityColor4ToLinear(opts.stockingColor ?? [0, 0, 0, 1])) },
-            stockingDryColor: { value: new THREE.Vector3().fromArray(unityColor4ToLinear(opts.stockingDryColor ?? [1, 1, 1, 1])) },
-            stockingRange: { value: new THREE.Vector2(opts.stockingMin ?? 0, opts.stockingMax ?? 0.9) },
-            baseColor: { value: new THREE.Vector4(bc[0], bc[1], bc[2], bc[3]) },
-            useAvatarCustomize: { value: opts.avatarCustomize ? 1 : 0 },
-            customizeBaseColor: { value: new THREE.Vector4(...customBase) },
-            customizeBaseTintColor: { value: new THREE.Vector4(...customBaseTint) },
-            customizeAddTintColor: { value: new THREE.Vector4(...customAddTint) },
-            hairBaseTintColor: { value: new THREE.Vector4(...hairBaseTint) },
-            hairAddTintColor: { value: new THREE.Vector4(...hairAddTint) },
-            bumpScale: { value: opts.bumpScale ?? 1.0 },
-            matShadowBrightness: { value: opts.shadowBrightness ?? 1.0 },
-            matShadowSaturation: { value: opts.shadowSaturation ?? 1.0 },
-            matSpecular: { value: opts.specular ?? 1.0 },
-            specRampIridescence: { value: opts.specRampIridescence ?? 0.0 },
-            matMetallic: { value: opts.metallic ?? 0.0 },
-            sdfRimColor: { value: new THREE.Vector3(sdfRim[0], sdfRim[1], sdfRim[2]) },
-            eyeMatcapColor: { value: new THREE.Vector4(...(opts.eyeMatcapColor ?? [0, 0, 0, 1] as const)) },
-            eyeMatcapScale: { value: opts.eyeMatcapScale ?? 1 },
-            eyeHighlightColor: { value: new THREE.Vector3(eyeHi[0], eyeHi[1], eyeHi[2]) },
-            eyeScatteringColor: { value: new THREE.Vector3(eyeSc[0], eyeSc[1], eyeSc[2]) },
-            ...(hair ? {
-                splitNormalMap: { value: opts.splitNormal ?? null },
-                specBumpScale: { value: opts.specBumpScale ?? 1 },
-                hairHeadBasis: { value: new THREE.Matrix3() },
-                hairAnisotropy: { value: new THREE.Vector4(opts.anisotropyValue ?? 0.5, opts.anisotropyValue2 ?? 0.5,
-                    opts.anisotropyIntensity ?? 1, opts.anisotropyEdgeFade ?? 1) },
-                hairSecondary: { value: new THREE.Vector4(secondary[0], secondary[1], secondary[2],
-                    Math.trunc(200 * Math.max(1 - (opts.anisotropyRange2 ?? 0), 0))) },
-                hairDirectionX: { value: -(opts.anisotropyDirectionX ?? 0) },
-                hairLine: { value: new THREE.Vector4(opts.useLineTexture === false ? 0 : 1,
-                    opts.lineAmount ?? 0, opts.lineValue ?? 0.5, opts.lineIntensity ?? 1) },
-                hairLineShape: { value: new THREE.Vector2(Math.trunc(200 * Math.max(1 - (opts.lineRange ?? 1), 0)), opts.lineSaturation ?? 1) },
-            } : {}),
-            useToneMapping: { value: DEFAULT_SHADING_CONFIG.toneMapping ? 1 : 0 },
-            exposure: { value: DEFAULT_SHADING_CONFIG.exposure },
-            useSaturationLift: { value: DEFAULT_SHADING_CONFIG.saturationLift ? 1 : 0 },
-            roleFace: { value: opts.role === 'face' ? 1 : 0 },
-            roleSkin: { value: opts.role === 'skin' || opts.role === 'face' || opts.role === 'brow' ? 1 : 0 },
-            roleHair: { value: opts.role === 'hair' || opts.role === 'hairt' ? 1 : 0 },
-            roleHairt: { value: opts.role === 'hairt' ? 1 : 0 },
-            roleEye: { value: opts.role === 'eye' ? 1 : 0 },
-            lightDir: { value: new THREE.Vector3(0, 1, 0.2).normalize() },
-            lightColor: { value: new THREE.Vector3(...lighting.light).multiplyScalar(lighting.strength) },
-            shadowTint: { value: new THREE.Vector3(...lighting.shadow) },
-            skinLightColor: { value: new THREE.Vector3(...lighting.skinLight).multiplyScalar(lighting.strength) },
-            skinShadowTint: { value: new THREE.Vector3(...lighting.skinShadow) },
-            skinLightAmb: { value: lighting.ambient },
-            efmiBrightness: { value: DEFAULT_SHADING_CONFIG.brightness },
-            efmiShadowBrightness: { value: DEFAULT_SHADING_CONFIG.shadowBrightness },
-            efmiSoftness: { value: DEFAULT_SHADING_CONFIG.softness },
-            efmiLightArea: { value: DEFAULT_SHADING_CONFIG.lightArea - (lighting.bias + 0.4) },
-            efmiSpecular: { value: 1 },
-            efmiRimStrength: { value: 1 },
-            rimCount: { value: count },
-            faceForward: { value: new THREE.Vector3(0, 0, 1) },
-            faceRight: { value: new THREE.Vector3(1, 0, 0) },
-            rimPos: { value: rimPos },
-            rimColor: { value: rimColor },
-            rimDir: { value: rimDir },
-            rimCone: { value: rimCone },
+        hairSecondary: {
+          value: new THREE.Vector4(secondary[0], secondary[1], secondary[2],
+            Math.trunc(200 * Math.max(1 - (opts.anisotropyRange2 ?? 0), 0)))
         },
-    });
-    material.userData.lighting = lighting;
-    // Three's shadow depth pass reads the material's map and alphaTest.
-    if (opts.diffuse && opts.alphaCutoff && opts.alphaCutoff > 0) {
-        Object.assign(material, { map: opts.diffuse, alphaTest: opts.alphaCutoff });
-    }
-    material.userData.hasRamp = Boolean(opts.ramp);
-    material.userData.hasLightMap = Boolean(opts.light);
-    material.userData.hasNormalMap = Boolean(opts.normal || (hair && opts.splitNormal));
-    material.userData.hasSdf = Boolean(opts.sdf);
-    material.userData.hasEmission = hasEmission;
-    material.userData.diffuse = opts.diffuse;
-    material.userData.diffuseSrgb = opts.diffuseSrgb !== false;
-    material.userData.ramp = opts.ramp;
-    material.userData.outlineMask = opts.outlineMask ?? null;
-    material.userData.alphaCutoff = opts.alphaCutoff ?? 0;
-    material.userData.noCast =
-        Boolean(opts.noCast) ||
-        opts.enableOutline === false ||
-        opts.role === 'hairt' ||
-        opts.role === 'eye' ||
-        opts.role === 'brow';
-    material.userData.role = opts.role;
-    material.userData.preZStencilRef = opts.preZStencilRef;
-    material.userData.hairStencilRef = opts.hairStencilRef;
-    material.userData.drawUnderBrow = opts.drawUnderBrow;
-    material.userData.queueOffset = opts.queueOffset;
-    material.userData.transparentSortPriority = opts.transparentSortPriority;
-    material.userData.renderQueue = opts.renderQueue;
-    material.userData.zTest = opts.zTest;
-    material.userData.outlineWidthScale = opts.outlineWidthScale ?? 1.0;
-    material.userData.outlineBrightnessScale = opts.outlineBrightnessScale ?? 1.0;
-    material.userData.outlineSaturation = opts.outlineSaturation ?? 1.2;
-    return material;
+        hairDirectionX: { value: -(opts.anisotropyDirectionX ?? 0) },
+        hairLine: {
+          value: new THREE.Vector4(opts.useLineTexture === false ? 0 : 1,
+            opts.lineAmount ?? 0, opts.lineValue ?? 0.5, opts.lineIntensity ?? 1)
+        },
+        hairLineShape: { value: new THREE.Vector2(Math.trunc(200 * Math.max(1 - (opts.lineRange ?? 1), 0)), opts.lineSaturation ?? 1) },
+      } : {}),
+      useToneMapping: { value: DEFAULT_SHADING_CONFIG.toneMapping ? 1 : 0 },
+      exposure: { value: DEFAULT_SHADING_CONFIG.exposure },
+      useSaturationLift: { value: DEFAULT_SHADING_CONFIG.saturationLift ? 1 : 0 },
+      roleFace: { value: opts.role === 'face' ? 1 : 0 },
+      roleSkin: { value: opts.role === 'skin' || opts.role === 'face' || opts.role === 'brow' ? 1 : 0 },
+      roleHair: { value: opts.role === 'hair' || opts.role === 'hairt' ? 1 : 0 },
+      roleHairt: { value: opts.role === 'hairt' ? 1 : 0 },
+      roleEye: { value: opts.role === 'eye' ? 1 : 0 },
+      lightDir: { value: new THREE.Vector3(0, 1, 0.2).normalize() },
+      lightColor: { value: new THREE.Vector3(...lighting.light).multiplyScalar(lighting.strength) },
+      shadowTint: { value: new THREE.Vector3(...lighting.shadow) },
+      skinLightColor: { value: new THREE.Vector3(...lighting.skinLight).multiplyScalar(lighting.strength) },
+      skinShadowTint: { value: new THREE.Vector3(...lighting.skinShadow) },
+      skinLightAmb: { value: lighting.ambient },
+      efmiBrightness: { value: DEFAULT_SHADING_CONFIG.brightness },
+      efmiShadowBrightness: { value: DEFAULT_SHADING_CONFIG.shadowBrightness },
+      efmiSoftness: { value: DEFAULT_SHADING_CONFIG.softness },
+      efmiLightArea: { value: DEFAULT_SHADING_CONFIG.lightArea - (lighting.bias + 0.4) },
+      efmiSpecular: { value: 1 },
+      efmiRimStrength: { value: 1 },
+      rimCount: { value: count },
+      faceForward: { value: new THREE.Vector3(0, 0, 1) },
+      faceRight: { value: new THREE.Vector3(1, 0, 0) },
+      rimPos: { value: rimPos },
+      rimColor: { value: rimColor },
+      rimDir: { value: rimDir },
+      rimCone: { value: rimCone },
+    },
+  });
+  material.userData.lighting = lighting;
+  // Three's shadow depth pass reads the material's map and alphaTest.
+  if (opts.diffuse && opts.alphaCutoff && opts.alphaCutoff > 0) {
+    Object.assign(material, { map: opts.diffuse, alphaTest: opts.alphaCutoff });
+  }
+  material.userData.hasRamp = Boolean(opts.ramp);
+  material.userData.hasLightMap = Boolean(opts.light);
+  material.userData.hasNormalMap = Boolean(opts.normal || (hair && opts.splitNormal));
+  material.userData.hasSdf = Boolean(opts.sdf);
+  material.userData.hasEmission = hasEmission;
+  material.userData.diffuse = opts.diffuse;
+  material.userData.diffuseSrgb = opts.diffuseSrgb !== false;
+  material.userData.ramp = opts.ramp;
+  material.userData.outlineMask = opts.outlineMask ?? null;
+  material.userData.alphaCutoff = opts.alphaCutoff ?? 0;
+  material.userData.noCast =
+    Boolean(opts.noCast) ||
+    opts.enableOutline === false ||
+    opts.role === 'hairt' ||
+    opts.role === 'eye' ||
+    opts.role === 'brow';
+  material.userData.role = opts.role;
+  material.userData.preZStencilRef = opts.preZStencilRef;
+  material.userData.hairStencilRef = opts.hairStencilRef;
+  material.userData.drawUnderBrow = opts.drawUnderBrow;
+  material.userData.queueOffset = opts.queueOffset;
+  material.userData.transparentSortPriority = opts.transparentSortPriority;
+  material.userData.renderQueue = opts.renderQueue;
+  material.userData.zTest = opts.zTest;
+  material.userData.outlineWidthScale = opts.outlineWidthScale ?? 1.0;
+  material.userData.outlineBrightnessScale = opts.outlineBrightnessScale ?? 1.0;
+  material.userData.outlineSaturation = opts.outlineSaturation ?? 1.2;
+  return material;
 }
 
 const shadowOverlayVertex = /* glsl */ `
@@ -1183,211 +1193,245 @@ export const STENCIL_ALL = STENCIL_UNDER_BROW | STENCIL_HAIR | STENCIL_CHAR | ST
  * Stencil-masked to match Endfield/Warfarin (`_ShadowOverIris` ref, `_DisableDrawUnderHair` mask).
  */
 export function createEffShadowOverlayMaterial(opts: {
-    mask: THREE.Texture | null;
-    baseColor?: [number, number, number, number];
-    shadowOverIris?: number;
-    disableDrawUnderHair?: boolean;
-    enablePreDepthPass?: boolean;
-    renderQueue?: number;
+  mask: THREE.Texture | null;
+  baseColor?: [number, number, number, number];
+  shadowOverIris?: number;
+  disableDrawUnderHair?: boolean;
+  enablePreDepthPass?: boolean;
+  renderQueue?: number;
 }): THREE.ShaderMaterial {
-    const bc = opts.baseColor ?? [0.55, 0.52, 0.55, 1];
-    const stencilRef = opts.shadowOverIris ?? STENCIL_CHAR;
-    const stencilFuncMask = STENCIL_CHAR | STENCIL_EYE | (opts.disableDrawUnderHair ? 0 : STENCIL_HAIR);
-    const material = new THREE.ShaderMaterial({
-        vertexShader: shadowOverlayVertex,
-        fragmentShader: shadowOverlayFragment,
-        side: THREE.FrontSide,
-        transparent: true,
-        premultipliedAlpha: true,
-        blending: THREE.MultiplyBlending,
-        depthWrite: false,
-        depthTest: true,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-        stencilWrite: true,
-        stencilFunc: THREE.EqualStencilFunc,
-        stencilRef,
-        stencilFuncMask,
-        stencilWriteMask: 0,
-        uniforms: {
-            maskMap: { value: opts.mask },
-            hasMask: { value: opts.mask ? 1 : 0 },
-            tintColor: { value: new THREE.Vector3(bc[0], bc[1], bc[2]) },
-        },
-    });
-    material.userData.noCast = true;
-    material.userData.isOverlay = true;
-    material.userData.enablePreDepthPass = Boolean(opts.enablePreDepthPass);
-    material.userData.renderQueue = opts.renderQueue;
-    return material;
+  const bc = opts.baseColor ?? [0.55, 0.52, 0.55, 1];
+  const stencilRef = opts.shadowOverIris ?? STENCIL_CHAR;
+  const stencilFuncMask = STENCIL_CHAR | STENCIL_EYE | (opts.disableDrawUnderHair ? 0 : STENCIL_HAIR);
+  const material = new THREE.ShaderMaterial({
+    vertexShader: shadowOverlayVertex,
+    fragmentShader: shadowOverlayFragment,
+    side: THREE.FrontSide,
+    transparent: true,
+    premultipliedAlpha: true,
+    blending: THREE.MultiplyBlending,
+    depthWrite: false,
+    depthTest: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+    stencilWrite: true,
+    stencilFunc: THREE.EqualStencilFunc,
+    stencilRef,
+    stencilFuncMask,
+    stencilWriteMask: 0,
+    uniforms: {
+      maskMap: { value: opts.mask },
+      hasMask: { value: opts.mask ? 1 : 0 },
+      tintColor: { value: new THREE.Vector3(bc[0], bc[1], bc[2]) },
+    },
+  });
+  material.userData.noCast = true;
+  material.userData.isOverlay = true;
+  material.userData.enablePreDepthPass = Boolean(opts.enablePreDepthPass);
+  material.userData.renderQueue = opts.renderQueue;
+  return material;
 }
 
 export function createEffOutlineMaterial(opts: {
-    diffuse: THREE.Texture | null;
-    diffuseSrgb?: boolean;
-    ramp?: THREE.Texture | null;
-    outlineMask?: THREE.Texture | null;
-    alphaCutoff?: number;
-    role?: ToonRole;
-    lighting?: EffLighting;
-    width?: number;
-    brightness?: number;
-    widthScale?: number;
-    brightnessScale?: number;
-    saturation?: number;
+  diffuse: THREE.Texture | null;
+  diffuseSrgb?: boolean;
+  ramp?: THREE.Texture | null;
+  outlineMask?: THREE.Texture | null;
+  alphaCutoff?: number;
+  role?: ToonRole;
+  lighting?: EffLighting;
+  width?: number;
+  brightness?: number;
+  widthScale?: number;
+  brightnessScale?: number;
+  saturation?: number;
 }): THREE.ShaderMaterial {
-    const lighting = opts.lighting ?? LIINO_LIGHTING;
-    const role = opts.role ?? 'cloth';
-    const wScale = opts.widthScale ?? 1.0;
-    const bScale = opts.brightnessScale ?? 1.0;
-    const material = new THREE.ShaderMaterial({
-        vertexShader: outlineVertexShader,
-        fragmentShader: outlineFragmentShader,
-        side: THREE.BackSide,
-        depthWrite: true,
-        uniforms: {
-            diffuseMap: { value: opts.diffuse },
-            rampMap: { value: opts.ramp ?? null },
-            outlineMaskMap: { value: opts.outlineMask ?? null },
-            useDiffuse: { value: opts.diffuse ? 1 : 0 },
-            diffuseSrgb: { value: opts.diffuseSrgb === false ? 0 : 1 },
-            useRamp: { value: opts.ramp ? 1 : 0 },
-            useOutlineMask: { value: opts.outlineMask ? 1 : 0 },
-            roleFace: { value: role === 'face' ? 1 : 0 },
-            roleSkin: { value: role === 'skin' || role === 'face' ? 1 : 0 },
-            roleHair: { value: role === 'hair' ? 1 : 0 },
-            outlineWidth: { value: (opts.width ?? DEFAULT_SHADING_CONFIG.outlineWidth) * wScale },
-            litOutlines: { value: 1 },
-            outlineBrightness: { value: (opts.brightness ?? DEFAULT_SHADING_CONFIG.outlineBrightness) * bScale },
-            outlineSaturation: { value: opts.saturation ?? 1.2 },
-            useToneMapping: { value: DEFAULT_SHADING_CONFIG.toneMapping ? 1 : 0 },
-            exposure: { value: DEFAULT_SHADING_CONFIG.exposure },
-            alphaTestCutoff: { value: opts.alphaCutoff ?? 0 },
-            viewport: { value: new THREE.Vector2(1280, 720) },
-            lightDir: { value: new THREE.Vector3(0, 1, 0.2).normalize() },
-            lightColor: { value: new THREE.Vector3(...lighting.light).multiplyScalar(lighting.strength) },
-            shadowTint: { value: new THREE.Vector3(...lighting.shadow) },
-            skinLightColor: { value: new THREE.Vector3(...lighting.skinLight).multiplyScalar(lighting.strength) },
-            skinShadowTint: { value: new THREE.Vector3(...lighting.skinShadow) },
-            skinLightAmb: { value: lighting.ambient },
-            efmiBrightness: { value: DEFAULT_SHADING_CONFIG.brightness },
-            efmiShadowBrightness: { value: DEFAULT_SHADING_CONFIG.shadowBrightness },
-            efmiSoftness: { value: DEFAULT_SHADING_CONFIG.softness },
-            efmiLightArea: { value: 0 },
-        },
-    });
-    material.userData.isOutline = true;
-    material.userData.lighting = lighting;
-    material.userData.hasRamp = Boolean(opts.ramp);
-    material.userData.outlineWidthScale = wScale;
-    material.userData.outlineBrightnessScale = bScale;
-    return material;
+  const lighting = opts.lighting ?? LIINO_LIGHTING;
+  const role = opts.role ?? 'cloth';
+  const wScale = opts.widthScale ?? 1.0;
+  const bScale = opts.brightnessScale ?? 1.0;
+  const material = new THREE.ShaderMaterial({
+    vertexShader: outlineVertexShader,
+    fragmentShader: outlineFragmentShader,
+    side: THREE.BackSide,
+    depthWrite: true,
+    uniforms: {
+      diffuseMap: { value: opts.diffuse },
+      rampMap: { value: opts.ramp ?? null },
+      outlineMaskMap: { value: opts.outlineMask ?? null },
+      useDiffuse: { value: opts.diffuse ? 1 : 0 },
+      diffuseSrgb: { value: opts.diffuseSrgb === false ? 0 : 1 },
+      useRamp: { value: opts.ramp ? 1 : 0 },
+      useOutlineMask: { value: opts.outlineMask ? 1 : 0 },
+      roleFace: { value: role === 'face' ? 1 : 0 },
+      roleSkin: { value: role === 'skin' || role === 'face' ? 1 : 0 },
+      roleHair: { value: role === 'hair' ? 1 : 0 },
+      outlineWidth: { value: (opts.width ?? DEFAULT_SHADING_CONFIG.outlineWidth) * wScale },
+      litOutlines: { value: 1 },
+      outlineBrightness: { value: (opts.brightness ?? DEFAULT_SHADING_CONFIG.outlineBrightness) * bScale },
+      outlineSaturation: { value: opts.saturation ?? 1.2 },
+      useToneMapping: { value: DEFAULT_SHADING_CONFIG.toneMapping ? 1 : 0 },
+      exposure: { value: DEFAULT_SHADING_CONFIG.exposure },
+      alphaTestCutoff: { value: opts.alphaCutoff ?? 0 },
+      viewport: { value: new THREE.Vector2(1280, 720) },
+      lightDir: { value: new THREE.Vector3(0, 1, 0.2).normalize() },
+      lightColor: { value: new THREE.Vector3(...lighting.light).multiplyScalar(lighting.strength) },
+      shadowTint: { value: new THREE.Vector3(...lighting.shadow) },
+      skinLightColor: { value: new THREE.Vector3(...lighting.skinLight).multiplyScalar(lighting.strength) },
+      skinShadowTint: { value: new THREE.Vector3(...lighting.skinShadow) },
+      skinLightAmb: { value: lighting.ambient },
+      efmiBrightness: { value: DEFAULT_SHADING_CONFIG.brightness },
+      efmiShadowBrightness: { value: DEFAULT_SHADING_CONFIG.shadowBrightness },
+      efmiSoftness: { value: DEFAULT_SHADING_CONFIG.softness },
+      efmiLightArea: { value: 0 },
+    },
+  });
+  material.userData.isOutline = true;
+  material.userData.lighting = lighting;
+  material.userData.hasRamp = Boolean(opts.ramp);
+  material.userData.outlineWidthScale = wScale;
+  material.userData.outlineBrightnessScale = bScale;
+  return material;
 }
 
 export function applyShadingConfig(material: THREE.Material, config: EffShadingConfig): void {
-    const shaderMat = material as THREE.ShaderMaterial;
-    if ('wireframe' in material) {
-        (material as THREE.MeshStandardMaterial).wireframe = config.wireframe;
-    }
-    const uniforms = shaderMat.uniforms;
-    if (!uniforms) return;
+  const shaderMat = material as THREE.ShaderMaterial;
+  if ('wireframe' in material) {
+    (material as THREE.MeshStandardMaterial).wireframe = config.wireframe;
+  }
+  const uniforms = shaderMat.uniforms;
+  if (!uniforms) {
+    return;
+  }
 
-    const lighting = (shaderMat.userData.lighting as EffLighting | undefined) ?? LIINO_LIGHTING;
-    if (shaderMat.userData.isOverlay) shaderMat.visible = config.overlayShadows;
-    if (shaderMat.userData?.isOutline) {
-        if (uniforms.litOutlines) uniforms.litOutlines.value = Number(config.litOutlines);
-        const wScale = Number(shaderMat.userData.outlineWidthScale ?? 1.0);
-        const bScale = Number(shaderMat.userData.outlineBrightnessScale ?? 1.0);
-        if (uniforms.outlineWidth) uniforms.outlineWidth.value = config.outlineWidth * wScale;
-        if (uniforms.outlineBrightness) uniforms.outlineBrightness.value = config.outlineBrightness * bScale;
-        if (uniforms.useToneMapping) uniforms.useToneMapping.value = config.toneMapping ? 1 : 0;
-        if (uniforms.exposure) uniforms.exposure.value = config.exposure;
-        if (uniforms.useRamp) uniforms.useRamp.value = config.useRamp && shaderMat.userData.hasRamp ? 1 : 0;
-        if (uniforms.efmiBrightness) uniforms.efmiBrightness.value = config.brightness;
-        if (uniforms.efmiShadowBrightness) uniforms.efmiShadowBrightness.value = config.shadowBrightness;
-        if (uniforms.efmiSoftness) uniforms.efmiSoftness.value = config.softness;
-        if (uniforms.efmiLightArea) uniforms.efmiLightArea.value = config.lightArea - 0.4;
-        if (uniforms.skinLightAmb) uniforms.skinLightAmb.value = config.ambient;
-        if (uniforms.lightColor) uniforms.lightColor.value.set(...lighting.light).multiplyScalar(config.strength);
-        if (uniforms.skinLightColor) uniforms.skinLightColor.value.set(...lighting.skinLight).multiplyScalar(config.strength);
-        return;
+  const lighting = (shaderMat.userData.lighting as EffLighting | undefined) ?? LIINO_LIGHTING;
+  if (shaderMat.userData.isOverlay) {
+    shaderMat.visible = config.overlayShadows;
+  }
+  if (shaderMat.userData?.isOutline) {
+    if (uniforms.litOutlines) {
+      uniforms.litOutlines.value = Number(config.litOutlines);
     }
+    const wScale = Number(shaderMat.userData.outlineWidthScale ?? 1.0);
+    const bScale = Number(shaderMat.userData.outlineBrightnessScale ?? 1.0);
+    if (uniforms.outlineWidth) {
+      uniforms.outlineWidth.value = config.outlineWidth * wScale;
+    }
+    if (uniforms.outlineBrightness) {
+      uniforms.outlineBrightness.value = config.outlineBrightness * bScale;
+    }
+    if (uniforms.useToneMapping) {
+      uniforms.useToneMapping.value = config.toneMapping ? 1 : 0;
+    }
+    if (uniforms.exposure) {
+      uniforms.exposure.value = config.exposure;
+    }
+    if (uniforms.useRamp) {
+      uniforms.useRamp.value = config.useRamp && shaderMat.userData.hasRamp ? 1 : 0;
+    }
+    if (uniforms.efmiBrightness) {
+      uniforms.efmiBrightness.value = config.brightness;
+    }
+    if (uniforms.efmiShadowBrightness) {
+      uniforms.efmiShadowBrightness.value = config.shadowBrightness;
+    }
+    if (uniforms.efmiSoftness) {
+      uniforms.efmiSoftness.value = config.softness;
+    }
+    if (uniforms.efmiLightArea) {
+      uniforms.efmiLightArea.value = config.lightArea - 0.4;
+    }
+    if (uniforms.skinLightAmb) {
+      uniforms.skinLightAmb.value = config.ambient;
+    }
+    if (uniforms.lightColor) {
+      uniforms.lightColor.value.set(...lighting.light).multiplyScalar(config.strength);
+    }
+    if (uniforms.skinLightColor) {
+      uniforms.skinLightColor.value.set(...lighting.skinLight).multiplyScalar(config.strength);
+    }
+    return;
+  }
 
-    if (!uniforms.useToon) return;
-    uniforms.useToon.value = config.toonEnabled ? 1 : 0;
-    uniforms.useToneMapping.value = config.toneMapping ? 1 : 0;
-    uniforms.exposure.value = config.exposure;
-    uniforms.useSaturationLift.value = config.saturationLift ? 1 : 0;
-    uniforms.useRamp.value = config.useRamp && shaderMat.userData.hasRamp ? 1 : 0;
-    uniforms.useLightMap.value = config.useLightMap && shaderMat.userData.hasLightMap ? 1 : 0;
-    uniforms.useNormalMap.value = config.useNormalMap && shaderMat.userData.hasNormalMap ? 1 : 0;
-    uniforms.useHairHighlight.value = config.useHairHighlight ? 1 : 0;
-    uniforms.useSdf.value = config.useSdf && shaderMat.userData.hasSdf ? 1 : 0;
-    uniforms.useEmission.value = config.useEmission && shaderMat.userData.hasEmission ? 1 : 0;
-    uniforms.emissionStrength.value = config.emissionStrength;
-    uniforms.efmiSpecular.value = config.specularEnabled ? config.specularStrength : 0;
-    uniforms.efmiRimStrength.value = config.rimEnabled ? config.rimStrength : 0;
-    uniforms.efmiBrightness.value = config.brightness;
-    uniforms.efmiShadowBrightness.value = config.shadowBrightness;
-    uniforms.efmiSoftness.value = config.softness;
-    uniforms.efmiLightArea.value = config.lightArea - (lighting.bias + 0.4);
-    uniforms.skinLightAmb.value = config.ambient;
-    uniforms.lightColor.value.set(...lighting.light).multiplyScalar(config.strength);
-    uniforms.skinLightColor.value.set(...lighting.skinLight).multiplyScalar(config.strength);
+  if (!uniforms.useToon) {
+    return;
+  }
+  uniforms.useToon.value = config.toonEnabled ? 1 : 0;
+  uniforms.useToneMapping.value = config.toneMapping ? 1 : 0;
+  uniforms.exposure.value = config.exposure;
+  uniforms.useSaturationLift.value = config.saturationLift ? 1 : 0;
+  uniforms.useRamp.value = config.useRamp && shaderMat.userData.hasRamp ? 1 : 0;
+  uniforms.useLightMap.value = config.useLightMap && shaderMat.userData.hasLightMap ? 1 : 0;
+  uniforms.useNormalMap.value = config.useNormalMap && shaderMat.userData.hasNormalMap ? 1 : 0;
+  uniforms.useHairHighlight.value = config.useHairHighlight ? 1 : 0;
+  uniforms.useSdf.value = config.useSdf && shaderMat.userData.hasSdf ? 1 : 0;
+  uniforms.useEmission.value = config.useEmission && shaderMat.userData.hasEmission ? 1 : 0;
+  uniforms.emissionStrength.value = config.emissionStrength;
+  uniforms.efmiSpecular.value = config.specularEnabled ? config.specularStrength : 0;
+  uniforms.efmiRimStrength.value = config.rimEnabled ? config.rimStrength : 0;
+  uniforms.efmiBrightness.value = config.brightness;
+  uniforms.efmiShadowBrightness.value = config.shadowBrightness;
+  uniforms.efmiSoftness.value = config.softness;
+  uniforms.efmiLightArea.value = config.lightArea - (lighting.bias + 0.4);
+  uniforms.skinLightAmb.value = config.ambient;
+  uniforms.lightColor.value.set(...lighting.light).multiplyScalar(config.strength);
+  uniforms.skinLightColor.value.set(...lighting.skinLight).multiplyScalar(config.strength);
 }
 
 /**
  * Compute world-space key light vector matching nahida's yaw/pitch convention.
  */
 export function computeLightDirection(
-    camera: THREE.Camera,
-    config?: Pick<EffShadingConfig, 'lockLight' | 'lightYaw' | 'lightPitch'>,
-    fallbackYaw = -19,
-    fallbackPitch = 32,
+  camera: THREE.Camera,
+  config?: Pick<EffShadingConfig, 'lockLight' | 'lightYaw' | 'lightPitch'>,
+  fallbackYaw = -19,
+  fallbackPitch = 32,
 ): THREE.Vector3 {
-    const degree = Math.PI / 180;
-    const yawOffset = (config?.lightYaw ?? fallbackYaw) * degree;
-    const pitchBase = (config?.lightPitch ?? fallbackPitch) * degree;
+  const degree = Math.PI / 180;
+  const yawOffset = (config?.lightYaw ?? fallbackYaw) * degree;
+  const pitchBase = (config?.lightPitch ?? fallbackPitch) * degree;
 
-    if (config?.lockLight) {
-        return new THREE.Vector3(
-            Math.sin(yawOffset) * Math.cos(pitchBase),
-            Math.sin(pitchBase),
-            Math.cos(yawOffset) * Math.cos(pitchBase),
-        ).normalize();
-    }
-
-    const forward = new THREE.Vector3();
-    camera.getWorldDirection(forward);
-    const yaw = Math.atan2(-forward.x, forward.z) + yawOffset;
-    const pitch = Math.max(pitchBase, Math.asin(Math.min(Math.max(-forward.y, -1), 1)));
+  if (config?.lockLight) {
     return new THREE.Vector3(
-        Math.sin(yaw) * Math.cos(pitch),
-        Math.sin(pitch),
-        -Math.cos(yaw) * Math.cos(pitch),
+      Math.sin(yawOffset) * Math.cos(pitchBase),
+      Math.sin(pitchBase),
+      Math.cos(yawOffset) * Math.cos(pitchBase),
     ).normalize();
+  }
+
+  const forward = new THREE.Vector3();
+  camera.getWorldDirection(forward);
+  const yaw = Math.atan2(-forward.x, forward.z) + yawOffset;
+  const pitch = Math.max(pitchBase, Math.asin(Math.min(Math.max(-forward.y, -1), 1)));
+  return new THREE.Vector3(
+    Math.sin(yaw) * Math.cos(pitch),
+    Math.sin(pitch),
+    -Math.cos(yaw) * Math.cos(pitch),
+  ).normalize();
 }
 
 /**
  * Per-frame update: sync key light direction + viewport dimensions.
  */
 export function updateEffToonFrame(
-    material: THREE.Material,
-    camera: THREE.Camera,
-    config?: Pick<EffShadingConfig, 'lockLight' | 'lightYaw' | 'lightPitch'>,
-    viewportWidth = 1280,
-    viewportHeight = 720,
-    lightDirection?: THREE.Vector3,
+  material: THREE.Material,
+  camera: THREE.Camera,
+  config?: Pick<EffShadingConfig, 'lockLight' | 'lightYaw' | 'lightPitch'>,
+  viewportWidth = 1280,
+  viewportHeight = 720,
+  lightDirection?: THREE.Vector3,
 ): void {
-    const uniforms = (material as THREE.ShaderMaterial).uniforms;
-    if (!uniforms?.lightDir) return;
-    const lighting = material.userData.lighting as EffLighting | undefined;
-    const dir = lightDirection ?? computeLightDirection(camera, config, lighting?.yaw ?? -19, lighting?.pitch ?? 32);
-    (uniforms.lightDir.value as THREE.Vector3).copy(dir);
-    if (uniforms.viewport?.value) {
-        (uniforms.viewport.value as THREE.Vector2).set(viewportWidth, viewportHeight);
-    }
+  const uniforms = (material as THREE.ShaderMaterial).uniforms;
+  if (!uniforms?.lightDir) {
+    return;
+  }
+  const lighting = material.userData.lighting as EffLighting | undefined;
+  const dir = lightDirection ?? computeLightDirection(camera, config, lighting?.yaw ?? -19, lighting?.pitch ?? 32);
+  (uniforms.lightDir.value as THREE.Vector3).copy(dir);
+  if (uniforms.viewport?.value) {
+    (uniforms.viewport.value as THREE.Vector2).set(viewportWidth, viewportHeight);
+  }
 }
 
 /**
@@ -1397,36 +1441,44 @@ export function updateEffToonFrame(
  * forward component removed.
  */
 export function measureEfmiFaceAxes(geometry: THREE.BufferGeometry): { forward: THREE.Vector3; right: THREE.Vector3 } | null {
-    const pos = geometry.getAttribute('position');
-    const nrm = geometry.getAttribute('normal');
-    const uv = geometry.getAttribute('uv');
-    if (!pos || !nrm || !uv) return null;
-    const count = Math.min(pos.count, nrm.count, uv.count);
-    let nl = 0;
-    let nr = 0;
-    const left = new THREE.Vector3();
-    const rightSum = new THREE.Vector3();
-    const normal = new THREE.Vector3();
-    const p = new THREE.Vector3();
-    for (let v = 0; v < count; v++) {
-        const u = uv.getX(v);
-        const y = uv.getY(v);
-        if (u < 0.2 || u > 0.8 || y < 0.25 || y > 0.7) continue;
-        p.fromBufferAttribute(pos, v);
-        if (u < 0.4) {
-            left.add(p);
-            nl++;
-        } else if (u > 0.6) {
-            rightSum.add(p);
-            nr++;
-        } else {
-            normal.add(new THREE.Vector3().fromBufferAttribute(nrm, v));
-        }
+  const pos = geometry.getAttribute('position');
+  const nrm = geometry.getAttribute('normal');
+  const uv = geometry.getAttribute('uv');
+  if (!pos || !nrm || !uv) {
+    return null;
+  }
+  const count = Math.min(pos.count, nrm.count, uv.count);
+  let nl = 0;
+  let nr = 0;
+  const left = new THREE.Vector3();
+  const rightSum = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+  const p = new THREE.Vector3();
+  for (let v = 0; v < count; v++) {
+    const u = uv.getX(v);
+    const y = uv.getY(v);
+    if (u < 0.2 || u > 0.8 || y < 0.25 || y > 0.7) {
+      continue;
     }
-    if (nl === 0 || nr === 0 || normal.lengthSq() === 0) return null;
-    const forward = normal.normalize();
-    const side = rightSum.multiplyScalar(1 / nr).sub(left.multiplyScalar(1 / nl));
-    const right = side.sub(forward.clone().multiplyScalar(side.dot(forward))).normalize();
-    if (right.lengthSq() === 0) return null;
-    return { forward, right };
+    p.fromBufferAttribute(pos, v);
+    if (u < 0.4) {
+      left.add(p);
+      nl++;
+    } else if (u > 0.6) {
+      rightSum.add(p);
+      nr++;
+    } else {
+      normal.add(new THREE.Vector3().fromBufferAttribute(nrm, v));
+    }
+  }
+  if (nl === 0 || nr === 0 || normal.lengthSq() === 0) {
+    return null;
+  }
+  const forward = normal.normalize();
+  const side = rightSum.multiplyScalar(1 / nr).sub(left.multiplyScalar(1 / nl));
+  const right = side.sub(forward.clone().multiplyScalar(side.dot(forward))).normalize();
+  if (right.lengthSq() === 0) {
+    return null;
+  }
+  return { forward, right };
 }
