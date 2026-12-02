@@ -2,21 +2,20 @@
 import unittest
 
 import _bootstrap  # noqa: F401
-from studio.pipeline.blender.export.conditions import (
-    FALSE,
-    combine_conditions,
-    condition_alternatives,
-    split_top_level,
-    strip_outer_parens,
-)
-from studio.pipeline.efmi.switch_state import pass_through_visible, visible_at_defaults
-from studio.pipeline.efmi.visibility import (
-    collect_dynamic_variables,
-    default_condition_visible,
-)
-from studio.pipeline.efmi.model import ComponentDef, DrawRange, IniSection
+from studio.pipeline.blender.export.conditions import FALSE
+from studio.pipeline.blender.export.conditions import combine_conditions
+from studio.pipeline.blender.export.conditions import condition_alternatives
+from studio.pipeline.blender.export.conditions import split_top_level
+from studio.pipeline.blender.export.conditions import strip_outer_parens
 from studio.pipeline.efmi.command_parser import drop_shader_variant_draws
+from studio.pipeline.efmi.model import ComponentDef
+from studio.pipeline.efmi.model import DrawRange
+from studio.pipeline.efmi.model import IniSection
+from studio.pipeline.efmi.switch_state import pass_through_visible
+from studio.pipeline.efmi.switch_state import visible_at_defaults
 from studio.pipeline.efmi.toggles import collect_defaults_and_toggle_aliases
+from studio.pipeline.efmi.visibility import collect_dynamic_variables
+from studio.pipeline.efmi.visibility import default_condition_visible
 
 
 JK_DOMAINS = {'$shoe': [1, 0, 2], '$UP': [0, 1], '$skirt': [0, 1], '$color': [1, 0]}
@@ -56,10 +55,18 @@ class ConditionTranslationTests(unittest.TestCase):
                          [[('$shoe', 0)], [('$shoe', 2)]])
         self.assertEqual(translate('$shoe != 1'), [[('$shoe', 0)], [('$shoe', 2)]])
 
-    def test_overlapping_disjunction_is_left_visible_rather_than_duplicated(self):
-        # `($a == 1) || ($b == 1)` cannot be split into mutually exclusive parts.
+    def test_overlapping_disjunction_is_partitioned_without_overlap(self):
+        # `($a == 1) || ($b == 1)` is partitioned into pairwise-disjoint DNF terms:
+        # `$shoe == 1` OR (`$shoe != 1 && $skirt == 1`).
         result = translate('($shoe == 1) || ($skirt == 1)')
-        self.assertIsNone(result)
+        self.assertEqual(
+            result,
+            [
+                [('$shoe', 1)],
+                [('$shoe', 0), ('$skirt', 1)],
+                [('$shoe', 2), ('$skirt', 1)],
+            ],
+        )
 
     def test_runtime_and_shader_guards_are_ignored(self):
         self.assertIsNone(translate('!(ps == 1718.1)'))

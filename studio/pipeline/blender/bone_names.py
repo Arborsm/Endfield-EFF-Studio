@@ -1,6 +1,9 @@
 """Rename numeric EFMI merged-skeleton vertex groups to real bone leaf names.
 
 Writes a new .blend; does not overwrite the geometry-only reconstruction.
+Supports both skinned character components and 0-bone static components, as
+well as donor-only untouched vanilla components in ``donor_only_components``.
+
 Run:
 blender -b input.blend --python studio/pipeline/blender/bone_names.py -- bone-map.json output.blend
 """
@@ -29,6 +32,27 @@ def main(argv: list[str] | None = None) -> int:
     out_path = Path(args[1])
     slot_map = json.loads(map_path.read_text(encoding='utf-8'))
     components = {int(k): v for k, v in slot_map['components'].items()}
+    donor_only = {
+        int(k): v
+        for k, v in (slot_map.get('donor_only_components') or {}).items()
+    }
+    all_slot_owners = {**donor_only, **components}
+    global_slots: dict[str, Any] = {}
+    slot_component: dict[str, int] = {}
+    slot_collisions: list[tuple[str, int, int]] = []
+    for component_id, ce in sorted(all_slot_owners.items()):
+        for global_slot, sinfo in ce.get('slots', {}).items():
+            gs = str(global_slot)
+            if gs in global_slots:
+                slot_collisions.append((gs, slot_component[gs], component_id))
+            global_slots[gs] = sinfo
+            slot_component[gs] = component_id
+    if slot_collisions:
+        raise RuntimeError(
+            f'slot_map has {len(slot_collisions)} colliding global bone '
+            f'slots (first 5: {slot_collisions[:5]})'
+        )
+
     renamed_objects = 0
     renamed_groups = 0
     warnings: list[str] = []
@@ -51,32 +75,12 @@ def main(argv: list[str] | None = None) -> int:
         group_paths: dict[str, str] = {}
         used_paths: set[str] = set()
         bad: list[str] = []
-        # Build the complete source compact palette in local slot order for
-        # future EFF binding.
         palette = [''] * count
         for _global_slot, info in slots.items():
             local = int(info['local_index'])
             if 0 <= local < count:
                 palette[local] = info['path']
-        # Merged Skeleton slots are global: a component may reference bones from
-        # another component's palette segment (e.g. cloth using body bones).
-        global_slots: dict[str, Any] = {}
-        slot_component: dict[str, int] = {}
-        slot_collisions: list[tuple[str, int, int]] = []
-        for component_id, ce in sorted(components.items()):
-            for global_slot, sinfo in ce['slots'].items():
-                gs = str(global_slot)
-                if gs in global_slots:
-                    slot_collisions.append(
-                        (gs, slot_component[gs], component_id)
-                    )
-                global_slots[gs] = sinfo
-                slot_component[gs] = component_id
-        if slot_collisions:
-            raise RuntimeError(
-                f'slot_map has {len(slot_collisions)} colliding global bone '
-                f'slots (first 5: {slot_collisions[:5]})'
-            )
+
         group_slots: dict[str, int] = {}
         group_components: dict[str, int] = {}
         entries: list[dict[str, Any]] = []
@@ -98,12 +102,6 @@ def main(argv: list[str] | None = None) -> int:
                 'component': slot_component.get(str(slot), cid),
             })
 
-        # Several component palettes can contain the exact same skeleton bone.
-        # A draw may reference more than one of those duplicate merged-skeleton
-        # slots. Blender cannot represent them as two groups with the same name,
-        # and EFF skinning does not benefit from duplicate bone entries, so
-        # merge weights by exact bone path. Distinct paths that merely share a
-        # leaf still receive a deterministic suffix.
         path_names: dict[str, str] = {}
         assigned_names: set[str] = set()
         for entry in entries:

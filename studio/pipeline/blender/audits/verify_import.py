@@ -11,11 +11,18 @@ import sys
 import time
 from typing import Any
 
+ROOT = Path(__file__).resolve().parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from studio.pipeline.blender.runtime import ensure_eff_addon  # noqa: E402
+
 
 def main(argv: list[str] | None = None) -> int:
     """Import an exported EFF package and summarize meshes, armatures, and physics."""
     import bpy
 
+    ensure_eff_addon()
     if argv is None:
         args = sys.argv[sys.argv.index('--') + 1 :] if '--' in sys.argv else []
     else:

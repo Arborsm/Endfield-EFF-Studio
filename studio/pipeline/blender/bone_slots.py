@@ -1,11 +1,11 @@
 """Build an EFF package bone-slot map JSON for Blender EFMI -> EFF conversion.
 
-Unlike ``studio.pipeline.shared.bone_slots`` (pure-Python merged-skeleton range
-parsing and BEM catalog slot resolution), this module inspects an unpacked
-official ``*_postmodel.eff`` package's ``meshes/*_lod*.mesh`` assets, matches
-each EFMI component's ``match_index_count`` against official mesh/submesh index
-counts, resolves hash-matched texture sections, and writes the slot-map JSON
-consumed by the Blender reconstruction, attachment, export, and audit stages.
+Inspects an unpacked official ``*.eff`` package's ``meshes/*.mesh`` (or
+``*.effres``) assets, matches each EFMI component's ``match_index_count``
+against official mesh/submesh index counts (including 0-bone static weapons and
+props), resolves hash-matched static and switch-conditioned texture sections,
+and writes the slot-map JSON consumed by Blender reconstruction, attachment,
+export, and audit stages.
 """
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ from pathlib import Path
 import re
 import struct
 import sys
-from typing import Any, BinaryIO
+from typing import Any
+from typing import BinaryIO
 
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
@@ -23,9 +24,14 @@ if str(ROOT) not in sys.path:
 
 from studio.core.effmesh_io import MAGIC_EFFMESH  # noqa: E402
 from studio.paths import data_root as _data_root  # noqa: E402
-from studio.pipeline.efmi.boss_palettes import boss_palette_plan, index_hash  # noqa: E402
+from studio.pipeline.efmi.boss_palettes import boss_palette_plan  # noqa: E402
+from studio.pipeline.efmi.boss_palettes import index_hash  # noqa: E402
 import studio.pipeline.efmi.parser as emr  # noqa: E402
-from studio.pipeline.efmi.switch_states import condition_variables, pass_through_visible  # noqa: E402
+from studio.pipeline.efmi.switch_states import condition_variables  # noqa: E402
+from studio.pipeline.efmi.switch_states import pass_through_visible  # noqa: E402
+from studio.pipeline.efmi.texture_hash import (  # noqa: E402
+    _load_or_compute_official_texture_hashes,
+)
 from studio.pipeline.efmi.texture_hash import resolve_texture_sections  # noqa: E402
 from studio.pipeline.shared.bone_slots import parse_merged_skeleton_ranges  # noqa: E402
 
@@ -96,7 +102,20 @@ def _read_mesh_slot_meta(
     *,
     need_indices: bool = False,
 ) -> dict[str, Any]:
-    """Read EFFMESH slot metadata via fast file seeks without decoding floats."""
+    """Read EFFMESH or Format-3 ``.effres`` slot metadata."""
+    if path.suffix.lower() == '.effres':
+        meta = eiem_format.read_format3_mesh_resource(path)
+        indices = meta.get('indices') or []
+        submeshes = meta.get('submeshes') or []
+        return {
+            'name': str(meta.get('name') or path.stem),
+            'vertex_count': int(meta.get('vertex_count', 0)),
+            'index_count': int(meta.get('index_count', len(indices))),
+            'indices': indices,
+            'submeshes': submeshes,
+            'bone_paths': list(meta.get('bone_paths') or []),
+            'bone_index_paths': list(meta.get('bone_index_paths') or []),
+        }
     if need_indices:
         return eiem_format.read_mesh(path)
     try:
@@ -151,15 +170,28 @@ def _read_mesh_slot_meta(
         return eiem_format.read_mesh(path)
 
 
+def _discover_package_meshes(pkg_dir: Path) -> list[Path]:
+    """Return sorted official ``.mesh`` or ``.effres`` files under ``pkg_dir/meshes``."""
+    meshes_dir = pkg_dir / 'meshes'
+    if not meshes_dir.is_dir():
+        return []
+    lod_meshes = sorted(meshes_dir.glob('*_lod*.mesh'))
+    other_meshes = sorted(
+        p for p in meshes_dir.glob('*.mesh') if p not in set(lod_meshes)
+    )
+    if lod_meshes or other_meshes:
+        return lod_meshes + other_meshes
+    return sorted(meshes_dir.glob('*.effres'))
+
+
 def _match_mesh(
     comp: Any,
     meshes: list[dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, tuple[int, ...] | None, int | None]:
     """Match an EFMI component to an official mesh or submesh by index count."""
-    # Mods that only ship LOD1+/LOD2+ entry points still bind against the
-    # official package's per-LOD meshes; prefer lower LODs, whole-mesh matches
-    # before submeshes.
     want = comp.match_index_count
+    if want is None:
+        return None, None, None
     for lod in range(5):
         exact = [
             m for m in meshes if m['lod'] == lod and m['index_count'] == want
@@ -181,6 +213,87 @@ def _match_mesh(
     return None, None, None
 
 
+def _resolve_conditional_texture_sections(
+    parsed: Any,
+    pkg_dir: Path,
+    warnings: list[str],
+) -> list[dict[str, Any]]:
+    """Map ``parsed.conditional_texture_overrides`` hashes onto ``Texture*`` sections."""
+    raw_items = list(getattr(parsed, 'conditional_texture_overrides', ()) or ())
+    if not raw_items:
+        return []
+    official_hashes = _load_or_compute_official_texture_hashes(pkg_dir)
+    if not official_hashes:
+        return []
+    resolved: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        digest = str(item.get('hash', '')).strip().lower()
+        section = official_hashes.get(digest)
+        if not section:
+            warnings.append(
+                f'Conditional TextureOverride {digest}: no verified official texture'
+            )
+            continue
+        rel = str(item.get('path') or '').replace('\\', '/').strip()
+        res_name = str(item.get('resource') or '').strip()
+        if not rel and res_name:
+            res_def = (getattr(parsed, 'resources', {}) or {}).get(res_name)
+            if res_def and res_def.normalized_filename:
+                rel = res_def.normalized_filename
+        if not rel:
+            warnings.append(
+                f'Conditional TextureOverride {digest}: resource {res_name} has no file'
+            )
+            continue
+        conds = [str(c) for c in (item.get('conditions') or ()) if str(c).strip()]
+        resolved.append({
+            'hash': digest,
+            'section': section,
+            'conditions': conds,
+            'resource': res_name,
+            'path': rel,
+        })
+    return resolved
+
+
+def _check_missing_texture_refs(
+    cid: int,
+    comp: Any,
+    parsed: Any,
+    mod_root: Path,
+    warnings: list[str],
+) -> None:
+    """Warn when component or draw texture bindings point to missing resources."""
+    seen: set[tuple[str, str]] = set()
+    sources: list[tuple[str, dict[str, str]]] = [
+        (f'component {cid}', dict(getattr(comp, 'texture_refs', {}) or {}))
+    ]
+    for idx, draw in enumerate(getattr(comp, 'draws', ()) or ()):
+        sources.append((
+            f'component {cid} draw {idx}',
+            dict(getattr(draw, 'texture_refs', {}) or {}),
+        ))
+    for scope, refs in sources:
+        for kind, res_name in refs.items():
+            if not res_name or (kind, res_name) in seen:
+                continue
+            seen.add((kind, res_name))
+            resource = parsed.resources.get(res_name)
+            if resource is None or not resource.normalized_filename:
+                warnings.append(
+                    f'{scope}: {kind} references missing resource {res_name}'
+                )
+                continue
+            full_path = (mod_root / resource.normalized_filename).resolve()
+            if not full_path.is_file():
+                warnings.append(
+                    f'{scope}: {kind} resource {res_name} missing file '
+                    f'{resource.normalized_filename}'
+                )
+
+
 def build_bone_slot_map(
     mod_root: Path,
     pkg_dir: Path,
@@ -193,7 +306,7 @@ def build_bone_slot_map(
     boss_target = pkg_dir.name.casefold() == 'eny_0134_jsspsi_postmodel.eff'
 
     meshes: list[dict[str, Any]] = []
-    for mesh_path in sorted((pkg_dir / 'meshes').glob('*_lod*.mesh')):
+    for mesh_path in _discover_package_meshes(pkg_dir):
         lod_match = _LOD_TOKEN_RE.search(mesh_path.stem)
         lod = int(lod_match.group(1)) if lod_match else 0
         need_idx = boss_target and lod == 0
@@ -211,13 +324,18 @@ def build_bone_slot_map(
             'bone_index_paths': meta['bone_index_paths'],
         })
 
+    is_static_package = bool(meshes) and all(
+        len(m['bone_paths'] or m['bone_index_paths'] or []) == 0 for m in meshes
+    )
     result: dict[str, Any] = {
         'mod_root': str(mod_root),
         'source_package': str(pkg_dir),
         'has_merged_skeleton': bool(
             getattr(parsed, 'has_merged_skeleton', bool(ranges))
         ),
+        'is_static_package': is_static_package,
         'components': {},
+        'donor_only_components': {},
         'total_slots': 0,
         'warnings': [],
     }
@@ -225,6 +343,9 @@ def build_bone_slot_map(
         parsed, pkg_dir
     )
     result['warnings'].extend(texture_warnings)
+    result['conditional_texture_sections'] = _resolve_conditional_texture_sections(
+        parsed, pkg_dir, result['warnings']
+    )
 
     if ranges:
         range_items: list[tuple[int, int, int | None]] = [
@@ -236,11 +357,7 @@ def build_bone_slot_map(
         )
         next_extra_off = ((next_extra_off // 4096) + 1) * 4096
         for cid, comp in sorted(parsed.components.items()):
-            if (
-                cid not in ranges
-                and not comp.draws
-                and not getattr(comp, 'cpu_posed', False)
-            ):
+            if cid not in ranges and not getattr(comp, 'cpu_posed', False):
                 range_items.append((cid, next_extra_off, None))
                 next_extra_off += 4096
     else:
@@ -260,13 +377,24 @@ def build_bone_slot_map(
         result['boss_mesh_scale'] = parsed.defaults['$si_boss_mesh_scale']
 
     seen_global_slots: dict[str, int] = {}
+    deferred_orphan_ranges: list[tuple[int, int, int | None]] = []
+    claimed_mesh_files: set[str] = set()
+    known_hashes = {
+        str(c.hash).strip().lower()
+        for c in parsed.components.values()
+        if getattr(c, 'hash', None)
+    }
+
+    switch_vars = set(getattr(parsed, 'key_swaps', {}) or {}) | set(
+        getattr(parsed, 'float_key_swaps', {}) or {}
+    )
+
     for cid, off, count in range_items:
         comp = parsed.components.get(cid)
         if comp is None:
-            result['warnings'].append(
-                f'component {cid}: merged skeleton range has no entry point'
-            )
+            deferred_orphan_ranges.append((cid, off, count))
             continue
+        _check_missing_texture_refs(cid, comp, parsed, mod_root, result['warnings'])
         mesh, sub, material_slot = (
             (boss_maps[cid][0], None, 0)
             if boss_maps
@@ -284,6 +412,7 @@ def build_bone_slot_map(
                 f'exact submesh match'
             )
             material_slot = 0
+        claimed_mesh_files.add(mesh['file'])
         paths = mesh['bone_paths'] or mesh['bone_index_paths'] or []
         if count is None:
             count = len(paths)
@@ -305,7 +434,6 @@ def build_bone_slot_map(
             list(stack)
             for stack in getattr(comp, 'pass_through_conditions', ())
         ]
-        switch_vars = set(getattr(parsed, 'key_swaps', {}) or {})
         used_vars: set[str] = set()
         for draw in comp.draws:
             used_vars |= condition_variables(draw.conditions)
@@ -323,6 +451,8 @@ def build_bone_slot_map(
             'matched_submesh': sub,
             'material_slot': material_slot,
             'textures': textures,
+            'is_static': len(paths) == 0,
+            'ib_skip_only': bool(getattr(comp, 'ib_skip_only', False)),
             'cpu_posed': bool(getattr(comp, 'cpu_posed', False)),
             'pass_through_conditions': pass_stacks,
             'pass_through_visible': pass_through_visible(
@@ -354,9 +484,143 @@ def build_bone_slot_map(
             }
         result['components'][str(cid)] = entry
 
+    # Discover auxiliary `[TextureOverride*]` skip-only sections (such as
+    # secondary weapon attachments `WedgeSight` / `WedgePart` with `handling = skip`
+    # and no custom VB/IB draw) if not already emitted in `parsed.components`.
+    all_ini_sections = list(
+        getattr(parsed, 'all_sections', None)
+        or getattr(parsed, 'sections', ())
+        or ()
+    )
+    next_aux_cid = max(list(parsed.components.keys()) + [999]) + 1
+    for sec in all_ini_sections:
+        if not sec.name.lower().startswith('textureoverride'):
+            continue
+        sec_hash = str(sec.kv.get('hash') or '').strip().lower()
+        if not sec_hash or sec_hash in known_hashes:
+            continue
+        raw_ic = sec.kv.get('match_index_count')
+        if raw_ic is None:
+            continue
+        try:
+            ic_val = int(str(raw_ic).strip())
+        except ValueError:
+            continue
+        body_lines = [
+            raw.partition(';')[0].strip().lower() for raw in (sec.lines or ())
+        ]
+        has_skip = any(
+            re.match(r'^handling\s*=\s*skip$', ln) for ln in body_lines
+        )
+        has_custom_draw = any(
+            ln.startswith((
+                'drawindexed',
+                'run = commandlist_draw_',
+                'callback_component_drawcustom',
+            ))
+            or 'commandlist_draw_' in ln
+            for ln in body_lines
+        )
+        if not has_skip or has_custom_draw:
+            continue
+        known_hashes.add(sec_hash)
+        dummy_comp = type('AuxSkipComp', (), {'match_index_count': ic_val})()
+        aux_mesh, aux_sub, aux_slot = _match_mesh(dummy_comp, meshes)
+        if aux_mesh is None:
+            result['warnings'].append(
+                f'{sec.name}: no official mesh matches skip-only index count {ic_val}'
+            )
+            continue
+        aux_paths = aux_mesh['bone_paths'] or aux_mesh['bone_index_paths'] or []
+        result['components'][str(next_aux_cid)] = {
+            'offset': 0,
+            'count': len(aux_paths),
+            'mesh': aux_mesh['file'],
+            'matched_lod': aux_mesh['lod'],
+            'official_name': aux_mesh['name'],
+            'official_vertex_count': aux_mesh['vertex_count'],
+            'official_index_count': aux_mesh['index_count'],
+            'official_submeshes': aux_mesh['submeshes'],
+            'matched_submesh': aux_sub,
+            'material_slot': 0 if aux_slot is None else aux_slot,
+            'textures': {},
+            'is_static': len(aux_paths) == 0,
+            'ib_skip_only': True,
+            'cpu_posed': False,
+            'pass_through_conditions': [],
+            'pass_through_visible': False,
+            'switch_variables': [],
+            'texture_only_passthrough': False,
+            'vanilla_fallback_conditions': [],
+            'palette_count': len(aux_paths),
+            'palette_matches_count': True,
+            'slots': {},
+        }
+        claimed_mesh_files.add(aux_mesh['file'])
+        next_aux_cid += 1
+
+    # Resolve merged-skeleton slot ranges for intentionally unreferenced vanilla
+    # components (e.g. deleted entrypoints keeping vanilla hair/iris untouched)
+    # against remaining unclaimed LOD0 official meshes by exact palette length,
+    # so cross-component skinning slots still resolve without exporting/hiding
+    # those untouched meshes or emitting spurious warnings.
+    if deferred_orphan_ranges:
+        claimed_families = {
+            _FAMILY_RE.sub('', Path(f).stem) for f in claimed_mesh_files
+        }
+        unclaimed_lod0 = [
+            m
+            for m in meshes
+            if m['lod'] == 0
+            and _FAMILY_RE.sub('', Path(m['file']).stem) not in claimed_families
+        ]
+        for cid, off, count in deferred_orphan_ranges:
+            if not count or count <= 0:
+                continue
+            donor_mesh = next(
+                (
+                    m
+                    for m in unclaimed_lod0
+                    if len(m['bone_paths'] or m['bone_index_paths'] or [])
+                    == count
+                ),
+                None,
+            )
+            if donor_mesh is None:
+                continue
+            unclaimed_lod0.remove(donor_mesh)
+            paths = (
+                donor_mesh['bone_paths']
+                or donor_mesh['bone_index_paths']
+                or []
+            )
+            donor_slots: dict[str, dict[str, Any]] = {}
+            collision = False
+            for local, path in enumerate(paths[:count]):
+                gs = str(off + local)
+                if gs in seen_global_slots:
+                    collision = True
+                    break
+                donor_slots[gs] = {
+                    'local_index': local,
+                    'path': path,
+                    'leaf': path.rsplit('/', 1)[-1] or 'root',
+                }
+            if collision:
+                continue
+            for gs in donor_slots:
+                seen_global_slots[gs] = cid
+            result['donor_only_components'][str(cid)] = {
+                'offset': off,
+                'count': count,
+                'mesh': donor_mesh['file'],
+                'matched_lod': donor_mesh['lod'],
+                'official_name': donor_mesh['name'],
+                'palette_count': len(paths),
+                'slots': donor_slots,
+            }
+
     if boss_maps:
-        # Rows reference global author slots. Donors in different components may
-        # use different compact palette indices for the same skeleton path.
         shared: dict[str, list[list[int | float]]] = {}
         for cid, (_, matrix) in sorted(boss_maps.items()):
             entry = result['components'][str(cid)]
@@ -372,10 +636,8 @@ def build_bone_slot_map(
             entry['boss_rows'] = local_rows
         result['boss_shared_rows'] = shared
 
-    # A mod may override several LOD tiers of the same official mesh (e.g.
-    # separate LOD1/LOD2 draw entry points). Our pipeline re-emits one object at
-    # every LOD, so keeping higher-LOD duplicates would double-cover the same
-    # family. Drop components that matched a higher-LOD file of the same family.
+    # Drop higher-LOD duplicates of the same mesh family since LOD0 is expanded
+    # across all requested LOD tiers on export.
     families: dict[str, list[tuple[int, dict[str, Any]]]] = {}
     for cid_str, entry in result['components'].items():
         fam = _FAMILY_RE.sub('', Path(entry['mesh']).stem)
@@ -393,11 +655,14 @@ def build_bone_slot_map(
                 )
                 del result['components'][str(cid)]
 
+    all_slot_entries = list(result['components'].values()) + list(
+        result['donor_only_components'].values()
+    )
     result['total_slots'] = max(
         (
             int(slot) + 1
-            for entry in result['components'].values()
-            for slot in entry['slots']
+            for entry in all_slot_entries
+            for slot in entry.get('slots', {})
         ),
         default=0,
     )

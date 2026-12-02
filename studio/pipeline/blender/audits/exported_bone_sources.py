@@ -142,11 +142,16 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args[2]).resolve()
     slot_map = json.loads(slot_map_path.read_text(encoding='utf-8'))
     components = {int(k): v for k, v in slot_map['components'].items()}
+    donor_only = {
+        int(k): v
+        for k, v in (slot_map.get('donor_only_components') or {}).items()
+    }
+    all_slot_owners = {**donor_only, **components}
 
     slot_donors: dict[str, tuple[str, str, int]] = {}
     slot_owner: dict[str, int] = {}
     slot_collisions: list[dict[str, int]] = []
-    for cid, entry in sorted(components.items()):
+    for cid, entry in sorted(all_slot_owners.items()):
         off = _find_official(bpy, Path(entry['mesh']).stem)
         for slot, info in entry.get('slots', {}).items():
             gs = str(slot)
@@ -163,7 +168,17 @@ def main(argv: list[str] | None = None) -> int:
 
     cp = configparser.ConfigParser(interpolation=None)
     cp.optionxform = str  # type: ignore[assignment]
-    cp.read(package / 'mod.ini', encoding='utf-8')
+    cp.read(package / 'mod.ini', encoding='utf-8-sig')
+
+    # Map normalized object tokens to exported Mesh sections (supporting both
+    # legacy `Mesh_Part<name>` and readable `Mesh<name>` Format-3 IDs).
+    mesh_sections_by_key: dict[str, str] = {}
+    for sec in cp.sections():
+        if sec.startswith('Mesh') and cp[sec].get('path'):
+            stem = Path(cp[sec]['path']).stem
+            mesh_sections_by_key[sec.casefold()] = sec
+            mesh_sections_by_key[stem.casefold()] = sec
+
     rows: list[dict[str, Any]] = []
     mismatches: list[dict[str, Any]] = []
     recon_objects = sorted(
@@ -175,8 +190,15 @@ def main(argv: list[str] | None = None) -> int:
         key=lambda o: o.name,
     )
     for obj in recon_objects:
-        section = 'Mesh_Part' + re.sub(r'[^A-Za-z0-9_.-]', '_', obj.name)
-        if not cp.has_section(section) or not cp[section].get('path'):
+        norm_name = re.sub(r'[^A-Za-z0-9_.-]', '_', obj.name)
+        norm_alnum = re.sub(r'[^A-Za-z0-9_]', '_', obj.name)
+        section = (
+            mesh_sections_by_key.get(('Mesh_Part' + norm_name).casefold())
+            or mesh_sections_by_key.get(('Mesh' + norm_alnum).casefold())
+            or mesh_sections_by_key.get(norm_alnum.casefold())
+            or mesh_sections_by_key.get(('Part' + norm_alnum).casefold())
+        )
+        if not section or not cp.has_section(section) or not cp[section].get('path'):
             continue
         payload = eiem_format.read_format3_mesh_resource(
             package / cp[section]['path']

@@ -11,11 +11,27 @@ from pathlib import Path
 import sys
 from typing import Any
 
+ROOT = Path(__file__).resolve().parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from studio.pipeline.blender.runtime import ensure_eff_addon  # noqa: E402
+
+
+def _edge_limit_for_object(obj: Any) -> float:
+    target_asset = str(obj.data.get('eiem_target_asset') or '').lower()
+    if target_asset.startswith('s_wpn_') or (
+        len(obj.vertex_groups) == 0 and 'wpn_' in obj.name.lower()
+    ):
+        return 2.5
+    return 0.85
+
 
 def main(argv: list[str] | None = None) -> int:
     """Import an exported EFF package and audit vertex bounds, weights, and edge lengths."""
     import bpy
 
+    ensure_eff_addon()
     if argv is None:
         args = sys.argv[sys.argv.index('--') + 1 :] if '--' in sys.argv else []
     else:
@@ -40,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         if obj.type != 'MESH':
             continue
         me = obj.data
+        edge_limit = _edge_limit_for_object(obj)
         coords: list[tuple[float, float, float]] = []
         bad = 0
         far = 0
@@ -80,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if edge_len > max_edge_len:
                 max_edge_len = edge_len
-            if edge_len > 0.85:
+            if edge_len > edge_limit:
                 huge_edge_tris += 1
         report['objects'].append({
             'name': obj.name,
