@@ -103,7 +103,8 @@
     "colVersion": "Version",
     "colStatus": "Status",
     "colAction": "Action",
-    "updateBtn": "Update"
+    "updateBtn": "Update",
+    "manageMods": "Manage mods"
   },
   "deps": {
     "title": "Dependencies",
@@ -203,7 +204,14 @@
       "animestudioBundles": "AnimeStudio Raw .ab Bundle Cache",
       "downloads": "Installer & Download Cache",
       "officialSources": "Official Character Base Packages (eff-character-sources)"
-    }
+    },
+    "autoDetectPlaceholder": "Leave blank to auto-detect",
+    "beLauncher": "Better Endfield launcher path",
+    "bemDir": "Better Endfield custom-model folder",
+    "bemTools": "BEM-Tools (BemConverter & Catalog)",
+    "efmiModsDir": "EFMI Mods folder (XXMI)",
+    "notConfigured": "Folder not configured",
+    "xxmiLauncher": "XXMI Launcher.exe path"
   },
   "logs": {
     "title": "Logs",
@@ -241,7 +249,16 @@
     "dark": "Dark",
     "light": "Light",
     "system": "System",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "browse": "Browse",
+    "clear": "Clear",
+    "delete": "Delete",
+    "loading": "Loading…",
+    "more": "More",
+    "openDir": "Open folder",
+    "refresh": "Refresh",
+    "save": "Save",
+    "search": "Search…"
   },
   "library": {
     "activate": "Activate",
@@ -312,7 +329,13 @@
     "showChars": "Show chars",
     "quickPreview": "Zoom",
     "emptyFilter": "No mods match the current filters",
-    "clearFilters": "Reset filters"
+    "clearFilters": "Reset filters",
+    "deleteConfirmBody": "Permanently delete {{name}}? This cannot be undone.",
+    "dropImportedBem": "Imported {{count}} BEM package(s)",
+    "dropImportedEfmi": "Deployed {{count}} EFMI mod(s)",
+    "importOk": "Import complete",
+    "otherChar": "Uncategorized",
+    "totalMods": "Total"
   },
   "queue": {
     "empty": "Queue is empty — click Add Folder / Add Archive / Scan EFMI above, or add from the Convert page",
@@ -419,7 +442,9 @@
       "physics": "Physics",
       "export": "Export",
       "install": "Install"
-    }
+    },
+    "addToQueue": "Add to queue",
+    "sourceMods": "Source EFMI mods"
   },
   "gb": {
     "total": "{{count}} total",
@@ -514,7 +539,16 @@
       "activeSection": "Active",
       "historySection": "History",
       "failedWith": "Download failed: {{error}}"
-    }
+    },
+    "deployFailedFallback": "Deploy or conversion failed — click to deploy to native EFMI instead",
+    "deployToBem": "Deploy to BEM",
+    "deployToEff": "Deploy to EFF",
+    "deployToEfmi": "Deploy to EFMI",
+    "deployedBem": "Deployed {{count}} package(s) to BEM",
+    "deployedEfmi": "Deployed {{count}} mod(s) to EFMI (XXMI)",
+    "downloadOnly": "Download only",
+    "fallbackDeployEfmi": "Deploy to native EFMI",
+    "queuedForEff": "Queued {{count}} item(s) for EFF conversion"
   },
   "viewer": {
     "axisViews": {
@@ -818,7 +852,10 @@
     },
     "sourceEff": "EFF",
     "sourceBem": "BEM",
-    "sourceEfmi": "EFMI"
+    "sourceEfmi": "EFMI",
+    "face": {
+      "autoBlink": "Auto blink"
+    }
   },
   "eco": {
     "efmi": {

@@ -275,13 +275,19 @@ void OverlayWindow::Render() {
            {L"count", std::to_wstring(selGroup->mods.size())},
            {L"state", selGroup->activeCount > 0 ? SwitcherI18n::tr("overlay.state.enabled")
                                                 : SwitcherI18n::tr("overlay.state.original")}});
-      g.DrawString(rTitle.c_str(), -1, &fTitle,
-                   Gdiplus::RectF(rx0 + 44.0f, bodyTop + 14.0f, rw - 220.0f, 26.0f), &fmtLeft,
-                   &txtLight);
-
       // Compact restore-original pill button aligned right in character header
       bool isOrigNow = (selGroup->activeCount == 0);
-      Gdiplus::RectF origRect(rx0 + rw - 166.0f, bodyTop + 13.0f, 166.0f, 30.0f);
+      std::wstring origTxt = isOrigNow ? SwitcherI18n::tr("overlay.original.current")
+                                       : SwitcherI18n::tr("overlay.original.restore");
+      Gdiplus::RectF origBounds;
+      g.MeasureString(origTxt.c_str(), -1, &fBtn, Gdiplus::RectF(0.0f, 0.0f, 512.0f, 36.0f),
+                      &origBounds);
+      float origW = std::max(166.0f, std::ceil(origBounds.Width) + 22.0f);
+      g.DrawString(rTitle.c_str(), -1, &fTitle,
+                   Gdiplus::RectF(rx0 + 44.0f, bodyTop + 14.0f, rw - origW - 56.0f, 26.0f),
+                   &fmtLeft, &txtLight);
+
+      Gdiplus::RectF origRect(rx0 + rw - origW, bodyTop + 13.0f, origW, 30.0f);
       int origHit = static_cast<int>(hits.size());
       hits.push_back({origRect, 6, -1, selGroup->charKey, L""});
       bool origHov = (hoverHitIdx == origHit && lightboxPath.empty());
@@ -295,10 +301,7 @@ void OverlayWindow::Render() {
       DrawRoundRect(g, op, origRect.X, origRect.Y, origRect.Width, origRect.Height, 7.0f);
       Gdiplus::SolidBrush origFg(isOrigNow ? Gdiplus::Color(255, 250, 204, 21)
                                            : Gdiplus::Color(255, 226, 232, 240));
-      g.DrawString((isOrigNow ? SwitcherI18n::tr("overlay.original.current")
-                              : SwitcherI18n::tr("overlay.original.restore"))
-                       .c_str(),
-                   -1, &fBtn, origRect, &fmtCenter, &origFg);
+      g.DrawString(origTxt.c_str(), -1, &fBtn, origRect, &fmtCenter, &origFg);
 
       // Scrollable 3-column visual card gallery
       float galleryY = bodyTop + 56.0f;
@@ -385,16 +388,25 @@ void OverlayWindow::Render() {
 
             // Floating top-left badge over cover (Active or Switch count)
             if (m.active) {
-              Gdiplus::RectF stPill(cardRect.X + 8.0f, cardRect.Y + 8.0f, 64.0f, 22.0f);
+              std::wstring actTxt = SwitcherI18n::tr("overlay.active");
+              Gdiplus::RectF actBounds;
+              g.MeasureString(actTxt.c_str(), -1, &fBadge,
+                              Gdiplus::RectF(0.0f, 0.0f, 256.0f, 32.0f), &actBounds);
+              float actPillW = std::max(64.0f, std::ceil(actBounds.Width) + 18.0f);
+              Gdiplus::RectF stPill(cardRect.X + 8.0f, cardRect.Y + 8.0f, actPillW, 22.0f);
               Gdiplus::SolidBrush spBg(Gdiplus::Color(232, 22, 163, 74));
               FillRoundRect(g, spBg, stPill.X, stPill.Y, stPill.Width, stPill.Height, 11.0f);
               Gdiplus::SolidBrush spFg(Gdiplus::Color(255, 255, 255, 255));
-              g.DrawString(SwitcherI18n::tr("overlay.active").c_str(), -1, &fBadge, stPill,
-                           &fmtCenter, &spFg);
+              g.DrawString(actTxt.c_str(), -1, &fBadge, stPill, &fmtCenter, &spFg);
             } else if (m.switchCount > 0) {
               std::wstring swTxt = SwitcherI18n::trf("overlay.switch_count",
                                                      {{L"count", std::to_wstring(m.switchCount)}});
-              Gdiplus::RectF stPill(cardRect.X + 8.0f, cardRect.Y + 8.0f, 54.0f, 22.0f);
+              Gdiplus::RectF swBounds;
+              g.MeasureString(swTxt.c_str(), -1, &fBadge, Gdiplus::RectF(0.0f, 0.0f, 256.0f, 32.0f),
+                              &swBounds);
+              float swPillW = std::min(cardRect.Width - 68.0f,
+                                       std::max(54.0f, std::ceil(swBounds.Width) + 16.0f));
+              Gdiplus::RectF stPill(cardRect.X + 8.0f, cardRect.Y + 8.0f, swPillW, 22.0f);
               Gdiplus::SolidBrush spBg(Gdiplus::Color(205, 15, 23, 42));
               Gdiplus::Pen spBd(Gdiplus::Color(180, 71, 85, 105), 1.0f);
               FillRoundRect(g, spBg, stPill.X, stPill.Y, stPill.Width, stPill.Height, 11.0f);
@@ -406,7 +418,12 @@ void OverlayWindow::Render() {
             // Floating top-right zoom pill button when preview image exists (kind=9, pushed on
             // top of card hit).
             if (prevBmp) {
-              Gdiplus::RectF zRect(cardRect.X + cardRect.Width - 52.0f, cardRect.Y + 8.0f, 44.0f,
+              std::wstring zTxt = SwitcherI18n::tr("overlay.zoom");
+              Gdiplus::RectF zBounds;
+              g.MeasureString(zTxt.c_str(), -1, &fBadge, Gdiplus::RectF(0.0f, 0.0f, 256.0f, 32.0f),
+                              &zBounds);
+              float zW = std::max(44.0f, std::ceil(zBounds.Width) + 14.0f);
+              Gdiplus::RectF zRect(cardRect.X + cardRect.Width - zW - 8.0f, cardRect.Y + 8.0f, zW,
                                    22.0f);
               Gdiplus::RectF clippedZ = ClipRectVert(zRect, galleryY, galleryY + galleryH);
               bool zHov = false;
@@ -424,8 +441,7 @@ void OverlayWindow::Render() {
               DrawRoundRect(g, zBd, zRect.X, zRect.Y, zRect.Width, zRect.Height, 11.0f);
               Gdiplus::SolidBrush zFg(zHov ? Gdiplus::Color(255, 15, 23, 42)
                                            : Gdiplus::Color(255, 241, 245, 249));
-              g.DrawString(SwitcherI18n::tr("overlay.zoom").c_str(), -1, &fBadge, zRect, &fmtCenter,
-                           &zFg);
+              g.DrawString(zTxt.c_str(), -1, &fBadge, zRect, &fmtCenter, &zFg);
             }
 
             // Card footer: Name, metadata, full-width primary action button
@@ -482,22 +498,26 @@ void OverlayWindow::Render() {
             Gdiplus::SolidBrush notchBr(Gdiplus::Color(255, 34, 197, 94));
             g.FillRectangle(&notchBr, notchX - 18.0f, dy - 2.0f, 36.0f, 3.0f);
 
+            std::wstring modeTxt = blockHotkeys ? SwitcherI18n::tr("overlay.keyboard.blocked")
+                                                : SwitcherI18n::tr("overlay.keyboard.enabled");
+            Gdiplus::RectF modeBounds;
+            g.MeasureString(modeTxt.c_str(), -1, &fSub, Gdiplus::RectF(0.0f, 0.0f, 512.0f, 32.0f),
+                            &modeBounds);
+            float modeW = std::max(144.0f, std::ceil(modeBounds.Width) + 12.0f);
+
             std::wstring cap =
                 SwitcherI18n::trf("overlay.part_switches", {{L"name", am.displayName}});
             Gdiplus::SolidBrush capFg(Gdiplus::Color(255, 134, 239, 172));
             g.DrawString(cap.c_str(), -1, &fBtn,
                          Gdiplus::RectF(drawerRect.X + 12.0f, drawerRect.Y + 6.0f,
-                                        drawerRect.Width - 170.0f, 20.0f),
+                                        drawerRect.Width - modeW - 28.0f, 20.0f),
                          &fmtLeft, &capFg);
 
             Gdiplus::SolidBrush modeFg(blockHotkeys ? Gdiplus::Color(255, 110, 231, 183)
                                                     : Gdiplus::Color(255, 253, 224, 71));
-            g.DrawString((blockHotkeys ? SwitcherI18n::tr("overlay.keyboard.blocked")
-                                       : SwitcherI18n::tr("overlay.keyboard.enabled"))
-                             .c_str(),
-                         -1, &fSub,
-                         Gdiplus::RectF(drawerRect.X + drawerRect.Width - 156.0f,
-                                        drawerRect.Y + 6.0f, 144.0f, 20.0f),
+            g.DrawString(modeTxt.c_str(), -1, &fSub,
+                         Gdiplus::RectF(drawerRect.X + drawerRect.Width - modeW - 12.0f,
+                                        drawerRect.Y + 6.0f, modeW, 20.0f),
                          &fmtRight, &modeFg);
 
             float chipsOriginX = drawerRect.X + 12.0f;
@@ -672,11 +692,16 @@ void OverlayWindow::Render() {
         g.DrawImage(lbBmp, Gdiplus::RectF(ix, iy, drawW, drawH));
         g.Restore(st);
       }
+      std::wstring closeTxt = SwitcherI18n::tr("overlay.click_close");
+      Gdiplus::RectF closeBounds;
+      g.MeasureString(closeTxt.c_str(), -1, &fSub, Gdiplus::RectF(0.0f, 0.0f, 512.0f, 36.0f),
+                      &closeBounds);
+      float closeW = std::max(106.0f, std::ceil(closeBounds.Width) + 12.0f);
       g.DrawString(lightboxTitle.c_str(), -1, &fBodyBold,
-                   Gdiplus::RectF(fx + 14.0f, fy + drawH + 18.0f, frameW - 130.0f, 28.0f), &fmtLeft,
-                   &txtLight);
-      g.DrawString(SwitcherI18n::tr("overlay.click_close").c_str(), -1, &fSub,
-                   Gdiplus::RectF(fx + frameW - 120.0f, fy + drawH + 18.0f, 106.0f, 28.0f),
+                   Gdiplus::RectF(fx + 14.0f, fy + drawH + 18.0f, frameW - closeW - 32.0f, 28.0f),
+                   &fmtLeft, &txtLight);
+      g.DrawString(closeTxt.c_str(), -1, &fSub,
+                   Gdiplus::RectF(fx + frameW - closeW - 14.0f, fy + drawH + 18.0f, closeW, 28.0f),
                    &fmtRight, &txtMuted);
     }
 
