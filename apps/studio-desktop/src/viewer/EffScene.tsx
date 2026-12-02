@@ -609,6 +609,30 @@ export function EffScene({
           motion.updateDecor(showProps, showEffects, showParticles);
           audio.tick(motion);
         }
+        const companionAllowed = showProps && (!motion || motion.hasActiveProp);
+        for (const [partName, mesh] of st.meshes) {
+          if ((mesh.userData.packageIndex ?? 0) <= 0) {
+            continue;
+          }
+          const effective = (st.partVisibility.get(partName) ?? true) && companionAllowed;
+          if (mesh.visible !== effective) {
+            mesh.visible = effective;
+          }
+          const outline = st.outlines.get(partName);
+          if (outline) {
+            outline.visible = effective && st.shading.outlineEnabled;
+          }
+          const extras = st.extraPasses.get(partName);
+          if (extras) {
+            for (const extra of extras) {
+              extra.visible = effective;
+            }
+          }
+          const preDepth = st.preDepths.get(partName);
+          if (preDepth) {
+            preDepth.visible = effective;
+          }
+        }
         const playback = motion?.state() ?? animator.getPlaybackState();
         particles?.update(motion?.time ?? (playback.active ? playback.currentTime : now / 1000));
         if (motion && lastFacePart !== motion.partIndex) {
@@ -972,6 +996,22 @@ export function EffScene({
         audio.stop();
         studioCam.beginCue();
         animator.stop();
+        for (const root of stateRef.current?.skeletonRoots ?? []) {
+          root.traverse((node) => {
+            if (!(node as THREE.Bone).isBone) {
+              return;
+            }
+            const rest = node.userData.effRest as
+              | { p: THREE.Vector3; q: THREE.Quaternion; s: THREE.Vector3 }
+              | undefined;
+            if (rest) {
+              node.position.copy(rest.p);
+              node.quaternion.copy(rest.q);
+              node.scale.copy(rest.s);
+            }
+          });
+          root.updateMatrixWorld(true);
+        }
         onPlaybackRef.current?.(animator.getPlaybackState());
       },
       togglePause: () => {

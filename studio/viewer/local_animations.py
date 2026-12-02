@@ -30,6 +30,11 @@ from studio.viewer.local_anim_index import (
     load_local_anim_index,
     resolve_local_character,
 )
+from studio.viewer.local_companions import (
+    ensure_local_deco_clip,
+    get_local_character_deco_clip as _get_local_deco_clip_impl,
+    resolve_local_companion_and_decor,
+)
 from studio.viewer.local_face_rig import build_local_face_rig
 from studio.viewer.motion import featured_motion
 from studio.viewer.warfarin_clips import resolve_local_motion_audio
@@ -280,6 +285,7 @@ def list_local_character_clips(
     game_dir: str | Path | None,
     character_hint: str,
     deps_dir: Path | None = None,
+    resource_root: Path | None = None,
 ) -> dict | None:
     """List local animations & menu/move/battle programs for *character_hint*, or ``None`` if unavailable."""
     index = load_local_anim_index(data_root, deps_dir=deps_dir)
@@ -431,15 +437,27 @@ def list_local_character_clips(
                 item['face'] = {'anim': cand_anim}
         clips_out.append(item)
 
+    res_root = resource_root or default_resource_root()
     fallback_moves = _build_local_moves(clips_out, actor)
     primary_by_name = {name: rec['file'] for name, rec in clips_by_name.items()}
     moves, sounds_manifest, tracks_manifest = resolve_local_motion_audio(
         data_root,
-        default_resource_root(),
+        res_root,
         chr_key,
         clips_out,
         fallback_moves,
         primary_by_name=primary_by_name,
+    )
+    decor_bundle = resolve_local_companion_and_decor(
+        data_root,
+        res_root,
+        index,
+        chr_key,
+        actor,
+        clips_out,
+        menu_data or {},
+        _need_exporter,
+        deps_dir=deps_dir,
     )
     programs, featured = featured_motion(
         clips_out,
@@ -457,12 +475,12 @@ def list_local_character_clips(
     return {
         'sounds': sounds_manifest.get('clips', {}),
         'tracks': tracks_manifest,
-        'assets': {},
-        'assetClips': {},
+        'assets': decor_bundle['assets'],
+        'assetClips': decor_bundle['assetClips'],
         'programs': programs,
-        'camera': {},
-        'deco': {},
-        'potential': False,
+        'camera': decor_bundle['camera'],
+        'deco': decor_bundle['deco'],
+        'potential': decor_bundle['potential'],
         'characters': all_chars,
         'matched': chr_key,
         'clips': clips_out,
@@ -497,6 +515,11 @@ def ensure_local_character_clip(
     exporter = _get_exporter(data_root, game_dir=game_dir, deps_dir=deps_dir)
     if exporter is None:
         return None
+
+    deco_hit = ensure_local_deco_clip(exporter, data_root, chr_key, clip_file)
+    if deco_hit is not None:
+        out_path, _deco_meta = deco_hit
+        return out_path, chr_key
 
     postmodel_bundle = (index.get('postmodels') or {}).get(chr_key)
     if not postmodel_bundle:
@@ -565,3 +588,21 @@ def get_local_character_face_rig(
     if face is None:
         return None
     return {'matched': chr_key, 'face': face, 'offline': True}
+
+
+def get_local_character_deco_clip(
+    data_root: Path,
+    game_dir: str | Path | None,
+    character_hint: str,
+    clip_file: str,
+    deps_dir: Path | None = None,
+) -> dict | None:
+    """Resolve and synthesize a paired local companion animation clip, or ``None`` if unavailable."""
+    return _get_local_deco_clip_impl(
+        data_root,
+        game_dir,
+        character_hint,
+        clip_file,
+        get_exporter_fn=_get_exporter,
+        deps_dir=deps_dir,
+    )

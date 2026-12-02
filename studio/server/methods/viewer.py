@@ -153,12 +153,9 @@ def register(registry: dict) -> None:
         model['texCacheRootId'] = tex_cache_root_id
         model['toonTextures'] = resolve_toon_textures(ctx, model)
 
-        companions = []
         actor = str(model.get('actor') or '').strip().lower()
-        from studio.core.official_sources import (
-            find_official_character_source,
-            find_official_companions,
-        )
+        from studio.core.official_sources import find_official_character_source
+        from studio.viewer.local_companions import attach_actor_companions
         resource_root = getattr(ctx, 'resource_root', None)
         if model['replaces'] and actor and re.fullmatch(r'[a-z0-9_]+', actor):
             base_key = resolve_character_key(actor)
@@ -211,25 +208,15 @@ def register(registry: dict) -> None:
                     base['toonTextures'] = resolve_toon_textures(ctx, base)
                     model['baseParts'] = base
         if actor:
-            seen = set()
-            for comp_dir in find_official_companions(
-                ctx.data_root,
+            attach_actor_companions(
+                ctx,
+                model,
                 actor,
-                resource_root=resource_root,
-            ):
-                if comp_dir in seen or comp_dir == pkg_dir:
-                    continue
-                seen.add(comp_dir)
-                comp_model = describe_package(comp_dir)
-                comp_root_id = ctx.register_dynamic_root('viewer-companion', comp_dir)
-                comp_model['rootId'] = comp_root_id
-                comp_model['packageDir'] = str(comp_dir)
-                comp_model['texCacheDir'] = str(cache_dir)
-                comp_model['texCacheRootId'] = tex_cache_root_id
-                comp_model['toonTextures'] = resolve_toon_textures(ctx, comp_model)
-                companions.append(comp_model)
-        if companions:
-            model['companions'] = companions
+                cache_dir,
+                tex_cache_root_id,
+                exclude_dir=pkg_dir,
+                on_stage=_emit_progress,
+            )
         if not model.get('officialBasePath') and actor and re.fullmatch(r'[a-z0-9_]+', actor):
             base_key = resolve_character_key(actor)
             base_dir = find_official_character_source(
@@ -322,7 +309,12 @@ def register(registry: dict) -> None:
         result = None
         try:
             from studio.viewer.local_animations import list_local_character_clips
-            local_res = list_local_character_clips(ctx.data_root, game_dir, character)
+            local_res = list_local_character_clips(
+                ctx.data_root,
+                game_dir,
+                character,
+                resource_root=ctx.resource_root,
+            )
             if local_res is not None and local_res.get('matched'):
                 result = local_res
         except Exception as exc:  # noqa: BLE001 - Broad catch: fall back to Warfarin catalog
@@ -441,6 +433,28 @@ def register(registry: dict) -> None:
         clip_file = str(params.get('file') or '').strip()
         if not character or not clip_file:
             raise invalid_params('viewer.decoClip requires "character" and "file"')
+        game_dir = ctx.settings().get('game_dir')
+        try:
+            from studio.viewer.local_animations import get_local_character_deco_clip
+
+            local_deco = get_local_character_deco_clip(
+                ctx.data_root,
+                game_dir,
+                character,
+                clip_file,
+            )
+            if local_deco is not None:
+                clips_dir = local_deco.pop('clipsDir', None)
+                local_clip = local_deco.get('clip')
+                if isinstance(local_clip, dict) and clips_dir:
+                    local_clip['rootId'] = ctx.register_dynamic_root('local-clips', clips_dir)
+                return local_deco
+        except Exception as exc:  # noqa: BLE001 - Broad catch: fall back to Warfarin deco clip
+            ctx.log_warning(
+                'viewer.decoClip',
+                f'local deco clip decode failed for {character!r}/{clip_file!r}, '
+                f'falling back to Warfarin: {exc}',
+            )
         result = get_character_deco_clip(
             ctx.data_root,
             ctx.resource_root,

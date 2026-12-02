@@ -29,6 +29,38 @@ CHARACTER_PREFAB_PREFIXES = (
 )
 CHARACTER_ENEMY_STEMS = frozenset({'eny_0134_jsspsi_postmodel'})
 
+# Exclude low-LOD variants and transient combat/ultimate projectile clones from
+# persistent companion entity discovery (e.g. keep ardelia_sheep_postmodel while
+# skipping ardelia_sheep_low_postmodel, ardelia_ult_sheep_postmodel, zhuangfy_ult_mirror).
+_NON_COMPANION_ABILITY_TOKENS = (
+    '_low_postmodel',
+    '_ult_',
+    '_ult_postmodel',
+    '_ultimate_',
+    '_skill',
+    '_combskill',
+    '_combo',
+    '_attack',
+    '_arrow',
+    '_rune',
+    '_sword',
+    '_ink',
+    '_phantom',
+    '_missile',
+    '_placeholder',
+    '_test',
+)
+
+
+def is_companion_ability_stem(stem: str) -> bool:
+    """Return True when an ``abilityentity_*`` stem is a persistent character companion."""
+    low = str(stem or '').strip().lower()
+    if low.endswith('.eff'):
+        low = low[:-4]
+    if not low.startswith('abilityentity_') or not low.endswith('_postmodel'):
+        return False
+    return not any(tok in low for tok in _NON_COMPANION_ABILITY_TOKENS)
+
 
 def legacy_hashed_package_path(root: Path, prefab: str) -> Path:
     digest = hashlib.sha256(prefab.encode('utf-8')).hexdigest()[:20]
@@ -200,7 +232,11 @@ def find_official_companions(
             continue
         for pat in patterns:
             for cand in sorted(base.glob(pat)):
-                if is_valid_official_package(cand) and cand.name.casefold() not in seen_names:
+                if (
+                    is_valid_official_package(cand)
+                    and is_companion_ability_stem(cand.stem)
+                    and cand.name.casefold() not in seen_names
+                ):
                     seen_names.add(cand.name.casefold())
                     results.append(cand.resolve())
 
@@ -208,7 +244,11 @@ def find_official_companions(
     if legacy_root.is_dir():
         for pat in patterns:
             for cand in sorted(legacy_root.glob(f'*/{pat}')):
-                if is_valid_official_package(cand) and cand.name.casefold() not in seen_names:
+                if (
+                    is_valid_official_package(cand)
+                    and is_companion_ability_stem(cand.stem)
+                    and cand.name.casefold() not in seen_names
+                ):
                     seen_names.add(cand.name.casefold())
                     results.append(cand.resolve())
     return results

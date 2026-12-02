@@ -14,8 +14,13 @@ import numpy as np
 from studio.core.local_anim_glb import _build_glb, clip_file_id
 from studio.core.local_anim_index import _extract_preceding_name
 from studio.core.local_face_rig import _lz4_decompress, _sample_hermite_curve
+from studio.core.official_sources import find_official_companions, is_companion_ability_stem
 from studio.server.context import ServerContext
 from studio.server.methods import viewer as viewer_mod
+from studio.viewer.local_companions import (
+    is_hidden_deco_clip,
+    resolve_local_companion_and_decor,
+)
 
 
 class TestLocalAnimIndexHelpers(unittest.TestCase):
@@ -139,6 +144,276 @@ class TestViewerOfflineFirstRouting(unittest.TestCase):
                 res_face = reg['viewer.faceRig'](ctx, {'character': 'ardelia'})
                 self.assertTrue(res_face['offline'])
                 self.assertEqual(res_face['matched'], 'chr_0025_ardelia')
+
+
+class TestLocalCompanionSheepResolution(unittest.TestCase):
+    def test_companion_stem_and_hidden_deco_clip_filters(self):
+        self.assertTrue(
+            is_companion_ability_stem('abilityentity_chr_0025_ardelia_sheep_postmodel')
+        )
+        self.assertTrue(
+            is_companion_ability_stem('abilityentity_chr_014_aurora_bear_postmodel')
+        )
+        self.assertFalse(
+            is_companion_ability_stem('abilityentity_chr_0025_ardelia_sheep_low_postmodel')
+        )
+        self.assertFalse(
+            is_companion_ability_stem('abilityentity_chr_0025_ardelia_ult_sheep_postmodel')
+        )
+        self.assertFalse(
+            is_companion_ability_stem('abilityentity_chr_0030_zhuangfy_ult_mirror_postmodel')
+        )
+
+        self.assertTrue(is_hidden_deco_clip('A_item_widget_zhuangfy_09_ui_disappear_01'))
+        self.assertTrue(is_hidden_deco_clip('A_item_widget_mimino_01_ui_dispappear_01'))
+        self.assertTrue(is_hidden_deco_clip('A_wpn_misc_0032_ui_display_off_01'))
+        self.assertTrue(is_hidden_deco_clip('A_wpn_misc_0029_ui_displayoff_01'))
+        self.assertFalse(is_hidden_deco_clip('A_wpn_misc_0032_ui_overview_loop_01'))
+
+    def test_viewer_describe_attaches_sheep_companion_and_skips_low_and_ult(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sources = root / 'inputs' / 'eff-character-sources'
+            char_pkg = sources / 'chr_0025_ardelia_postmodel.eff'
+            sheep_pkg = sources / 'abilityentity_chr_0025_ardelia_sheep_postmodel.eff'
+            low_pkg = sources / 'abilityentity_chr_0025_ardelia_sheep_low_postmodel.eff'
+            ult_pkg = sources / 'abilityentity_chr_0025_ardelia_ult_sheep_postmodel.eff'
+            for pkg_dir, asset_name in (
+                (char_pkg, 'S_actor_ardelia_body_01_lod0'),
+                (sheep_pkg, 'S_wpn_misc_0032_01_lod0'),
+                (low_pkg, 'S_wpn_misc_0032_01_lod2'),
+                (ult_pkg, 'S_wpn_misc_0032_ult_lod0'),
+            ):
+                (pkg_dir / 'meshes').mkdir(parents=True)
+                (pkg_dir / 'meshes' / 'm.mesh').write_bytes(b'EFFMESH\x00' + b'\x00' * 16)
+                (pkg_dir / 'mod.ini').write_text(
+                    f'[MeshM]\npath=meshes/m.mesh\n'
+                    f'[Render0]\nasset={asset_name}\nmesh=MeshM\n',
+                    encoding='utf-8',
+                )
+
+            found = find_official_companions(root, 'ardelia')
+            self.assertEqual(found, [sheep_pkg.resolve()])
+
+            ctx = ServerContext(stdout=io.BytesIO(), data_root=root, resource_root=root)
+            reg = {}
+            viewer_mod.register(reg)
+            desc = reg['viewer.describe'](ctx, {'path': str(char_pkg)})
+            self.assertEqual(desc['actor'], 'ardelia')
+            self.assertEqual(len(desc.get('companions') or []), 1)
+            self.assertEqual(desc['companions'][0]['id'], sheep_pkg.name)
+            self.assertIn('S_wpn_misc_0032_01', desc['companions'][0]['parts'])
+
+    def test_offline_ardelia_sheep_deco_pairing_and_cached_decor_remap(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            char_start = clip_file_id('A_actor_ardelia_ui_overview_start_01', 101)
+            char_loop = clip_file_id('A_actor_ardelia_ui_overview_loop_01', 102)
+            char_skill = clip_file_id('A_actor_ardelia_battle_normal_skill', 103)
+            sheep_start = clip_file_id('A_wpn_misc_0032_ui_overview_start_01', 201)
+            sheep_loop = clip_file_id('A_wpn_misc_0032_ui_overview_loop_01', 202)
+            sheep_skill = clip_file_id('A_wpn_misc_0032_battle_normal_skill', 203)
+
+            deco_menu_dir = root / 'work' / 'local-clips' / 'chr_0025_ardelia'
+            deco_menu_dir.mkdir(parents=True)
+            (deco_menu_dir / 'deco-menu-chr_0025_ardelia_deco_1.json').write_text(
+                json.dumps(
+                    {
+                        'version': 2,
+                        'bundle': 'Bundles/Windows/main/deco_ctrl.ab',
+                        'states': {
+                            'Overview.FromOveview': {
+                                'clip': sheep_start,
+                                'length': 11.5333,
+                                'loop': False,
+                            },
+                            'Overview.OverviewIdle': {
+                                'clip': sheep_loop,
+                                'length': 2.5,
+                                'loop': True,
+                            },
+                        },
+                        'clipRecords': {
+                            sheep_start: {
+                                'name': 'A_wpn_misc_0032_ui_overview_start_01',
+                                'bundle': 'Bundles/Windows/main/sheep_ui.ab',
+                                'pathId': 201,
+                                'duration': 11.5333,
+                                'loop': False,
+                            },
+                            sheep_loop: {
+                                'name': 'A_wpn_misc_0032_ui_overview_loop_01',
+                                'bundle': 'Bundles/Windows/main/sheep_ui.ab',
+                                'pathId': 202,
+                                'duration': 2.5,
+                                'loop': True,
+                            },
+                        },
+                    }
+                ),
+                encoding='utf-8',
+            )
+
+            wfc = root / 'work' / 'warfarin-cache'
+            (wfc / 'chr_0025_ardelia').mkdir(parents=True)
+            (wfc / 'catalog-v8.json').write_text(
+                json.dumps(
+                    {
+                        'models': {
+                            'chr_0025_ardelia': {'potential': '029e69ca28bab9c2.json'},
+                            'wpn_funnel_0010': {'model': {'glb': 'ee9874e05408f822.bin'}},
+                        }
+                    }
+                ),
+                encoding='utf-8',
+            )
+            (wfc / 'chr_0025_ardelia' / 'menu.json').write_text(
+                json.dumps(
+                    {
+                        'states': {
+                            'Overview.FromOveview': {'clip': '8b7f16d4f9858ecd.bin'},
+                            'Overview.OverviewIdle': {'clip': '67566774e10895d7.bin'},
+                        }
+                    }
+                ),
+                encoding='utf-8',
+            )
+            (wfc / 'chr_0025_ardelia' / 'camera.json').write_text(
+                json.dumps({'pages': {'poses': {'overview': [0.0, 1.0, 3.0]}}}),
+                encoding='utf-8',
+            )
+            (wfc / 'chr_0025_ardelia' / 'moves.json').write_text(
+                json.dumps(
+                    {
+                        'weapons': [{'index': 0, 'weapon': 'wpn_funnel_0010', 'fight': 'wep_R'}],
+                        'rows': [],
+                    }
+                ),
+                encoding='utf-8',
+            )
+            (wfc / 'chr_0025_ardelia' / 'deco.json').write_text(
+                json.dumps(
+                    {
+                        'items': [
+                            {
+                                'n': 1,
+                                'file': 'fbd9ca84010e5508.bin',
+                                'mount': None,
+                                'kind': 'deco',
+                            },
+                            {
+                                'n': 10,
+                                'file': 'eca9124695c39f42.bin',
+                                'mount': 'wep_R',
+                                'kind': 'static',
+                            },
+                        ],
+                        'clips': {
+                            '8b7f16d4f9858ecd.bin': {
+                                '1': {'file': 'bb07cde631bbd86f.bin', 'loop': False, 'shows': True}
+                            },
+                            '67566774e10895d7.bin': {
+                                '1': {'file': 'f22477848a6ed34e.bin', 'loop': True, 'shows': True},
+                                '10': {'file': None, 'loop': False, 'shows': True},
+                            },
+                        },
+                    }
+                ),
+                encoding='utf-8',
+            )
+
+            fake_index = {
+                'postmodels': {'chr_0025_ardelia': 'Bundles/Windows/main/ardelia.ab'},
+                'abilityEntities': {
+                    'abilityentity_chr_0025_ardelia_sheep_postmodel': {
+                        'prefab': 'assets/beyond/dynamicassets/gameplay/actors/postmodels/abilityentities/abilityentity_chr_0025_ardelia_sheep_postmodel.prefab',
+                        'bundle': 'Bundles/Windows/main/sheep_ability.ab',
+                    }
+                },
+                'decoControllers': {
+                    'chr_0025_ardelia': [
+                        {
+                            'id': 'chr_0025_ardelia_deco_1',
+                            'bundle': 'Bundles/Windows/main/deco_ctrl.ab',
+                        }
+                    ]
+                },
+                'decoPrefabs': {
+                    'chr_0025_ardelia_deco_1': {
+                        'prefab': 'assets/beyond/dynamicassets/gameplay/prefabs/uimodels/decoitems/chr_0025_ardelia_deco_1.prefab',
+                        'bundle': 'Bundles/Windows/main/deco_prefab.ab',
+                    }
+                },
+                'propClips': {
+                    'wpn_misc_0032': [
+                        {
+                            'name': 'A_wpn_misc_0032_battle_normal_skill',
+                            'path': 'battle/a_wpn_misc_0032_battle_normal_skill.fbx',
+                            'bundle': 'Bundles/Windows/main/sheep_battle.ab',
+                            'pathId': 203,
+                            'source': 'battle',
+                            'loop': False,
+                        }
+                    ]
+                },
+            }
+            local_clips = [
+                {'file': char_start, 'name': 'A_actor_ardelia_ui_overview_start_01'},
+                {'file': char_loop, 'name': 'A_actor_ardelia_ui_overview_loop_01'},
+                {'file': char_skill, 'name': 'A_actor_ardelia_battle_normal_skill'},
+            ]
+            local_menu = {
+                'states': {
+                    'Overview.FromOveview': {'clip': char_start, 'length': 11.5333, 'loop': False},
+                    'Overview.OverviewIdle': {'clip': char_loop, 'length': 2.5, 'loop': True},
+                    'Weapon.WeaponIdle': {'clip': char_loop, 'length': 2.5, 'loop': True},
+                }
+            }
+
+            bundle = resolve_local_companion_and_decor(
+                root,
+                root,
+                fake_index,
+                'chr_0025_ardelia',
+                'ardelia',
+                local_clips,
+                local_menu,
+                lambda: None,
+                allow_network=False,
+            )
+            self.assertEqual(bundle['deco'][char_start], sheep_start)
+            self.assertEqual(bundle['deco'][char_loop], sheep_loop)
+            self.assertEqual(bundle['deco'][char_skill], sheep_skill)
+            self.assertTrue(bundle['potential'])
+            self.assertIn('overview', bundle['camera']['poses'])
+            self.assertIn('menu-weapon', bundle['assets'])
+            self.assertEqual(bundle['assetClips'][char_loop]['1']['file'], sheep_loop)
+            self.assertTrue(bundle['assetClips'][char_loop]['10']['shows'])
+            self.assertTrue((deco_menu_dir / 'deco-clips.json').is_file())
+
+            synthesized = deco_menu_dir / 'clips' / sheep_loop
+            synthesized.parent.mkdir(parents=True, exist_ok=True)
+            synthesized.write_bytes(b'glTF' + b'\x00' * 80)
+
+            ctx = ServerContext(stdout=io.BytesIO(), data_root=root, resource_root=root)
+            reg = {}
+            viewer_mod.register(reg)
+            with (
+                mock.patch(
+                    'studio.viewer.local_companions.load_local_anim_index',
+                    return_value=fake_index,
+                ),
+                mock.patch(
+                    'studio.server.methods.viewer.get_character_deco_clip',
+                    side_effect=AssertionError('should not call Warfarin'),
+                ),
+            ):
+                deco_res = reg['viewer.decoClip'](ctx, {'character': 'ardelia', 'file': char_loop})
+                self.assertTrue(deco_res['offline'])
+                self.assertEqual(deco_res['matched'], 'chr_0025_ardelia')
+                self.assertEqual(deco_res['clip']['file'], sheep_loop)
+                self.assertTrue(deco_res['clip']['downloaded'])
+                self.assertIsNotNone(deco_res['clip']['rootId'])
 
 
 if __name__ == '__main__':
