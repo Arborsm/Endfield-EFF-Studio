@@ -46,7 +46,11 @@ def boss_palette_plan(parsed, meshes):
                 candidates = surfaces
         if len(candidates) != 1:
             raise ValueError(f'Component {cid}: expected one boss LOD0 mesh matching its index hash and {cols} bones, found {len(candidates)}')
-        name = init.kv[f'PoolSiBossMaps[{cid} * 4 + 0]'].split()[-1]
+        map_key = f'PoolSiBossMaps[{cid} * 4 + 0]'
+        raw_map = init.kv.get(map_key) or init.kv.get(map_key.lower())
+        if not raw_map:
+            continue
+        name = raw_map.split()[-1]
         resource = parsed.resources[name]
         path = parsed.root / resource.normalized_filename
         rows = int(init.kv[f'$PoolSiBossMapRows[{cid} * 4 + 0]'])

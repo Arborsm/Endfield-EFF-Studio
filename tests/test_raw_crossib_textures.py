@@ -1,17 +1,16 @@
 """Raw XXMI/CrossIB texture capture tests.
 
 Newer EFMI/XXMI packages bind outfit textures through RabbitFX/EFMITTL named
-slots instead of ``ps-t*``. Before the fix those bindings were dropped and mods
-using them converted with zero materials and zero textures; these tests pin the
-behaviour down without needing a real mod.
+slots instead of ``ps-t*``. Draw-scoped bindings populate ``draw.texture_refs``
+without polluting component-wide ``component.texture_refs`` fallbacks.
 """
 from __future__ import annotations
 
 import unittest
 
-import _bootstrap  # noqa: F401  (repo root on sys.path)
-
-from studio.pipeline.efmi.model import IniSection, ResourceDef
+import _bootstrap  # noqa: F401
+from studio.pipeline.efmi.model import IniSection
+from studio.pipeline.efmi.model import ResourceDef
 from studio.pipeline.efmi.raw_crossib import parse_raw_crossib_components
 
 
@@ -54,20 +53,28 @@ class RawCrossibTextureCaptureTests(unittest.TestCase):
                 'drawindexed = 36, 0, 0',
             ],
         )
-        components = _parse(section, [
-            'Resource-A1-0-DiffuseMap',
-            'Resource-AT4-0-LightMap',
-            'Resource-N1-0-NormalMap',
-        ])
+        components = _parse(
+            section,
+            [
+                'Resource-A1-0-DiffuseMap',
+                'Resource-AT4-0-LightMap',
+                'Resource-N1-0-NormalMap',
+            ],
+        )
         self.assertEqual(len(components), 1)
         component = components[0]
-        self.assertEqual(component.texture_refs.get('Diffuse'), 'Resource-A1-0-DiffuseMap')
-        self.assertEqual(component.texture_refs.get('LightMap'), 'Resource-AT4-0-LightMap')
-        self.assertEqual(component.texture_refs.get('NormalMap'), 'Resource-N1-0-NormalMap')
+        self.assertEqual(component.texture_refs, {})
         self.assertEqual(len(component.draws), 1)
         draw = component.draws[0]
-        self.assertEqual(draw.texture_refs.get('Diffuse'), 'Resource-A1-0-DiffuseMap')
-        self.assertEqual(draw.texture_refs.get('LightMap'), 'Resource-AT4-0-LightMap')
+        self.assertEqual(
+            draw.texture_refs.get('Diffuse'), 'Resource-A1-0-DiffuseMap'
+        )
+        self.assertEqual(
+            draw.texture_refs.get('LightMap'), 'Resource-AT4-0-LightMap'
+        )
+        self.assertEqual(
+            draw.texture_refs.get('NormalMap'), 'Resource-N1-0-NormalMap'
+        )
 
     def test_efmittl_namespace_is_equivalent(self) -> None:
         section = _section(
@@ -80,7 +87,11 @@ class RawCrossibTextureCaptureTests(unittest.TestCase):
             ],
         )
         components = _parse(section, ['Resource-B2-0-DiffuseMap'])
-        self.assertEqual(components[0].texture_refs.get('Diffuse'), 'Resource-B2-0-DiffuseMap')
+        self.assertEqual(components[0].texture_refs, {})
+        self.assertEqual(
+            components[0].draws[0].texture_refs.get('Diffuse'),
+            'Resource-B2-0-DiffuseMap',
+        )
 
     def test_ps_t_bindings_still_work(self) -> None:
         section = _section(
@@ -93,10 +104,18 @@ class RawCrossibTextureCaptureTests(unittest.TestCase):
                 'drawindexed = 33, 0, 0',
             ],
         )
-        components = _parse(section, ['Resource-C1-0-DiffuseMap', 'Resource-C1-1-LightMap'])
+        components = _parse(
+            section, ['Resource-C1-0-DiffuseMap', 'Resource-C1-1-LightMap']
+        )
         component = components[0]
-        self.assertEqual(component.texture_refs.get('Diffuse'), 'Resource-C1-0-DiffuseMap')
-        self.assertEqual(component.texture_refs.get('LightMap'), 'Resource-C1-1-LightMap')
+        self.assertEqual(component.texture_refs, {})
+        draw = component.draws[0]
+        self.assertEqual(
+            draw.texture_refs.get('Diffuse'), 'Resource-C1-0-DiffuseMap'
+        )
+        self.assertEqual(
+            draw.texture_refs.get('LightMap'), 'Resource-C1-1-LightMap'
+        )
 
     def test_named_binding_without_resource_is_ignored(self) -> None:
         section = _section(
@@ -109,6 +128,7 @@ class RawCrossibTextureCaptureTests(unittest.TestCase):
         )
         components = _parse(section, [])
         self.assertEqual(components[0].texture_refs, {})
+        self.assertEqual(components[0].draws[0].texture_refs, {})
 
 
 if __name__ == '__main__':
