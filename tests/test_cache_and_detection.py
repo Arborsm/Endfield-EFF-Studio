@@ -157,5 +157,36 @@ class TestCacheManager(unittest.TestCase):
             self.assertGreaterEqual(removed, 3)
 
 
+class TestPipelineOptimizations(unittest.TestCase):
+    def test_numpy_crc32c_matches_scalar_on_large_unaligned_buffers(self):
+        from studio.pipeline.efmi.texture_hash import _crc32c_scalar, crc32c_append
+
+        # Test multiple lengths > 16384 (exact multiple of 4096 and unaligned tails)
+        for length, seed in ((16384, 0), (20003, 0), (65537, 0x12345678)):
+            payload = bytes((i * 131 + 17) & 0xFF for i in range(length))
+            self.assertEqual(crc32c_append(seed, payload), _crc32c_scalar(seed, payload))
+
+    def test_index_verified_stamp_invalidates_on_game_exe_change(self):
+        from studio.cli.convert import _index_recently_verified, _record_index_verified
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workspace = root / 'ws'
+            (workspace / 'index').mkdir(parents=True)
+            (workspace / 'index' / 'endfield_assets.eidx').write_bytes(b'EIDX')
+            game = root / 'game'
+            game.mkdir()
+            exe = game / 'Endfield.exe'
+            exe.write_bytes(b'MZ' + b'\x00' * 16)
+
+            self.assertFalse(_index_recently_verified(workspace, game))
+            _record_index_verified(workspace, game)
+            self.assertTrue(_index_recently_verified(workspace, game))
+
+            # Updating Endfield.exe (game update) must invalidate the stamp
+            exe.write_bytes(b'MZ' + b'\x01' * 32)
+            self.assertFalse(_index_recently_verified(workspace, game))
+
+
 if __name__ == '__main__':
     unittest.main()

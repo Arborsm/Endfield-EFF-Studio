@@ -349,13 +349,32 @@ function formatCacheSize(bytes: number): string {
     return `${bytes} B`;
 }
 
+const DEPS_TAB_KEY = 'studio.deps.activeTab';
+
+function readStoredDepsTab(fallback: EcosystemId): EcosystemId {
+    try {
+        const raw = window.localStorage.getItem(DEPS_TAB_KEY);
+        if (raw === 'efmi' || raw === 'eff' || raw === 'bem') return raw;
+    } catch {
+        // ignore
+    }
+    return fallback;
+}
+
 export function DepsPage() {
     const styles = useStyles();
     const { t } = useTranslation();
     const settings = useAppStore((s) => s.settings);
     const updateSettings = useAppStore((s) => s.updateSettings);
     const activeEcosystem = useAppStore((s) => s.activeEcosystem);
-    const [tab, setTab] = useState<EcosystemId>(activeEcosystem);
+    const [tab, setTab] = useState<EcosystemId>(() => readStoredDepsTab(activeEcosystem));
+    useEffect(() => {
+        try {
+            window.localStorage.setItem(DEPS_TAB_KEY, tab);
+        } catch {
+            // ignore
+        }
+    }, [tab]);
     const [deps, setDeps] = useState<DepsInfo | null>(null);
     const [wine, setWine] = useState<WineStatus | null>(null);
     const [runtimes, setRuntimes] = useState<EcosystemStatusSnapshot | null>(null);

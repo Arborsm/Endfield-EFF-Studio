@@ -1,5 +1,5 @@
 from pathlib import Path
-import sys, json, re, os
+import sys, json, re, os, struct
 
 
 def _deps_dir(fallback):
@@ -63,13 +63,80 @@ ranges=parse_merged_skeleton_ranges(parsed)
 lod_token_re=re.compile(r'_lod(\d+)',re.IGNORECASE)
 boss_target = PKG.name.casefold() == 'eny_0134_jsspsi_postmodel.eff'
 from studio.pipeline.efmi.boss_palettes import boss_palette_plan, index_hash
+def _read_varint_str(f) -> str:
+    value = 0
+    shift = 0
+    while True:
+        b = f.read(1)
+        if not b:
+            raise ValueError('EOF')
+        byte = b[0]
+        value |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            break
+        shift += 7
+    return f.read(value).decode('utf-8', 'replace')
+
+
+def _read_mesh_slot_meta(path: Path, *, need_indices: bool = False) -> dict:
+    """Fast seek-based reader for EFFMESH slot metadata (avoids decoding vertex/skin/bindpose floats)."""
+    if need_indices:
+        return eiem_format.read_mesh(path)
+    try:
+        with path.open('rb') as f:
+            if f.read(8) != b'EFFMESH\x00':
+                return eiem_format.read_mesh(path)
+            f.seek(4, 1)  # version
+            _read_varint_str(f)  # coordinate
+            _read_varint_str(f)  # source
+            name = _read_varint_str(f)
+            vertex_count = struct.unpack('<i', f.read(4))[0]
+            # Skip 12 float arrays: vertices, normals, tangents, colors, uv0..uv7
+            for _ in range(12):
+                n = struct.unpack('<i', f.read(4))[0]
+                if n > 0:
+                    f.seek(n * 4, 1)
+            index_count = struct.unpack('<i', f.read(4))[0]
+            if index_count > 0:
+                f.seek(index_count * 4, 1)
+            submesh_count = struct.unpack('<i', f.read(4))[0]
+            submeshes = [
+                struct.unpack('<i5I', f.read(24))
+                for _ in range(max(0, submesh_count))
+            ]
+            skin_count = struct.unpack('<i', f.read(4))[0]
+            if skin_count > 0:
+                f.seek(skin_count * 32, 1)
+            bind_count = struct.unpack('<i', f.read(4))[0]
+            if bind_count > 0:
+                f.seek(bind_count * 64, 1)
+            bone_hash_count = struct.unpack('<i', f.read(4))[0]
+            if bone_hash_count > 0:
+                f.seek(bone_hash_count * 4, 1)
+            bone_path_count = struct.unpack('<i', f.read(4))[0]
+            bone_paths = [_read_varint_str(f) for _ in range(max(0, bone_path_count))]
+            bone_index_path_count = struct.unpack('<i', f.read(4))[0]
+            bone_index_paths = [_read_varint_str(f) for _ in range(max(0, bone_index_path_count))]
+            return {
+                'name': name,
+                'vertex_count': vertex_count,
+                'index_count': index_count,
+                'submeshes': submeshes,
+                'bone_paths': bone_paths,
+                'bone_index_paths': bone_index_paths,
+            }
+    except Exception:
+        return eiem_format.read_mesh(path)
+
+
 meshes=[]
 for p in sorted((PKG/'meshes').glob('*_lod*.mesh')):
     lm=lod_token_re.search(p.stem)
     lod=int(lm.group(1)) if lm else 0
-    m=eiem_format.read_mesh(p)
+    need_idx = boss_target and lod == 0
+    m=_read_mesh_slot_meta(p, need_indices=need_idx)
     meshes.append({'file':p.name,'path':p,'name':m['name'],'lod':lod,'index_count':m['index_count'],
-                   'index_hash':index_hash(m['indices']) if boss_target and lod == 0 else None,
+                   'index_hash':index_hash(m['indices']) if need_idx else None,
                    'vertex_count':m['vertex_count'],'submeshes':m['submeshes'],
                    'bone_paths':m['bone_paths'],'bone_index_paths':m['bone_index_paths']})
 

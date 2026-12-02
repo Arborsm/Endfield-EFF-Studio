@@ -43,6 +43,40 @@ interface PickerProps {
     currentPath?: string;
 }
 
+const PICKER_SECTION_KEY = 'studio.viewer.pickerSection';
+const PICKER_LOADER_KEY = 'studio.viewer.pickerLoader';
+const PICKER_CATEGORY_KEY = 'studio.viewer.pickerCategory';
+
+function readStoredSection(): 'official' | 'custom' | null {
+    try {
+        const raw = window.localStorage.getItem(PICKER_SECTION_KEY);
+        if (raw === 'official' || raw === 'custom') return raw;
+    } catch {
+        // ignore
+    }
+    return null;
+}
+
+function readStoredLoader(): LoaderTab | null {
+    try {
+        const raw = window.localStorage.getItem(PICKER_LOADER_KEY);
+        if (raw === 'efmi' || raw === 'eff' || raw === 'bem') return raw;
+    } catch {
+        // ignore
+    }
+    return null;
+}
+
+function readStoredCategory(): string | null {
+    try {
+        const raw = window.localStorage.getItem(PICKER_CATEGORY_KEY);
+        if (raw && Object.hasOwn(categories, raw)) return raw;
+    } catch {
+        // ignore
+    }
+    return null;
+}
+
 export function PackageSelectorContent({
     packages,
     loadingPackages,
@@ -56,13 +90,39 @@ export function PackageSelectorContent({
     const zh = i18n.language.startsWith('zh');
     const activeEcosystem = useAppStore((s) => s.activeEcosystem);
     const current = packages.find(item => item.path === currentPath);
-    const [section, setSection] = useState<'official' | 'custom'>(current && current.source !== 'official' ? 'custom' : 'official');
+    const [section, setSection] = useState<'official' | 'custom'>(() =>
+        readStoredSection() ?? (current && current.source !== 'official' ? 'custom' : 'official'),
+    );
     const [loader, setLoader] = useState<LoaderTab>(() =>
-        current && current.source !== 'official' ? packageLoaderOf(current) : activeEcosystem,
+        readStoredLoader() ?? (current && current.source !== 'official' ? packageLoaderOf(current) : activeEcosystem),
     );
     const [character, setCharacter] = useState('');
     const [charQuery, setCharQuery] = useState('');
-    const [category, setCategory] = useState(current?.category ?? 'operator');
+    const [category, setCategory] = useState(() => readStoredCategory() ?? current?.category ?? 'operator');
+
+    useEffect(() => {
+        try {
+            window.localStorage.setItem(PICKER_SECTION_KEY, section);
+        } catch {
+            // ignore
+        }
+    }, [section]);
+
+    useEffect(() => {
+        try {
+            window.localStorage.setItem(PICKER_LOADER_KEY, loader);
+        } catch {
+            // ignore
+        }
+    }, [loader]);
+
+    useEffect(() => {
+        try {
+            window.localStorage.setItem(PICKER_CATEGORY_KEY, category);
+        } catch {
+            // ignore
+        }
+    }, [category]);
     const [query, setQuery] = useState('');
     const [sort, setSort] = useState<SortMode>('default');
     const [manual, setManual] = useState(false);

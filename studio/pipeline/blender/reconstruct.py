@@ -426,6 +426,45 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
     return obj, len(src_ids), len(faces_np)
 
 
+def clone_mesh_object(template_obj, draw, comp, buffers, collection, defaults, parsed=None,
+                      unique_vertices=0, triangle_count=0, diffuse_variants=None):
+    """Fast-path clone for repeated draws sharing identical buffer slice & bone palette."""
+    condition_suffix = ''
+    if draw.conditions:
+        condition_suffix = '__' + '_'.join(
+            x.replace('$', '').replace(' ', '').replace('==', '=') for x in draw.conditions
+        )
+    obj_name = safe_name(f"C{comp.component_id}_{draw.mesh_name}{condition_suffix}")
+    obj = template_obj.copy()
+    obj.data = template_obj.data.copy()
+    obj.name = obj_name
+    obj.data.name = obj_name
+    for stale_key in (
+        'efmi_ttl_alpha',
+        'efmi_ttl_mask_channel',
+        'efmi_runtime_texture_slots_json',
+        'efmi_baked_diffuse_variants_json',
+        'efmi_texture_overrides_json',
+        'hidden_by_default_key_state',
+    ):
+        if stale_key in obj:
+            del obj[stale_key]
+    set_custom_props(obj, draw, comp, str(buffers['blend_mode']), unique_vertices)
+    if diffuse_variants:
+        outputs = {resource.casefold() for resource in draw.runtime_texture_slots.values()}
+        matched = outputs.intersection(diffuse_variants)
+        if len(matched) == 1:
+            obj['efmi_baked_diffuse_variants_json'] = json.dumps(diffuse_variants[next(iter(matched))])
+    collection.objects.link(obj)
+    dynamic_variables = set(getattr(parsed, 'dynamic_variables', set()) or ()) if parsed is not None else set()
+    if not default_condition_visible(draw.conditions, defaults, dynamic_variables):
+        obj.hide_set(True)
+        obj['hidden_by_default_key_state'] = True
+    else:
+        obj.hide_set(False)
+    return obj, unique_vertices, triangle_count
+
+
 def load_draw_shape_keys(mod_root, parsed):
     by_buffer = {}
     linear_keys = scan_linear_shape_keys(getattr(parsed, 'all_sections', None) or parsed.sections, parsed.resources)

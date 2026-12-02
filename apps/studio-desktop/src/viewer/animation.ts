@@ -241,74 +241,117 @@ export function bakeClipForSkeleton(
     action.play();
 
     const frameCount = Math.max(2, Math.ceil(clip.duration * fps) + 1);
-    const times: number[] = [];
-    const posData = new Map<string, number[]>();
-    const quatData = new Map<string, number[]>();
-    const scaleData = new Map<string, number[]>();
-    for (const bone of targetBones) {
-        posData.set(bone.name, []);
-        quatData.set(bone.name, []);
-        scaleData.set(bone.name, []);
-    }
+    const times = new Float32Array(frameCount);
 
     // EFF palettes omit unweighted attachment nodes. Bake their authored world
     // pose relative to the retargeted character root, without inventing rest bones.
     const sockets = mounts.flatMap(name => {
         const node = sourceNodes.get(name);
-        return node ? [{node, name: 'wf_mount_' + name, p: [] as number[], q: [] as number[], s: [] as number[]}] : [];
+        return node
+            ? [{
+                node,
+                name: 'wf_mount_' + name,
+                p: new Float32Array(frameCount * 3),
+                q: new Float32Array(frameCount * 4),
+                s: new Float32Array(frameCount * 3),
+            }]
+            : [];
     });
     // Parents precede children in allBones. Keep each bone's sampled world
-    // matrix alive across frames so its children can read it directly.
+    // matrix and cached inverse alive across frames so sibling children never
+    // re-invert the same parent matrix.
     const identity = new THREE.Matrix4();
     const frameWorlds = new Map<THREE.Bone, THREE.Matrix4>();
+    const frameInvWorlds = new Map<THREE.Bone, THREE.Matrix4>();
     const drivenLocals = new Map<THREE.Bone, THREE.Matrix4>();
+    const parentHasDrivenChild = new Set<THREE.Bone>();
+    for (const bone of allBones) {
+        if (sourceNodes.has(bone.name) && boneAdapters.has(bone) && bone.parent && (bone.parent as THREE.Bone).isBone) {
+            parentHasDrivenChild.add(bone.parent as THREE.Bone);
+        }
+    }
     const poseBones = allBones.map(bone => {
         const world = new THREE.Matrix4();
-        const parentWorld = frameWorlds.get(bone.parent as THREE.Bone) ?? identity;
+        const invWorld = parentHasDrivenChild.has(bone) ? new THREE.Matrix4() : undefined;
+        const parentBone = bone.parent as THREE.Bone | null;
+        const parentWorld = (parentBone ? frameWorlds.get(parentBone) : undefined) ?? identity;
+        const parentInvWorld = (parentBone ? frameInvWorlds.get(parentBone) : undefined) ?? identity;
         frameWorlds.set(bone, world);
+        if (invWorld) frameInvWorlds.set(bone, invWorld);
         const source = sourceNodes.get(bone.name);
         const adapter = boneAdapters.get(bone);
         const driven = source && adapter ? { source, adapter, local: new THREE.Matrix4() } : undefined;
         if (driven) drivenLocals.set(bone, driven.local);
-        return { world, parentWorld, driven, rest: restLocalMatrix.get(bone) ?? identity };
+        return { world, invWorld, parentWorld, parentInvWorld, driven, rest: restLocalMatrix.get(bone) ?? identity };
     });
+
+    const targetEntries = targetBones.flatMap(bone => {
+        const drivenLocal = drivenLocals.get(bone);
+        if (!drivenLocal) return [];
+        const face = facial.get(bone);
+        const parentFace = face ? facial.get(bone.parent as THREE.Bone) : undefined;
+        const needsScale = scaleDrivenNames.has(bone.name) || Boolean(face);
+        return [{
+            name: bone.name,
+            drivenLocal,
+            face,
+            parentCollapsedBase: parentFace?.collapsed ? parentFace.base : undefined,
+            needsScale,
+            p: new Float32Array(frameCount * 3),
+            q: new Float32Array(frameCount * 4),
+            s: needsScale ? new Float32Array(frameCount * 3) : null,
+        }];
+    });
+
+    const rootWorld = frameWorlds.get(effRoot)!;
+    const rootWorldInv = new THREE.Matrix4();
+
     for (let f = 0; f < frameCount; f++) {
         const t = Math.min(clip.duration, f / fps);
-        times.push(t);
+        times[f] = t;
         mixer.setTime(t);
         nodes.updateMatrixWorld(true);
 
-        for (const { world, parentWorld, driven, rest } of poseBones) {
-            if (driven) {
-                world.multiplyMatrices(driven.source.matrixWorld, driven.adapter);
-                driven.local.copy(parentWorld).invert().multiply(world);
+        for (let i = 0; i < poseBones.length; i++) {
+            const pb = poseBones[i];
+            if (pb.driven) {
+                pb.world.multiplyMatrices(pb.driven.source.matrixWorld, pb.driven.adapter);
+                pb.driven.local.multiplyMatrices(pb.parentInvWorld, pb.world);
             } else {
-                world.multiplyMatrices(parentWorld, rest);
+                pb.world.multiplyMatrices(pb.parentWorld, pb.rest);
+            }
+            if (pb.invWorld) {
+                pb.invWorld.copy(pb.world).invert();
             }
         }
 
-        for (const socket of sockets) {
-            local.copy(frameWorlds.get(effRoot)!).invert().multiply(socket.node.matrixWorld).decompose(pos, quat, scale);
-            socket.p.push(pos.x, pos.y, pos.z);
-            socket.q.push(quat.x, quat.y, quat.z, quat.w);
-            socket.s.push(scale.x, scale.y, scale.z);
+        const o3 = f * 3;
+        const o4 = f * 4;
+        if (sockets.length) {
+            rootWorldInv.copy(rootWorld).invert();
+            for (let i = 0; i < sockets.length; i++) {
+                const socket = sockets[i];
+                local.multiplyMatrices(rootWorldInv, socket.node.matrixWorld).decompose(pos, quat, scale);
+                socket.p[o3] = pos.x; socket.p[o3 + 1] = pos.y; socket.p[o3 + 2] = pos.z;
+                socket.q[o4] = quat.x; socket.q[o4 + 1] = quat.y; socket.q[o4 + 2] = quat.z; socket.q[o4 + 3] = quat.w;
+                socket.s[o3] = scale.x; socket.s[o3 + 1] = scale.y; socket.s[o3 + 2] = scale.z;
+            }
         }
-        for (const bone of targetBones) {
-            const drivenLocal = drivenLocals.get(bone);
-            if (!drivenLocal) continue;
-            const face = facial.get(bone);
-            if (face) {
-                faceLocal(face.node,local);
-                if(face.collapsed)local.multiply(face.inverse);
-                else {
-                    const parent=facial.get(bone.parent as THREE.Bone);
-                    if(parent?.collapsed)local.premultiply(parent.base);
-                }
-            } else local.copy(drivenLocal);
+        for (let i = 0; i < targetEntries.length; i++) {
+            const entry = targetEntries[i];
+            if (entry.face) {
+                faceLocal(entry.face.node, local);
+                if (entry.face.collapsed) local.multiply(entry.face.inverse);
+                else if (entry.parentCollapsedBase) local.premultiply(entry.parentCollapsedBase);
+            } else {
+                local.copy(entry.drivenLocal);
+            }
             local.decompose(pos, quat, scale);
-            posData.get(bone.name)!.push(pos.x, pos.y, pos.z);
-            quatData.get(bone.name)!.push(quat.x, quat.y, quat.z, quat.w);
-            scaleData.get(bone.name)!.push(scale.x, scale.y, scale.z);
+            entry.p[o3] = pos.x; entry.p[o3 + 1] = pos.y; entry.p[o3 + 2] = pos.z;
+            entry.q[o4] = quat.x; entry.q[o4 + 1] = quat.y; entry.q[o4 + 2] = quat.z; entry.q[o4 + 3] = quat.w;
+            if (entry.s) {
+                entry.s[o3] = scale.x; entry.s[o3 + 1] = scale.y; entry.s[o3 + 2] = scale.z;
+            }
         }
     }
 
@@ -328,17 +371,12 @@ export function bakeClipForSkeleton(
         tracks.push(new THREE.QuaternionKeyframeTrack(socket.name + '.quaternion', times, socket.q));
         tracks.push(new THREE.VectorKeyframeTrack(socket.name + '.scale', times, socket.s));
     }
-    let resolved = 0;
-    for (const bone of targetBones) {
-        const positions = posData.get(bone.name)!;
-        const quats = quatData.get(bone.name)!;
-        if (!positions.length) continue;
-        resolved++;
-        const scales = scaleData.get(bone.name)!;
-        tracks.push(new THREE.VectorKeyframeTrack(`${bone.name}.position`, times.slice(0, positions.length / 3), positions));
-        tracks.push(new THREE.QuaternionKeyframeTrack(`${bone.name}.quaternion`, times.slice(0, quats.length / 4), quats));
-        if (scaleDrivenNames.has(bone.name) || facial.has(bone)) {
-            tracks.push(new THREE.VectorKeyframeTrack(`${bone.name}.scale`, times.slice(0, scales.length / 3), scales));
+    const resolved = targetEntries.length;
+    for (const entry of targetEntries) {
+        tracks.push(new THREE.VectorKeyframeTrack(`${entry.name}.position`, times, entry.p));
+        tracks.push(new THREE.QuaternionKeyframeTrack(`${entry.name}.quaternion`, times, entry.q));
+        if (entry.s) {
+            tracks.push(new THREE.VectorKeyframeTrack(`${entry.name}.scale`, times, entry.s));
         }
     }
 

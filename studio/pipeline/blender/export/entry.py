@@ -384,7 +384,9 @@ for ef in reconstructed:
                 elif ttl_alpha is not None:
                     clone['eiem_float._VFXColorAlpha']=str(float(ttl_alpha))
             ef.data.materials[material_slot]=clone
-    for poly in ef.data.polygons: poly.material_index=material_slot
+    if len(ef.data.polygons):
+        import numpy as _np
+        ef.data.polygons.foreach_set('material_index', _np.full(len(ef.data.polygons), material_slot, dtype=_np.int32))
     used_mat=ef.data.materials[material_slot]
     material_reports.append({
         'object':ef.name,'component':cid,'material_slot':material_slot,

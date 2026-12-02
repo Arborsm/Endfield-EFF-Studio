@@ -287,7 +287,16 @@ def run_windows_tool(exe, args, log, dry=False, needs_display=True):
     run(cmd, log, dry, env=env)
 
 
-_INDEX_VERIFY_TTL_SECONDS = 1800.0  # Skip redundant index checks within 30 minutes
+_INDEX_VERIFY_TTL_SECONDS = 24 * 3600.0  # Skip redundant index checks while game exe + index are unchanged
+
+
+def _game_exe_fingerprint(game: Path) -> tuple[int, int]:
+    exe = Path(game) / 'Endfield.exe'
+    try:
+        st = exe.stat()
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return 0, 0
 
 
 def _index_recently_verified(workspace: Path, game: Path) -> bool:
@@ -298,11 +307,14 @@ def _index_recently_verified(workspace: Path, game: Path) -> bool:
     try:
         doc = json.loads(stamp_file.read_text(encoding='utf-8'))
         st = current_index.stat()
+        exe_mtime, exe_size = _game_exe_fingerprint(game)
         return (
             isinstance(doc, dict)
             and doc.get('game') == str(Path(game).resolve())
             and doc.get('mtime_ns') == st.st_mtime_ns
             and doc.get('size') == st.st_size
+            and doc.get('exe_mtime_ns') == exe_mtime
+            and doc.get('exe_size') == exe_size
             and (time.time() - float(doc.get('verified_at') or 0)) < _INDEX_VERIFY_TTL_SECONDS
         )
     except Exception:
@@ -316,12 +328,15 @@ def _record_index_verified(workspace: Path, game: Path) -> None:
         return
     try:
         st = current_index.stat()
+        exe_mtime, exe_size = _game_exe_fingerprint(game)
         stamp_file.parent.mkdir(parents=True, exist_ok=True)
         stamp_file.write_text(
             json.dumps({
                 'game': str(Path(game).resolve()),
                 'mtime_ns': st.st_mtime_ns,
                 'size': st.st_size,
+                'exe_mtime_ns': exe_mtime,
+                'exe_size': exe_size,
                 'verified_at': time.time(),
             }),
             encoding='utf-8',

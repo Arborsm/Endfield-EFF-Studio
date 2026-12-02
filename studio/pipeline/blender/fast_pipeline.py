@@ -127,14 +127,33 @@ def _reconstruct_into_scene(mod_root: Path, preview_dir: Path, manifest_path: Pa
         material = br.material_for(diffuse_res, diffuse_file)
 
         any_draw_has_tex = any(bool(d.texture_refs) for d in comp.draws)
+        draw_geom_cache = {}
+        from studio.pipeline.efmi.bone_offsets import resolve_draw_bone_offset
         for draw_index, draw in enumerate(comp.draws):
             try:
                 buffers = buffers_for_draw(draw)
-                obj, unique_vertices, triangle_count = br.build_mesh_object(
-                    draw, comp, buffers, comp_col, material, parsed.defaults, parsed=parsed,
-                    shape_keys=shapes_by_buffer.get(Path(buffers['position_path'])),
-                    diffuse_variants=diffuse_variants,
-                )
+                resource_names = dict(comp.resources)
+                resource_names.update(draw.resources or {})
+                buf_key = tuple((k, resource_names.get(k, '')) for k in ('ib', 'vb0', 'vb1', 'vb2'))
+                eff_bone_off = int(comp.bone_index_offset or 0)
+                if not getattr(parsed, 'has_merged_skeleton', True):
+                    eff_bone_off = resolve_draw_bone_offset(comp, draw, parsed.components)
+                geom_key = (buf_key, int(draw.first), int(draw.count), eff_bone_off)
+                cached_geom = draw_geom_cache.get(geom_key)
+                if cached_geom is not None:
+                    tpl_obj, unique_vertices, triangle_count = cached_geom
+                    obj, unique_vertices, triangle_count = br.clone_mesh_object(
+                        tpl_obj, draw, comp, buffers, comp_col, parsed.defaults, parsed=parsed,
+                        unique_vertices=unique_vertices, triangle_count=triangle_count,
+                        diffuse_variants=diffuse_variants,
+                    )
+                else:
+                    obj, unique_vertices, triangle_count = br.build_mesh_object(
+                        draw, comp, buffers, comp_col, material, parsed.defaults, parsed=parsed,
+                        shape_keys=shapes_by_buffer.get(Path(buffers['position_path'])),
+                        diffuse_variants=diffuse_variants,
+                    )
+                    draw_geom_cache[geom_key] = (obj, unique_vertices, triangle_count)
                 texture_meta = {}
                 if any_draw_has_tex:
                     src_tex = dict(comp.texture_refs or {})

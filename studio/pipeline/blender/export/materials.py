@@ -19,99 +19,142 @@ def material_slot_for_object(obj,entry):
 
 
 def transfer_author_channels(ef, off):
-    if len(ef.data.vertices) == 0 or len(off.data.vertices) == 0:
+    import numpy as np
+
+    n_ef = len(ef.data.vertices)
+    n_off = len(off.data.vertices)
+    if n_ef == 0 or n_off == 0:
         return None
     ef_uv = ef.data.uv_layers.get('UV0')
     off_uv = off.data.uv_layers.get('UV0')
     if ef_uv is None or off_uv is None:
         return None
 
-    def first_uvs(mesh, layer):
-        result = {}
-        for loop in mesh.loops:
-            if loop.vertex_index not in result:
-                uv = layer.data[loop.index].uv
-                result[loop.vertex_index] = (round(uv.x, 5), round(uv.y, 5))
-        return result
+    def first_uvs_np(mesh, layer, n_verts):
+        out = np.zeros((n_verts, 2), dtype=np.float32)
+        n_loops = len(mesh.loops)
+        if n_loops == 0:
+            return out
+        vidx = np.empty(n_loops, dtype=np.int32)
+        mesh.loops.foreach_get('vertex_index', vidx)
+        uvs = np.empty(n_loops * 2, dtype=np.float32)
+        layer.data.foreach_get('uv', uvs)
+        uvs = uvs.reshape(-1, 2)
+        # First loop occurrence per vertex (reverse assignment preserves first index)
+        out[vidx[::-1]] = uvs[::-1]
+        return out
 
-    off_uvs = first_uvs(off.data, off_uv)
-    ef_uvs = first_uvs(ef.data, ef_uv)
-    exact = {}
-    positional = {}
-    for index, vertex in enumerate(off.data.vertices):
-        pos = tuple(round(x, 5) for x in vertex.co)
-        key = (pos, off_uvs.get(index, (0.0, 0.0)))
-        exact.setdefault(key, []).append(index)
-        positional.setdefault(pos, []).append(index)
+    off_co = np.empty(n_off * 3, dtype=np.float32)
+    off.data.vertices.foreach_get('co', off_co)
+    off_co = np.rint(off_co.reshape(-1, 3).astype(np.float64) * 100000.0).astype(np.int64)
+    off_uv_q = np.rint(first_uvs_np(off.data, off_uv, n_off).astype(np.float64) * 100000.0).astype(np.int64)
 
-    matches = []
+    ef_co = np.empty(n_ef * 3, dtype=np.float32)
+    ef.data.vertices.foreach_get('co', ef_co)
+    ef_co = np.rint(ef_co.reshape(-1, 3).astype(np.float64) * 100000.0).astype(np.int64)
+    ef_uv_q = np.rint(first_uvs_np(ef.data, ef_uv, n_ef).astype(np.float64) * 100000.0).astype(np.int64)
+
+    # Exact (pos, uv) and positional lookup using quantized integer tuples
+    exact: dict[tuple[int, int, int, int, int], int] = {}
+    exact_dup: set[tuple[int, int, int, int, int]] = set()
+    positional: dict[tuple[int, int, int], int] = {}
+    off_co_list = off_co.tolist()
+    off_uv_list = off_uv_q.tolist()
+    for index in range(n_off):
+        px, py, pz = off_co_list[index]
+        ux, uy = off_uv_list[index]
+        pos_key = (px, py, pz)
+        if pos_key not in positional:
+            positional[pos_key] = index
+        key = (px, py, pz, ux, uy)
+        if key in exact:
+            exact_dup.add(key)
+        else:
+            exact[key] = index
+    for key in exact_dup:
+        del exact[key]
+
+    matches = np.full(n_ef, -1, dtype=np.int32)
     exact_count = 0
-    for index, vertex in enumerate(ef.data.vertices):
-        pos = tuple(round(x, 5) for x in vertex.co)
-        key = (pos, ef_uvs.get(index, (0.0, 0.0)))
-        candidates = exact.get(key, [])
-        chosen = candidates[0] if len(candidates) == 1 else None
+    ef_co_list = ef_co.tolist()
+    ef_uv_list = ef_uv_q.tolist()
+    for index in range(n_ef):
+        px, py, pz = ef_co_list[index]
+        ux, uy = ef_uv_list[index]
+        chosen = exact.get((px, py, pz, ux, uy))
         if chosen is not None:
             exact_count += 1
+            matches[index] = chosen
         else:
-            candidates = positional.get(pos, [])
-            if candidates:
-                chosen = candidates[0]
-        matches.append(chosen)
+            chosen = positional.get((px, py, pz))
+            if chosen is not None:
+                matches[index] = chosen
 
-    coverage = exact_count / len(ef.data.vertices)
+    coverage = exact_count / n_ef
     if coverage < 0.8:
         return {'coverage': coverage, 'applied': False}
 
-    def point_values(mesh, name, data_type):
+    def point_values_np(mesh, name, data_type, count):
         attribute = mesh.attributes.get(name)
         if attribute is None or attribute.domain != 'POINT' or attribute.data_type != data_type:
             return None
         if data_type == 'FLOAT_VECTOR':
-            return [tuple(item.vector) for item in attribute.data]
-        return [item.value for item in attribute.data]
+            buf = np.empty(count * 3, dtype=np.float32)
+            attribute.data.foreach_get('vector', buf)
+            return buf.reshape(-1, 3)
+        buf = np.empty(count, dtype=np.float32)
+        attribute.data.foreach_get('value', buf)
+        return buf
 
-    def write_points(mesh, name, data_type, values):
+    def write_points_np(mesh, name, data_type, arr):
         attribute = mesh.attributes.get(name)
         if attribute is not None and (attribute.domain != 'POINT' or attribute.data_type != data_type):
             mesh.attributes.remove(attribute)
             attribute = None
         if attribute is None:
             attribute = mesh.attributes.new(name=name, type=data_type, domain='POINT')
+        flat = np.ascontiguousarray(arr, dtype=np.float32).ravel()
         if data_type == 'FLOAT_VECTOR':
-            for index, value in enumerate(values):
-                attribute.data[index].vector = value
+            attribute.data.foreach_set('vector', flat)
         else:
-            for index, value in enumerate(values):
-                attribute.data[index].value = value
+            attribute.data.foreach_set('value', flat)
+
+    matched_mask = matches >= 0
+    matched_src = matches[matched_mask]
+    ef_normals_fallback = None
+    if not matched_mask.all():
+        ef_normals_fallback = np.empty(n_ef * 3, dtype=np.float32)
+        ef.data.vertices.foreach_get('normal', ef_normals_fallback)
+        ef_normals_fallback = ef_normals_fallback.reshape(-1, 3)
 
     transferred = []
+    source_normals_cached = None
     for name, data_type in (('Tangent', 'FLOAT_VECTOR'), ('TangentSign', 'FLOAT'), ('SourceNormal', 'FLOAT_VECTOR')):
-        source_values = point_values(off.data, name, data_type)
+        source_values = point_values_np(off.data, name, data_type, n_off)
         if source_values is None:
             continue
-        values = []
-        for index, vertex in enumerate(ef.data.vertices):
-            source_index = matches[index]
-            if source_index is None:
-                if data_type == 'FLOAT_VECTOR':
-                    fallback = tuple(vertex.normal) if name == 'SourceNormal' else (0.0, 0.0, 0.0)
-                    values.append(fallback)
-                else:
-                    values.append(1.0)
+        if name == 'SourceNormal':
+            source_normals_cached = source_values
+        if data_type == 'FLOAT_VECTOR':
+            if name == 'SourceNormal' and ef_normals_fallback is not None:
+                out_arr = ef_normals_fallback.copy()
             else:
-                values.append(source_values[source_index])
-        write_points(ef.data, name, data_type, values)
+                out_arr = np.zeros((n_ef, 3), dtype=np.float32)
+            out_arr[matched_mask] = source_values[matched_src]
+        else:
+            out_arr = np.ones(n_ef, dtype=np.float32)
+            out_arr[matched_mask] = source_values[matched_src]
+        write_points_np(ef.data, name, data_type, out_arr)
         transferred.append(name)
 
-    source_normals = point_values(off.data, 'SourceNormal', 'FLOAT_VECTOR')
-    if source_normals is not None:
+    if source_normals_cached is not None:
         from studio.pipeline.blender.export.transfer import record_normal_baseline
-        normals = []
-        for index, vertex in enumerate(ef.data.vertices):
-            source_index = matches[index]
-            normals.append(source_normals[source_index] if source_index is not None else tuple(vertex.normal))
-        ef.data.normals_split_custom_set_from_vertices(normals)
+        if ef_normals_fallback is not None:
+            norm_arr = ef_normals_fallback.copy()
+        else:
+            norm_arr = np.zeros((n_ef, 3), dtype=np.float32)
+        norm_arr[matched_mask] = source_normals_cached[matched_src]
+        ef.data.normals_split_custom_set_from_vertices(norm_arr)
         ef.data.update()
         record_normal_baseline(ef.data)
     return {'coverage': coverage, 'applied': bool(transferred), 'attributes': transferred}

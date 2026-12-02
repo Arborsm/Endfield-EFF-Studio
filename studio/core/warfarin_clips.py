@@ -8,13 +8,19 @@ the index & individual clip ``.bin`` (GLB) files on demand from
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import gzip
+import http.client
 import json
+import queue
 import re
 import ssl
 import struct
 import tempfile
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -25,6 +31,104 @@ UA = (
 REFERER = 'https://studio.warfarin.wiki/'
 FALLBACK_VERSION = 'c0727135872664fd4c33eabd73c925dd'
 CATALOG_TTL_SECONDS = 24 * 60 * 60
+
+_POOL_LOCK = threading.Lock()
+_HTTPS_POOLS: dict[tuple[str, int], queue.LifoQueue] = {}
+_MEM_CACHE_LOCK = threading.Lock()
+_CATALOG_MEM_CACHE: dict[str, tuple[int, int, dict]] = {}
+_VERSION_MEM_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def _get_pool(host: str, port: int) -> queue.LifoQueue:
+    key = (host, port)
+    with _POOL_LOCK:
+        pool = _HTTPS_POOLS.get(key)
+        if pool is None:
+            pool = queue.LifoQueue(maxsize=8)
+            _HTTPS_POOLS[key] = pool
+        return pool
+
+
+def _http_get(url: str, timeout: int = 30) -> bytes:
+    """Fetch *url* using a thread-safe HTTPS Keep-Alive connection pool with gzip support."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != 'https' or not parsed.hostname:
+        req = urllib.request.Request(url, headers={'User-Agent': UA, 'Referer': REFERER, 'Accept-Encoding': 'gzip'})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            if resp.headers.get('Content-Encoding', '').lower() == 'gzip':
+                return gzip.decompress(raw)
+            return raw
+
+    host = parsed.hostname
+    port = parsed.port or 443
+    path = parsed.path or '/'
+    if parsed.query:
+        path = f'{path}?{parsed.query}'
+    headers = {
+        'Host': parsed.netloc,
+        'User-Agent': UA,
+        'Referer': REFERER,
+        'Accept-Encoding': 'gzip',
+        'Connection': 'keep-alive',
+    }
+    pool = _get_pool(host, port)
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        conn: http.client.HTTPSConnection | None = None
+        reused = False
+        try:
+            try:
+                conn = pool.get_nowait()
+                reused = True
+            except queue.Empty:
+                conn = http.client.HTTPSConnection(host, port, timeout=timeout)
+            conn.timeout = timeout
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+            conn.request('GET', path, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            status = resp.status
+            resp_headers = resp.headers
+            should_close = resp.will_close or (resp_headers.get('Connection') or '').lower() == 'close'
+            if should_close:
+                conn.close()
+            else:
+                try:
+                    pool.put_nowait(conn)
+                except queue.Full:
+                    conn.close()
+            conn = None
+            if status in (301, 302, 303, 307, 308):
+                loc = resp_headers.get('Location')
+                if loc:
+                    return _http_get(urllib.parse.urljoin(url, loc), timeout=timeout)
+            if status >= 400:
+                raise urllib.error.HTTPError(url, status, resp.reason, resp_headers, None)
+            if (resp_headers.get('Content-Encoding') or '').lower() == 'gzip' and body[:2] == b'\x1f\x8b':
+                return gzip.decompress(body)
+            return body
+        except urllib.error.HTTPError:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            raise
+        except (http.client.HTTPException, ConnectionError, TimeoutError, OSError, ssl.SSLError) as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            last_exc = exc
+            # Stale keep-alive sockets fail on first read; retry immediately without sleeping.
+            if attempt == 2:
+                raise urllib.error.URLError(exc) from exc
+            if not reused:
+                time.sleep(0.2 * (attempt + 1))
+    raise urllib.error.URLError(last_exc or RuntimeError('http request failed'))
 
 # Known Endfield actor/display aliases -> Warfarin catalog key.
 ACTOR_TO_WARFARIN_KEY: dict[str, str] = {
@@ -99,32 +203,29 @@ ACTOR_TO_WARFARIN_KEY: dict[str, str] = {
 }
 
 
-def _http_get(url: str, timeout: int = 30) -> bytes:
-    req = urllib.request.Request(url, headers={'User-Agent': UA, 'Referer': REFERER})
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read()
-        except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
-            reason = getattr(exc, 'reason', exc)
-            if attempt == 2 or not isinstance(reason, (ConnectionError, TimeoutError, ssl.SSLEOFError)):
-                raise
-            time.sleep(0.25 * (attempt + 1))
-    raise AssertionError('unreachable')
-
-
 def _discover_version(cache_dir: Path) -> str:
     ver_file = cache_dir / 'studio_version.txt'
-    if ver_file.is_file() and (time.time() - ver_file.stat().st_mtime) < CATALOG_TTL_SECONDS:
-        cached = ver_file.read_text(encoding='utf-8').strip()
-        if cached:
-            return cached
+    cache_key = str(ver_file)
+    with _MEM_CACHE_LOCK:
+        mem = _VERSION_MEM_CACHE.get(cache_key)
+        if mem is not None and (time.time() - mem[0]) < CATALOG_TTL_SECONDS and ver_file.is_file():
+            return mem[1]
+    if ver_file.is_file():
+        mtime = ver_file.stat().st_mtime
+        if (time.time() - mtime) < CATALOG_TTL_SECONDS:
+            cached = ver_file.read_text(encoding='utf-8').strip()
+            if cached:
+                with _MEM_CACHE_LOCK:
+                    _VERSION_MEM_CACHE[cache_key] = (mtime, cached)
+                return cached
     try:
         html = _http_get('https://studio.warfarin.wiki/', timeout=12).decode('utf-8', 'ignore')
         hit = re.search(r'/studio/([0-9a-f]{32})/', html)
         if hit:
             ver_file.parent.mkdir(parents=True, exist_ok=True)
             ver_file.write_text(hit.group(1), encoding='utf-8')
+            with _MEM_CACHE_LOCK:
+                _VERSION_MEM_CACHE[cache_key] = (time.time(), hit.group(1))
             return hit.group(1)
         entries = re.findall(r'_app/immutable/(?:entry/app|chunks)/[A-Za-z0-9_.-]+\.js', html)
         for entry in entries[:6]:
@@ -136,6 +237,8 @@ def _discover_version(cache_dir: Path) -> str:
             if m:
                 ver_file.parent.mkdir(parents=True, exist_ok=True)
                 ver_file.write_text(m.group(1), encoding='utf-8')
+                with _MEM_CACHE_LOCK:
+                    _VERSION_MEM_CACHE[cache_key] = (time.time(), m.group(1))
                 return m.group(1)
     except Exception:
         pass
@@ -146,15 +249,28 @@ def _load_catalog(cache_dir: Path) -> tuple[dict, str]:
     cache_dir.mkdir(parents=True, exist_ok=True)
     cat_path = cache_dir / 'catalog-v8.json'
     version = _discover_version(cache_dir)
-    if cat_path.is_file() and (time.time() - cat_path.stat().st_mtime) < CATALOG_TTL_SECONDS:
-        try:
-            return json.loads(cat_path.read_text(encoding='utf-8')), version
-        except Exception:
-            pass
+    if cat_path.is_file():
+        st = cat_path.stat()
+        if (time.time() - st.st_mtime) < CATALOG_TTL_SECONDS:
+            ckey = str(cat_path)
+            with _MEM_CACHE_LOCK:
+                mem = _CATALOG_MEM_CACHE.get(ckey)
+                if mem is not None and mem[0] == st.st_mtime_ns and mem[1] == st.st_size:
+                    return mem[2], version
+            try:
+                cat = json.loads(cat_path.read_text(encoding='utf-8'))
+                with _MEM_CACHE_LOCK:
+                    _CATALOG_MEM_CACHE[ckey] = (st.st_mtime_ns, st.st_size, cat)
+                return cat, version
+            except Exception:
+                pass
     try:
         data = _http_get(f'https://assets.warfarin.wiki/studio/{version}/data/catalog-v8.json', timeout=25)
         cat = json.loads(data)
-        cat_path.write_bytes(data)
+        _write_cached(cat_path, data)
+        st = cat_path.stat()
+        with _MEM_CACHE_LOCK:
+            _CATALOG_MEM_CACHE[str(cat_path)] = (st.st_mtime_ns, st.st_size, cat)
         return cat, version
     except Exception:
         if cat_path.is_file():
@@ -227,17 +343,29 @@ def studio_stage_asset(data_root: Path) -> Path | None:
 def motion_textures(data_root: Path, glb: Path) -> dict[str, Path]:
     # Warfarin keeps images in bufferViews. Some of those views point into a
     # separate, hashed texture buffer rather than the binary chunk of this GLB.
-    blobs = {}
+    blobs: dict[str, Path] = {}
     with glb.open('rb') as stream:
         header = stream.read(20)
         if len(header) != 20 or header[:4] != b'glTF':
             return blobs
         document = json.loads(stream.read(struct.unpack_from('<I', header, 12)[0]))
+    pending: list[tuple[str, str]] = []
     for buffer in document.get('buffers', []):
         uri = buffer.get('uri', '')
         match = re.fullmatch(r'\.\./textures/([0-9a-f]{16})(?:\.bin)?', uri)
         if match:
-            blobs[uri] = motion_asset(data_root, 'textures', match[1] + '.bin')
+            pending.append((uri, match[1] + '.bin'))
+    if not pending:
+        return blobs
+    if len(pending) == 1:
+        uri, fname = pending[0]
+        blobs[uri] = motion_asset(data_root, 'textures', fname)
+        return blobs
+    # Download external texture blobs concurrently over the shared Keep-Alive pool.
+    with ThreadPoolExecutor(max_workers=min(6, len(pending))) as pool:
+        futures = {uri: pool.submit(motion_asset, data_root, 'textures', fname) for uri, fname in pending}
+        for uri, fut in futures.items():
+            blobs[uri] = fut.result()
     return blobs
 
 
@@ -487,17 +615,43 @@ def list_character_clips(data_root: Path, resource_root: Path | None, character_
         catalog, version = _load_catalog(cache_dir)
         models = catalog.get('models') or {}
     entry = models.get(chr_key) or {}
-    def manifest(key):
+
+    manifest_keys = ('moves', 'deco', 'decoEffects', 'sounds', 'tracks', 'camera')
+    loaded_manifests: dict[str, dict] = {}
+    to_fetch: list[tuple[str, Path, str]] = []
+    for key in manifest_keys:
         local = metadata.get(key)
         if isinstance(local, dict):
-            return local
-        return _fetch_and_cache_data_json(cache_dir / chr_key / (key + '.json'), entry.get(key, ''), version, cache_dir) or {}
+            loaded_manifests[key] = local
+            continue
+        mhash = str(entry.get(key) or '')
+        if not mhash:
+            loaded_manifests[key] = {}
+            continue
+        mpath = cache_dir / chr_key / (key + '.json')
+        if mpath.is_file():
+            loaded_manifests[key] = _fetch_and_cache_data_json(mpath, mhash, version, cache_dir) or {}
+        else:
+            to_fetch.append((key, mpath, mhash))
 
-    moves = manifest('moves')
-    deco = manifest('deco')
-    fx = manifest('decoEffects')
-    sounds = manifest('sounds')
-    tracks = manifest('tracks')
+    if to_fetch:
+        with ThreadPoolExecutor(max_workers=min(6, len(to_fetch))) as pool:
+            futs = {
+                key: pool.submit(_fetch_and_cache_data_json, mpath, mhash, version, cache_dir)
+                for key, mpath, mhash in to_fetch
+            }
+            for key, fut in futs.items():
+                try:
+                    loaded_manifests[key] = fut.result() or {}
+                except Exception:
+                    loaded_manifests[key] = {}
+
+    moves = loaded_manifests['moves']
+    deco = loaded_manifests['deco']
+    fx = loaded_manifests['decoEffects']
+    sounds = loaded_manifests['sounds']
+    tracks = loaded_manifests['tracks']
+    camera_data = loaded_manifests['camera']
     programs, featured = featured_motion(clips, menu_data or {}, moves, deco, fx, sounds, tracks)
     default_clip = '@overview' if '@overview' in programs else None
     if not default_clip:
@@ -560,7 +714,7 @@ def list_character_clips(data_root: Path, resource_root: Path | None, character_
     return {
         'sounds': sounds.get('clips', {}), 'tracks': tracks,
         'assets': descriptors, 'assetClips': links,
-        'programs': programs, 'camera': manifest('camera').get('pages', {}),
+        'programs': programs, 'camera': camera_data.get('pages', {}),
         'deco': {f: next((cfg['file'] for it in deco.get('items', []) if it.get('kind') == 'deco'
                           and (cfg := configs.get(str(it.get('n')), {})).get('file') and cfg.get('shows', True)), None)
                  for f,configs in deco.get('clips', {}).items()},
