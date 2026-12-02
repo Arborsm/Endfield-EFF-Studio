@@ -275,6 +275,15 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         print('SHADER_VARIANT_DRAWS_DROPPED', dropped_shader_variants,
               '(custom-shader branch shares its geometry with the plain draw)')
 
+    from studio.pipeline.efmi.derived_vars import (
+        collect_derived_aliases,
+        expand_component_derived_conditions,
+    )
+    derived_aliases = collect_derived_aliases(all_sections, defaults, key_swaps)
+    expanded_derived = expand_component_derived_conditions(components, derived_aliases)
+    if derived_aliases:
+        print('DERIVED_CONDITION_ALIASES', sorted(derived_aliases), 'draws_rewritten=%d' % expanded_derived)
+
     dynamic_variables = collect_dynamic_variables(all_sections)
 
     from studio.pipeline.efmi.panel_cycles import panel_cycle_domains
@@ -289,5 +298,5 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     return ParsedMod(root=root, ini_path=ini_path, pre_kv=pre_kv, sections=sections,
                      resources=resources, components=components, defaults=defaults,
                      key_swaps=key_swaps, has_merged_skeleton=has_merged_skeleton,
-                     toggle_aliases=toggle_aliases, all_sections=all_sections,
-                     dynamic_variables=dynamic_variables)
+                     toggle_aliases=toggle_aliases, derived_aliases=derived_aliases,
+                     all_sections=all_sections, dynamic_variables=dynamic_variables)
