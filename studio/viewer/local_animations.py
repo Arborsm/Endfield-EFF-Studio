@@ -16,6 +16,8 @@ import re
 import threading
 from typing import Any
 
+from studio.paths import resolve_deps_dir
+from studio.paths import resource_root as default_resource_root
 from studio.viewer.local_anim_glb import (
     clip_file_id,
     ensure_local_clip_glb,
@@ -30,7 +32,7 @@ from studio.viewer.local_anim_index import (
 )
 from studio.viewer.local_face_rig import build_local_face_rig
 from studio.viewer.motion import featured_motion
-from studio.paths import resolve_deps_dir
+from studio.viewer.warfarin_clips import resolve_local_motion_audio
 
 _META_CACHE_VERSION = 2
 _INIT_LOCK = threading.RLock()
@@ -204,35 +206,50 @@ def _build_local_moves(clips: list[dict], actor: str) -> dict:
     for i in range(1, 6):
         c = _find(rf'_battle_attack_0?{i}$')
         if c:
-            _add_single('attack', f'attack_{i}', c, swing=i - 1)
-    _add_single('finisher', 'finisher', _find(r'_battle_power_attack$'))
-    _add_chain('dive', 'dive', [
+            _add_single('attack', f'attack{i}', c, swing=i - 1)
+    _add_single('finisher', 'power_attack', _find(r'_battle_power_attack$'))
+    _add_chain('dive', 'plunging_attack_start', [
         _find(r'_battle_air_atk_start$'),
         _find(r'_battle_air_atk_loop$'),
         _find(r'_battle_air_atk_end$'),
     ])
-    _add_single('skill', 'skill', _find(r'_battle_normal_skill$'))
-    _add_single('combo', 'combo', _find(r'_battle_combo_skill$'))
+    _add_single('skill', 'normal_skill', _find(r'_battle_normal_skill$'))
+    _add_single('combo', 'combo_skill', _find(r'_battle_combo_skill$'))
 
     ult_start = _find(r'_battle_skill_ult_start$')
     ult_loop = _find(r'_battle_skill_ult_loop$')
     ult_end = _find(r'_battle_skill_ult_end$')
     if ult_start or ult_loop or ult_end:
-        _add_chain('ultimate', 'ultimate', [ult_start, ult_loop, ult_end])
+        _add_chain('ultimate', 'ultimate_skill', [ult_start, ult_loop, ult_end])
     else:
-        _add_single('ultimate', 'ultimate', _find(r'_battle_skill_ult$', r'_battle_ult$'))
+        _add_single('ultimate', 'ultimate_skill', _find(r'_battle_skill_ult$', r'_battle_ult$'))
 
-    _add_single('dodge', 'dodge', _find(r'_battle_dodge_f_l', r'_battle_dodge_f'))
-    _add_single('dodge', 'dodge_back', _find(r'_battle_dodge_b_l', r'_battle_dodge_b'))
-    _add_single('hit', 'hit', _find(r'_battle_hit_f$', r'_battle_hit_whack_l$'))
-    _add_single('heavyHit', 'heavyHit', _find(r'_battle_hit_heavy$'))
-    _add_chain('launched', 'launched', [
+    _add_single(
+        'dodge',
+        'perfect_dodge_front_l',
+        _find(r'_battle_dodge_f_l', r'_battle_dodge_f'),
+    )
+    _add_single(
+        'dodge',
+        'perfect_dodge_back_l',
+        _find(r'_battle_dodge_b_l', r'_battle_dodge_b'),
+    )
+    _add_single('dodge', 'normal_dodge_l', _find(r'_battle_normal_dodge'))
+    _add_chain('dash', 'dash_l', [_find(r'_sprint_dash_l'), _find(r'_sprint_dash_r')])
+    _add_chain('jump', 'jump_start_l', [
+        _find(r'_idle_jump_start_l'),
+        _find(r'_fall_loop_l'),
+        _find(r'_idle_jump_land_l'),
+    ])
+    _add_single('hit', 'hurt_weak', _find(r'_battle_hit_f$', r'_battle_hit_whack_l$'))
+    _add_single('heavyHit', 'hurt_heavy', _find(r'_battle_hit_heavy$'))
+    _add_chain('launched', 'blown_start', [
         _find(r'_battle_blown_start$'),
         _find(r'_battle_blown_loop$'),
         _find(r'_battle_blown_end$'),
     ])
-    _add_single('stunned', 'stunned', _find(r'_battle_stun_loop$'), loop=True)
-    _add_single('defeat', 'defeat', _find(r'_battle_dead$'))
+    _add_single('stunned', 'stun', _find(r'_battle_stun_loop$'), loop=True)
+    _add_single('defeat', 'dead', _find(r'_battle_dead$'))
 
     return {'rows': rows}
 
@@ -315,7 +332,9 @@ def list_local_character_clips(
     for c in raw_clips:
         rec = dict(c)
         rec['file'] = clip_file_id(c['name'], int(c['pathId']))
-        clips_by_name[c['name'].lower()] = rec
+        nlow = c['name'].lower()
+        if nlow not in clips_by_name or Path(str(c.get('path') or '')).stem.lower() == nlow:
+            clips_by_name[nlow] = rec
         records.append(rec)
 
     # Parse local UI AnimatorController menu state machine (hit disk cache before touching .NET/VFS)
@@ -412,15 +431,32 @@ def list_local_character_clips(
                 item['face'] = {'anim': cand_anim}
         clips_out.append(item)
 
-    moves = _build_local_moves(clips_out, actor)
-    programs, featured = featured_motion(clips_out, menu_data or {}, moves, {}, {}, {}, {})
+    fallback_moves = _build_local_moves(clips_out, actor)
+    primary_by_name = {name: rec['file'] for name, rec in clips_by_name.items()}
+    moves, sounds_manifest, tracks_manifest = resolve_local_motion_audio(
+        data_root,
+        default_resource_root(),
+        chr_key,
+        clips_out,
+        fallback_moves,
+        primary_by_name=primary_by_name,
+    )
+    programs, featured = featured_motion(
+        clips_out,
+        menu_data or {},
+        moves,
+        {},
+        {},
+        sounds_manifest,
+        tracks_manifest,
+    )
     default_clip = '@overview' if '@overview' in programs else (
         next((it['file'] for grp in featured for it in grp.get('items', [])), None)
     )
 
     return {
-        'sounds': {},
-        'tracks': {},
+        'sounds': sounds_manifest.get('clips', {}),
+        'tracks': tracks_manifest,
         'assets': {},
         'assetClips': {},
         'programs': programs,

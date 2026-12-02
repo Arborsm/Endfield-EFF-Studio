@@ -895,6 +895,7 @@ export function EffScene({
         }
         const speed = motion?.speed ?? animator.getPlaybackState().timeScale;
         motion?.dispose();
+        audio.stop();
         animator.stop();
         companionMixer?.stopAllAction();
         companionMixer = null;
@@ -953,6 +954,9 @@ export function EffScene({
         if (!st) {
           return;
         }
+        motion?.dispose();
+        motion = null;
+        audio.stop();
         const rootBone = st.skeletonRootRef ?? st.scene;
         animator.attach(rootBone);
         animator.play(clip, loop);

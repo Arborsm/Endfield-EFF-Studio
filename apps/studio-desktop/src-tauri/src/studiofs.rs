@@ -82,6 +82,14 @@ fn mime_for(path: &std::path::Path) -> &'static str {
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
         Some("svg") => "image/svg+xml",
+        Some("m4a") => "audio/mp4",
+        Some("mp3") => "audio/mpeg",
+        Some("ogg") => "audio/ogg",
+        Some("opus") => "audio/opus",
+        Some("wav") => "audio/wav",
+        Some("aac") => "audio/aac",
+        Some("flac") => "audio/flac",
+        Some("webm") => "audio/webm",
         Some("json") => "application/json",
         Some("glb") => "model/gltf-binary",
         Some("txt") | Some("log") => "text/plain; charset=utf-8",
@@ -285,5 +293,35 @@ pub fn studiofs_check(
     match resolve_request(&app, &uri_path) {
         Ok((path, rel)) => Ok(format!("ok:{rel}:{}", path.display())),
         Err(status) => Err(format!("status:{}", status.as_u16())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{mime_for, parse_range};
+
+    #[test]
+    fn mime_for_resolves_viewer_audio_extensions_case_insensitively() {
+        assert_eq!(mime_for(Path::new("425a5f35e9dafaf5.m4a")), "audio/mp4");
+        assert_eq!(mime_for(Path::new("VOICE.M4A")), "audio/mp4");
+        assert_eq!(mime_for(Path::new("cue.ogg")), "audio/ogg");
+        assert_eq!(mime_for(Path::new("cue.opus")), "audio/opus");
+        assert_eq!(mime_for(Path::new("cue.mp3")), "audio/mpeg");
+        assert_eq!(mime_for(Path::new("cue.wav")), "audio/wav");
+        assert_eq!(mime_for(Path::new("cue.aac")), "audio/aac");
+        assert_eq!(mime_for(Path::new("cue.flac")), "audio/flac");
+        assert_eq!(mime_for(Path::new("cue.webm")), "audio/webm");
+        assert_eq!(mime_for(Path::new("clip.bin")), "application/octet-stream");
+    }
+
+    #[test]
+    fn parse_range_handles_standard_and_suffix_byte_ranges() {
+        assert_eq!(parse_range(None, 100), Ok(None));
+        assert_eq!(parse_range(Some("bytes=0-49"), 100), Ok(Some((0, 49))));
+        assert_eq!(parse_range(Some("bytes=50-"), 100), Ok(Some((50, 99))));
+        assert_eq!(parse_range(Some("bytes=-20"), 100), Ok(Some((80, 99))));
+        assert_eq!(parse_range(Some("bytes=100-120"), 100), Err(()));
     }
 }
