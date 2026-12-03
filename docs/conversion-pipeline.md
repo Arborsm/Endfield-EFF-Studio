@@ -99,6 +99,52 @@
 
 EFMITTL 原本还会按正/背面分层捕获并排序；当前 EFF 单 pass 材质不能完全复现这一行为，但 v6e 已达到当前可接受效果。
 
+### 6.1 上游 TTL 库的真实机制（0.5.7 源码分析）
+
+参考材料已归档：`reference/upstream/EFMITTL/`（`translucency.ini` 全量实现 + `shaders/*.hlsl` 源码；上游只经 GameBanana 附件分发，无公开 git 仓库）。TTL 不是简单的"透明材质替换"，而是一套独立的 OIT 近似渲染管线：
+
+- **分层捕获**：每个 TTL draw 的 forward lit pass 被捕获到独立层（最多 4 层，第 5 个起共享末层、最近表面赢）；每层分 front/back 双面两个集合，各持 RGBA16F 颜色目标（游戏 shader 画的光照后颜色 RGB + opacity 写入 A）与 reversed-Z 深度目标。
+- **不透明度写入**：第二个 draw 复用游戏 lit pass 的 vertex shader + 自定义 `alpha.hlsl`（depth EQUAL），把 `saturate(alpha × mask(uv))` 只写到该部件为该层最近表面的像素；mask 支持 `mask_channel`（0 R/1 G/2 B/3 A）与 `mask_invert`。
+- **逐像素排序合成**：全屏 composite pass 读全部层表面（至多 8 个/像素），剔除被场景遮挡的，其余**按深度从远到近排序**后 alpha-over 混合：`blended = alpha×lit_rgb + (1-alpha)×blended`，输出 `(blended, through)`、blend state `(ONE, SRC_ALPHA)` 叠到场景色上。
+- **阴影**：dithered 按 opacity 衰减（与游戏自身 dither 阴影同噪声模式）；`alpha=0` 连阴影也不画。
+- **其它 pass 行为**：depth prepass/G-buffer 跳过（让背景正常受光）；outline 跳过（透明部件无描边）；`alpha>=1` 时完全等同原绘制（含描边、阴影、G-buffer）。
+- **fallback**：游戏 shader hook 失效时回退为不透明原绘制而非消失。
+- 0.5.x 另有 **glow 发光模块**（`$brightness`/`$h/$s/$v`/`$glow_mode` 等输入），本地语料暂无 mod 使用。
+
+### 6.2 混合数学与游戏透明材质族的对应
+
+对 `inputs/eff-character-sources` 19 个角色包 440 个官方 `.mat` 的实测统计，游戏内半透明是多**种**不同实现而非一种：
+
+| 实现形式 | 代表 | 关键参数 |
+|---|---|---|
+| 预乘 alpha 透明布料 | liino/zhuangfy `cloth_04` | `Surface=1 BlendMode=4 SrcBlend=1(One)/Dst=10 AlphaPremultiply=1 ZWrite=1 ZTest=4 MVSrc=3/MVDst=6` |
+| 标准 alpha 透明布料 | endminf `cloth_02` 等 22 个 | `Surface=1 BlendMode=0 SrcBlend=5(SrcAlpha)/Dst=10 ZWrite=0` 双面 |
+| 毛发第二遍透明 pass | `hairt_01` 18 个 | 双材质渲染同一 submesh，`Surface=1 ZWrite=1 ZTest=2 Cull=2` |
+| AlphaTest 镂空裁剪 | liino `cloth_01` 等 47 个 | `Surface=0 EnableAlphaTest=1`——像素裁剪而非混合 |
+| Multiply 阴影叠加层 | `eyeshadow/hairshadow` 51 个 | `_UseGrayAsAlpha` + Multiply |
+| 特效混合 | vfx 47 个 | `Surface=1 BlendMode=1` |
+| 丝袜专用 shader 分支 | `_SilkStockings=1` | 独立着色路径 |
+
+关键数学结论：TTL composite 的 `alpha×rgb + (1-alpha)×dst` 是**光照后**标准 alpha-over——与"标准 alpha 族"（SrcAlpha/OneMinusSrcAlpha）完全同构；而预乘族 `One/OneMinusSrcAlpha + _AlphaPremultiply=1` 由 shader 内部先执行 `RGB×alpha` 再混合，最终数学 `(RGB×a)+(1-a)×dst` **与标准族等价**。因此两族作为 TTL donor 在混合数学上都正确，差异只在 ZWrite/ZTest/Cull/排序等周边状态；`BlendMode=4` 并非混合方式标记（不透明镂空布料也是 4），更可能是角色布料 shader 变体选择。这也解释了 v6e 用预乘族 donor 实机有效的原因。
+
+### 6.3 当前转换链的映射现状与已知缺口
+
+已实现（与 TTL 数学同构的部分）：
+
+- `$\EFMITTL\alpha`/`count`/`first`/`mask_channel` 解析，float cycle switch 驱动时按状态烘焙变体；
+- `bake_ttl_diffuse`：RGB 保留、`saturate(alpha×mask)` 写入 straight alpha——与 `opacity.hlsli` 的 `ttl_opacity()` 一致；
+- donor 克隆优先 `_SurfaceType=1`+`_BlendMode=4` 透明布料族，无 donor 时硬编码 `_SrcBlend=5/_DstBlend=10` 标准 alpha 近似；
+- 多层按 draw 顺序分 `render_queue`/`_characterRenderQueue` 静态分层。
+
+**已知缺口（均未实现，按优先级）**：
+
+1. **`$\EFMITTL\mask_invert` 从未被解析**——`entry.py` 读取 `efmi_ttl_mask_invert`（默认 False），但 `command_parser.py` 没有对应解析代码；使用 invert mask 的 mod 烘焙方向会完全反转（透明↔不透明互换）。修法需沿 `pending_ttl_mask_channel` 的链路补一个并行 pending 变量（涉及 collect/replay 两函数与 if/elif/else 分支的 `saved_ttl`/`default_ttl` 五元组共 8+ 处打包点）。本地语料 2 个 TTL mod 均未使用 invert，故暂未实施。
+2. **`alpha>=1` 无 mask 的边界语义**：TTL 此时是"原样不透明绘制"（含描边、实体阴影、G-buffer），当前链无条件套透明材质——会丢描边（`_EnableOutline=0`）、改排序、阴影变稀。修法：`resolved_ttl_alpha >= 1` 且无 mask 且无 float-switch 驱动时跳过 TTL 透明路径。有 mask 时即使 alpha=1 也必须走透明（mask 逐像素决定）。
+3. **glow 发光模块未解析**：`$\EFMITTL\brightness/hsv/glow_mode` 等输入被完全忽略，可做 Emissive 近似。
+4. **原理性天花板（EFF Format 3 限制）**：逐像素深度排序的多层 OIT 合成、正/背面分别捕获、dithered 阴影衰减均不可复刻；多层静态 render_queue 分层在穿插视角必然错序。
+
+**donor 继承路径的通用局限**（不限 TTL）：替换部件的材质透明形式完全继承官方 donor，转换器不解析作者的透明意图。作者在官方不透明部件（如 AlphaTest 族 `cloth_01`）上用贴图 alpha 做半透明时，克隆产物仍是裁剪而非混合——目前无检测 warning。
+
 ## 7. 运行时换装、UI 开关解析、预览图与游戏内切换器
 
 `--efmi-switches` 会同时解析两类换装控制：
@@ -106,7 +152,7 @@ EFMITTL 原本还会按正/背面分层捕获并排序；当前 EFF 单 pass 材
 1. **传统 `[Key*]` 按键开关**：从 EFMI INI 的 `[KeySwap_*]` / `[Key*]` 读取 key/type/values，创建 EFF switch collection，并把同一 Replacement 下不同状态的 mesh 写成多个 Part（空 state collection 也会保留）。
 2. **UI 驱动部件开关（无 `[Key*]` section）**：针对大量使用自定义屏幕菜单/轮盘 UI 切换部件的 Mod（例如 `$\gujun\qiuli\gui\ui_show_*`、`$zfgui_show_*`、`$draw_component_*_<part>`、以及 `[CommandListProcessToggles]` 中的单变量与复合 `&&`/`||`/`!=` 别名），`studio/pipeline/efmi/parser.py` 会按默认常量求值修正各别名的真实默认可见性，并将同源复合条件折叠为干净的互斥多态变量；`studio/pipeline/blender/export/entry.py` 会自动为这些非静态 UI 变量合成 `[KeySwitchN]`，去除 `EFMI_`/`ui_show_`/`zfgui_show_`/`draw_component_N_<hash>_`/`swapvar_` 等前缀作为可读标签，并按 Mod 名称哈希偏移分配互不重叠的安全组合键（优先双修饰键 `CTRL+SHIFT+*` / `CTRL+ALT+*` / `SHIFT+ALT+*`，避开 `F9`/`F10`/`F11`/`F12`/`INSERT`/`HOME`/`END`/`ESCAPE`/`ALT+F4` 等全局保留键）。
 
-`--efmi-color-switches` 依赖重建时提取到的 `$clothcolor/$underwearcolor -> Diffuse` 绑定。由于上游 material switch 不能表达同一 target 内不同 Part 的独立颜色变量，当前实现复制颜色 mesh Part，并让可见性同时满足原 swapkey 条件和颜色条件，例如 `($switch_7 == 0) && ($switch_11 == 1)`。颜色贴图会完整打包，包体会显著增大。
+`--efmi-color-switches` 依赖重建时提取到的条件贴图绑定：既包括 draw 段内的 `$clothcolor/$underwearcolor -> Diffuse` 类分支，也包括非绘制贴图 helper 中按用户开关嵌套选择的直接 `ps-t* = ref Resource*` 绑定。由于上游 material switch 不能表达同一 target 内不同 Part 的独立颜色/贴图变量，当前实现复制变体 mesh Part，并让可见性同时满足原部件开关条件和贴图条件，例如 `($switch_7 == 0) && ($switch_11 == 1)`。变体贴图会完整打包；多部件共用同一贴图矩阵时包体和 Part 数会显著增大，但这是当前格式下保持逐部件语义正确的通用表示。
 
 上游 `EFF_Blender` 在写出 `[KeySwitchN]` 时使用 Blender switch collection 的 `group.name` 作为 `label=`（忽略 `group['eiem_label']`）。因此 `studio/pipeline/blender/export/entry.py` 会直接将自定义显示名（UTF-8 长度裁剪至 58 字节以内并去重）设为 collection 名称，支持中文显示名。`--switch-overrides` 文件使用 `utf-8-sig` 读取以兼容带 BOM 的 JSON。
 

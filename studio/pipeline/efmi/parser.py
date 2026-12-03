@@ -104,6 +104,70 @@ def _collect_secondary_ini_sections(
     return extra
 
 
+_BACKUP_INI_TOKENS = frozenset({
+    'bak',
+    'backup',
+    'orig',
+    'origin',
+    'original',
+    'persistbak',
+})
+
+
+def _is_backup_ini_copy(path: Path, ini_path: Path) -> bool:
+    """Return True for backup/original copies associated with the primary INI.
+
+    Accepted naming forms are deliberately extension-agnostic because several
+    modding tools strip or rewrite the original suffix, for example:
+    ``mod.ini.bak``, ``mod.ini.persistbak``, ``mod.backup.ini`` and
+    ``mod.original``.  Copy markers must be a complete filename token so files
+    such as ``moda.ini`` or ``modern.ini`` are never mistaken for backups.
+    """
+    if not path.is_file() or path == ini_path:
+        return False
+    name = path.name.casefold()
+    primary_name = ini_path.name.casefold()
+    primary_stem = ini_path.stem.casefold()
+
+    if name.startswith(primary_name + '.'):
+        suffix = name[len(primary_name) + 1 :]
+    elif name.startswith(primary_stem):
+        suffix = name[len(primary_stem) :]
+    else:
+        return False
+    parts = [part for part in re.split(r'[._\-]+', suffix) if part]
+    return any(part in _BACKUP_INI_TOKENS for part in parts)
+
+
+def _collect_backup_ini_sections(root: Path, ini_path: Path) -> list[IniSection]:
+    """Parse backup/original copies of the primary INI as read-only metadata.
+
+    Mod-authoring frameworks sometimes rewrite the active primary INI and leave
+    the pre-rewrite copy beside it.  Those copies are not runnable secondary
+    INIs (they usually duplicate every draw section), so they are deliberately
+    kept outside ``all_sections``/``draw_sections``.  Callers that only need
+    initial state can select their ``[Constants]`` sections, while the complete
+    parsed copy remains available for future pre-rewrite branch analysis.
+    """
+    candidates = sorted(
+        (
+            path
+            for path in root.iterdir()
+            if path.is_file() and _is_backup_ini_copy(path, ini_path)
+        ),
+        key=lambda path: path.name.casefold(),
+    )
+
+    imported: list[IniSection] = []
+    for path in candidates:
+        try:
+            _backup_kv, backup_sections = parse_ini(path)
+        except (OSError, UnicodeError, ValueError):
+            continue
+        imported.extend(backup_sections)
+    return imported
+
+
 def _collect_external_namespace_sections(
     root: Path, existing_sections: list[IniSection], pre_kv: dict[str, str]
 ) -> list[IniSection]:
@@ -384,7 +448,15 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     ext_ns_sections = _collect_external_namespace_sections(
         root, all_sections, pre_kv
     )
-    controller_sections = ext_ns_sections + all_sections
+    backup_ini_sections = _collect_backup_ini_sections(root, ini_path)
+    backup_constant_sections = [
+        sec
+        for sec in backup_ini_sections
+        if sec.name.casefold() == 'constants'
+    ]
+    controller_sections = (
+        backup_constant_sections + ext_ns_sections + all_sections
+    )
 
     primary_names = {section.name for section in sections}
     draw_sections = sections + [
@@ -736,6 +808,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         has_merged_skeleton=has_merged_skeleton,
         toggle_aliases=toggle_aliases,
         all_sections=all_sections,
+        backup_ini_sections=backup_ini_sections,
         dynamic_variables=dynamic_variables,
         persist_variables=persist_variables,
         float_key_swaps=float_key_swaps,

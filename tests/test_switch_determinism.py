@@ -74,6 +74,13 @@ print(json.dumps([(r['variable'], r['label'], r['default_eff_key']) for r in row
         self.assertEqual(switch_states('$coat', [], [1], {'$coat': 0}), ([0, 1], 0))
         self.assertEqual(switch_states('$mode', [], [-1], {}), ([-1, 0], -1))
 
+    def test_namespaced_switch_falls_back_to_leaf_persist_default(self):
+        variable = '$\\QAQM\\Persist\\Bridge_test\\show_top'
+        self.assertEqual(
+            switch_states(variable, [0, 1], {0, 1}, {'$show_top': 1}),
+            ([0, 1], 1),
+        )
+
     def test_indirect_cycle_follows_state_transitions(self):
         key = IniSection('KeyMode', {'key': 'ALT W', 'run': 'CommandListNext'})
         command = IniSection('CommandListNext', lines=[

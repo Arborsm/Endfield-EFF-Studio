@@ -252,6 +252,90 @@ class TgEfmiParserTests(unittest.TestCase):
             ['!($mode_a == 0) && !($mode_a == 1 || $mode_b == 1)'],
         )
 
+    def test_backup_ini_defaults_and_helper_texture_variants(self) -> None:
+        """Backup/original INI constants drive deterministic nested texture-variant extraction."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for fn in ('dark.dds', 'darkt.dds', 'pink.dds', 'pinkt.dds'):
+                _write_dummy_dds(root / 'Textures' / fn)
+            pink_var = '$\\Persist\\Bridge_test\\use_pink_textures'
+            trans_var = '$\\Persist\\Bridge_test\\use_transparent_textures'
+            (root / 'mod.ini').write_text(
+                '[KeyColor]\n'
+                'key = ctrl no_alt no_shift p\n'
+                'type = cycle\n'
+                f'{pink_var} = 0,1\n'
+                '[KeyTransparency]\n'
+                'key = ctrl no_alt no_shift o\n'
+                'type = cycle\n'
+                f'{trans_var} = 0,1\n'
+                '\n'
+                '[TextureOverride_EntryPoint_Component0]\n'
+                'hash = 12345678\n'
+                'match_index_count = 30\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component0\n'
+                '\n'
+                '[CommandList_BindOutfitTextures]\n'
+                f'if {pink_var} == 0\n'
+                f'    if {trans_var} == 0\n'
+                '        ps-t[FilterTexture_BodyDiffuse] = ref Resource_DarkStd\n'
+                '    else\n'
+                '        ps-t[FilterTexture_BodyDiffuse] = ref Resource_DarkTrans\n'
+                '    endif\n'
+                'else\n'
+                f'    if {trans_var} == 0\n'
+                '        ps-t[FilterTexture_BodyDiffuse] = ref Resource_PinkStd\n'
+                '    else\n'
+                '        ps-t[FilterTexture_BodyDiffuse] = ref Resource_PinkTrans\n'
+                '    endif\n'
+                'endif\n'
+                '\n'
+                '[CommandList_Draw_Component0]\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'vb1 = ref Resource_VB1\n'
+                'vb2 = ref Resource_VB2\n'
+                'run = CommandList_BindOutfitTextures\n'
+                '; Draw Component 0 Outfit\n'
+                'drawindexed = 30, 0, 0\n'
+                '\n'
+                '[Resource_DarkStd]\nfilename = Textures/dark.dds\n'
+                '[Resource_DarkTrans]\nfilename = Textures/darkt.dds\n'
+                '[Resource_PinkStd]\nfilename = Textures/pink.dds\n'
+                '[Resource_PinkTrans]\nfilename = Textures/pinkt.dds\n'
+                '[Resource_IB]\nfilename = ib.buf\n'
+                '[Resource_VB0]\nfilename = vb0.buf\n'
+                '[Resource_VB1]\nfilename = vb1.buf\n'
+                '[Resource_VB2]\nfilename = vb2.buf\n',
+                encoding='utf-8',
+            )
+            # The authoring tool rewrites the primary INI and leaves the authoritative
+            # persisted defaults only in this non-runtime backup copy.
+            (root / 'mod.ini.persistbak').write_text(
+                '[Constants]\n'
+                'global persist $use_pink_textures = 0\n'
+                'global persist $use_transparent_textures = 0\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+        self.assertEqual(parsed.defaults.get('$use_pink_textures'), 0)
+        self.assertEqual(parsed.defaults.get('$use_transparent_textures'), 0)
+        draw = parsed.components[0].draws[0]
+        self.assertEqual(draw.texture_refs.get('Diffuse'), 'Resource_DarkStd')
+        self.assertEqual(len(draw.color_bindings), 3)
+        flattened = {
+            tuple(sorted(str(cond).split(' && '))): mapping.get('Diffuse')
+            for cond, mapping in draw.color_bindings.items()
+        }
+        pink0 = f'{pink_var} == 0'
+        pink1 = f'!({pink_var} == 0)'
+        trans0 = f'{trans_var} == 0'
+        trans1 = f'!({trans_var} == 0)'
+        self.assertEqual(flattened[tuple(sorted((pink0, trans1)))], 'Resource_DarkTrans')
+        self.assertEqual(flattened[tuple(sorted((pink1, trans0)))], 'Resource_PinkStd')
+        self.assertEqual(flattened[tuple(sorted((pink1, trans1)))], 'Resource_PinkTrans')
+
     def test_structural_compound_color_bindings_scoped_backups_and_cutouts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1167,6 +1251,58 @@ class TgEfmiParserTests(unittest.TestCase):
                 self.assertEqual(ti._classify_srgb_dds(decal), 'DecalOverlay')
                 self.assertEqual(ti._classify_srgb_dds(iris), 'Diffuse')
 
+
+
+    def test_in_branch_int_assignment_feeds_drawindexed_vars(self) -> None:
+        """Integer assignments inside default-active `if` arms feed `drawindexed = $var` substitution."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ini_lines = [
+                '[Constants]',
+                'global $v063 = 1',
+                '',
+                '[TextureOverride_EntryPoint_Component0]',
+                'hash = 12345678',
+                'match_index_count = 300',
+                'handling = skip',
+                r'CommandList\EFMIv1\Callback_Component_DrawCustom = ref CommandListDraw',
+                '',
+                '[CommandListDraw]',
+                'ib = ref Resource001',
+                'vb0 = ref Resource002',
+                'vb1 = ref Resource003',
+                'vb2 = ref Resource004',
+                'if $v063',
+                '    $v034 = 300',
+                '    $v037 = 0',
+                '    run = CommandListEmit',
+                'endif',
+                '',
+                '[CommandListEmit]',
+                'drawindexed = $v034, $v037, 0',
+                '',
+                '[Resource001]',
+                'type = Buffer',
+                'filename = ib.buf',
+                '[Resource002]',
+                'type = Buffer',
+                'filename = vb0.buf',
+                '[Resource003]',
+                'type = Buffer',
+                'filename = vb1.buf',
+                '[Resource004]',
+                'type = Buffer',
+                'filename = vb2.buf',
+            ]
+            (root / 'mod.ini').write_text(chr(10).join(ini_lines))
+            for name in ('ib.buf', 'vb0.buf', 'vb1.buf', 'vb2.buf'):
+                (root / name).write_bytes(bytes(4096))
+            from studio.pipeline.efmi.parser import parse_mod
+            parsed = parse_mod(root)
+            comp = parsed.components.get(0)
+            self.assertIsNotNone(comp)
+            counts = [(d.count, d.first) for d in comp.draws]
+            self.assertIn((300, 0), counts)
 
 if __name__ == '__main__':
     unittest.main()

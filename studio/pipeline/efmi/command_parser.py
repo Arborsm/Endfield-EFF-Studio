@@ -41,6 +41,62 @@ _VAR_ASSIGN_RE = re.compile(r'^(?:local\s+)?\$(\w+)\s*=\s*(-?\d+)\s*$', re.IGNOR
 _VAR_TOKEN_RE = re.compile(r'\$(\w+)')
 _CUTOUT_SLOTS = frozenset({'ps-t61', 'ps-t116'})
 
+_POOL_COPY_RE = re.compile(
+    r'^(Pool\w+)\s*\[[^\]]*\]\s*=\s*copy\s+(Resource[^\s,;]+)', re.IGNORECASE
+)
+_SMALL_INT_ASSIGN_RE = re.compile(r'^\$[A-Za-z0-9_]+\s*=\s*(\d+)\s*$')
+
+
+def scan_pool_copy_initializers(sections, components) -> tuple[dict, dict]:
+    """Pre-scan ``PoolNNN[...] = copy ResourceX`` initializers.
+
+    EFMI shape-key pipelines copy each component's rest vertex data into
+    RWBuffer pool elements and then bind ``vb0 = ref Pool008[$v021]`` at draw
+    time; the pool element itself has no CPU-side bytes, so the draw must fall
+    back to the copied source resource.  Initializer blocks set a
+    small-integer variable to the component id immediately before each copy
+    (e.g. ``$v004 = 3`` for component 3), which we track per section in line
+    order.  Returns ``(pool_copies, pool_first_copy)`` mapping
+    ``(pool, component_id) -> resource`` and ``pool -> first resource``.
+    """
+    pool_copies: dict[tuple[str, int], str] = {}
+    pool_first_copy: dict[str, str] = {}
+    for init_sec in sections:
+        last_ints: list[int] = []
+        for raw in init_sec.lines:
+            line = raw.split(';', 1)[0].strip()
+            si = _SMALL_INT_ASSIGN_RE.match(line)
+            if si:
+                last_ints.append(int(si.group(1)))
+                if len(last_ints) > 4:
+                    last_ints.pop(0)
+                continue
+            pm = _POOL_COPY_RE.match(line)
+            if not pm:
+                continue
+            pool_name = pm.group(1).casefold()
+            copy_res = pm.group(2)
+            pool_first_copy.setdefault(pool_name, copy_res)
+            for hint in reversed(last_ints):
+                key = (pool_name, hint)
+                if key not in pool_copies and hint in components:
+                    pool_copies[key] = copy_res
+                    break
+    return pool_copies, pool_first_copy
+
+
+def make_pool_copy_resolver(sections, components):
+    """Build a ``resolve_pool_copy(pool_name, component_id)`` closure."""
+    pool_copies, pool_first_copy = scan_pool_copy_initializers(sections, components)
+
+    def resolve_pool_copy(pool_name: str, cid: int) -> str | None:
+        key = (pool_name.casefold(), cid)
+        if key in pool_copies:
+            return pool_copies[key]
+        return pool_first_copy.get(pool_name.casefold())
+
+    return resolve_pool_copy
+
 
 def _strip_parens(text: str) -> str:
     """Strip balanced enclosing parentheses."""
@@ -221,6 +277,34 @@ class BranchTracker:
 
     def __bool__(self) -> bool:
         return bool(self.frames)
+
+
+def _merged_var_values(
+    defaults: dict | None, variables: dict[str, int] | None
+) -> dict:
+    """Combine ``$``-prefixed defaults with walk-tracked ``variables`` (no prefix)."""
+    merged = dict(defaults or {})
+    for key, value in (variables or {}).items():
+        merged['$' + str(key).lstrip('$')] = value
+    return merged
+
+
+def _branch_arms_active_at_defaults(branches, values) -> bool:
+    """True when every current arm on the stack is the arm taken at default state.
+
+    ``priors`` holds the preceding ``if``/``elif`` arms of a chain: the current arm
+    only executes when all of them are false. The current arm itself must evaluate
+    true unless it is an ``else`` arm (empty condition). Unknown runtime probes
+    (``ps->cb_size`` etc.) evaluate ``None`` and therefore count as inactive,
+    preserving the shader-probe protection this guards against.
+    """
+    for priors, cur in branches.frames:
+        for prior in priors:
+            if eval_condition_default(prior, values) is not False:
+                return False
+        if cur and eval_condition_default(cur, values) is not True:
+            return False
+    return True
 
 
 def color_condition(
@@ -429,7 +513,11 @@ class TextureHelperTracer:
         out_textures: dict[str, str],
         out_color_bindings: dict[str, dict[str, str]] | list[dict],
         visited: set[str] | None = None,
+        direct_colors: dict[str, dict[str, str]] | None = None,
     ) -> None:
+        root_trace = direct_colors is None
+        if direct_colors is None:
+            direct_colors = {}
         if visited is None:
             visited = set()
         if helper_name in visited or len(visited) > 8:
@@ -471,6 +559,12 @@ class TextureHelperTracer:
             rf'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*{_REF_KW}(Resource[^\s;]+)',
             re.IGNORECASE,
         )
+        dynamic_cf = {str(v).casefold() for v in self.dynamic_variables}
+
+        def user_condition_key(cond_stack: list[str]) -> str:
+            user_conds = _filter_user_conditions(cond_stack, dynamic_cf)
+            return ' && '.join(user_conds) if user_conds else ''
+
         for raw in sec.lines:
             st = raw.partition(';')[0].strip()
             if not st:
@@ -503,14 +597,18 @@ class TextureHelperTracer:
                     vis = default_condition_visible(h_conds, self.defaults)
                     if vis or alias_name not in aliases:
                         aliases[alias_name] = target_res
-                    if h_conds:
-                        cond_str = ' && '.join(h_conds)
+                    cond_str = user_condition_key(h_conds)
+                    if cond_str:
                         alias_colors.setdefault(alias_name, {})[cond_str] = target_res
                 continue
             rm = re.fullmatch(r'run\s*=\s*(\S+)', st, re.IGNORECASE)
             if rm:
                 self._trace_texture_helper(
-                    rm.group(1), out_textures, out_color_bindings, visited
+                    rm.group(1),
+                    out_textures,
+                    out_color_bindings,
+                    visited,
+                    direct_colors,
                 )
                 continue
             tx = self.texture_bind_re.search(st)
@@ -550,11 +648,26 @@ class TextureHelperTracer:
                 if kind in ('Diffuse', 'NormalMap', 'LightMap', 'HighLightMap', 'Emissive'):
                     if default_condition_visible(h_conds, self.defaults) or kind not in out_textures:
                         out_textures[kind] = resolved
+                    cond_str = user_condition_key(h_conds)
+                    if cond_str:
+                        direct_colors.setdefault(cond_str, {})[kind] = resolved
                     if isinstance(out_color_bindings, dict) and raw_res in alias_colors:
                         for c_expr, c_res in alias_colors[raw_res].items():
                             out_color_bindings.setdefault(
                                 ConditionExpr(c_expr), {}
                             )[kind] = c_res
+
+        if root_trace and isinstance(out_color_bindings, dict):
+            for c_expr, slot_map in direct_colors.items():
+                for kind, res_name in slot_map.items():
+                    # The unconditional/base texture already represents the default
+                    # branch.  Emit only true variant arms; otherwise the exporter
+                    # would clone an extra object whose material is identical to the
+                    # default state.
+                    if out_textures.get(kind) != res_name:
+                        out_color_bindings.setdefault(
+                            ConditionExpr(c_expr), {}
+                        )[kind] = res_name
 
 
 def _substitute_draw_vars(line: str, variables: dict[str, int]) -> str:
@@ -674,6 +787,8 @@ def collect_component_draws(
         base = getattr(bound_self, 'root', root_dir.parent)
         w, h = dds_dims(base / rd.normalized_filename)
         return w * h
+
+    resolve_pool_copy = make_pool_copy_resolver(sections, components)
 
     for section in sections:
         sec_key = (section.namespace.casefold(), section.name.casefold())
@@ -954,7 +1069,12 @@ def collect_component_draws(
             # Detect local shader-probe flags like `local $is_maxpot = 0` vs `$is_maxpot = 1`
             # inside HammingDistance / Format checks: keep the initial `0` default!
             var_assign = _VAR_ASSIGN_RE.match(code)
-            if var_assign and not branches:
+            if var_assign and (
+                not branches
+                or _branch_arms_active_at_defaults(
+                    branches, _merged_var_values(defaults, variables)
+                )
+            ):
                 variables[var_assign.group(1)] = int(var_assign.group(2))
 
             if low_code.startswith('if '):
@@ -1208,12 +1328,19 @@ def collect_component_draws(
                 continue
 
             bind = re.match(
-                rf'^(ib|vb0|vb1|vb2|vb3)\s*=\s*{_REF_KW}(Resource[^\s,;]+)',
+                rf'^(ib|vb0|vb1|vb2|vb3)\s*=\s*{_REF_KW}(?:(Resource[^\s,;]+)|(Pool\w+)\s*\[[^\]]*\])',
                 code,
                 re.IGNORECASE,
             )
             if bind:
-                key, resource_name = bind.group(1).lower(), bind.group(2)
+                key = bind.group(1).lower()
+                resource_name = bind.group(2)
+                if resource_name is None:
+                    # `vb0 = ref Pool008[$v021]` — the RWBuffer pool element is
+                    # a GPU-side shape-key/deformer scratch copy; fall back to
+                    # the CPU-side resource it was initialised from.
+                    resource_name = resolve_pool_copy(bind.group(3), cid)
+            if bind and resource_name:
                 if not is_non_lod0_branch(condition_stack):
                     current_resources[key] = resource_name
                     if (
@@ -1544,6 +1671,8 @@ def replay_external_draws(
     external_draw_seen: set[tuple] = set()
     defaults_map = dict(defaults or {})
     dynamic_set = set(dynamic_variables or ())
+    deduped_sections = list({id(s): s for s in section_map.values()}.values())
+    resolve_pool_copy = make_pool_copy_resolver(deduped_sections, components)
 
     def append_external_draws(
         section_name: str,
@@ -1667,7 +1796,13 @@ def replay_external_draws(
             low_code = code.lower()
 
             var_assign = _VAR_ASSIGN_RE.match(code)
-            if var_assign and not local_branches:
+            if var_assign and (
+                not local_branches
+                or _branch_arms_active_at_defaults(
+                    local_branches,
+                    _merged_var_values(defaults_map, local_variables),
+                )
+            ):
                 local_variables[var_assign.group(1)] = int(var_assign.group(2))
 
             if low_code.startswith('if '):
@@ -1689,12 +1824,18 @@ def replay_external_draws(
             local_conditions = local_branches.conditions
 
             bind = re.match(
-                rf'^(ib|vb0|vb1|vb2|vb3)\s*=\s*{_REF_KW}(Resource[^\s,;]+)',
+                rf'^(ib|vb0|vb1|vb2|vb3)\s*=\s*{_REF_KW}(?:(Resource[^\s,;]+)|(Pool\w+)\s*\[[^\]]*\])',
                 code,
                 re.IGNORECASE,
             )
             if bind:
-                key, resource_name = bind.group(1).lower(), bind.group(2)
+                key = bind.group(1).lower()
+                resource_name = bind.group(2)
+                if resource_name is None:
+                    resource_name = resolve_pool_copy(
+                        bind.group(3), target_component
+                    )
+            if bind and resource_name:
                 if not is_non_lod0_branch(prefix_conditions + local_conditions):
                     target_comp.resources.setdefault(key, resource_name)
                     target_resources[key] = resource_name

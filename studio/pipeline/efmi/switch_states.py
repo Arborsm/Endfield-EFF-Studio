@@ -171,5 +171,23 @@ def switch_states(
     elif len(values) == 1:
         values.append(values[0] + 1)
     fallback = 1 if 1 in seen and 0 not in seen else values[0]
-    default = int(defaults.get(variable, fallback))
+    default_raw = defaults.get(variable)
+    if default_raw is None and '\\' in variable:
+        # Machine-rewritten persist variables commonly keep only the leaf
+        # `$foo = 1` declaration while runtime conditions use the full
+        # `$\Namespace\...\foo` spelling.
+        default_raw = defaults.get('$' + variable.rsplit('\\', 1)[-1])
+    if default_raw is None:
+        variable_cf = variable.casefold()
+        leaf_cf = (
+            ('$' + variable.rsplit('\\', 1)[-1]).casefold()
+            if '\\' in variable
+            else ''
+        )
+        for key, value in defaults.items():
+            key_cf = str(key).casefold()
+            if key_cf == variable_cf or (leaf_cf and key_cf == leaf_cf):
+                default_raw = value
+                break
+    default = int(default_raw) if default_raw is not None else fallback
     return values, default if default in values else values[0]

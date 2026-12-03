@@ -56,6 +56,60 @@ def resolve_section_name(
     return None
 
 
+
+def _callback_is_texture_only(section, section_map) -> bool:
+    """Inspect ``Callback_Component_DrawCustom`` target for vanilla-geometry semantics.
+
+    Object-system mods (Tangtang-style) route every component through a shared
+    initialiser (``run = CommandList001``) so the override's own ``run`` lines
+    never reflect geometry intent. The real per-component draw behaviour lives
+    in the callback command list: when it only re-runs texture overrides or
+    emits ``drawindexed = INDEX_COUNT, FIRST_INDEX`` pass-through, the component
+    renders with vanilla geometry at runtime and the official mesh must stay
+    visible (texture overrides aside).
+    """
+    target = None
+    for raw in section.lines:
+        m = re.match(
+            r'commandlist\\efmiv1\\callback_component_drawcustom\s*=\s*ref\s+(\w+)',
+            raw.strip().casefold(),
+        )
+        if m:
+            target = m.group(1)
+            break
+    if target is None:
+        return False
+    cb_sec = resolve_section_name(section_map, target)
+    if cb_sec is None:
+        return False
+    saw_anything = False
+    for raw in cb_sec.lines:
+        line = raw.partition(';')[0].strip().casefold()
+        if not line:
+            continue
+        if re.match(r'^(?:handling|ib|vb\d+)\s*=', line):
+            return False
+        dm = re.match(r'^drawindexed\w*\s*=\s*(\S+)', line)
+        if dm:
+            saw_anything = True
+            first_tok = dm.group(1).rstrip(',')
+            if first_tok not in ('index_count', 'auto'):
+                return False
+            continue
+        rm = re.match(r'^(?:pre\s+|post\s+)?run\s*=\s*(\S+)', line)
+        if rm:
+            target_run = rm.group(1)
+            if (
+                target_run == r'commandlist\efmiv1\overridetextures'
+                or target_run.startswith('commandlist' + chr(92) + 'rabbitfx' + chr(92))
+            ):
+                saw_anything = True
+                continue
+            # Any other nested run is opaque — treat as potential geometry.
+            return False
+    return saw_anything
+
+
 def discover_component_entrypoints(
     sections: list[IniSection],
 ) -> tuple[dict[int, ComponentDef], dict[str, list[int]]]:
@@ -235,51 +289,61 @@ def discover_component_entrypoints(
                 tier = int(m_entry.group(1)) if m_entry else 0
                 cid = cid_from_assigns(section)
             elif numbered_name_re.fullmatch(section.name):
-                for raw in section.lines:
-                    pm = post_run_re.match(raw.strip())
-                    if not pm:
-                        continue
-                    post_sec = section_map.get(pm.group(1))
-                    if post_sec is None:
-                        continue
-                    post_cid = cid_from_assigns(post_sec)
-                    if post_cid is None:
-                        continue
-                    var_refs = {}
-                    for praw in post_sec.lines:
-                        vm = cmdlist_ref_re.match(praw.strip())
-                        if vm:
-                            var_refs[vm.group(1)] = vm.group(2)
-                    comp = components.setdefault(
-                        post_cid, ComponentDef(post_cid)
-                    )
-                    incoming_mc = None
-                    if 'match_index_count' in section.kv:
-                        try:
-                            incoming_mc = int(section.kv['match_index_count'])
-                        except ValueError:
-                            incoming_mc = None
-                    if (
-                        comp.match_index_count is not None
-                        and incoming_mc is not None
-                        and incoming_mc < comp.match_index_count
-                    ):
-                        cid = None
-                        continue
-                    comp.hash = section.kv.get('hash') or comp.hash
-                    for attr, key in [
-                        ('match_index_count', 'match_index_count'),
-                        ('match_first_index', 'match_first_index'),
-                        ('match_first_vertex', 'match_first_vertex'),
-                    ]:
-                        if key in section.kv:
+                direct_cid = cid_from_assigns(section)
+                if direct_cid is not None:
+                    # Numbered overrides that carry their own
+                    # `$\EFMIv1\component_id` assignment (commonly inside an
+                    # `if ... DRAW_TYPE == 4` block) are entry points in their
+                    # own right; fall through to the shared registration path
+                    # so their `Callback_Component_DrawCustom` targets are
+                    # mapped exactly like named entry-point sections.
+                    cid = direct_cid
+                else:
+                    for raw in section.lines:
+                        pm = post_run_re.match(raw.strip())
+                        if not pm:
+                            continue
+                        post_sec = section_map.get(pm.group(1))
+                        if post_sec is None:
+                            continue
+                        post_cid = cid_from_assigns(post_sec)
+                        if post_cid is None:
+                            continue
+                        var_refs = {}
+                        for praw in post_sec.lines:
+                            vm = cmdlist_ref_re.match(praw.strip())
+                            if vm:
+                                var_refs[vm.group(1)] = vm.group(2)
+                        comp = components.setdefault(
+                            post_cid, ComponentDef(post_cid)
+                        )
+                        incoming_mc = None
+                        if 'match_index_count' in section.kv:
                             try:
-                                setattr(comp, attr, int(section.kv[key]))
+                                incoming_mc = int(section.kv['match_index_count'])
                             except ValueError:
-                                pass
-                    register_draw_sections(post_sec, post_cid, var_refs)
-                    cid = None
-                continue
+                                incoming_mc = None
+                        if (
+                            comp.match_index_count is not None
+                            and incoming_mc is not None
+                            and incoming_mc < comp.match_index_count
+                        ):
+                            cid = None
+                            continue
+                        comp.hash = section.kv.get('hash') or comp.hash
+                        for attr, key in [
+                            ('match_index_count', 'match_index_count'),
+                            ('match_first_index', 'match_first_index'),
+                            ('match_first_vertex', 'match_first_vertex'),
+                        ]:
+                            if key in section.kv:
+                                try:
+                                    setattr(comp, attr, int(section.kv[key]))
+                                except ValueError:
+                                    pass
+                        register_draw_sections(post_sec, post_cid, var_refs)
+                        cid = None
+                    continue
             elif named_comp_override_re.fullmatch(section.name):
                 if (
                     'hash' in section.kv
@@ -315,6 +379,11 @@ def discover_component_entrypoints(
             for line in commands
         ) or any(re.fullmatch(r'this\s*=\s*null', line) for line in commands)
         passthrough = texture_only and not intercepts_geometry
+        if not passthrough and _callback_is_texture_only(section, section_map):
+            # Object-system entry points share a common initialiser run, so the
+            # override's own lines are never decisive — the empty/texture-only
+            # callback proves the component keeps vanilla geometry at runtime.
+            passthrough = True
         if previous_tier is None or tier < previous_tier:
             comp.texture_only_passthrough = passthrough
         else:

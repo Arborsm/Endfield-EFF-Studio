@@ -129,6 +129,11 @@ class ParsedMod:
     # Primary + secondary INI sections (shape key shaders/pools live in sibling
     # files like KatModular/ShapekeyCtrl.ini); `sections` keeps primary-only.
     all_sections: list[IniSection] = field(default_factory=list)
+    # Parsed backup/original copies of the primary INI (`mod.ini.bak`,
+    # `mod.backup.ini`, `mod.ini.persistbak`, ...). They are metadata only and
+    # never participate in draw/resource collection; consumers can inspect the
+    # pre-rewrite branch structure when the active INI was machine-transformed.
+    backup_ini_sections: list[IniSection] = field(default_factory=list)
     # Ephemeral runtime/framework pass variables (`$mod_enabled`, `$lod_level`,
     # `$object_detected`, `$slot_active`, `$mesh_lod`, per-frame flags...).
     dynamic_variables: set[str] = field(default_factory=set)
