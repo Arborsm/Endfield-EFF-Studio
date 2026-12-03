@@ -198,6 +198,8 @@ const GLOBAL_NAV_ITEMS: ReadonlyArray<{
   { path: '/logs', key: 'nav.logs', fallback: '任务与日志', Icon: LogsIcon },
 ];
 
+const DROP_PROGRESS_TERMINAL_HIDE_MS = 900;
+
 export function Shell({ children }: { children: ReactNode }) {
   const styles = useStyles();
   const { t } = useTranslation();
@@ -288,6 +290,14 @@ export function Shell({ children }: { children: ReactNode }) {
     const timer = window.setTimeout(() => setDropToast(null), 5000);
     return () => window.clearTimeout(timer);
   }, [dropToast, setDropToast]);
+
+  useEffect(() => {
+    if (!dropProgress || (dropProgress.phase !== 'done' && dropProgress.phase !== 'error')) {
+      return;
+    }
+    const timer = window.setTimeout(() => setDropProgress(null), DROP_PROGRESS_TERMINAL_HIDE_MS);
+    return () => window.clearTimeout(timer);
+  }, [dropProgress, setDropProgress]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {

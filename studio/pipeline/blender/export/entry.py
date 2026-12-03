@@ -47,6 +47,7 @@ from studio.pipeline.blender.export.cutouts import load_cutout_plane_from_resour
 from studio.pipeline.blender.export.cutouts import parse_object_cutout_refs  # noqa: E402
 from studio.pipeline.blender.export.cutouts import partition_cutout_states  # noqa: E402
 from studio.pipeline.blender.export.materials import material_slot_for_object  # noqa: E402
+from studio.pipeline.blender.export.materials import should_neutralize_inherited_hair_brow_mask  # noqa: E402
 from studio.pipeline.blender.export.materials import transfer_author_channels  # noqa: E402
 from studio.pipeline.blender.export.shape_bindings import bind_switch_driven_shapes_in_ini  # noqa: E402
 from studio.pipeline.blender.export.switches import create_efmi_switch_collections  # noqa: E402
@@ -60,9 +61,9 @@ from studio.pipeline.blender.export.textures import ensure_eff_supported_texture
 from studio.pipeline.blender.export.textures import material_texture_overrides  # noqa: E402
 from studio.pipeline.blender.export.textures import resolve_material_slot_for_kind  # noqa: E402
 from studio.pipeline.blender.export.transfer import collect_hidden_targets  # noqa: E402
+from studio.pipeline.blender.export.transfer import expand_renderer_material_passes  # noqa: E402
 from studio.pipeline.blender.export.transfer import filter_unmodified_targets  # noqa: E402
 from studio.pipeline.blender.export.transfer import repair_degenerate_triangles  # noqa: E402
-from studio.pipeline.blender.export.transfer import restore_vanilla_hairt_passes  # noqa: E402
 from studio.pipeline.blender.export.transfer import sanitize_vertex_groups  # noqa: E402
 from studio.pipeline.blender.runtime import ensure_eff_addon  # noqa: E402
 
@@ -645,6 +646,15 @@ def main(argv: list[str] | None = None) -> int:
         cid: find_official(Path(entry['mesh']).stem)
         for cid, entry in components.items()
     }
+    reconstructed, renderer_material_pass_reports = expand_renderer_material_passes(
+        reconstructed, components, official_by_component, switchable
+    )
+    if renderer_material_pass_reports:
+        print(
+            'EXPANDED_RENDERER_MATERIAL_PASSES',
+            len(renderer_material_pass_reports),
+            sum(len(row['passes']) for row in renderer_material_pass_reports),
+        )
     slot_component: dict[str, int] = {}
     slot_donors: dict[str, Any] = {}
     all_slot_entries = list(components.items()) + list(
@@ -1069,14 +1079,29 @@ def main(argv: list[str] | None = None) -> int:
                     ttl_baked = True
 
             apply_section_textures(base_mat, material_spec, material_warnings)
-            is_custom_hair_underbrow = str(
-                base_mat.get('eiem_float._DrawUnderBrow', '0')
-            ).strip() in ('1', '1.0') and (
-                bool(material_spec)
-                or len(ef.data.polygons) != len(off.data.polygons)
-                or float((transfer_result or {}).get('coverage', 0.0)) < 0.90
+            transfer_coverage = float(
+                (transfer_result or {}).get('coverage', 0.0)
             )
-            if material_spec or ttl_transparent or is_custom_hair_underbrow:
+            uv_layout_matches_official = (
+                len(ef.data.polygons) == len(off.data.polygons)
+                and transfer_coverage >= 0.90
+            )
+            # `_HairBrowMask` is not a ordinary surface texture: it is a
+            # visibility mask authored in the official hair mesh's UV space.
+            # Carrying it onto topologically/UV-incompatible replacement hair
+            # makes the shader classify unrelated texels as brow/forehead and
+            # can erase large parts of the mesh.  A mod-supplied mask remains
+            # authoritative; only the incompatible inherited mask is disabled.
+            neutralize_inherited_hair_brow_mask = (
+                should_neutralize_inherited_hair_brow_mask(
+                    base_mat, material_spec, uv_layout_matches_official
+                )
+            )
+            if (
+                material_spec
+                or ttl_transparent
+                or neutralize_inherited_hair_brow_mask
+            ):
                 clone = base_mat.copy()
                 clone.name = (
                     base_mat.name
@@ -1085,11 +1110,11 @@ def main(argv: list[str] | None = None) -> int:
                     + '_'
                     + re.sub(r'[^A-Za-z0-9_]+', '_', ef.name)[:28]
                 )
-                if is_custom_hair_underbrow:
-                    clone['eiem_float._DrawUnderBrow'] = '0'
+                if neutralize_inherited_hair_brow_mask:
+                    clone['eiem_float._HairBrowMaskThreshold'] = '0'
                     material_warnings.append(
-                        'disabled _DrawUnderBrow on custom hair to prevent '
-                        'brow/forehead bangs cut-through'
+                        'neutralized inherited UV-space _HairBrowMask on '
+                        'replacement geometry'
                     )
                 if ttl_transparent:
                     layer = ttl_layer_order.get(ef.name, 1)
@@ -1692,16 +1717,6 @@ def main(argv: list[str] | None = None) -> int:
         overrides_by_obj,
     )
 
-    hairt_pair_additions = restore_vanilla_hairt_passes(
-        bound,
-        target_token,
-        find_official,
-        overrides_by_obj,
-        coverage_by_obj,
-        switchable,
-    )
-    bound.extend(hairt_pair_additions)
-
     # Emit cloned official meshes for complement switch states when a raw
     # TextureOverride guards `handling = skip` inside a switch branch.
     if use_efmi_switches:
@@ -2258,6 +2273,7 @@ def main(argv: list[str] | None = None) -> int:
         'material_assignments': material_reports,
         'transcoded_dds': _TRANSCODED_REPORT,
         'channel_transfers': channel_transfer_reports,
+        'renderer_material_passes': renderer_material_pass_reports,
         'cutout_variants': cutout_reports,
         'driven_shape_bindings': driven_shape_reports,
         'auto_ttl_donor': auto_ttl_donor_info,

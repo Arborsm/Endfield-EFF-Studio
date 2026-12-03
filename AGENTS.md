@@ -35,6 +35,7 @@
 - `studio/pipeline/blender/bone_names.py` writes `efmi_vertex_group_bone_slots_json` and `efmi_vertex_group_bone_components_json`; this metadata is required by downstream audits.
 - `plugin\mods\_disabled` is not a reliable disable directory; EFF still scans it. Disabled packages must go to `plugin\disabled_mods\`.
 - Blender 5.2 removed `mesh.create_normals_split()`; EFMI custom normals must be written with `normals_split_custom_set_from_vertices()`. A failed write makes the exporter split every vertex by corner, which shows up in-game as hard edges / low-poly quads.
+- EFF Format 3 replacement renderers keep only one material per Part. Unity renderers with more materials than submeshes repeat the last submesh for each extra material (hair/hairt, eyeshadow overlays, VFX/depth passes); the converter must expand those passes into separate Parts with the original `material_slot`. The offline viewer does not reproduce the full stencil/`_HairBrowMask`/multi-pass semantics, so “viewer hair looks correct” is not an acceptance test. `_DrawUnderBrow` must be preserved; only an inherited `_HairBrowMask` on UV-incompatible replacement geometry is neutralized with threshold `0` when the mod does not supply its own mask.
 
 ## Sample status
 

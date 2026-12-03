@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 import zipfile
@@ -22,6 +23,7 @@ from studio.core.effkeys import validate_eff_key
 from studio.core.mod_library.drop import classify_and_prepare_drop
 from studio.core.mod_library.efmi_scan import scan_efmi_mods_dir
 from studio.core.mod_library.importer import _assert_safe_member
+from studio.core.mod_library.importer import _poll_dir_growth
 from studio.core.mod_library.importer import _validate_extracted_tree
 from studio.core.mod_library.importer import safe_extract_archive
 from studio.core.official_sources import find_official_character_source
@@ -81,6 +83,21 @@ class ArchiveExtractionAndSecurityTests(unittest.TestCase):
                 self.skipTest(f'OS symlink creation unavailable without privilege: {exc}')
             with self.assertRaises(RuntimeError):
                 _validate_extracted_tree(stage)
+
+    def test_dir_growth_monitor_drops_report_after_stop(self) -> None:
+        stop = threading.Event()
+        reports: list[tuple[int, int]] = []
+
+        def slow_scan(_target: Path) -> int:
+            stop.set()
+            return 123
+
+        def report(done: int, total: int) -> None:
+            reports.append((done, total))
+
+        with mock.patch('studio.core.mod_library.importer._dir_bytes', side_effect=slow_scan):
+            _poll_dir_growth(Path('.'), 1000, report, stop)
+        self.assertEqual(reports, [])
 
     def test_rar_falls_back_to_system_bsdtar_when_7z_unavailable_or_lacks_rar_dll(self) -> None:
         rar_file = TG_DOWNLOADS / '管理员 基石 v1.1.rar'

@@ -70,7 +70,8 @@
 - `LightMap → _MetallicGlossMap`，这是当前近似；
 - EFMI DDS 直接传给上游 exporter，干净的 RGBA8/BC5/BC7 DDS 会字节级 passthrough；若源 Mod 包含 `EFF_Blender` 不接受的 BC1/BC3 (DXT1/DXT5) 等格式，导出前会自动经 `texconv.exe` 转码为 `BC7_UNORM_SRGB`（`_BaseMap`）或 `BC7_UNORM`（法线/光照图）；
 - 导出前会自动过滤未命中当前角色 slot map 的冗余/旧版 Component（仅在全部组件均未命中时报错），并清理共享骨架中不存在的越界/未映射 `vg_*` 顶点组；若过滤后 `bound+hidden_targets` 为空（如 chen_to_enterprise151 这类组件全部未映射或全部判定为未修改），导出阶段直接报 `no exportable EFMI objects` 明确错误，而不是把空对象列表交给上游 exporter 抛 `请选择要导出的 EFF Mesh 或特效`。
-- 自定义头发替换官方双材质 `hair_01 + hairt_01` 目标（且 `M_actor_*_hair_01` 开启 `_DrawUnderBrow=1`）时，会自动克隆材质并关闭 `_DrawUnderBrow=0`，防止官方 `_HairBrowMask` 在自定义 UV 上引发眉毛/额头穿透刘海；对于同一发型开关内未修改的原皮头发状态，自动补回配对的 `material_slot=1`（`hairt_01`）以保留原生半透明刘海。
+- Unity renderer 的材质数可以多于 Mesh submesh 数；多出的材质会重复绘制**最后一个 submesh**（官方头发 `hair_01 + hairt_01`、眼影双层、部分 VFX/depth-only pass 都是这个结构，当前官方角色样本中这类 LOD0 mesh 均为单 submesh）。EFF Format 3 替换 renderer 时每个 Part 只能保留一个材质槽，因此导出器会把这些额外 pass 展开为同一 EFMI draw 的独立 Part，并保留对应 `material_slot` / `material_scope` / `material_binding`；这不是头发特判，未修改状态也会整组保留或整组跳过。
+- `_DrawUnderBrow` 必须保持官方材质语义，不能再作为变通项关闭。`_HairBrowMask` 是按官方头发 UV 制作的**可见性遮罩**而非普通细节贴图：替换几何的 UV/拓扑与官方高覆盖率匹配、或 Mod 显式提供 `_HairBrowMask` 时继续沿用；否则继承官方遮罩会把无关 texel 误判为眉额区域并剔掉头发，此时仅把 `_HairBrowMaskThreshold` 中性化为 `0`。因此“查看器头发正常”不能作为验收标准——当前查看器没有完整复刻 stencil/遮罩/多 pass 的游戏端语义。
 - 没有自定义贴图的 Component 不强行克隆材质，继续继承官方 target material。
 
 ## 6. EFMITTL 透明布料

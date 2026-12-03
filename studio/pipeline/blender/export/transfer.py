@@ -36,24 +36,48 @@ def filter_unmodified_targets(
     coverage_by_obj: dict[str, float],
     overrides_by_obj: dict[str, bool],
 ) -> tuple[list[Any], list[dict[str, Any]]]:
-    """Skip exporting single-part targets whose geometry and material match vanilla."""
+    """Skip exporting single-draw targets whose geometry and material match vanilla.
+
+    A reconstructed draw may intentionally have been expanded into several
+    renderer-pass objects.  Those objects are one logical draw for this
+    optimization: either all of them are skipped together, or all remain so
+    the source renderer's material-pass structure stays intact.
+    """
     bound_by_target: dict[str, list[Any]] = {}
     for obj in bound:
         bound_by_target.setdefault(target_token(obj), []).append(obj)
     skipped_unmodified_targets: list[dict[str, Any]] = []
     filtered_bound: list[Any] = []
     for token, objs in bound_by_target.items():
-        if len(objs) == 1:
-            obj = objs[0]
+        logical_units: list[list[Any]] = []
+        pass_groups: dict[str, list[Any]] = {}
+        for obj in objs:
+            group = obj.get('efmi_render_pass_group')
+            if group:
+                pass_groups.setdefault(str(group), []).append(obj)
+            else:
+                logical_units.append([obj])
+        logical_units.extend(pass_groups.values())
+
+        if len(logical_units) == 1:
+            unit = logical_units[0]
+            obj = next(
+                (item for item in unit if not item.get('efmi_render_pass_primary')),
+                unit[0],
+            )
             off = find_official(token)
+            has_variant_or_override = any(
+                item.name in switchable
+                or bool(item.get('efmi_colour_variable'))
+                or bool(item.get('efmi_colour_conditions_json'))
+                or bool(item.get('efmi_ttl_draw'))
+                or bool(item.get('efmi_cutout_applied'))
+                or overrides_by_obj.get(item.name, False)
+                for item in unit
+            )
             if (
                 not obj.hide_render
-                and obj.name not in switchable
-                and not obj.get('efmi_colour_variable')
-                and not obj.get('efmi_colour_conditions_json')
-                and not obj.get('efmi_ttl_draw')
-                and not obj.get('efmi_cutout_applied')
-                and not overrides_by_obj.get(obj.name, False)
+                and not has_variant_or_override
                 and len(obj.data.polygons) == len(off.data.polygons)
                 and coverage_by_obj.get(obj.name, 0.0) >= 0.90
             ):
@@ -74,61 +98,96 @@ def filter_unmodified_targets(
     return filtered_bound, skipped_unmodified_targets
 
 
-def restore_vanilla_hairt_passes(
-    bound: list[Any],
-    target_token: Any,
-    find_official: Any,
-    overrides_by_obj: dict[str, bool],
-    coverage_by_obj: dict[str, float],
+def expand_renderer_material_passes(
+    reconstructed: list[Any],
+    components: dict[int, dict[str, Any]],
+    official_by_component: dict[int, Any],
     switchable: dict[str, Any],
-) -> list[Any]:
-    """Restore slot 1 ``hairt`` pass on unmodified vanilla hair switch branches."""
-    hairt_pair_additions: list[Any] = []
-    for obj in list(bound):
-        if (
-            obj.get('efmi_colour_variable')
-            or obj.get('efmi_colour_conditions_json')
-            or obj.get('efmi_ttl_draw')
-        ):
-            continue
-        if overrides_by_obj.get(obj.name, False):
-            continue
-        off = find_official(target_token(obj))
-        if len(off.material_slots) < 2:
-            continue
-        slot1_mat = off.material_slots[1].material
-        if slot1_mat is None or 'hairt' not in slot1_mat.name.lower():
-            continue
-        if (
-            len(obj.data.polygons) != len(off.data.polygons)
-            or coverage_by_obj.get(obj.name, 0.0) < 0.90
-        ):
-            continue
-        if len(obj.data.materials) < 2:
-            continue
-        dup = obj.copy()
-        dup.data = obj.data.copy()
-        dup.name = (obj.name[:52] + '__hairt')[:60]
-        if obj.users_collection:
-            link_collection = obj.users_collection[0]
-        else:
-            import bpy
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Expand repeated-last-submesh renderer materials into pass objects.
 
-            link_collection = bpy.context.scene.collection
-        link_collection.objects.link(dup)
-        for poly in dup.data.polygons:
-            poly.material_index = 1
-        if obj.name in switchable:
-            switchable[dup.name] = switchable[obj.name]
-        dup.hide_render = obj.hide_render
+    Unity uses extra renderer materials (beyond the mesh's submesh count) as
+    additional draws of the final submesh.  EFMI reconstruction produces one
+    object per intercepted draw, while EFF Format 3 replaces a renderer with
+    one material per Part.  Without these explicit pass objects, the second
+    and later passes (for example transparent overlay/depth passes, not just
+    hair) silently disappear in-game even though offline viewers still show
+    the primary geometry.
+    """
+    from studio.pipeline.blender.export.materials import material_slot_for_object
+    from studio.pipeline.blender.export.materials import renderer_material_pass_slots
+
+    expanded: list[Any] = []
+    reports: list[dict[str, Any]] = []
+    for obj in reconstructed:
+        expanded.append(obj)
         try:
-            dup.hide_set(False)
-        except RuntimeError:
-            pass
-        hairt_pair_additions.append(dup)
-        print('RESTORED_VANILLA_HAIRT_PASS', obj.name, '->', dup.name, slot1_mat.name)
-    return hairt_pair_additions
+            cid = int(obj.get('efmi_component', -1))
+        except (TypeError, ValueError):
+            continue
+        entry = components.get(cid)
+        off = official_by_component.get(cid)
+        if entry is None or off is None:
+            continue
+        submesh_count = len(entry.get('official_submeshes') or [])
+        material_count = len(off.material_slots)
+        primary_slot = material_slot_for_object(obj, entry)
+        pass_slots = renderer_material_pass_slots(
+            submesh_count, material_count, primary_slot
+        )
+        if len(pass_slots) <= 1:
+            continue
 
+        group = f'{obj.name}#renderer-passes'
+        obj['efmi_effective_material_slot'] = primary_slot
+        obj['efmi_render_pass_group'] = group
+        obj['efmi_render_pass_slot'] = primary_slot
+        created: list[dict[str, Any]] = []
+        for pass_slot in pass_slots[1:]:
+            if pass_slot >= len(off.material_slots):
+                continue
+            pass_material = off.material_slots[pass_slot].material
+            if pass_material is None:
+                continue
+            dup = obj.copy()
+            dup.data = obj.data.copy()
+            suffix = f'__mpass{pass_slot}'
+            dup.name = (obj.name[:60 - len(suffix)] + suffix)[:60]
+            if obj.users_collection:
+                link_collection = obj.users_collection[0]
+            else:
+                import bpy
+
+                link_collection = bpy.context.scene.collection
+            link_collection.objects.link(dup)
+            dup['efmi_effective_material_slot'] = pass_slot
+            dup['efmi_render_pass_group'] = group
+            dup['efmi_render_pass_slot'] = pass_slot
+            dup['efmi_render_pass_primary'] = obj.name
+            dup.hide_render = obj.hide_render
+            try:
+                dup.hide_set(False)
+            except RuntimeError:
+                pass
+            if obj.name in switchable:
+                switchable[dup.name] = switchable[obj.name]
+            expanded.append(dup)
+            created.append({
+                'object': dup.name,
+                'material_slot': pass_slot,
+                'material': pass_material.name,
+            })
+        if created:
+            reports.append({
+                'object': obj.name,
+                'component': cid,
+                'official_object': off.name,
+                'primary_slot': primary_slot,
+                'submesh_count': submesh_count,
+                'renderer_material_count': material_count,
+                'passes': created,
+            })
+    return expanded, reports
 
 def sanitize_vertex_groups(
     bound: list[Any],

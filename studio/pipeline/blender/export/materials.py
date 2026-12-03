@@ -6,6 +6,17 @@ from typing import Any
 
 def material_slot_for_object(obj: Any, entry: dict[str, Any]) -> int:
     """Renderer/material slot represented by this one-draw reconstructed object."""
+    # Expanded renderer passes are the same EFMI draw, but must select the
+    # original renderer's later material slot rather than the primary submesh
+    # slot.  The expansion stage owns this explicit override; all downstream
+    # material-variant logic can then treat the pass as an ordinary object.
+    try:
+        explicit = int(obj.get('efmi_effective_material_slot', -1))
+    except (TypeError, ValueError):
+        explicit = -1
+    if explicit >= 0:
+        return explicit
+
     submeshes = entry.get('official_submeshes') or []
     first = int(obj.get('efmi_draw_first', -1))
     count = int(obj.get('efmi_draw_count', -1))
@@ -20,6 +31,53 @@ def material_slot_for_object(obj: Any, entry: dict[str, Any]) -> int:
         return int(entry.get('material_slot', 0))
     except (TypeError, ValueError):
         return 0
+
+
+def renderer_material_pass_slots(
+    submesh_count: int,
+    renderer_material_count: int,
+    primary_slot: int,
+) -> list[int]:
+    """Return renderer material slots that draw ``primary_slot``'s submesh.
+
+    Unity renders submesh ``i`` with material ``i``.  When a renderer has more
+    materials than the mesh has submeshes, every extra material repeats the
+    *last* submesh.  EFF Format 3 cannot express that multi-material array in
+    one replacement renderer, so the converter must emit one Part for each of
+    these slots.  Slots belonging to earlier submeshes never repeat.
+    """
+    if primary_slot < 0 or primary_slot >= renderer_material_count:
+        return []
+    if submesh_count <= 0 or renderer_material_count <= submesh_count:
+        return [primary_slot]
+    last_submesh = submesh_count - 1
+    if primary_slot != last_submesh:
+        return [primary_slot]
+    return list(range(last_submesh, renderer_material_count))
+
+
+def should_neutralize_inherited_hair_brow_mask(
+    material: Any,
+    texture_overrides: dict[str, str],
+    uv_layout_matches_official: bool,
+) -> bool:
+    """Whether an inherited official ``_HairBrowMask`` is unsafe on this mesh.
+
+    The mask is a shader visibility control authored in the source hair
+    mesh's UV space, not a reusable surface detail.  A mod-supplied mask is
+    authoritative; exact/high-coverage UV matches may also legitimately reuse
+    the official mask.  Otherwise thresholding must be neutralized rather
+    than changing `_DrawUnderBrow`, which would alter the renderer's stencil
+    lane instead of fixing the incompatible UV lookup.
+    """
+    if uv_layout_matches_official or '_HairBrowMask' in texture_overrides:
+        return False
+    if material is None:
+        return False
+    return (
+        'eiem_texture._HairBrowMask' in material
+        and 'eiem_float._HairBrowMaskThreshold' in material
+    )
 
 
 def transfer_author_channels(ef: Any, off: Any) -> dict[str, Any] | None:

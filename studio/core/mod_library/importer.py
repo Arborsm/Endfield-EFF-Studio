@@ -254,7 +254,10 @@ def _poll_dir_growth(
     stop: threading.Event,
 ) -> None:
     while not stop.wait(0.15):
-        progress(_dir_bytes(target_dir), total_bytes)
+        done = _dir_bytes(target_dir)
+        if stop.is_set():
+            return
+        progress(done, total_bytes)
 
 
 def _run_watched_command(
