@@ -348,14 +348,43 @@ class TextureKindInference:
         if fpath.is_file() and fpath.suffix.lower() == '.dds':
             stats = self.sample_dds_rgb_stats(fpath)
             if stats is not None:
-                rgb_mean_max, nonzero_ratio, alpha_mean, _trans_ratio = stats
+                rgb_mean_max, nonzero_ratio, alpha_mean, trans_ratio = stats
                 if (
                     alpha_mean > 0.5
                     and rgb_mean_max < 0.03
                     and nonzero_ratio < 0.12
                 ):
                     return 'Emissive'
+                if trans_ratio > 0.5 and 't=' in low_fn:
+                    if self._matches_emotion_atlas(fpath):
+                        return 'EmotionMap'
+                    # Multi-component hash-dump sRGB textures that are mostly
+                    # transparent cannot be opaque character albedos or single-
+                    # component iris diffuses; avoid polluting ``_BaseMap``.
+                    comp_m = re.search(r'components-([\d-]+)', low_fn)
+                    if comp_m and len(comp_m.group(1).split('-')) >= 2:
+                        return 'DecalOverlay'
         return 'Diffuse'
+
+    def _matches_emotion_atlas(self, fpath: Path) -> bool:
+        """Return True when ``fpath`` structurally matches an official emotion atlas."""
+        probes = _official_emotion_atlas_probes(texconv=self._get_texconv())
+        if not probes:
+            return False
+        sample = self.sample_dds_pixels(fpath)
+        if sample is None:
+            return False
+        _w, _h, px = sample
+        arr = px.astype(np.float32) / 255.0
+        lum, alpha = _probe_arrays(arr)
+        lum_flip = lum[::-1, :]
+        alpha_flip = alpha[::-1, :]
+        for ref_lum, ref_alpha in probes:
+            alp_score = max(_ncc(alpha, ref_alpha), _ncc(alpha_flip, ref_alpha))
+            lum_score = max(_ncc(lum, ref_lum), _ncc(lum_flip, ref_lum))
+            if alp_score >= 0.45 or (alp_score >= 0.25 and lum_score >= 0.45):
+                return True
+        return False
 
     def infer_texture_kind(
         self, resource_name: str, format_hint: str | None = None
@@ -550,3 +579,137 @@ class TextureKindInference:
                 except OSError:
                     pass
         return None
+
+# ---------------------------------------------------------------------------
+# Lightweight official emotion-atlas probe for hash-unknown transparent sRGB
+# replacements (e.g. edited emotion decal atlases whose runtime hash differs
+# from the per-character source package).  Only unique ``*emotion_atlas*.png``
+# templates are decoded (typically a single file across all official packages),
+# and DDS probes are compared in both normal and vertically-flipped orientations
+# because D3D11 DDS rows are top-down while Unity-extracted PNGs are bottom-up.
+# ---------------------------------------------------------------------------
+
+_EMOTION_PROBE_CACHE: tuple[
+    tuple[tuple[str, int, int], ...], list[tuple[np.ndarray, np.ndarray]]
+] | None = None
+
+
+def _probe_arrays(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    lum = arr[..., :3].astype(np.float64).mean(axis=-1)
+    alpha = arr[..., 3].astype(np.float64)
+    return lum, alpha
+
+
+def _ncc(x: np.ndarray, y: np.ndarray) -> float:
+    xf = x.ravel() - float(x.mean())
+    yf = y.ravel() - float(y.mean())
+    nx = float(np.linalg.norm(xf))
+    ny = float(np.linalg.norm(yf))
+    if nx < 1e-9 or ny < 1e-9:
+        return 0.0
+    return float(np.dot(xf, yf) / (nx * ny))
+
+
+def _png_probe_arrays(
+    path: Path, size: int = 32, texconv: Path | None = None
+) -> tuple[np.ndarray, np.ndarray] | None:
+    try:
+        from PIL import Image
+
+        with Image.open(path) as raw_im:
+            im = raw_im.convert('RGBA').resize((size, size), Image.BILINEAR)
+            arr = np.array(im, dtype=np.float32) / 255.0
+        return _probe_arrays(arr)
+    except ImportError:
+        pass
+    except (OSError, ValueError):
+        return None
+    if texconv is None or not path.is_file():
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run(
+                [
+                    str(texconv),
+                    '-ft', 'dds',
+                    '-f', 'R8G8B8A8_UNORM',
+                    '-dx10',
+                    '-m', '1',
+                    '-w', str(size),
+                    '-h', str(size),
+                    '-y',
+                    '-nologo',
+                    '-o', td,
+                    str(path),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+            out_dds = Path(td) / (path.stem + '.dds')
+            if out_dds.is_file():
+                raw = out_dds.read_bytes()
+                if len(raw) >= 128 and raw[:4] == b'DDS ':
+                    hdr_len = 148 if raw[84:88] == b'DX10' else 128
+                    need = size * size * 4
+                    if len(raw) >= hdr_len + need:
+                        arr = (
+                            np.frombuffer(
+                                raw[hdr_len:hdr_len + need], dtype=np.uint8
+                            )
+                            .reshape((size, size, 4))
+                            .astype(np.float32)
+                            / 255.0
+                        )
+                        return _probe_arrays(arr)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return None
+
+
+def _official_emotion_atlas_probes(
+    sources_dir: Path | None = None,
+    texconv: Path | None = None,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Return cached 32x32 ``(lum, alpha)`` probes for unique official emotion atlases."""
+    global _EMOTION_PROBE_CACHE
+    use_default = sources_dir is None
+    base_dir = (
+        (data_root() / 'inputs' / 'eff-character-sources')
+        if use_default
+        else Path(sources_dir)
+    )
+    if not base_dir.is_dir():
+        return []
+    unique_files: dict[str, Path] = {}
+    snapshot: list[tuple[str, int, int]] = []
+    for pkg in sorted(base_dir.iterdir()):
+        tex_dir = pkg / 'textures'
+        if not pkg.is_dir() or not tex_dir.is_dir():
+            continue
+        for png in sorted(tex_dir.glob('*emotion_atlas*.png')):
+            key = png.name.casefold()
+            if key in unique_files:
+                continue
+            try:
+                st = png.stat()
+            except OSError:
+                continue
+            unique_files[key] = png
+            snapshot.append((key, st.st_mtime_ns, st.st_size))
+    snap_tuple = tuple(snapshot)
+    if (
+        use_default
+        and _EMOTION_PROBE_CACHE is not None
+        and _EMOTION_PROBE_CACHE[0] == snap_tuple
+    ):
+        return _EMOTION_PROBE_CACHE[1]
+    probes: list[tuple[np.ndarray, np.ndarray]] = []
+    for png in unique_files.values():
+        arrays = _png_probe_arrays(png, texconv=texconv)
+        if arrays is not None:
+            probes.append(arrays)
+    if use_default:
+        _EMOTION_PROBE_CACHE = (snap_tuple, probes)
+    return probes

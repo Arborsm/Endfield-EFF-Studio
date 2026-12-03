@@ -1016,6 +1016,157 @@ class TgEfmiParserTests(unittest.TestCase):
             self.assertEqual(roles.get(digest), {'_ParallaxTex'})
             self.assertTrue((pkg / 'source' / '.texture-hashes.json').is_file())
 
+    def test_additive_procedural_custom_shader_overlay_is_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_dummy_dds(root / 'dds' / 'base.dds')
+            (root / 'mod.ini').write_text(
+                '[Constants]\n'
+                'global $draw_tou = 1\n'
+                'global persist $fx_enable = 1\n'
+                '[TextureOverride_EntryPoint_Component15]\n'
+                'hash = a91db65e\n'
+                'match_index_count = 876\n'
+                '$\\EFMIv1\\component_id = 15\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component15\n'
+                '[CommandList_Draw_Component15]\n'
+                'Resource\\RabbitFx\\Diffuse = ref Resource_Base\n'
+                'ib = ref Resource_Component15_IB\n'
+                'vb0 = ref Resource_Component15_VB0\n'
+                'vb1 = ref Resource_Component15_VB1\n'
+                'vb2 = ref Resource_Component15_VB2\n'
+                'if $draw_tou\n'
+                '    drawindexed = 2841, 13608, 0\n'
+                '    if $fx_enable\n'
+                '        run = CustomShader_Zenkashiki_Tou\n'
+                '        run = CustomShader_Independent_VFX\n'
+                '    endif\n'
+                'endif\n'
+                '[CustomShader_Zenkashiki_Tou]\n'
+                'blend = ADD SRC_ALPHA ONE\n'
+                'cull = none\n'
+                'ps = .\\res\\zenkashiki_overlay.hlsl\n'
+                'drawindexed = 2841, 13608, 0\n'
+                '[CustomShader_Independent_VFX]\n'
+                'blend = ADD SRC_ALPHA ONE\n'
+                'ps = .\\res\\independent.hlsl\n'
+                'drawindexed = 120, 20000, 0\n'
+                '[Resource_Base]\n'
+                'filename = dds/base.dds\n'
+                '[Resource_Component15_IB]\n'
+                'filename = Meshes/c15_ib.buf\n'
+                '[Resource_Component15_VB0]\n'
+                'filename = Meshes/c15_vb0.buf\n'
+                '[Resource_Component15_VB1]\n'
+                'filename = Meshes/c15_vb1.buf\n'
+                '[Resource_Component15_VB2]\n'
+                'filename = Meshes/c15_vb2.buf\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+        draws = parsed.components[15].draws
+        ranges = [(d.first, d.count, d.mesh_name) for d in draws]
+        self.assertEqual(len(draws), 2)
+        self.assertEqual(ranges[0], (13608, 2841, 'Component15'))
+        self.assertEqual(ranges[1], (20000, 120, 'CustomShader_Independent_VFX'))
+
+    def test_fallback_harvest_skips_unmodified_vanilla_dump(self) -> None:
+        mip = bytes((i * 13 + 5) & 0xFF for i in range(16))
+        digest = texture2d_hash(mip, 4, 4, 3, 99)
+        hdr = bytearray(128)
+        hdr[0:4] = b'DDS '
+        struct.pack_into('<I', hdr, 4, 124)
+        struct.pack_into('<I', hdr, 8, 0x1007)
+        struct.pack_into('<I', hdr, 12, 4)
+        struct.pack_into('<I', hdr, 16, 4)
+        struct.pack_into('<I', hdr, 28, 1)
+        struct.pack_into('<I', hdr, 76, 32)
+        struct.pack_into('<I', hdr, 80, 0x4)
+        hdr[84:88] = b'DX10'
+        dds_bytes = bytes(hdr) + struct.pack('<5I', 99, 3, 0, 1, 0) + mip
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tex_path = root / 'Textures' / f'Components-6-9 t={digest} BC7-sRGB.dds'
+            tex_path.parent.mkdir(parents=True, exist_ok=True)
+            tex_path.write_bytes(dds_bytes)
+            (root / 'mod.ini').write_text(
+                '[TextureOverride_EntryPoint_Component6]\n'
+                'hash = 7a378ed4\n'
+                'match_index_count = 10638\n'
+                '$\\EFMIv1\\component_id = 6\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component6\n'
+                '[TextureOverride_EntryPoint_Component9]\n'
+                'hash = 759d7d67\n'
+                'match_index_count = 1146\n'
+                '$\\EFMIv1\\component_id = 9\n'
+                'CommandList\\EFMIv1\\Callback_Component_DrawCustom = ref CommandList_Draw_Component9\n'
+                '[CommandList_Draw_Component6]\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'drawindexed = 30, 0, 0\n'
+                '[CommandList_Draw_Component9]\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'drawindexed = 30, 0, 0\n'
+                '[Resource_Texture14]\n'
+                f'filename = Textures/Components-6-9 t={digest} BC7-sRGB.dds\n'
+                '[TextureOverride_Texture14]\n'
+                f'hash = {digest}\n'
+                'if $object_detected\n'
+                '    this = Resource_Texture14\n'
+                'endif\n'
+                '[Resource_IB]\n'
+                'filename = ib.buf\n'
+                '[Resource_VB0]\n'
+                'filename = vb0.buf\n',
+                encoding='utf-8',
+            )
+            parsed = parse_mod(root)
+
+        self.assertEqual(parsed.components[6].texture_refs, {})
+        self.assertEqual(parsed.components[6].draws[0].texture_refs, {})
+        self.assertEqual(parsed.components[9].texture_refs, {})
+        self.assertEqual(parsed.components[9].draws[0].texture_refs, {})
+
+    def test_classify_srgb_dds_distinguishes_emotion_decal_and_single_comp_iris(
+        self,
+    ) -> None:
+        from unittest import mock
+
+        from studio.pipeline.efmi.texture_heuristics import TextureKindInference
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            decal = root / 'Components-6-9 t=2a79e0a2 BC7-sRGB.dds'
+            iris = root / 'Components-9 t=deadbeef BC7-sRGB.dds'
+            _write_dummy_dds(decal)
+            _write_dummy_dds(iris)
+            ti = TextureKindInference(root, {})
+            transparent_stats = (0.5, 0.9, 0.12, 0.84)
+
+            with (
+                mock.patch.object(
+                    ti, 'sample_dds_rgb_stats', return_value=transparent_stats
+                ),
+                mock.patch.object(
+                    ti, '_matches_emotion_atlas', return_value=True
+                ),
+            ):
+                self.assertEqual(ti._classify_srgb_dds(decal), 'EmotionMap')
+
+            with (
+                mock.patch.object(
+                    ti, 'sample_dds_rgb_stats', return_value=transparent_stats
+                ),
+                mock.patch.object(
+                    ti, '_matches_emotion_atlas', return_value=False
+                ),
+            ):
+                self.assertEqual(ti._classify_srgb_dds(decal), 'DecalOverlay')
+                self.assertEqual(ti._classify_srgb_dds(iris), 'Diffuse')
+
 
 if __name__ == '__main__':
     unittest.main()

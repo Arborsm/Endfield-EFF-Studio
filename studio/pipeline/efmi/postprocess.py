@@ -11,6 +11,7 @@ from studio.pipeline.efmi.ini_parser import parse_ini
 from studio.pipeline.efmi.model import ComponentDef
 from studio.pipeline.efmi.model import IniSection
 from studio.pipeline.efmi.model import ResourceDef
+from studio.pipeline.efmi.texture_hash import is_unmodified_texture_dump
 from studio.pipeline.efmi.texture_hash import official_texture_hashes
 
 _NON_COLOR_PASS_RE = re.compile(
@@ -134,6 +135,8 @@ def _authoritative_kind_for_hash(
         return 'Emissive'
     if '_HighlightMap' in props:
         return 'HighLightMap'
+    if '_EmotionMap' in props:
+        return 'EmotionMap'
     return 'NonStandard'
 
 
@@ -180,13 +183,21 @@ def harvest_fallback_component_textures(
                 hm = _HASH_IN_FILENAME_RE.search(res_obj.normalized_filename)
                 if hm:
                     digest = hm.group(1).lower()
+            fpath = root / res_obj.normalized_filename
+            if digest and is_unmodified_texture_dump(fpath, digest):
+                continue
             auth_kind = _authoritative_kind_for_hash(digest, hash_roles)
             if auth_kind == 'NonStandard':
                 continue
             kind = auth_kind or infer_texture_kind(res_name)
-            if kind not in ('Diffuse', 'NormalMap', 'LightMap', 'Emissive'):
+            if kind not in (
+                'Diffuse',
+                'NormalMap',
+                'LightMap',
+                'Emissive',
+                'EmotionMap',
+            ):
                 continue
-            fpath = root / res_obj.normalized_filename
             w, h = dds_dims(fpath)
             area = w * h
             nonzero_ratio = 1.0

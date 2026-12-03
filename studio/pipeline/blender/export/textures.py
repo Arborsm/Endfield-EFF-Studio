@@ -35,6 +35,7 @@ _SRGB_SLOTS = frozenset({
     '_EmissionMap',
     '_EmissiveTex',
     '_EmissionTex',
+    '_EmotionMap',
 })
 _NON_DDS_IMAGE_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.tga', '.bmp'})
 _CUTOUT_ONLY_KINDS = frozenset({'FXMap', 'Cutout', 'CutoutMask'})
@@ -630,7 +631,14 @@ def resolve_material_slot_for_kind(
             None,
             f'{kind}: source material has no _HairBrowMask; skipped {path.name}',
         )
-    if kind == 'Mask':
+    if kind == 'EmotionMap':
+        if _has_tex_slot(source_mat, '_EmotionMap'):
+            return '_EmotionMap', None
+        # Multi-component overrides (e.g. Components-6-9) bind the shared
+        # emotion atlas during face/iris contexts, but only face materials
+        # sample `_EmotionMap`.  Skip silently on materials without the slot.
+        return None, None
+    if kind in ('Mask', 'DecalOverlay'):
         return None, None
     return (
         None,

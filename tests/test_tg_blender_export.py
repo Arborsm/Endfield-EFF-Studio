@@ -397,6 +397,32 @@ class MultiSlotMaterialAndEmissionTests(unittest.TestCase):
             self.assertEqual(prop_face, '_HighlightMap')
             self.assertIsNone(warn_face)
 
+    def test_emotion_map_slot_filters_by_material_declaration(self) -> None:
+        face_mat = {
+            'eiem_texture._BaseMap': 'face_d.png',
+            'eiem_texture._EmotionMap': 'emotion.png',
+        }
+        iris_mat = {'eiem_texture._BaseMap': 'iris_d.png'}
+        fake_path = Path('Components-6-9 t=2a79e0a2 BC7-sRGB.dds')
+
+        prop_face, warn_face = resolve_material_slot_for_kind(
+            'EmotionMap', face_mat, fake_path
+        )
+        self.assertEqual(prop_face, '_EmotionMap')
+        self.assertIsNone(warn_face)
+
+        prop_iris, warn_iris = resolve_material_slot_for_kind(
+            'EmotionMap', iris_mat, fake_path
+        )
+        self.assertIsNone(prop_iris)
+        self.assertIsNone(warn_iris)
+
+        prop_decal, warn_decal = resolve_material_slot_for_kind(
+            'DecalOverlay', face_mat, fake_path
+        )
+        self.assertIsNone(prop_decal)
+        self.assertIsNone(warn_decal)
+
     def test_empty_string_slot_reset_disables_emission_and_reverts_donor_texture(
         self,
     ) -> None:

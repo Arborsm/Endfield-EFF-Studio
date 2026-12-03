@@ -116,8 +116,138 @@ def crc32c_append(previous: int, data: bytes) -> int:
     return crc
 
 
+_UNMODIFIED_DUMP_CACHE: dict[tuple[str, int, int, str], bool] = {}
+
+_OFFICIAL_STREAM_FORMATS: dict[tuple[str, int], tuple[int, int]] = {
+    ('BC7', 1): (99, 16),
+    ('BC7', 0): (98, 16),
+    ('BC5', 0): (83, 16),
+    ('BC3', 1): (78, 16),
+    ('BC3', 0): (77, 16),
+    ('DXT5', 1): (78, 16),
+    ('DXT5', 0): (77, 16),
+}
+_DXGI_BLOCK_BYTES: dict[int, int] = {
+    70: 8, 71: 8, 72: 8, 79: 8, 80: 8, 81: 8,
+    73: 16, 74: 16, 75: 16, 76: 16, 77: 16, 78: 16,
+    82: 16, 83: 16, 84: 16,
+    94: 16, 95: 16, 96: 16, 97: 16, 98: 16, 99: 16,
+}
+_DXGI_RGBA8_FORMATS = frozenset({28, 29, 87, 91})
+
+
+def is_unmodified_texture_dump(path: Path, digest: str) -> bool:
+    """Return True when ``path`` still hashes to its own 3DMigoto ``digest``.
+
+    EFMI-Tools dumps every texture bound during Frame Analysis and emits
+    ``[TextureOverride_Texture*]`` sections even for untouched vanilla textures
+    (often at reduced mip levels when dumped under Medium/Low texture quality).
+    If the DDS mip-0 payload still computes back to ``digest`` under a valid
+    D3D11 mip count (``1``, header mip count, or full mip chain), the file is a
+    bit-for-bit unmodified vanilla dump and applying it is a no-op (or a
+    resolution downgrade in EFF).
+    """
+    digest_low = str(digest or '').strip().lower()
+    if not re.fullmatch(r'[0-9a-f]{8}', digest_low):
+        return False
+    if path.suffix.lower() != '.dds' or not path.is_file():
+        return False
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    cache_key = (str(path), st.st_mtime_ns, st.st_size, digest_low)
+    cached = _UNMODIFIED_DUMP_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    matched = False
+    try:
+        with path.open('rb') as handle:
+            hdr = handle.read(148)
+            if len(hdr) >= 128 and hdr[:4] == b'DDS ':
+                height = int.from_bytes(hdr[12:16], 'little')
+                width = int.from_bytes(hdr[16:20], 'little')
+                dds_mips = int.from_bytes(hdr[28:32], 'little')
+                fourcc = hdr[84:88]
+                hdr_len = 128
+                fmts: tuple[int, ...] = ()
+                size = 0
+                if fourcc == b'DX10' and len(hdr) >= 148:
+                    hdr_len = 148
+                    dxgi = int.from_bytes(hdr[128:132], 'little')
+                    if dxgi in _DXGI_BLOCK_BYTES:
+                        bpb = _DXGI_BLOCK_BYTES[dxgi]
+                        size = ((width + 3) // 4) * ((height + 3) // 4) * bpb
+                        fmts = (dxgi,)
+                    elif dxgi in _DXGI_RGBA8_FORMATS:
+                        size = width * height * 4
+                        fmts = (dxgi,)
+                elif fourcc in (b'ATI2', b'BC5U'):
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+                    fmts = (83,)
+                elif fourcc == b'BC5S':
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+                    fmts = (84,)
+                elif fourcc in (b'ATI1', b'BC4U'):
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 8
+                    fmts = (80,)
+                elif fourcc == b'DXT1':
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 8
+                    fmts = (71, 72)
+                elif fourcc == b'DXT3':
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+                    fmts = (74, 75)
+                elif fourcc == b'DXT5':
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+                    fmts = (77, 78)
+
+                if fmts and width > 0 and height > 0 and size > 0:
+                    handle.seek(hdr_len)
+                    mip0 = handle.read(size)
+                    if len(mip0) == size:
+                        mip_crc = crc32c_append(0, mip0)
+                        full_mc = max(width, height).bit_length()
+                        cand_mips = {1, full_mc}
+                        if 1 <= dds_mips <= full_mc:
+                            cand_mips.add(dds_mips)
+                        for fmt in fmts:
+                            for mc in cand_mips:
+                                desc = struct.pack(
+                                    '<11I',
+                                    width,
+                                    height,
+                                    mc,
+                                    1,
+                                    fmt,
+                                    1,
+                                    0,
+                                    0,
+                                    8,
+                                    0,
+                                    0,
+                                )
+                                if f'{crc32c_append(mip_crc, desc):08x}' == digest_low:
+                                    matched = True
+                                    break
+                            if matched:
+                                break
+    except OSError:
+        matched = False
+
+    if len(_UNMODIFIED_DUMP_CACHE) > 2048:
+        _UNMODIFIED_DUMP_CACHE.clear()
+    _UNMODIFIED_DUMP_CACHE[cache_key] = matched
+    return matched
+
+
 def _load_or_compute_official_texture_hashes(package: Path) -> dict[str, str]:
-    """Return ``{digest: authorSection}`` for streamed official Texture2Ds."""
+    """Return ``{digest: authorSection}`` for streamed official Texture2Ds.
+
+    Indexes mip levels 0, 1, and 2 (when ``min(w, h) >= 64``) so mods dumped
+    under Unity Medium/Low texture quality (``globalTextureMipmapLimit`` 1 or 2)
+    still resolve to their authoritative official texture section.
+    """
     root = package / 'source'
     manifest = root / 'manifest.json'
     if not manifest.is_file():
@@ -129,7 +259,7 @@ def _load_or_compute_official_texture_hashes(package: Path) -> dict[str, str]:
             doc = json.loads(cache_file.read_text(encoding='utf-8'))
             if (
                 isinstance(doc, dict)
-                and doc.get('version') == 1
+                and doc.get('version') == 2
                 and doc.get('mtime_ns') == st.st_mtime_ns
                 and doc.get('size') == st.st_size
                 and isinstance(doc.get('hashes'), dict)
@@ -139,40 +269,56 @@ def _load_or_compute_official_texture_hashes(package: Path) -> dict[str, str]:
             pass
 
     by_digest: dict[str, str] = {}
+    reduced_digests: dict[str, str] = {}
     for item in json.loads(manifest.read_text(encoding='utf-8-sig')).get(
         'resources', []
     ):
         if item.get('type') != 'Texture2D' or not item.get('authorSection'):
             continue
         details = item['details']
-        fmt = {('BC7', 1): 99, ('BC7', 0): 98, ('BC5', 0): 83}.get(
+        fmt_info = _OFFICIAL_STREAM_FORMATS.get(
             (details.get('format'), details.get('colorSpace'))
         )
         stream = details.get('stream')
-        if fmt is None or not stream:
+        if fmt_info is None or not stream:
             continue
+        fmt, bpb = fmt_info
         width, height = details['width'], details['height']
-        size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+        mip_count = details['mipCount']
         path = root / 'streams' / (Path(stream['path']).name + '.bytes')
-        if (
-            not path.is_file()
-            or not 0 < size <= stream['size']
-            or stream['offset'] < 0
-        ):
+        if not path.is_file() or stream['offset'] < 0:
             continue
+        section_name = str(item['authorSection'])
+        stream_end = stream['offset'] + stream['size']
+        offset = stream['offset']
         with path.open('rb') as handle:
-            handle.seek(stream['offset'])
-            mip = handle.read(size)
-        if len(mip) != size:
-            continue
-        digest = texture2d_hash(mip, width, height, details['mipCount'], fmt)
-        by_digest[digest] = str(item['authorSection'])
+            for level in range(min(3, mip_count)):
+                lw = max(1, width >> level)
+                lh = max(1, height >> level)
+                if level > 0 and (lw < 64 or lh < 64):
+                    break
+                size = ((lw + 3) // 4) * ((lh + 3) // 4) * bpb
+                if size <= 0 or offset + size > stream_end:
+                    break
+                handle.seek(offset)
+                mip = handle.read(size)
+                if len(mip) != size:
+                    break
+                digest = texture2d_hash(mip, lw, lh, mip_count - level, fmt)
+                if level == 0:
+                    by_digest[digest] = section_name
+                else:
+                    reduced_digests.setdefault(digest, section_name)
+                offset += size
+
+    for digest, section_name in reduced_digests.items():
+        by_digest.setdefault(digest, section_name)
 
     try:
         tmp = cache_file.with_suffix('.tmp')
         tmp.write_text(
             json.dumps({
-                'version': 1,
+                'version': 2,
                 'mtime_ns': st.st_mtime_ns,
                 'size': st.st_size,
                 'hashes': by_digest,
@@ -357,6 +503,8 @@ def resolve_texture_sections(
     switch_vars_cf = {k.casefold() for k in key_swaps}
     targets: dict[str, set[str | None]] = {}
     warnings: list[str] = []
+    mod_root_raw = getattr(parsed, 'root', None)
+    mod_root = Path(mod_root_raw) if mod_root_raw is not None else None
     scan_sections = getattr(parsed, 'all_sections', None) or parsed.sections
     for section in scan_sections:
         digest, bindings, malformed = _parse_texture_override_bindings(
@@ -370,6 +518,13 @@ def resolve_texture_sections(
         cond_tuple, _res_name, resource = bindings[0]
         if cond_tuple or not resource or not resource.normalized_filename:
             targets.setdefault(digest, set()).add(None)
+        elif mod_root is not None and is_unmodified_texture_dump(
+            mod_root / resource.normalized_filename, digest
+        ):
+            # Bit-for-bit unmodified vanilla dump (no-op at runtime; skipping
+            # avoids packing redundant files or downgrading high-res official
+            # mip-0 textures to low-quality mip-1/2 dumps).
+            continue
         else:
             targets.setdefault(digest, set()).add(resource.normalized_filename)
 

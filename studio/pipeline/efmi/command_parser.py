@@ -1577,10 +1577,12 @@ def replay_external_draws(
         if not has_draw:
             return
 
-        is_additive_emissive_shader = target.name.lower().startswith(
+        is_additive_overlay_shader = target.name.lower().startswith(
             'customshader'
         ) and any(
-            re.match(r'^\s*blend(?:\[\d+\])?\s*=\s*add\s+one\s+one\b', r, re.I)
+            re.match(
+                r'^\s*blend(?:\[\d+\])?\s*=\s*add\s+\S+\s+one\b', r, re.I
+            )
             for r in target.lines
         )
 
@@ -1714,14 +1716,14 @@ def replay_external_draws(
                     and slot_tok[4:].isdigit()
                     and int(slot_tok[4:]) >= 60
                 )
-                if not is_high_slot or is_additive_emissive_shader or 'emissive' in res_name.lower():
+                if not is_high_slot or is_additive_overlay_shader or 'emissive' in res_name.lower():
                     kind = _infer_ps_slot_kind(
                         slot_tok,
                         res_name,
                         local_conditions,
                         infer_texture_kind,
                     )
-                    if is_additive_emissive_shader and kind in (
+                    if is_additive_overlay_shader and kind in (
                         None,
                         'Diffuse',
                         'Emissive',
@@ -1811,21 +1813,11 @@ def replay_external_draws(
                 target_comp.degenerate_draw_count += 1
                 continue
 
-            if is_additive_emissive_shader and 'Emissive' in target_texture_refs:
-                # Fold additive emissive CustomShader overlay onto the matching
-                # base draw instead of duplicating opaque weapon/actor geometry!
-                emissive_res = target_texture_refs['Emissive']
-                local_var_cf = {f'${k.casefold()}' for k in local_variables}
-                eval_env = {
-                    **defaults_map,
-                    **{f'${k}': v for k, v in local_variables.items()},
-                }
-                effective_dyn = {
-                    d for d in dynamic_set if d.casefold() not in local_var_cf
-                }
-                is_default_overlay = default_condition_visible(
-                    conditions, eval_env, effective_dyn
-                )
+            if is_additive_overlay_shader:
+                # Fold additive CustomShader overlays onto the matching base
+                # draw (if they supply an Emissive texture) or drop them when
+                # procedural (e.g. `blend = ADD SRC_ALPHA ONE` + custom HLSL PS)
+                # instead of duplicating opaque actor/weapon geometry!
                 matched_base = [
                     d
                     for d in target_comp.draws
@@ -1834,9 +1826,30 @@ def replay_external_draws(
                     and d.resources.get('ib') == target_resources.get('ib')
                 ]
                 if matched_base:
-                    if is_default_overlay:
-                        for base_d in matched_base:
-                            base_d.texture_refs.setdefault('Emissive', emissive_res)
+                    emissive_res = target_texture_refs.get('Emissive')
+                    if emissive_res and emissive_res != inherited_textures.get(
+                        'Emissive'
+                    ):
+                        local_var_cf = {
+                            f'${k.casefold()}' for k in local_variables
+                        }
+                        eval_env = {
+                            **defaults_map,
+                            **{f'${k}': v for k, v in local_variables.items()},
+                        }
+                        effective_dyn = {
+                            d
+                            for d in dynamic_set
+                            if d.casefold() not in local_var_cf
+                        }
+                        is_default_overlay = default_condition_visible(
+                            conditions, eval_env, effective_dyn
+                        )
+                        if is_default_overlay:
+                            for base_d in matched_base:
+                                base_d.texture_refs.setdefault(
+                                    'Emissive', emissive_res
+                                )
                     continue
 
             draw_resources = dict(target_resources)
