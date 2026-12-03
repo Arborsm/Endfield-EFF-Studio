@@ -21,7 +21,7 @@
 ## Git and content boundaries
 
 - `inputs/`, `outputs/` and `work/` are local material/artifacts and must not be committed; when untracking, touch only the git index — never delete local files.
-- `reference/upstream/*` are submodules; treat them as read-only unless the task explicitly requires upstream changes.
+- `reference/upstream/*` are read-only upstream references unless the task explicitly requires upstream changes. Git-submodule checkouts: `AnimeStudio`/`EFF`/`EFF-blender`/`EFMI-Package`/`EFMI-Tools`/`XXMITools`/`Better-Endfield` (BEM, includes BEM-Tools source under `ui/BetterEndfieldNext.BemTools`). Plain archived copies without public git repos: `EFMITTL` (0.5.7 translucency library, `translucency.ini` + HLSL sources) and `BEM-Tools` (binary zip intentionally untracked, README only).
 - `studio/` holds the product runtime code (`studio/ecosystems/{eff,efmi,bem}/`, `studio/pipeline/{efmi,blender,shared}/`, `studio/viewer/`, `studio/core/`, `studio/deps/`, `studio/server/`, `studio/cli/`, `studio/i18n/`); `tools/` keeps only the compatibility shim `convert_mod.py` (the frozen `efmi2eff-cli` entry) — do not write new features back into `tools/`.
 - PyInstaller freeze specs live in `packaging/{studio-backend,efmi2eff-cli}.spec`, assembled by `packaging/build_tauri_release.ps1` (Windows) and `packaging/build_tauri_release.sh` + `packaging/linux-launcher.sh` (Linux `Endfield-Studio.sh` with legacy `Endfield-EFF-Studio` fallback).
 - The desktop shell is `apps/studio-desktop` (Tauri 2 + `studio_backend` sidecar): `src/pages/library/` hosts the unified EFF/EFMI/BEM mod library, `src/rpc/schema.ts` defines the typed 83-method JSON-RPC contract, and `apps/studio-desktop/scripts/capture-readme.mjs` drives automated WebView2 CDP screenshots.

@@ -16,3 +16,6 @@
 [submodule "reference/upstream/XXMITools"]
 	path = reference/upstream/XXMITools
 	url = https://github.com/leotorrez/XXMITools.git
+[submodule "reference/upstream/Better-Endfield"]
+	path = reference/upstream/Better-Endfield
+	url = https://github.com/Dr-hydra/Better-Endfield.git

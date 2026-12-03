@@ -42,3 +42,4 @@ plugins/eff-mod-switcher/bin/*.pdb
 plugins/eff-mod-switcher/bin/*.exe
 plugins/eff-mod-switcher/build_out.log
 cache/
+reference/upstream/BEM-Tools/*.zip
