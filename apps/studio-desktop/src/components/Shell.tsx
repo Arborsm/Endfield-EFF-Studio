@@ -12,7 +12,11 @@ import {
   type SubViewKind,
 } from '../ecosystems/registry';
 import type { EcosystemId, EcosystemStatusSnapshot } from '../ecosystems/types';
-import { dropUnknownSummary, type DropUnknownEntry } from '../files/dropFeedback';
+import {
+  dropDuplicateSummary,
+  dropUnknownSummary,
+  type DropUnknownEntry,
+} from '../files/dropFeedback';
 import { call, onNotification } from '../rpc/client';
 import { useAppStore } from '../stores/appStore';
 import { formatBytes } from '../stores/downloadStore';
@@ -370,6 +374,9 @@ export function Shell({ children }: { children: ReactNode }) {
                         count: importedEff,
                       }),
                     );
+                  }
+                  if (res.duplicates?.length) {
+                    parts.push(dropDuplicateSummary(tr, res.duplicates));
                   }
                   if (res.unknown?.length) {
                     parts.push(dropUnknownSummary(tr, res.unknown));

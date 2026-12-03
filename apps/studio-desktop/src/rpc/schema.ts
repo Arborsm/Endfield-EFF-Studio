@@ -560,7 +560,12 @@ export interface RpcMethodMap {
   'queue.add': RpcEndpoint<{ items: QueueAddItemInput[] }, { added: QueueItemRecord[] }>;
   'queue.ingest': RpcEndpoint<
     QueueIngestParams,
-    { added: QueueItemRecord[]; effPaths: string[]; unknown: DropUnknownEntry[] }
+    {
+      added: QueueItemRecord[];
+      effPaths: string[];
+      unknown: DropUnknownEntry[];
+      duplicates?: DropUnknownEntry[];
+    }
   >;
   'queue.update': RpcEndpoint<
     { queueId: string; patch: Record<string, unknown> },

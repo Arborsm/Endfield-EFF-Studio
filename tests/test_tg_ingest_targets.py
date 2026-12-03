@@ -330,6 +330,44 @@ class MultiModNamespaceAndScanTests(unittest.TestCase):
             )
 
 
+class QueueIngestDuplicateTests(unittest.TestCase):
+    """A recognized EFMI mod already pending in the queue is a duplicate, not unknown content."""
+
+    def test_reingesting_same_pending_mod_reports_duplicate_not_unknown(self) -> None:
+        import io
+
+        from studio.server.context import ServerContext
+        from studio.server.methods import queue as queue_methods
+
+        efmi_ini = (
+            '[TextureOverride_EntryPoint_Component0]\n'
+            'hash = 2eb37e43\n'
+            'match_index_count = 65130\n'
+            'ib = ref Resource_IB\n'
+            'vb0 = ref Resource_VB0\n'
+            'drawindexed = 65130, 0, 0\n'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            mod_dir = td_path / 'DuplicateTestMod'
+            mod_dir.mkdir()
+            (mod_dir / 'mod.ini').write_text(efmi_ini, encoding='utf-8')
+            ctx = ServerContext(ROOT, td_path / 'data', io.BytesIO())
+            registry: dict = {}
+            queue_methods.register(registry)
+            params = {'paths': [str(mod_dir)]}
+
+            first = registry['queue.ingest'](ctx, params)
+            second = registry['queue.ingest'](ctx, params)
+
+            self.assertEqual(len(first['added']), 1)
+            self.assertEqual(first['unknown'], [])
+            self.assertEqual(len(second['added']), 0)
+            self.assertEqual(second['unknown'], [])
+            self.assertEqual(len(second.get('duplicates', [])), 1)
+            self.assertEqual(second['duplicates'][0].get('reason'), 'already_queued')
+
+
 class WeaponTargetsAndOfficialSourcesTests(unittest.TestCase):
     """Verify general weapon catalog, fingerprints, auto-detection, and source resolution."""
 

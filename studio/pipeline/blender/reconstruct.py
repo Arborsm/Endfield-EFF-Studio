@@ -782,9 +782,10 @@ def build_mesh_object(
 
     face_flat = faces_np.reshape(-1)
     uv_layer = mesh.uv_layers.new(name='UV0')
-    uv_blender = uv.copy()
-    uv_blender[:, 1] = 1.0 - uv_blender[:, 1]
-    tri_uv = uv_blender[faces_np].astype(np.float32)
+    # `decode_texcoords` already preserves native Unity/D3D11 UV0 (matching
+    # `EFF_Blender` `eiem_coordinate_space = 'unity-y-up-left-handed'`), so
+    # write directly into `UV0` without flipping V.
+    tri_uv = uv[faces_np].astype(np.float32)
     tri_uv[~np.isfinite(tri_uv)] = 0.0
     du1 = tri_uv[:, 1, 0] - tri_uv[:, 0, 0]
     dv1 = tri_uv[:, 1, 1] - tri_uv[:, 0, 1]

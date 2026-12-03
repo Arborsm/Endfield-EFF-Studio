@@ -24,6 +24,8 @@ export function dropReasonText(tr: DropTrFn, reason: string | undefined): string
       return tr('library.dropReason.missing', '路径不存在');
     case 'error':
       return tr('library.dropReason.error', '处理出错');
+    case 'already_queued':
+      return tr('library.dropReason.alreadyQueued', '已在转换队列中');
     case 'unknown':
     case '':
     case undefined:
@@ -43,6 +45,21 @@ export function dropUnknownSummary(tr: DropTrFn, entries: DropUnknownEntry[]): s
       ? `${details.join('、')}${tr('library.dropReason.more', ' 等')}`
       : details.join('、');
   return tr('library.dropUnknownDetail', '未识别 {{count}} 项：{{detail}}', {
+    count: entries.length,
+    detail: detailText,
+  });
+}
+
+export function dropDuplicateSummary(tr: DropTrFn, entries: DropUnknownEntry[]): string {
+  const details = entries
+    .slice(0, 3)
+    .map((e) => e.name || e.path.replace(/.*[\\/]/, ''));
+  const extra = entries.length - details.length;
+  const detailText =
+    extra > 0
+      ? `${details.join('、')}${tr('library.dropReason.more', ' 等')}`
+      : details.join('、');
+  return tr('library.dropDuplicateDetail', '已在转换队列中，跳过 {{count}} 项：{{detail}}', {
     count: entries.length,
     detail: detailText,
   });

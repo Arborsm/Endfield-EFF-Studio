@@ -281,6 +281,7 @@
     "dropStaged": "已将 {{count}} 个 EFMI 模组加入转换队列",
     "dropUnknown": "拖入的内容无法识别",
     "dropUnknownDetail": "未识别 {{count}} 项：{{detail}}",
+    "dropDuplicateDetail": "已在转换队列中，跳过 {{count}} 项：{{detail}}",
     "dropReason": {
       "notModDir": "目录中没有可识别的模组内容",
       "unsupportedFiletype": "不支持的文件类型",
@@ -288,6 +289,7 @@
       "missing": "路径不存在",
       "error": "处理出错",
       "generic": "无法识别的内容",
+      "alreadyQueued": "已在转换队列中",
       "more": " 等"
     },
     "efmiBatch": "批量转换 EFMI",

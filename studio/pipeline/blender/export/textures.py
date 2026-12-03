@@ -27,6 +27,7 @@ _TEXCONV_SEARCHED = False
 _TRANSCODED_CACHE: dict[tuple[str, str], str] = {}
 _TRANSCODED_REPORT: list[dict[str, str]] = []
 _EMISSIVE_NONBLACK_CACHE: dict[str, bool] = {}
+_CUTOUT_BAKE_CACHE: dict[tuple[Any, ...], Path] = {}
 
 _SRGB_DXGI_FORMATS = frozenset({29, 72, 75, 78, 91, 99})
 _SRGB_SLOTS = frozenset({
@@ -388,6 +389,237 @@ def bake_ttl_diffuse(
         finally:
             tmp.unlink(missing_ok=True)
     return target
+
+
+def _safe_float_prop(material: Any, key: str, default: float = 0.0) -> float:
+    raw = material.get(key)
+    if raw is None or raw == '':
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def material_supports_pixel_cutout(material: Any) -> bool:
+    """Return True when ``material`` can execute pixel-level ``_EnableAlphaTest``.
+
+    Endfield's ``HGRP/CharacterNPR`` cloth/hair shaders support native GPU
+    alpha-test via ``_BaseMap.a`` + ``_EnableAlphaTest=1`` + ``_ALPHATEST_ON=1``.
+    Skin/face/stocking materials repurpose ``_BaseMap.a`` for shading masks
+    (``maskCoverage`` / stocking power / eye scattering) and must fall back to
+    geometry-level cutout culling instead.
+    """
+    if material is None:
+        return False
+    if 'eiem_float._EnableAlphaTest' not in material:
+        return False
+    if not _has_tex_slot(material, '_BaseMap'):
+        return False
+    if (
+        'eiem_float._SkinRimOff' in material
+        or _has_tex_slot(material, '_SDFMask')
+        or _has_tex_slot(material, '_EmotionMap')
+    ):
+        return False
+    if (
+        _safe_float_prop(material, 'eiem_float._SilkStockings', 0.0) != 0.0
+        or _safe_float_prop(material, 'eiem_float._Pantyhose', 0.0) != 0.0
+    ):
+        return False
+    return True
+
+
+def resolve_material_base_texture_path(
+    material: Any,
+    official_eff_root: Path | None = None,
+) -> Path | None:
+    """Resolve ``material['eiem_texture._BaseMap']`` to a readable image file."""
+    if material is None:
+        return None
+    raw = str(material.get('eiem_texture._BaseMap', '') or '').strip()
+    if not raw:
+        return None
+    direct = Path(raw)
+    if direct.is_file():
+        return direct.resolve()
+    if official_eff_root is not None:
+        rel_cand = (official_eff_root / raw).resolve()
+        if rel_cand.is_file():
+            return rel_cand
+        # Official EFFMAT references look like `TextureT_actor_liino_cloth_01_D_13`
+        # -> `textures/T_actor_liino_cloth_01_D.png`.
+        token = raw
+        if token.startswith('Texture'):
+            token = token[len('Texture'):]
+        parts = token.rsplit('_', 1)
+        stem_guess = parts[0] if len(parts) == 2 and parts[1].isdigit() else token
+        tex_dir = official_eff_root / 'textures'
+        if tex_dir.is_dir():
+            target_cf = (stem_guess + '.png').casefold()
+            for cand in tex_dir.iterdir():
+                if cand.is_file() and cand.name.casefold() == target_cf:
+                    return cand.resolve()
+    return None
+
+
+def bake_cutout_diffuse(
+    base: str | Path,
+    mask_plane: np.ndarray,
+    cache_dir: Path,
+    *,
+    preserve_base_alpha: bool = False,
+    compress_bc7: bool = True,
+) -> Path:
+    """Bake a cutout mask into ``base``'s alpha channel for pixel-level alpha-test.
+
+    Preserves ``base`` RGB verbatim in its source sRGB/linear color space and
+    writes a content-addressed DDS (BC7 when ``texconv.exe`` is available and
+    ``compress_bc7=True``, else uncompressed RGBA8).  Non-DDS inputs (e.g.
+    official Unity PNGs) are flipped vertically into native D3D11 row order
+    before compositing with ``mask_plane``.
+    """
+    base_path = Path(base).resolve()
+    st = base_path.stat()
+    is_srgb = _dds_is_srgb(base_path) or base_path.suffix.lower() != '.dds'
+    mask_u8 = np.ascontiguousarray(mask_plane, dtype=np.uint8)
+    mask_digest = hashlib.sha1(
+        f'{mask_u8.shape[0]}x{mask_u8.shape[1]}:'.encode('ascii')
+        + mask_u8.tobytes()
+    ).hexdigest()[:16]
+    texconv = _find_texconv() if compress_bc7 else None
+    use_bc7 = texconv is not None
+    cache_key = (
+        str(base_path),
+        int(st.st_mtime_ns),
+        int(st.st_size),
+        mask_digest,
+        bool(preserve_base_alpha),
+        bool(is_srgb),
+        bool(use_bc7),
+        str(Path(cache_dir).resolve()),
+    )
+    cached = _CUTOUT_BAKE_CACHE.get(cache_key)
+    if cached is not None and cached.is_file():
+        return cached
+
+    sig = hashlib.sha256(
+        '|'.join(str(x) for x in cache_key[:-1]).encode('utf-8')
+    ).hexdigest()[:32]
+    cache_dir = Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    target = cache_dir / f'Cutout_{sig}.dds'
+    if target.is_file():
+        _CUTOUT_BAKE_CACHE[cache_key] = target
+        return target
+
+    pixels = _decode_rgba(base_path)
+    if pixels is None or pixels.ndim != 3 or pixels.shape[2] < 4:
+        raise ValueError(f'could not decode cutout diffuse base {base_path}')
+    pixels = pixels.copy()
+    if base_path.suffix.lower() != '.dds':
+        # Official/authored PNGs store top-down rows, whereas D3D11 DDS and
+        # RabbitFX cutout masks store row 0 at v = 0.
+        pixels = pixels[::-1].copy()
+
+    if mask_u8.shape != pixels.shape[:2]:
+        resized = _resize_plane_bilinear(
+            mask_u8.astype(np.float32), pixels.shape[0], pixels.shape[1]
+        )
+        mask_aligned = np.rint(np.clip(resized, 0.0, 255.0)).astype(np.uint8)
+    else:
+        mask_aligned = mask_u8
+
+    if preserve_base_alpha:
+        pixels[..., 3] = (
+            (pixels[..., 3].astype(np.uint16) * mask_aligned.astype(np.uint16))
+            // 255
+        ).astype(np.uint8)
+    else:
+        pixels[..., 3] = mask_aligned
+
+    raw_payload = rgba8_unorm_dds(pixels, srgb=is_srgb)
+    final_bytes = raw_payload
+    if use_bc7 and texconv is not None:
+        target_fmt = 'BC7_UNORM_SRGB' if is_srgb else 'BC7_UNORM'
+        with tempfile.TemporaryDirectory(prefix='eff_cut_bc7_') as tmp:
+            tmp_dir = Path(tmp)
+            src_raw = tmp_dir / 'src.dds'
+            out_sub = tmp_dir / 'out'
+            out_sub.mkdir()
+            src_raw.write_bytes(raw_payload)
+            cmd = [
+                str(texconv),
+                '-f',
+                target_fmt,
+                '-bc',
+                'q',
+                '-dx10',
+                '-m',
+                '1',
+                '-y',
+                '-nologo',
+                '-o',
+                str(out_sub),
+                str(src_raw),
+            ]
+            cp = subprocess.run(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            )
+            produced = out_sub / 'src.dds'
+            if cp.returncode == 0 and produced.is_file():
+                final_bytes = produced.read_bytes()
+
+    with tempfile.NamedTemporaryFile(dir=cache_dir, delete=False) as stream:
+        tmp_path = Path(stream.name)
+    try:
+        tmp_path.write_bytes(final_bytes)
+        tmp_path.replace(target)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    _CUTOUT_BAKE_CACHE[cache_key] = target
+    return target
+
+
+def activate_material_alpha_cutout(
+    material: Any,
+    baked_base_path: str | Path,
+    *,
+    addon: Any = None,
+) -> None:
+    """Bind ``baked_base_path`` to ``_BaseMap`` and activate GPU alpha-test."""
+    base_str = str(baked_base_path)
+    material['eiem_texture._BaseMap'] = base_str
+    if _dds_is_srgb(Path(base_str)):
+        material['eiem_linear._BaseMap'] = 'false'
+
+    is_transparent = _safe_float_prop(material, 'eiem_float._SurfaceType', 0.0) != 0.0
+    already_cutout = (
+        _safe_float_prop(material, 'eiem_float._EnableAlphaTest', 0.0) != 0.0
+    )
+
+    switched = False
+    if addon is not None and not is_transparent:
+        try:
+            addon.material_editor.features.set_switch(
+                material, '_EnableAlphaTest', True
+            )
+            switched = True
+        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+            switched = False
+
+    if not switched:
+        material['eiem_float._EnableAlphaTest'] = '1'
+        material['eiem_keyword._ALPHATEST_ON'] = '1'
+
+    if is_transparent:
+        if 'eiem_float._AlphaClipThreshold' not in material:
+            material['eiem_float._AlphaClipThreshold'] = '0.1'
+    else:
+        if not already_cutout:
+            material['eiem_float._AlphaClipThreshold'] = '0.5'
+        material['eiem_render_queue'] = '2450'
+        material['eiem_tag.RenderType'] = 'Opaque'
 
 
 def ensure_eff_supported_texture(

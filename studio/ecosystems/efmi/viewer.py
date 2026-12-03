@@ -171,7 +171,7 @@ def describe_efmi_for_viewer(ctx: Any, mod_dir: Path) -> dict[str, Any]:
     official_dir = _find_official_source_dir(ctx, det_char or '', actor)
     ini_stat = parsed.ini_path.stat()
     digest = hashlib.md5(
-        f'efmi-v3|{src}|{ini_stat.st_size}|{int(ini_stat.st_mtime)}|{official_dir or ""}'.encode('utf-8'),
+        f'efmi-v4|{src}|{ini_stat.st_size}|{int(ini_stat.st_mtime)}|{official_dir or ""}'.encode('utf-8'),
         usedforsecurity=False,
     ).hexdigest()[:16]
     cache_root = (ctx.data_root / 'work' / 'viewer-cache' / 'efmi').resolve()

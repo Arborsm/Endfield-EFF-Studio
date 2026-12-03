@@ -61,8 +61,10 @@ class SessionQueue:
             'currentJobId': self._current_job.id if self._current_job else None,
         })
 
-    def add(self, entries: list[dict]) -> list[dict]:
+    def add_detailed(self, entries: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Add entries and report active duplicates separately from unrecognized input."""
         added = []
+        duplicates = []
         with self._lock:
             seen_active = {
                 _norm_mod_key(i['modDir'])
@@ -72,6 +74,12 @@ class SessionQueue:
             for entry in entries:
                 mod_key = _norm_mod_key(str(entry.get('modDir') or ''))
                 if mod_key in seen_active:
+                    mod_dir = str(entry.get('modDir') or '')
+                    duplicates.append({
+                        'path': mod_dir,
+                        'name': str(entry.get('name') or Path(mod_dir).name),
+                        'reason': 'already_queued',
+                    })
                     continue
                 seen_active.add(mod_key)
                 item = dict(entry)
@@ -84,6 +92,10 @@ class SessionQueue:
                 added.append(dict(item))
         if added:
             self._changed()
+        return added, duplicates
+
+    def add(self, entries: list[dict]) -> list[dict]:
+        added, _duplicates = self.add_detailed(entries)
         return added
 
     def _staged_root_for(self, mod_dir_raw: str) -> Path | None:
@@ -391,8 +403,13 @@ def register(registry: dict) -> None:
             else:
                 unknown.append({'path': str(src), 'name': src.name, 'reason': reason or 'not_mod_dir'})
             notify(src, index, 'done')
-        added = queue_for(ctx).add(entries) if entries else []
-        return {'added': added, 'effPaths': eff_paths, 'unknown': unknown}
+        added, duplicates = queue_for(ctx).add_detailed(entries) if entries else ([], [])
+        return {
+            'added': added,
+            'effPaths': eff_paths,
+            'unknown': unknown,
+            'duplicates': duplicates,
+        }
 
     def queue_update(ctx: ServerContext, params):
         if not isinstance(params, dict):

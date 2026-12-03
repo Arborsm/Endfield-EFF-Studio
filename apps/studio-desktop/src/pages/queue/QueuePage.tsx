@@ -41,6 +41,7 @@ import {
   type PillTone,
 } from '../../components/StudioPrimitives';
 import {
+  dropDuplicateSummary,
   dropUnknownSummary,
   type DropTrFn,
   type DropUnknownEntry,
@@ -226,6 +227,7 @@ export function QueuePage({
       added: [] as QueueItemRecord[],
       effPaths: [] as string[],
       unknown: [] as DropUnknownEntry[],
+      duplicates: [] as DropUnknownEntry[],
     }));
     if (res.effPaths?.length) {
       await call('library.drop', { paths: res.effPaths }).catch(() => undefined);
@@ -235,6 +237,9 @@ export function QueuePage({
       parts.push(
         t('library.batchAdded', '已入队 {{count}} 个模组', { count: res.added.length }),
       );
+    }
+    if (res.duplicates?.length) {
+      parts.push(dropDuplicateSummary(t as DropTrFn, res.duplicates));
     }
     if (res.effPaths?.length) {
       parts.push(

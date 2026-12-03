@@ -46,6 +46,7 @@ from studio.pipeline.blender.export.cutouts import extract_object_triangle_uvs  
 from studio.pipeline.blender.export.cutouts import load_cutout_plane_from_resource  # noqa: E402
 from studio.pipeline.blender.export.cutouts import parse_object_cutout_refs  # noqa: E402
 from studio.pipeline.blender.export.cutouts import partition_cutout_states  # noqa: E402
+from studio.pipeline.blender.export.cutouts import partition_pixel_cutout_states  # noqa: E402
 from studio.pipeline.blender.export.materials import material_slot_for_object  # noqa: E402
 from studio.pipeline.blender.export.materials import should_neutralize_inherited_hair_brow_mask  # noqa: E402
 from studio.pipeline.blender.export.materials import transfer_author_channels  # noqa: E402
@@ -54,11 +55,15 @@ from studio.pipeline.blender.export.switches import create_efmi_switch_collectio
 from studio.pipeline.blender.export.switches import object_switch_membership  # noqa: E402
 from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT  # noqa: E402
 from studio.pipeline.blender.export.textures import _dds_is_srgb  # noqa: E402
+from studio.pipeline.blender.export.textures import activate_material_alpha_cutout  # noqa: E402
 from studio.pipeline.blender.export.textures import activate_material_emission  # noqa: E402
+from studio.pipeline.blender.export.textures import bake_cutout_diffuse  # noqa: E402
 from studio.pipeline.blender.export.textures import bake_ttl_diffuse  # noqa: E402
 from studio.pipeline.blender.export.textures import emissive_texture_is_nonblack  # noqa: E402
 from studio.pipeline.blender.export.textures import ensure_eff_supported_texture  # noqa: E402
+from studio.pipeline.blender.export.textures import material_supports_pixel_cutout  # noqa: E402
 from studio.pipeline.blender.export.textures import material_texture_overrides  # noqa: E402
+from studio.pipeline.blender.export.textures import resolve_material_base_texture_path  # noqa: E402
 from studio.pipeline.blender.export.textures import resolve_material_slot_for_kind  # noqa: E402
 from studio.pipeline.blender.export.transfer import collect_hidden_targets  # noqa: E402
 from studio.pipeline.blender.export.transfer import expand_renderer_material_passes  # noqa: E402
@@ -1223,152 +1228,6 @@ def main(argv: list[str] | None = None) -> int:
             ],
         })
 
-    # Dynamic UV Cutout Mask Stage (`#5`, `#11a`, `#11b`): sample `ps-t61` /
-    # `ps-t116` `FXMap` / `Cutout` masks in DirectX UV space and emit per-state
-    # compacted mesh variants with occluded faces culled.
-    cutout_plane_cache: dict[str, np.ndarray | None] = {}
-    cutout_reports: list[dict[str, Any]] = []
-    if bound:
-        cutout_domains = switch_domains if use_efmi_switches else {}
-        cutout_float_domains = float_switch_domains if use_efmi_switches else {}
-        next_bound: list[Any] = []
-        for obj in list(bound):
-            cutout_refs = parse_object_cutout_refs(obj)
-            if not cutout_refs:
-                next_bound.append(obj)
-                continue
-            tri_uv = extract_object_triangle_uvs(obj)
-            if tri_uv is None:
-                next_bound.append(obj)
-                continue
-            draw_boxes = (
-                [_assignment_to_box(switchable.get(obj.name))]
-                if use_efmi_switches and obj.name in switchable
-                else [{}]
-            )
-            groups = partition_cutout_states(
-                draw_boxes,
-                cutout_refs,
-                tri_uv,
-                lambda rname: load_cutout_plane_from_resource(
-                    rname, efmi_resources, mod_root, cutout_plane_cache
-                ),
-                cutout_domains,
-                defaults=efmi_defaults,
-                dynamic=dynamic_variables,
-                toggle_aliases=toggle_aliases,
-                persist_variables=persist_variables,
-                float_switch_domains=cutout_float_domains,
-            )
-            if not groups:
-                # 100% of triangles culled in every reachable state.
-                switchable.pop(obj.name, None)
-                bindings = [
-                    row for row in bindings if row['efmi_object'] != obj.name
-                ]
-                cutout_reports.append({
-                    'source_object': obj.name,
-                    'all_culled': True,
-                    'variants': [],
-                })
-                for col in list(obj.users_collection):
-                    col.objects.unlink(obj)
-                continue
-
-            if (
-                len(groups) == 1
-                and groups[0][1] is None
-                and groups[0][0] == draw_boxes
-            ):
-                next_bound.append(obj)
-                continue
-
-            src_binding = next(
-                (row for row in bindings if row['efmi_object'] == obj.name),
-                None,
-            )
-            bindings = [
-                row for row in bindings if row['efmi_object'] != obj.name
-            ]
-            old_obj_name = obj.name
-            switchable.pop(old_obj_name, None)
-
-            flat_variants: list[tuple[Box, np.ndarray | None, list[str]]] = [
-                (box, keep_mask, res_names)
-                for boxes, keep_mask, res_names in groups
-                for box in boxes
-            ]
-            created_variants: list[dict[str, Any]] = []
-            reused_source = False
-            for v_idx, (box, keep_mask, res_names) in enumerate(flat_variants):
-                v_name = (
-                    old_obj_name
-                    if v_idx == 0
-                    else f'{old_obj_name[:46]}__cut{v_idx}'
-                )
-                if keep_mask is not None:
-                    if v_idx == 0:
-                        obj.name = (old_obj_name[:48] + '__unculled_src')[:60]
-                    variant_obj = build_culled_blender_object(
-                        bpy, obj, keep_mask, v_name
-                    )
-                elif v_idx == 0:
-                    variant_obj = obj
-                    reused_source = True
-                else:
-                    variant_obj = obj.copy()
-                    variant_obj.data = obj.data.copy()
-                    variant_obj.name = v_name[:60]
-                    link_col = (
-                        obj.users_collection[0]
-                        if obj.users_collection
-                        else bpy.context.scene.collection
-                    )
-                    link_col.objects.link(variant_obj)
-                    variant_obj.hide_render = False
-                    try:
-                        variant_obj.hide_set(False)
-                    except RuntimeError:
-                        pass
-
-                if use_efmi_switches and box:
-                    switchable[variant_obj.name] = _box_to_assignment(box)
-                next_bound.append(variant_obj)
-                if src_binding is not None:
-                    new_row = dict(src_binding)
-                    new_row.update(
-                        efmi_object=variant_obj.name,
-                        vertices=len(variant_obj.data.vertices),
-                        triangles=len(variant_obj.data.polygons),
-                        cutout_resources=list(res_names),
-                    )
-                    bindings.append(new_row)
-                created_variants.append({
-                    'object': variant_obj.name,
-                    'triangles': len(variant_obj.data.polygons),
-                    'source_triangles': len(tri_uv),
-                    'resources': list(res_names),
-                    'conditions': {k: list(v) for k, v in sorted(box.items())},
-                })
-            if not reused_source:
-                for col in list(obj.users_collection):
-                    col.objects.unlink(obj)
-                for key in list(obj.keys()):
-                    if key.startswith(('eiem_', 'efmi_')):
-                        del obj[key]
-            cutout_reports.append({
-                'source_object': old_obj_name,
-                'all_culled': False,
-                'variants': created_variants,
-            })
-        bound = next_bound
-        if cutout_reports:
-            print(
-                'EFMI_CUTOUT_VARIANTS',
-                len(cutout_reports),
-                sum(len(r['variants']) for r in cutout_reports),
-            )
-
     def efmi_resource_raw_path(resource_name: str) -> Path | None:
         info = efmi_resources.get(resource_name)
         if info is None:
@@ -1684,6 +1543,374 @@ def main(argv: list[str] | None = None) -> int:
                 if var
             }),
         )
+
+    # Dynamic UV Cutout Mask Stage (runs AFTER color variants so every object
+    # has its final `_BaseMap` and donor material):
+    # - Uses native Unity/D3D11 UV0 (matching EFFMESH & RabbitFX HLSL).
+    # - Prefers native GPU pixel-level alpha-test (`_EnableAlphaTest=1` +
+    #   `_ALPHATEST_ON=1` + baked `_BaseMap.a`) on compatible CharacterNPR
+    #   cloth/hair materials, preserving intact mesh geometry and 4K/8K edges.
+    # - Falls back to geometry-level triangle culling on skin/face/stocking or
+    #   non-alpha-test shaders where `_BaseMap.a` carries shading data.
+    # - Skips meshes whose UVs never overlap any masked pixel (zero-overhead
+    #   no-op) and drops 100%-masked switch states completely.
+    cutout_plane_cache: dict[str, np.ndarray | None] = {}
+    cutout_sat_cache: dict[tuple[int, int], np.ndarray] = {}
+    cutout_mat_cache: dict[tuple[str, str], Any] = {}
+    cutout_reports: list[dict[str, Any]] = []
+    cutout_cache_dir = (out.parent / '.eff_cutout_cache').resolve()
+    official_eff_root = (
+        Path(str(slot_map['source_package'])).resolve()
+        if slot_map.get('source_package')
+        else None
+    )
+    if bound:
+        cutout_domains = switch_domains if use_efmi_switches else {}
+        cutout_float_domains = float_switch_domains if use_efmi_switches else {}
+        next_bound: list[Any] = []
+        for obj in list(bound):
+            cutout_refs = parse_object_cutout_refs(obj)
+            if not cutout_refs:
+                next_bound.append(obj)
+                continue
+            tri_uv = extract_object_triangle_uvs(obj)
+            if tri_uv is None:
+                next_bound.append(obj)
+                continue
+
+            draw_boxes = (
+                [_assignment_to_box(switchable.get(obj.name))]
+                if use_efmi_switches and obj.name in switchable
+                else [{}]
+            )
+            colour_conds = json_prop(obj, 'efmi_colour_conditions_json', {})
+            has_colour_conds = isinstance(colour_conds, dict) and bool(
+                colour_conds
+            )
+            if use_efmi_switches and has_colour_conds:
+                colour_box: Box = {}
+                for c_var, c_vals in colour_conds.items():
+                    vals = (
+                        tuple(int(v) for v in c_vals)
+                        if isinstance(c_vals, (list, tuple))
+                        else (int(c_vals),)
+                    )
+                    colour_box[str(c_var)] = vals
+                draw_boxes = and_condition_boxes(
+                    draw_boxes, [colour_box], cutout_domains
+                )
+                if not draw_boxes:
+                    next_bound.append(obj)
+                    continue
+
+            cid = int(obj['efmi_component'])
+            material_slot = material_slot_for_object(obj, components[cid])
+            active_mat = (
+                obj.data.materials[material_slot]
+                if material_slot < len(obj.data.materials)
+                else None
+            )
+            base_tex_path = (
+                resolve_material_base_texture_path(
+                    active_mat, official_eff_root
+                )
+                if material_supports_pixel_cutout(active_mat)
+                else None
+            )
+            use_pixel_cutout = (
+                active_mat is not None and base_tex_path is not None
+            )
+
+            if use_pixel_cutout:
+                assert active_mat is not None and base_tex_path is not None
+                pixel_groups = partition_pixel_cutout_states(
+                    draw_boxes,
+                    cutout_refs,
+                    tri_uv,
+                    lambda rname: load_cutout_plane_from_resource(
+                        rname, efmi_resources, mod_root, cutout_plane_cache
+                    ),
+                    cutout_domains,
+                    defaults=efmi_defaults,
+                    dynamic=dynamic_variables,
+                    toggle_aliases=toggle_aliases,
+                    persist_variables=persist_variables,
+                    float_switch_domains=cutout_float_domains,
+                    sat_cache=cutout_sat_cache,
+                )
+                if not pixel_groups:
+                    switchable.pop(obj.name, None)
+                    bindings = [
+                        row for row in bindings if row['efmi_object'] != obj.name
+                    ]
+                    cutout_reports.append({
+                        'source_object': obj.name,
+                        'mode': 'pixel_alpha_test',
+                        'all_culled': True,
+                        'variants': [],
+                    })
+                    for col in list(obj.users_collection):
+                        col.objects.unlink(obj)
+                    continue
+
+                if (
+                    len(pixel_groups) == 1
+                    and pixel_groups[0][1] == ''
+                    and pixel_groups[0][0] == draw_boxes
+                ):
+                    next_bound.append(obj)
+                    continue
+
+                preserve_alpha = (
+                    str(
+                        active_mat.get('eiem_float._EnableAlphaTest', '0')
+                    ).strip()
+                    not in ('', '0', '0.0', 'false', 'False')
+                    or str(
+                        active_mat.get('eiem_float._SurfaceType', '0')
+                    ).strip()
+                    not in ('', '0', '0.0', 'false', 'False')
+                )
+                src_binding = next(
+                    (row for row in bindings if row['efmi_object'] == obj.name),
+                    None,
+                )
+                bindings = [
+                    row for row in bindings if row['efmi_object'] != obj.name
+                ]
+                old_obj_name = obj.name
+                flat_pixel: list[tuple[Box, str]] = [
+                    (box, res_name)
+                    for boxes, res_name in pixel_groups
+                    for box in boxes
+                ]
+                narrowed_domain = not (
+                    len(flat_pixel) == 1 and flat_pixel[0][0] == draw_boxes
+                )
+                if narrowed_domain:
+                    switchable.pop(old_obj_name, None)
+
+                created_variants: list[dict[str, Any]] = []
+                for v_idx, (box, res_name) in enumerate(flat_pixel):
+                    if v_idx == 0:
+                        variant_obj = obj
+                    else:
+                        variant_obj = obj.copy()
+                        variant_obj.data = obj.data.copy()
+                        variant_obj.name = f'{old_obj_name[:46]}__cut{v_idx}'[:60]
+                        link_col = (
+                            obj.users_collection[0]
+                            if obj.users_collection
+                            else bpy.context.scene.collection
+                        )
+                        link_col.objects.link(variant_obj)
+                        variant_obj.hide_render = False
+                        try:
+                            variant_obj.hide_set(False)
+                        except RuntimeError:
+                            pass
+
+                    baked_path_str = ''
+                    if res_name:
+                        plane = load_cutout_plane_from_resource(
+                            res_name,
+                            efmi_resources,
+                            mod_root,
+                            cutout_plane_cache,
+                        )
+                        if plane is not None:
+                            baked_dds = bake_cutout_diffuse(
+                                base_tex_path,
+                                plane,
+                                cutout_cache_dir,
+                                preserve_base_alpha=preserve_alpha,
+                            )
+                            baked_path_str = str(baked_dds)
+                            mat_key = (active_mat.name, baked_path_str)
+                            cut_mat = cutout_mat_cache.get(mat_key)
+                            if cut_mat is None:
+                                cut_mat = active_mat.copy()
+                                cut_mat.name = (
+                                    active_mat.name[:48] + '_CUTOUT'
+                                )[:60]
+                                activate_material_alpha_cutout(
+                                    cut_mat, baked_dds, addon=addon
+                                )
+                                cutout_mat_cache[mat_key] = cut_mat
+                            variant_obj.data.materials[material_slot] = cut_mat
+                            variant_obj['efmi_cutout_applied'] = True
+
+                    if narrowed_domain and use_efmi_switches:
+                        if 'efmi_colour_conditions_json' in variant_obj:
+                            del variant_obj['efmi_colour_conditions_json']
+                        if box:
+                            switchable[variant_obj.name] = _box_to_assignment(
+                                box
+                            )
+                    next_bound.append(variant_obj)
+                    if src_binding is not None:
+                        new_row = dict(src_binding)
+                        new_row.update(
+                            efmi_object=variant_obj.name,
+                            vertices=len(variant_obj.data.vertices),
+                            triangles=len(variant_obj.data.polygons),
+                            cutout_mode='pixel_alpha_test',
+                            cutout_resources=[res_name] if res_name else [],
+                            materials=[
+                                s.material.name if s.material else None
+                                for s in variant_obj.material_slots
+                            ],
+                        )
+                        bindings.append(new_row)
+                    created_variants.append({
+                        'object': variant_obj.name,
+                        'mode': 'pixel_alpha_test',
+                        'triangles': len(variant_obj.data.polygons),
+                        'source_triangles': len(tri_uv),
+                        'resources': [res_name] if res_name else [],
+                        'baked_diffuse': baked_path_str,
+                        'conditions': {
+                            k: list(v) for k, v in sorted(box.items())
+                        },
+                    })
+                cutout_reports.append({
+                    'source_object': old_obj_name,
+                    'mode': 'pixel_alpha_test',
+                    'all_culled': False,
+                    'variants': created_variants,
+                })
+                continue
+
+            # Geometry-level fallback for skin/face/stocking or non-alpha-test
+            # materials whose `_BaseMap.a` cannot be repurposed for clipping.
+            groups = partition_cutout_states(
+                draw_boxes,
+                cutout_refs,
+                tri_uv,
+                lambda rname: load_cutout_plane_from_resource(
+                    rname, efmi_resources, mod_root, cutout_plane_cache
+                ),
+                cutout_domains,
+                defaults=efmi_defaults,
+                dynamic=dynamic_variables,
+                toggle_aliases=toggle_aliases,
+                persist_variables=persist_variables,
+                float_switch_domains=cutout_float_domains,
+            )
+            if not groups:
+                switchable.pop(obj.name, None)
+                bindings = [
+                    row for row in bindings if row['efmi_object'] != obj.name
+                ]
+                cutout_reports.append({
+                    'source_object': obj.name,
+                    'mode': 'geometry_cull',
+                    'all_culled': True,
+                    'variants': [],
+                })
+                for col in list(obj.users_collection):
+                    col.objects.unlink(obj)
+                continue
+
+            if (
+                len(groups) == 1
+                and groups[0][1] is None
+                and groups[0][0] == draw_boxes
+            ):
+                next_bound.append(obj)
+                continue
+
+            src_binding = next(
+                (row for row in bindings if row['efmi_object'] == obj.name),
+                None,
+            )
+            bindings = [
+                row for row in bindings if row['efmi_object'] != obj.name
+            ]
+            old_obj_name = obj.name
+            switchable.pop(old_obj_name, None)
+
+            flat_variants: list[tuple[Box, np.ndarray | None, list[str]]] = [
+                (box, keep_mask, res_names)
+                for boxes, keep_mask, res_names in groups
+                for box in boxes
+            ]
+            created_variants = []
+            reused_source = False
+            for v_idx, (box, keep_mask, res_names) in enumerate(flat_variants):
+                v_name = (
+                    old_obj_name
+                    if v_idx == 0
+                    else f'{old_obj_name[:46]}__cut{v_idx}'
+                )
+                if keep_mask is not None:
+                    if v_idx == 0:
+                        obj.name = (old_obj_name[:48] + '__unculled_src')[:60]
+                    variant_obj = build_culled_blender_object(
+                        bpy, obj, keep_mask, v_name
+                    )
+                elif v_idx == 0:
+                    variant_obj = obj
+                    reused_source = True
+                else:
+                    variant_obj = obj.copy()
+                    variant_obj.data = obj.data.copy()
+                    variant_obj.name = v_name[:60]
+                    link_col = (
+                        obj.users_collection[0]
+                        if obj.users_collection
+                        else bpy.context.scene.collection
+                    )
+                    link_col.objects.link(variant_obj)
+                    variant_obj.hide_render = False
+                    try:
+                        variant_obj.hide_set(False)
+                    except RuntimeError:
+                        pass
+
+                if use_efmi_switches:
+                    if 'efmi_colour_conditions_json' in variant_obj:
+                        del variant_obj['efmi_colour_conditions_json']
+                    if box:
+                        switchable[variant_obj.name] = _box_to_assignment(box)
+                next_bound.append(variant_obj)
+                if src_binding is not None:
+                    new_row = dict(src_binding)
+                    new_row.update(
+                        efmi_object=variant_obj.name,
+                        vertices=len(variant_obj.data.vertices),
+                        triangles=len(variant_obj.data.polygons),
+                        cutout_mode='geometry_cull',
+                        cutout_resources=list(res_names),
+                    )
+                    bindings.append(new_row)
+                created_variants.append({
+                    'object': variant_obj.name,
+                    'mode': 'geometry_cull',
+                    'triangles': len(variant_obj.data.polygons),
+                    'source_triangles': len(tri_uv),
+                    'resources': list(res_names),
+                    'conditions': {k: list(v) for k, v in sorted(box.items())},
+                })
+            if not reused_source:
+                for col in list(obj.users_collection):
+                    col.objects.unlink(obj)
+                for key in list(obj.keys()):
+                    if key.startswith(('eiem_', 'efmi_')):
+                        del obj[key]
+            cutout_reports.append({
+                'source_object': old_obj_name,
+                'mode': 'geometry_cull',
+                'all_culled': False,
+                'variants': created_variants,
+            })
+        bound = next_bound
+        if cutout_reports:
+            print(
+                'EFMI_CUTOUT_VARIANTS',
+                len(cutout_reports),
+                sum(len(r['variants']) for r in cutout_reports),
+            )
 
     # Remove malformed metadata from any unbound EFMI leftovers attached to rig.
     bound_set = set(bound)

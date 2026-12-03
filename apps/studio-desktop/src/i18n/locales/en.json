@@ -281,6 +281,7 @@
     "dropStaged": "queued {{count}} EFMI mod(s) for conversion",
     "dropUnknown": "nothing recognized in dropped items",
     "dropUnknownDetail": "{{count}} unrecognized: {{detail}}",
+    "dropDuplicateDetail": "already in the conversion queue, skipped {{count}} item(s): {{detail}}",
     "dropReason": {
       "notModDir": "no recognizable mod content in folder",
       "unsupportedFiletype": "unsupported file type",
@@ -288,6 +289,7 @@
       "missing": "path does not exist",
       "error": "processing error",
       "generic": "unrecognized content",
+      "alreadyQueued": "already in the conversion queue",
       "more": " and more"
     },
     "efmiBatch": "Convert all EFMI",

@@ -23,9 +23,11 @@ from studio.pipeline.blender.export.conditions import eval_scalar_expression
 from studio.pipeline.blender.export.conditions import switch_condition_alternatives
 from studio.pipeline.blender.export.cutouts import build_culled_blender_object
 from studio.pipeline.blender.export.cutouts import compute_kept_triangle_mask
+from studio.pipeline.blender.export.cutouts import cutout_mask_touches_mesh
 from studio.pipeline.blender.export.cutouts import extract_cutout_plane
 from studio.pipeline.blender.export.cutouts import parse_object_cutout_refs
 from studio.pipeline.blender.export.cutouts import partition_cutout_states
+from studio.pipeline.blender.export.cutouts import partition_pixel_cutout_states
 from studio.pipeline.blender.export.entry import _normalize_color_binding_arms
 from studio.pipeline.blender.export.entry import _refine_state_partition
 from studio.pipeline.blender.export.entry import apply_material_slot_overrides
@@ -37,9 +39,12 @@ from studio.pipeline.blender.export.switches import _infer_mesh_switch_label
 from studio.pipeline.blender.export.switches import object_switch_membership
 from studio.pipeline.blender.export.textures import _decode_rgba
 from studio.pipeline.blender.export.textures import _texture_dimensions
+from studio.pipeline.blender.export.textures import activate_material_alpha_cutout
 from studio.pipeline.blender.export.textures import activate_material_emission
+from studio.pipeline.blender.export.textures import bake_cutout_diffuse
 from studio.pipeline.blender.export.textures import bake_ttl_diffuse
 from studio.pipeline.blender.export.textures import emissive_texture_is_nonblack
+from studio.pipeline.blender.export.textures import material_supports_pixel_cutout
 from studio.pipeline.blender.export.textures import material_texture_overrides
 from studio.pipeline.blender.export.textures import resolve_material_slot_for_kind
 from studio.pipeline.blender.export.transfer import collect_hidden_targets
@@ -51,6 +56,7 @@ from studio.pipeline.blender.reconstruct import extract_float_key_swaps
 from studio.pipeline.blender.reconstruct import extract_persist_variables
 from studio.pipeline.blender.reconstruct import genuine_component_texture_refs
 from studio.pipeline.blender.reconstruct import load_draw_buffers_safe
+from studio.pipeline.efmi.buffers import decode_texcoords
 from studio.pipeline.efmi.linear_dds import rgba8_unorm_dds
 from studio.pipeline.efmi.model import IniSection
 from studio.pipeline.efmi.model import ResourceDef
@@ -224,22 +230,172 @@ class DynamicUvCutoutTests(unittest.TestCase):
         plane_gray = extract_cutout_plane(gray_rgba)
         self.assertTrue(np.array_equal(plane_gray, gray_rgba[..., 0]))
 
-    def test_compute_kept_triangle_mask_uses_directx_v_flip(self) -> None:
-        # Top half of DirectX texture (py = 0..3, v_dx in [0, 0.5), i.e.
-        # Blender v_bl in (0.5, 1.0]) is discarded (0); bottom half is kept (255).
+    def test_decode_texcoords_preserves_native_unity_d3d11_uv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vb1 = Path(tmp) / 'vb1.buf'
+            vb1.write_bytes(struct.pack('<4f', 0.125, 0.25, 0.75, 0.875))
+            uv, extra = decode_texcoords(vb1, 8)
+            self.assertEqual(extra, {})
+            np.testing.assert_allclose(
+                uv, [[0.125, 0.25], [0.75, 0.875]], atol=1e-6
+            )
+
+    def test_compute_kept_triangle_mask_uses_native_d3d11_uv_convention(
+        self,
+    ) -> None:
+        # Rows 0..3 of the DDS cutout plane (native v in [0, 0.5)) are discarded (0);
+        # rows 4..7 (native v in [0.5, 1.0]) are kept (255).
         plane = np.zeros((8, 8), dtype=np.uint8)
         plane[4:, :] = 255
-        tri_uv_blender = np.array(
+        tri_uv_native = np.array(
             [
-                # Triangle 0 at Blender v ~ 0.8 -> v_dx ~ 0.2 (top half -> culled!)
-                [[0.1, 0.8], [0.3, 0.8], [0.2, 0.9]],
-                # Triangle 1 at Blender v ~ 0.2 -> v_dx ~ 0.8 (bottom half -> kept!)
+                # Triangle 0 at native v ~ 0.2 -> rows 0..3 (culled!)
                 [[0.1, 0.2], [0.3, 0.2], [0.2, 0.1]],
+                # Triangle 1 at native v ~ 0.8 -> rows 4..7 (kept!)
+                [[0.1, 0.8], [0.3, 0.8], [0.2, 0.9]],
             ],
             dtype=np.float32,
         )
-        keep = compute_kept_triangle_mask(tri_uv_blender, plane)
-        self.assertEqual(keep.tolist(), [False, True])
+        keep_native = compute_kept_triangle_mask(tri_uv_native, plane)
+        self.assertEqual(keep_native.tolist(), [False, True])
+
+        # Explicit `flip_v=True` handles meshes authored in Blender UV space.
+        keep_blender = compute_kept_triangle_mask(
+            tri_uv_native, plane, flip_v=True
+        )
+        self.assertEqual(keep_blender.tolist(), [True, False])
+
+    def test_cutout_mask_touches_mesh_sat_and_interior_detection(self) -> None:
+        # Top half (rows 0..31, v in [0, 0.5)) fully opaque (like Liino C7 skin);
+        # bottom half (rows 32..63, v in [0.5, 1.0]) has a 2x2 masked cutout hole.
+        plane = np.full((64, 64), 255, dtype=np.uint8)
+        plane[40:42, 20:22] = 0
+        sat_cache: dict[tuple[int, int], np.ndarray] = {}
+
+        skin_tris = np.array(
+            [[[0.05, 0.05], [0.45, 0.05], [0.25, 0.45]]],
+            dtype=np.float32,
+        )
+        self.assertFalse(
+            cutout_mask_touches_mesh(skin_tris, plane, sat_cache=sat_cache)
+        )
+
+        # Large cloth triangle whose vertices and 10 probe points are all opaque
+        # (255), yet strictly encloses the 2x2 hole at (px=20..21, py=40..41).
+        cloth_tri = np.array(
+            [[[0.10, 0.55], [0.90, 0.55], [0.10, 0.95]]],
+            dtype=np.float32,
+        )
+        self.assertTrue(
+            cutout_mask_touches_mesh(cloth_tri, plane, sat_cache=sat_cache)
+        )
+
+    def test_partition_pixel_cutout_states_preserves_geometry_and_drops_all_masked(
+        self,
+    ) -> None:
+        domains = {'$outfit': [0, 1, 2]}
+        # Rows 0..3 opaque (v in [0, 0.5)), rows 4..7 half-masked.
+        partial_mask = np.full((8, 8), 255, dtype=np.uint8)
+        partial_mask[4:, 4:] = 0
+        untouched_mask = np.full((8, 8), 255, dtype=np.uint8)
+        untouched_mask[:4, :] = 0
+        zero_mask = np.zeros((8, 8), dtype=np.uint8)
+
+        # Triangle sits in rows 4..7 spanning both opaque and masked pixels.
+        tri_uv = np.array(
+            [[[0.2, 0.6], [0.8, 0.6], [0.5, 0.9]]],
+            dtype=np.float32,
+        )
+        masks = {
+            'ResPartial': partial_mask,
+            'ResUntouched': untouched_mask,
+            'ResZero': zero_mask,
+        }
+        cutout_refs = [
+            ([], 'ResPartial'),
+            (['$outfit == 1'], 'ResUntouched'),
+            (['$outfit == 2'], 'ResZero'),
+        ]
+        groups = partition_pixel_cutout_states(
+            [{}],
+            cutout_refs,
+            tri_uv,
+            lambda r: masks.get(r),
+            domains,
+        )
+        # State 0 -> pixel cutout (`ResPartial`), state 1 -> untouched (`''`),
+        # state 2 -> 100% masked (dropped completely).
+        self.assertEqual(
+            groups,
+            [
+                ([{'$outfit': (0,)}], 'ResPartial'),
+                ([{'$outfit': (1,)}], ''),
+            ],
+        )
+
+    def test_pixel_cutout_material_support_bake_and_activation(self) -> None:
+        cloth_mat = {
+            'eiem_float._EnableAlphaTest': '0',
+            'eiem_float._SurfaceType': '0',
+            'eiem_float._SilkStockings': '0',
+            'eiem_float._Pantyhose': '0',
+            'eiem_texture._BaseMap': 'base.dds',
+            'eiem_texture._MetallicGlossMap': 'light.dds',
+        }
+        skin_mat = {
+            'eiem_float._EnableAlphaTest': '0',
+            'eiem_float._SkinRimOff': '1',
+            'eiem_texture._BaseMap': 'body.dds',
+        }
+        stocking_mat = dict(cloth_mat, **{'eiem_float._SilkStockings': '1'})
+        self.assertTrue(material_supports_pixel_cutout(cloth_mat))
+        self.assertFalse(material_supports_pixel_cutout(skin_mat))
+        self.assertFalse(material_supports_pixel_cutout(stocking_mat))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_px = np.zeros((4, 4, 4), dtype=np.uint8)
+            base_px[..., 0] = 200
+            base_px[..., 1] = 150
+            base_px[..., 2] = 100
+            base_px[..., 3] = 64  # unrelated alpha on opaque base
+            base_dds = root / 'base.dds'
+            base_dds.write_bytes(rgba8_unorm_dds(base_px, srgb=True))
+
+            mask_plane = np.full((4, 4), 255, dtype=np.uint8)
+            mask_plane[2:, :] = 0
+
+            baked_opaque = bake_cutout_diffuse(
+                base_dds,
+                mask_plane,
+                root / 'cache',
+                preserve_base_alpha=False,
+                compress_bc7=False,
+            )
+            dec_opaque = _decode_rgba(baked_opaque)
+            assert dec_opaque is not None
+            np.testing.assert_array_equal(dec_opaque[..., :3], base_px[..., :3])
+            np.testing.assert_array_equal(dec_opaque[..., 3], mask_plane)
+
+            baked_preserve = bake_cutout_diffuse(
+                base_dds,
+                mask_plane,
+                root / 'cache',
+                preserve_base_alpha=True,
+                compress_bc7=False,
+            )
+            dec_preserve = _decode_rgba(baked_preserve)
+            assert dec_preserve is not None
+            self.assertEqual(int(dec_preserve[0, 0, 3]), 64)
+            self.assertEqual(int(dec_preserve[3, 0, 3]), 0)
+
+            activate_material_alpha_cutout(cloth_mat, baked_opaque)
+            self.assertEqual(cloth_mat['eiem_texture._BaseMap'], str(baked_opaque))
+            self.assertEqual(cloth_mat['eiem_linear._BaseMap'], 'false')
+            self.assertEqual(cloth_mat['eiem_float._EnableAlphaTest'], '1')
+            self.assertEqual(cloth_mat['eiem_keyword._ALPHATEST_ON'], '1')
+            self.assertEqual(cloth_mat['eiem_float._AlphaClipThreshold'], '0.5')
+            self.assertEqual(cloth_mat['eiem_render_queue'], '2450')
 
     def test_partition_cutout_states_last_write_wins_and_drops_fully_culled(
         self,
@@ -247,8 +403,10 @@ class DynamicUvCutoutTests(unittest.TestCase):
         domains = {'$dress': [0, 1, 2]}
         tri_uv = np.array(
             [
-                [[0.2, 0.8], [0.3, 0.8], [0.25, 0.9]],
+                # Triangle 0 at native v ~ 0.2 -> rows 0..3 (masked!)
                 [[0.2, 0.2], [0.3, 0.2], [0.25, 0.1]],
+                # Triangle 1 at native v ~ 0.8 -> rows 4..7 (kept!)
+                [[0.2, 0.8], [0.3, 0.8], [0.25, 0.9]],
             ],
             dtype=np.float32,
         )

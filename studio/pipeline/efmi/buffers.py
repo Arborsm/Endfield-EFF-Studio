@@ -25,11 +25,15 @@ def decode_positions(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray]:
 def decode_texcoords(
     path: Path, stride: int
 ) -> tuple[np.ndarray, dict[int, np.ndarray]]:
-    """Decode an EFMI texcoord buffer (with DirectX V-flip and optional UV2)."""
+    """Decode an EFMI texcoord buffer in native Unity/D3D11 UV space (plus optional UV2).
+
+    Endfield EFMI ``VB1`` streams store native Unity/D3D11 ``TEXCOORD0`` directly
+    (``v = 0`` samples DDS row ``0``, ``v = 1`` samples DDS row ``H - 1``), matching
+    official ``EFFMESH`` (``coordinate='unity-y-up-left-handed'``) and
+    ``EFF_Blender`` ``UV0`` without any V-flip.
+    """
     rows = read_structured(path, stride)
     uv = rows[:, :8].copy().view('<f4').reshape((-1, 2)).astype(np.float32)
-    # EFMI Tools imports DirectX-style UVs into Blender with V flipped.
-    uv[:, 1] = 1.0 - uv[:, 1]
     extra: dict[int, np.ndarray] = {}
     if stride == 12:
         # Verified against official Endfield hair meshes: the four trailing
