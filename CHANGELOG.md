@@ -2,6 +2,11 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
+## [Unreleased]
+
+### 修复
+- **布尔派生变量导致解析/转换崩溃（v1.1.2 回归）**：Si Ink Mist 等对象系统 Mod 使用 `$v101 = ($v086 == 1)` 形式的布尔派生赋值，v1.1.2 引入的 `['expr', ...]` 翻译层 alias 未被轻量开关识别路径（`simple_swapkey_condition`）理解，`int()` 直接崩溃——UI「解析失败」、EFMI→BEM 转换与 EFF 导出 fallback 均受影响。轻量路径现在把简单单变量比较（`($var == N)`）翻译回源变量状态；复合表达式与取反形式返回不可表示而非崩溃。修复后 Si 的 inspect 恢复 25 个开关、角色自动识别恢复为 `jsspsi`（此前崩溃连锁导致误显示为管理员）。
+
 ## [1.1.2] - 2026-12-04
 
 ### 修复

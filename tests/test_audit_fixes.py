@@ -235,6 +235,25 @@ class AuditFixTests(unittest.TestCase):
             [('$outfit', (1,))],
         )
 
+        # Boolean derived-variable expr aliases (Si Ink Mist CommandList023 pattern)
+        expr_aliases = {'$v101': ['expr', '($v086 == 1)']}
+        self.assertEqual(
+            simple_swapkey_condition({'efmi_conditions': '$v101'}, expr_aliases),
+            ('$v086', 1),
+        )
+        self.assertEqual(
+            draw_switch_conditions({'efmi_conditions': '$v101'}, expr_aliases),
+            [('$v086', 1)],
+        )
+        # Compound expressions cannot be represented by the lightweight path -> no crash, no bogus switch
+        compound_aliases = {'$v112': ['expr', '($v090 == 1 && $v088 == 0)']}
+        self.assertIsNone(simple_swapkey_condition({'efmi_conditions': '$v112'}, compound_aliases))
+        # Negated derived variables are not representable either -> no crash
+        self.assertIsNone(simple_swapkey_condition({'efmi_conditions': '!$v101'}, expr_aliases))
+        # != comparisons are not translatable either
+        neq_aliases = {'$v102': ['expr', '($v086 != 1)']}
+        self.assertIsNone(simple_swapkey_condition({'efmi_conditions': '$v102'}, neq_aliases))
+
         # Defense in depth in _is_static_component_wrapper (respecting explicit key_swaps)
         self.assertTrue(_is_static_component_wrapper(r'$\EFMIv1\merged_skeleton_connected', [], {}, {}))
         self.assertFalse(

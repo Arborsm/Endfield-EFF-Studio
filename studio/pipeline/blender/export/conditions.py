@@ -1262,6 +1262,14 @@ def simple_swapkey_condition(
                     value for value in domain if (value in visible) != is_neg
                 )
                 return str(variable), values
+            if isinstance(alias, (list, tuple)) and len(alias) == 2 and alias[0] == 'expr':
+                if is_neg:
+                    return None
+                sub = strip_outer_parens(str(alias[1]))
+                m_cmp = re.fullmatch(r'\s*(\$[\\\w]+)\s*==\s*(-?\d+)\s*', sub)
+                if m_cmp:
+                    return m_cmp.group(1), int(m_cmp.group(2))
+                return None
             if not is_neg and isinstance(alias, (list, tuple)) and len(alias) == 2:
                 if isinstance(alias[1], (list, tuple, set)):
                     return str(alias[0]), tuple(int(v) for v in alias[1])
