@@ -494,8 +494,14 @@ def apply_texture_variants(package: Path, variants: list[dict], official_package
         if not candidates:
             continue
         texture_sections: dict[int, str] = {}
+        fallback_rel = str(variant.get('fallback') or '')
         for value in values:
             rel = choices.get(value)
+            if not rel and value not in choices:
+                # The EFMI `else` branch is the vanilla texture; expose it as its
+                # own value so the selector keeps both states instead of silently
+                # collapsing to a single always-on texture.
+                rel = fallback_rel
             if not rel:
                 continue
             source = (mod_root / rel).resolve()
@@ -514,7 +520,9 @@ def apply_texture_variants(package: Path, variants: list[dict], official_package
                               f"mip_bias={template['mip_bias']}"]
                 sections.append(Section(target_name, lines))
             texture_sections[value] = target_name
-        if not texture_sections:
+        if len(texture_sections) < 2:
+            # A single reachable texture is not a selector: mutating the base parts
+            # here would reference a switch that never gets a KeySwitch.
             continue
         value_materials: dict[tuple[str, int], str] = {}
         for value, texture_section in sorted(texture_sections.items()):

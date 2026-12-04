@@ -569,9 +569,38 @@ def _override_lines(section):
     return [line for line in lines if not re.fullmatch(r'\$[\\\w]+\s*=\s*-?\d+', line)]
 
 
+def _strip_runtime_wrappers(lines: list[str]) -> list[str]:
+    """Drop whole-block ``if <runtime flag> … endif`` wrappers.
+
+    EFMI wraps every texture override in ``if $slot_active`` (plus optional
+    detection guards).  Those flags describe the render pass, not a user choice,
+    so they must not make an otherwise resolvable static/variant selector look
+    like a conflicting conditional replacement.
+    """
+    while len(lines) >= 3 and lines[-1] == 'endif' and lines[0].startswith(('if ', 'if\t')):
+        condition = lines[0][3:].strip()
+        if not _is_pure_runtime_guard(condition, set()):
+            break
+        inner = lines[1:-1]
+        depth = 0
+        balanced = True
+        for line in inner:
+            if line.startswith(('if ', 'if\t')):
+                depth += 1
+            elif line == 'endif':
+                depth -= 1
+                if depth < 0:
+                    balanced = False
+                    break
+        if not balanced or depth != 0:
+            break
+        lines = inner
+    return lines
+
+
 def _classify_override(section, resources):
     """Return ``('static', filename)``, ``('variant', variable, choices, else_resource)`` or None."""
-    lines = _override_lines(section)
+    lines = _strip_runtime_wrappers(_override_lines(section))
     bindings = [_BINDING_RE.fullmatch(line) for line in lines]
     if not any(bindings):
         return None
@@ -624,7 +653,9 @@ def _classify_override(section, resources):
             choices[branch] = binding[1]
         if index < len(body) and not body[index].startswith(('elif ', 'else')):
             return None
-    if variable is None or len(choices) < 2:
+    if variable is None or not choices:
+        return None
+    if len(choices) < 2 and else_resource is None:
         return None
     return ('variant', variable, choices, else_resource)
 

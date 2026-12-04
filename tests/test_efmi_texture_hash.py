@@ -187,3 +187,74 @@ class TextureHashTests(unittest.TestCase):
             self.assertEqual(hashes.get(d0), 'TextureT_actor_hair_01_D')
             self.assertEqual(hashes.get(d1), 'TextureT_actor_hair_01_D')
             self.assertEqual(hashes.get(d2), 'TextureT_actor_hair_01_D')
+
+
+class RuntimeWrappedVariantTests(unittest.TestCase):
+    """EFMI wraps hash selectors in ``if $slot_active``; variants must survive."""
+
+    def _package(self, root: Path, mip: bytes) -> tuple[Path, str]:
+        pkg = root / 'pkg'
+        source = pkg / 'source'
+        (source / 'streams').mkdir(parents=True)
+        (source / 'streams' / 'bundle.bytes').write_bytes(mip)
+        digest = texture2d_hash(mip, 4, 4, 1, 99)
+        item = dict(
+            type='Texture2D',
+            authorSection='TextureFace',
+            details=dict(
+                format='BC7', colorSpace=1, width=4, height=4, mipCount=1,
+                stream=dict(path='bundle', offset=0, size=16),
+            ),
+        )
+        (source / 'manifest.json').write_text(
+            json.dumps({'resources': [item]}), encoding='utf-8'
+        )
+        return pkg, digest
+
+    def test_single_choice_variant_inside_runtime_wrapper(self):
+        mip = bytes(range(16))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pkg, digest = self._package(root, mip)
+            resource = lambda name: SimpleNamespace(normalized_filename=name)
+            section = SimpleNamespace(
+                name='TextureOverride_Texture5',
+                kv={'hash': digest},
+                lines=[
+                    f'hash = {digest}',
+                    'if $slot_active',
+                    '    if $tint == 1',
+                    '        this = ResourceInk',
+                    '    else',
+                    '        this = ResourceVanilla',
+                    '    endif',
+                    'endif',
+                ],
+            )
+            parsed = SimpleNamespace(
+                sections=[section],
+                resources={
+                    'ResourceInk': resource('ink.dds'),
+                    'ResourceVanilla': resource('vanilla.dds'),
+                },
+                key_swaps={'$tint': {'key': 'NO_MODIFIERS 0', 'values': [0, 1]}},
+                defaults={'$tint': 1},
+            )
+            sections, variants, warnings = resolve_texture_variants(parsed, pkg)
+            self.assertEqual(sections, {})
+            self.assertEqual(warnings, [])
+            self.assertEqual(len(variants), 1)
+            variant = variants[0]
+            self.assertEqual(variant['variable'], '$tint')
+            self.assertEqual(variant['values'], [0, 1])
+            self.assertEqual(variant['choices'], {1: 'ink.dds'})
+            self.assertEqual(variant['fallback'], 'vanilla.dds')
+            self.assertEqual(variant['default'], 1)
+
+            # The static resolver must not claim the variant as a replacement.
+            static, static_warnings = resolve_texture_sections(parsed, pkg)
+            self.assertEqual(static, {})
+            self.assertEqual(
+                static_warnings,
+                [f'TextureOverride {digest}: conditional or conflicting replacements'],
+            )

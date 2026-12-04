@@ -223,3 +223,45 @@ class TextureVariantTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TextureVariantFallbackTests(unittest.TestCase):
+    """A selector whose only non-vanilla branch is the default still switches."""
+
+    def test_fallback_value_participates_in_the_switch(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mod_root = root / 'mod'
+            (mod_root / 'Textures').mkdir(parents=True)
+            (mod_root / 'Textures' / 'ink.dds').write_bytes(b'INK')
+            (mod_root / 'Textures' / 'vanilla.dds').write_bytes(b'VAN')
+            official = root / 'official'
+            (official / 'materials').mkdir(parents=True)
+            (official / 'materials' / 'M_test.mat').write_text(
+                'format=EFFMAT\nname=M_test\ntexture._BaseMap=TextureT_test_D_0\n', encoding='utf-8')
+            (official / 'mod.ini').write_text(
+                '[TextureT_test_D_0]\npath=textures/T_test_D.png\n'
+                'source=assets/test/t_test_d.tga\nname=T_test_D\nlinear=false\n', encoding='utf-8')
+            package = root / 'package'
+            (package / 'textures').mkdir(parents=True)
+            (package / 'mod.ini').write_text(
+                '[Mod]\nformat=3\nid=Test\n\n[Constants]\npersist $switch=0\n\n'
+                '[ReplaceT]\ntarget.asset=T\nparts=PartA\n\n'
+                '[MaterialM_test]\npath=materials/M_test.effres\nsource.asset=M_test\n\n'
+                '[PartPartA]\nmesh=MeshA\nvisible=1\nmaterial=MaterialM_test\nmaterial_slot=0\n\n'
+                '[MeshA]\npath=meshes/A.effres\n', encoding='utf-8')
+            variants = [{
+                'section': 'TextureT_test_D_0', 'variable': '$gb_head_hair',
+                'key': 'NO_MODIFIERS 0', 'values': [0, 1], 'default': 1,
+                'choices': {'1': 'Textures/ink.dds'},
+                'fallback': 'Textures/vanilla.dds',
+            }]
+            reports = apply_texture_variants(package, variants, official, mod_root)
+            self.assertEqual(len(reports), 1)
+            text = (package / 'mod.ini').read_text(encoding='utf-8')
+            self.assertIn('texture._BaseMap=Textureink', text)
+            self.assertIn('texture._BaseMap=Texturevanilla', text)
+            self.assertIn('$switch_2=1,0', text)  # cycle order keeps default first
+            self.assertIn('visible=($switch_2 == 1)', text)
+            self.assertIn('visible=($switch_2 == 0)', text)
+            self.assertIn('persist $switch_2=1', text)

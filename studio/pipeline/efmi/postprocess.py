@@ -7,10 +7,12 @@ import re
 from typing import Callable
 
 from studio.paths import data_root
+from studio.pipeline.efmi.expressions import eval_condition_default
 from studio.pipeline.efmi.ini_parser import parse_ini
 from studio.pipeline.efmi.model import ComponentDef
 from studio.pipeline.efmi.model import IniSection
 from studio.pipeline.efmi.model import ResourceDef
+from studio.pipeline.efmi.texture_hash import _parse_texture_override_bindings
 from studio.pipeline.efmi.texture_hash import is_unmodified_texture_dump
 from studio.pipeline.efmi.texture_hash import official_texture_hashes
 
@@ -150,8 +152,17 @@ def harvest_fallback_component_textures(
     sample_dds_rgb_stats: Callable[
         [Path], tuple[float, float, float, float] | None
     ],
+    defaults: dict[str, int | float] | None = None,
 ) -> None:
-    """Harvest component-scoped ``[TextureOverride_Texture*]`` fallback textures."""
+    """Harvest ``[TextureOverride_Texture*]`` hash replacements per component.
+
+    EFMI replaces streamed official textures by 8-hex hash while a component
+    draws with the matching renderer.  The vanilla branch of such a selector is
+    usually a bit-for-bit dump (and therefore skipped), but its ``Components-<id>``
+    file name is the only thing that maps the hash to the components that use it.
+    Variant branches (``if $gb_head_hair == 1 / this = ResourceX``) then carry the
+    author's replacement texture for exactly those components.
+    """
     this_tex_re = re.compile(
         r'^this\s*=\s*(?:(?:ref|res|reference)\s+)?(Resource[^\s;]+)',
         re.IGNORECASE,
@@ -159,31 +170,57 @@ def harvest_fallback_component_textures(
     comp_ids_in_name_re = re.compile(r'components-([\d-]+)', re.IGNORECASE)
     hash_roles = _official_hash_shader_roles()
 
-    fallback_candidates: dict[tuple[int, str], list[tuple[tuple, str]]] = {}
+    def component_ids(filename: str) -> tuple[int, ...]:
+        match = comp_ids_in_name_re.search(filename or '')
+        if not match:
+            return ()
+        ids = [int(tok) for tok in match.group(1).split('-') if tok.isdigit()]
+        return tuple(ids) if ids and len(ids) < 4 else ()
+
+    # Pass 1: learn which components each override hash/section belongs to from
+    # every branch (the vanilla dump branch names the components it feeds).
+    section_cids: dict[str, set[int]] = {}
+    digest_cids: dict[str, set[int]] = {}
+    override_sections: list[IniSection] = []
     for section in sections:
         if not section.name.lower().startswith('textureoverride_texture'):
             continue
+        override_sections.append(section)
         sec_digest = str(section.kv.get('hash', '')).strip().lower()
         for raw in section.lines:
             tm = this_tex_re.match(raw.partition(';')[0].strip())
             if not tm:
                 continue
-            res_name = tm.group(1)
-            res_obj = resources.get(res_name)
+            res_obj = resources.get(tm.group(1))
             if not res_obj or not res_obj.normalized_filename:
                 continue
-            cm = comp_ids_in_name_re.search(res_obj.normalized_filename)
-            if not cm:
+            ids = component_ids(res_obj.normalized_filename)
+            if not ids:
                 continue
-            cids = [int(tok) for tok in cm.group(1).split('-') if tok.isdigit()]
-            if not cids or len(cids) >= 4:
+            section_cids.setdefault(section.name, set()).update(ids)
+            if sec_digest:
+                digest_cids.setdefault(sec_digest, set()).update(ids)
+
+    fallback_candidates: dict[tuple[int, str], list[tuple[tuple, str]]] = {}
+    for section in override_sections:
+        sec_digest = str(section.kv.get('hash', '')).strip().lower()
+        cids = sorted(
+            section_cids.get(section.name) or digest_cids.get(sec_digest) or ()
+        )
+        if not cids:
+            continue
+        digest, bindings, _malformed = _parse_texture_override_bindings(
+            section, {name.casefold(): res for name, res in resources.items()}, set()
+        )
+        if not bindings:
+            continue
+        digest = digest or sec_digest
+        for conditions, res_name, res_obj in bindings:
+            if res_obj is None or not res_obj.normalized_filename:
                 continue
-            digest = sec_digest
-            if not digest:
-                hm = _HASH_IN_FILENAME_RE.search(res_obj.normalized_filename)
-                if hm:
-                    digest = hm.group(1).lower()
             fpath = root / res_obj.normalized_filename
+            if not fpath.is_file():
+                continue
             if digest and is_unmodified_texture_dump(fpath, digest):
                 continue
             auth_kind = _authoritative_kind_for_hash(digest, hash_roles)
@@ -220,9 +257,23 @@ def harvest_fallback_component_textures(
                     rgb_mean_max, nonzero_ratio, _, _ = stats
                     if rgb_mean_max < 0.005 and nonzero_ratio < 0.01:
                         continue
+            default_match = 1
+            if conditions:
+                evaluated = eval_condition_default(
+                    ' && '.join(f'({cond})' for cond in conditions),
+                    defaults or {},
+                )
+                default_match = 0 if evaluated is False else 1
+            branch_ids = component_ids(res_obj.normalized_filename) or tuple(cids)
             auth_bonus = 1 if auth_kind == kind else 0
-            score = (auth_bonus, area, round(nonzero_ratio, 3), -len(cids))
-            for cid in cids:
+            score = (
+                default_match,
+                auth_bonus,
+                area,
+                round(nonzero_ratio, 3),
+                -len(branch_ids),
+            )
+            for cid in branch_ids:
                 if cid in components:
                     fallback_candidates.setdefault((cid, kind), []).append(
                         (score, res_name)
