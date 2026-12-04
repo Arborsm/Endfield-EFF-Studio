@@ -5,7 +5,9 @@
 ## [未发布]
 
 ### 修复
-- **身体网格与官方一致时形态滑条永久为 0（body_writing 类）**：EFMI 身体 Mod 的网格与官方 body 逐字节相同、只多出 `$Boobsize`/`$Pregnant` 形态键时，EFF 运行时对这种 Part 复用原生几何（`SHAPE-RUNTIME-BIND … vertices=0 channels=0`），作者通道不会注册，滑条和预览都不会形变。新增 `--bake-shapes` 导出选项：把每个形态通道按用户当前 EFMI 权重烘焙进顶点并移除 `[Control*]`/`shape.*`/形态键，默认体型由静态几何确定；权重优先读 `d3dx_user.ini` 的 live persist 状态（例如 `$Pregnant=0` 时不会按 ini 默认值烘焙出肚子），缺失时才回退到 `[Constants]`。插值通道（多帧作者权重）保持原样。Mod profile 可用 `"bake_shapes": true` 启用，GUI 命令构造与快速单会话管线均已接通。同类 Mod 若每种服装状态都自带完整身体（`__cvar1..3`），用 `"body_base": false` / `--no-body-base` 跳过自动补的官方身体底板，避免底板与烘焙后的作者身体重叠。
+- **身体网格与官方一致时形态滑条永久为 0（body_writing 类）**：EFMI 身体 Mod 的网格与官方 body 逐字节相同时，EFF 运行时复用原生几何、不注册作者通道（`SHAPE-RUNTIME-BIND … vertices=0 channels=0`）。新增 `--shape-probe`：导出前把与顶点 0 共位的整簇顶点平移 1 mm，使作者网格被实例化；body_writing 实测运行时 `channels=2`、权重按 `$Boobsize=1/$Pregnant=0` 应用，改 `mod.ini` 后游戏内网格正常变化，连续滑条保留。Mod profile 用 `"shape_probe": true` 启用。
+- **形态烘焙兜底（`--bake-shapes`）**：对运行时确实无法注册通道的网格，把每个通道按用户当前 EFMI 权重烘焙进顶点并移除 `[Control*]`/`shape.*`/形态键；权重优先读 `d3dx_user.ini` 的 live persist 状态，缺失时才回退 `[Constants]`。插值通道保持原样。
+- **自动官方身体底板会与作者全身体重叠**：Mod 在每种服装状态都自带完整身体时（`__cvar1..3`），`add_body_base_part()` 补的官方身体底板只是重复绘制，且会用未烘焙身体盖住形变后的身体；新增 `--no-body-base` / profile `"body_base": false`。
 
 ## [1.1.2] - 2026-12-04
 

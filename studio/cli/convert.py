@@ -285,6 +285,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     ap.add_argument(
+        '--shape-probe',
+        action='store_true',
+        help=(
+            'experimental: nudge shape-bearing meshes by 1 mm so EFF instantiates '
+            'the author mesh and keeps the shape sliders, instead of baking them'
+        ),
+    )
+    ap.add_argument(
         '--bake-shapes',
         action='store_true',
         help=(

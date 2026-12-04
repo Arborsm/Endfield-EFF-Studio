@@ -296,15 +296,19 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 旧包应移到 `plugin\disabled_mods\`；不要放 `plugin\mods\_disabled`，EFF 仍会扫描。
 
-### 形态滑条烘焙（`--bake-shapes`）
+### 形态滑条与原生网格复用（`--shape-probe` / `--bake-shapes`）
 
-当 EFMI Mod 的身体网格与官方网格几何完全一致、只额外带形态键时（body_writing 类：顶点/索引/UV/蒙皮逐字节相同，差异只有 `$Boobsize`/`$Pregnant` 形态），导出的 Part 仍会注册通道，但运行时对这种网格直接复用原生几何，日志里是
+当 EFMI Mod 的身体网格与官方网格逐字节一致、只额外带形态键时（body_writing 类），EFF 运行时会直接复用原生几何，日志里是
 
 ```text
 [SHAPE-RUNTIME-BIND] part=PartC6_Component6 vertices=0 channels=0 shapeCompatible=1 nativeShapesRetained=1
 ```
 
-通道数 0 意味着所有滑条永远停在权重 0，游戏和查看器都不会有形变。这类 Mod 用 `--bake-shapes` 转换：导出前把每个通道按用户当前 EFMI 权重累加进顶点坐标，然后删除形态键与 `[Control*]`/`shape.*` 绑定，得到静态的默认体型。权重优先取 EFMI 的 live 状态（`d3dx_user.ini` 里按 Mod 路径记录的 `global persist` 值），其次才是 `[Constants]`/`shape_specs` 的 `default_value`——例如用户把 `$Pregnant` 调成 0 时不能按 ini 的 1.0 烘焙出肚子。默认权重为 0 的通道同样会被移除（几何不变），插值形态通道（`efmi_interpolated_channels`，多帧作者权重）整体跳过并保留原滑条。GUI 侧可通过 Mod profile 的 `"bake_shapes": true` 启用，或调用 CLI `--bake-shapes`。同一类身体 Mod 往往在每种 `writing`/服装状态下都自带完整身体网格（如 `PartC6_Component6__cvar1..3`），此时 `add_body_base_part()` 补的官方身体底板只会和作者身体重叠；用 profile 的 `"body_base": false`（或 CLI `--no-body-base`）关掉它，否则烘焙后的胸部会被一块未烘焙的官方身体盖住。
+通道数 0 意味着所有滑条永远停在权重 0。`--shape-probe` 在导出前把每个带形态键的网格中与顶点 0 共位的整簇顶点平移 1 mm（肉眼不可见，且保持引擎的焊接结果），作者网格因此不再等同官方网格，运行时就会实例化它并注册通道。body_writing 实测（2026-12-05）：`SHAPE-RUNTIME-BIND … vertices=9068 channels=2`，`SHAPE-CAPTURE-WEIGHT channel=Boobsize_6_0 weight=100 / Pregnant_6_1 weight=0`，改 `mod.ini` 里的 `$efmi_shape_boobsize/$efmi_shape_pregnant` 后游戏内网格随之变化。这是首选方案：保留连续滑条。该 Mod 每种 `writing` 状态都自带全身体（`__cvar1..3`），自动补的官方身体底板只会重叠，所以 profile 同时关闭 `body_base`。
+
+如果网格在运行时不支持形变（`channels` 仍为 0），才退回 `--bake-shapes`：把每个通道按用户当前 EFMI 权重（优先 `d3dx_user.ini` 的 live persist 值，其次 `[Constants]`/`shape_specs`）累加进顶点并删除形态键与 `[Control*]`/`shape.*`，得到静态默认体型。默认权重为 0 的通道同样移除，插值通道整体跳过。
+
+两者都通过 Mod profile 启用：`body_writing.json` 使用 `{"shape_probe": true, "body_base": false, "bake_shapes": false}`；需要静态版时改成 `{"bake_shapes": true}`。
 
 ### 官方骨架 sidecar 复制
 

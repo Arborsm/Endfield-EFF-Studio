@@ -411,6 +411,48 @@ def bake_shape_defaults_into_geometry(
     return baked
 
 
+def nudge_shape_meshes(objects: list[Any], delta: float = 1e-3) -> list[str]:
+    """Move one vertex of every shape-bearing mesh by ``delta`` metres.
+
+    EFF serves meshes that are identical to the game's own mesh from the native
+    renderer and never registers their authored shape channels.  Moving a single
+    vertex keeps the authored mesh visually identical while making it a distinct
+    geometry, which is enough for the runtime to instantiate it.  This is the
+    experimental side of the shape-slider probe: it only makes sense together
+    with keeping the shape keys and ``[Control*]`` sections (no baking).
+    """
+    nudged: list[str] = []
+    seen: set[int] = set()
+    for obj in objects:
+        if getattr(obj, 'type', '') != 'MESH':
+            continue
+        data = getattr(obj, 'data', None)
+        if data is None or getattr(data, 'shape_keys', None) is None:
+            continue
+        identity = data.as_pointer()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        vertex_count = len(data.vertices)
+        if not vertex_count:
+            continue
+        # Move the whole cluster of vertices that shares vertex 0's position, so
+        # the exporter still welds them into the same count as the official mesh.
+        origin = data.vertices[0].co.copy()
+        moved = [
+            index
+            for index, vertex in enumerate(data.vertices)
+            if (vertex.co - origin).length <= 1e-7
+        ]
+        for index in moved:
+            data.vertices[index].co.x += delta
+            for block in data.shape_keys.key_blocks:
+                block.data[index].co.x += delta
+        data.update()
+        nudged.append(obj.name)
+    return nudged
+
+
 def main(argv: list[str] | None = None) -> int:
     """Export the attached EFMI conversion scene to an EFF Format 3 package."""
     import bpy
@@ -436,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
     use_efmi_switches = '--efmi-switches' in args
     bake_shapes = '--bake-shapes' in args
     add_body_base = '--no-body-base' not in args
+    shape_probe = '--shape-probe' in args
     use_efmi_color_switches = (
         use_efmi_switches and '--no-color-switches' not in args
     )
@@ -2401,6 +2444,13 @@ def main(argv: list[str] | None = None) -> int:
             })
 
     export_objects = bound + hidden_targets + passthrough_objects
+    if shape_probe and not bake_shapes:
+        nudged_shape_objects = nudge_shape_meshes(bound + passthrough_objects)
+        if nudged_shape_objects:
+            print(
+                f'SHAPE_PROBE objects={len(nudged_shape_objects)} '
+                f'names={nudged_shape_objects[:5]}'
+            )
     if bake_shapes:
         baked_shape_objects = bake_shape_defaults_into_geometry(
             bound + passthrough_objects,
@@ -2454,9 +2504,17 @@ def main(argv: list[str] | None = None) -> int:
             if variable and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', variable):
                 control.variable = '$efmi_shape_' + variable.lower()
                 control.label = variable
-                raw_default = (
-                    spec.get('default_value') if isinstance(spec, dict) else None
-                )
+                raw_default = None
+                if efmi_user_state and short_var:
+                    folded = short_var.casefold()
+                    for state_key, state_value in efmi_user_state.items():
+                        if str(state_key).casefold() == folded:
+                            raw_default = state_value
+                            break
+                if raw_default is None:
+                    raw_default = (
+                        spec.get('default_value') if isinstance(spec, dict) else None
+                    )
                 if raw_default is None:
                     cand = efmi_defaults.get('$' + variable)
                     if (

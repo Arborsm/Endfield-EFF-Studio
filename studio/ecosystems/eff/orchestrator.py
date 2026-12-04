@@ -87,6 +87,7 @@ def run_conversion(
         'cloth_weight_transfer',
         'bake_shapes',
         'body_base',
+        'shape_probe',
     ):
         if k in char_info:
             opts[k] = char_info[k]
@@ -437,6 +438,9 @@ def run_conversion(
                 not getattr(args, 'no_body_base', False)
                 and opts.get('body_base', True) is not False
             ),
+            'shape_probe': bool(
+                getattr(args, 'shape_probe', False) or opts.get('shape_probe')
+            ),
             'bone_audit_report': str(bone_rep),
             'import_audit_report': str(import_rep),
             'geom_audit_report': str(geom_rep),
@@ -585,6 +589,8 @@ def run_conversion(
             export_args.append('--bake-shapes')
         if getattr(args, 'no_body_base', False) or opts.get('body_base') is False:
             export_args.append('--no-body-base')
+        if getattr(args, 'shape_probe', False) or opts.get('shape_probe'):
+            export_args.append('--shape-probe')
 
         emit_progress(
             stage='pipeline',
