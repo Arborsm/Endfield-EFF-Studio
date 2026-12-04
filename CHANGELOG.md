@@ -5,6 +5,7 @@
 ## [未发布]
 
 ### 修复
+- **Fangyi_Ult_Bunny 的 T 选择器、黑体材质与叠层外观**：庄方宜大招源 Mod 的身体组件用 `ps-t18` 切换 A1–A8，并用 `ps-t21` 绑定 `1.dds`；转换器把近黑的 `1.dds`（cloth 模板）错绑成 `_BaseMap`，同时 T 选择器只影响头发 H1/H2，身体实际显示黑模。现在固定默认 `T=6`：身体 `_BaseMap=TextureA7`、头发 H2，移除 T 开关与 H1 资源；`1.dds`/T0 不再作为身体底色。Part 16 → 14、Material 12 → 3、Texture 5 → 4、包体 67 MB → 63 MB。身体/服装/尾巴/发影中未改材质的 Part 继续继承官方材质。
 - **庄方宜本体与「大招」模型被合并为同一角色**：`chr_0030_zhuangfy_ult` 的网格资产名与本体共用（如 `S_actor_zhuangfy_body_02`），扫描器只按 INI 里的目标路径识别，两个包都落到 `zhuangfangyi`，导致启用大招 Mod 时把本体 Mod 当作同角色互斥项移走。现在 `scan_eff_library()` 与激活检测优先读取 `.eff-studio-export.json` 的 `character`（回退 `source_package`）来解析官方角色，本体和大招分别归入 `zhuangfangyi` / `zhuangfangyi_ult`，可以同时启用，侧栏也显示为两个角色。
 - **Fangyi_Bunny 的 T 选择器、腿部叠模与 ETest 偏暗**：转换时 `ETest.dds` 被贴图分类器误判成 LightMap 而丢弃，默认 `T=100` 的身体回落到 `A1`；同时自动身体底板使用 `A3`/`xiaban1`，与默认 `switch_2=1` 的 `xiaban2` 两层重叠。ETest 原始 DDS 为 `BC7_UNORM`（线性），先前补回时标成 `linear=false` 会被当成 sRGB 解码，导致颜色偏暗；最终保留原始 ETest 贴图并设置 `linear=true`，冻结 T、删除自动底板后 Part 876 → 75、贴图 48 → 9、包体 712 MB → 91 MB，腿部只剩当前下装模型。
 - **开关冻结支持禁用包（`mod.ini.off`）**：`collapse_switch_variable()` 与资源去重现在同时识别 `mod.ini` 和 `mod.ini.off`，可直接处理模组库中未启用的包，不再需要临时改名。
