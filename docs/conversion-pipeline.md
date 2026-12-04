@@ -152,6 +152,8 @@ EFMITTL 原本还会按正/背面分层捕获并排序；当前 EFF 单 pass 材
 1. **传统 `[Key*]` 按键开关**：从 EFMI INI 的 `[KeySwap_*]` / `[Key*]` 读取 key/type/values，创建 EFF switch collection，并把同一 Replacement 下不同状态的 mesh 写成多个 Part（空 state collection 也会保留）。
 2. **UI 驱动部件开关（无 `[Key*]` section）**：针对大量使用自定义屏幕菜单/轮盘 UI 切换部件的 Mod（例如 `$\gujun\qiuli\gui\ui_show_*`、`$zfgui_show_*`、`$draw_component_*_<part>`、以及 `[CommandListProcessToggles]` 中的单变量与复合 `&&`/`||`/`!=` 别名），`studio/pipeline/efmi/parser.py` 会按默认常量求值修正各别名的真实默认可见性，并将同源复合条件折叠为干净的互斥多态变量；`studio/pipeline/blender/export/entry.py` 会自动为这些非静态 UI 变量合成 `[KeySwitchN]`，去除 `EFMI_`/`ui_show_`/`zfgui_show_`/`draw_component_N_<hash>_`/`swapvar_` 等前缀作为可读标签，并按 Mod 名称哈希偏移分配互不重叠的安全组合键（优先双修饰键 `CTRL+SHIFT+*` / `CTRL+ALT+*` / `SHIFT+ALT+*`，避开 `F9`/`F10`/`F11`/`F12`/`INSERT`/`HOME`/`END`/`ESCAPE`/`ALT+F4` 等全局保留键）。
 
+3. **方向嵌套循环状态机（技能轮盘换装）**：EFMI v1 风格 mod（如 Tangtang Lil Undead）用游戏内轮盘+鼠标键正反向循环多态变量（5 态/4 态/3 态），draw 条件只引用 `[CommandList068]` 类翻译层每帧重算的派生布尔（`$v035 = $v039 == 3`）。`panel_cycles._directional_cycles` 识别方向嵌套循环并把变量域直接并入 `key_swaps`；`toggles` 的泛化翻译层提取把顶层无条件布尔赋值生成 `['expr', ...]` 别名，导出端四值布尔代数递归代入后产出运行时多态 `visible` 表达式（如 `(($switch_5 == 0) || ($switch_5 == 1)) && ($switch_8 == 0)`），网格不按状态组合枚举复制。Tangtang 实测 11 个换装变量全部恢复为独立开关，默认值与 `global persist` 初始值一致。
+
 `--efmi-color-switches` 依赖重建时提取到的条件贴图绑定：既包括 draw 段内的 `$clothcolor/$underwearcolor -> Diffuse` 类分支，也包括非绘制贴图 helper 中按用户开关嵌套选择的直接 `ps-t* = ref Resource*` 绑定。由于上游 material switch 不能表达同一 target 内不同 Part 的独立颜色/贴图变量，当前实现复制变体 mesh Part，并让可见性同时满足原部件开关条件和贴图条件，例如 `($switch_7 == 0) && ($switch_11 == 1)`。变体贴图会完整打包；多部件共用同一贴图矩阵时包体和 Part 数会显著增大，但这是当前格式下保持逐部件语义正确的通用表示。
 
 上游 `EFF_Blender` 在写出 `[KeySwitchN]` 时使用 Blender switch collection 的 `group.name` 作为 `label=`（忽略 `group['eiem_label']`）。因此 `studio/pipeline/blender/export/entry.py` 会直接将自定义显示名（UTF-8 长度裁剪至 58 字节以内并去重）设为 collection 名称，支持中文显示名。`--switch-overrides` 文件使用 `utf-8-sig` 读取以兼容带 BOM 的 JSON。
@@ -267,6 +269,10 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 旧包应移到 `plugin\disabled_mods\`；不要放 `plugin\mods\_disabled`，EFF 仍会扫描。
 
+### 官方骨架 sidecar 复制
+
+`studio/ecosystems/eff/post_export.py` 的 `copy_official_skeletons()` 在导出收尾阶段把官方源包的 `skeletons/*.skeleton`（AnimeStudio EFFSKEL rest 层级 sidecar）复制进输出包，并在 `mod.ini` 头部注册 `[Skeleton*]` 条目（幂等）。**这对动画正确性是必需的**：viewer/运行时骨架 rest 依赖该 sidecar 提供无蒙皮权重骨骼（头发/布料物理骨的中间传递环节，如 `hair_L_d_01_jnt`——顶点只绑末端骨，中间骨无逆绑定条目）的 rest 变换；缺失时父链继承断裂，物理骨在动画中滞留 rest 位置，表现为上身/头发大面积"幕布"状拉伸（rest 姿势下不可见）。2026-05-31 Kay Sugar Rush 样本定位并修复，详见 `work/kay-verify/VERIFICATION-RESULTS.md`。
+
 ### 纯 Python BEM 转换
 
 `studio/cli/convert_bem.py` 是不经过 Blender 的 EFMI → BEM 静态转换链路。它先用 BEM catalog 的 hash/index-count 直接匹配原生组件；对 hash 已改变、但由同一原生 index buffer 拆分出的额外套件组件，再用 `match_first_index + match_index_count` 是否恰好无缝覆盖原生 `original_index_count`、以及 merged palette 宽度是否等于原生 `bone_names` 数量来推断骨骼 donor。推断只用于解释 merged-skeleton 全局 slot（例如 Ardelia fur 的 component 12/13），不会把拆分组件错误地当成独立 replacement mesh 输出；若这些拆分组件只有 `count <= 3` 的退化 draw（以 `degenerate_draw_count` 为证据），BEM 目标组件按隐藏处理，而不是错误保留原生 mesh。
@@ -329,3 +335,15 @@ Select `zhuangfangyi_ult` for the Zhuang Fangyi combat prefab. Its LOD0 componen
 2. **静态零骨骼（`0`-Armature / `MeshS_*`）武器与道具导出（`bone_slots.py`、`reconstruct.py`、`official_attach.py`、`fast_pipeline.py`、`export/entry.py`）**：当官方包无骨架（`bone_paths == []`）或 Mod 绑定 `vb2 == vb0` / `$bones_count == 0` 时，按静态无权重网格重建并跳过 `EFF Armature` 约束与骨骼源上下文；自动收集 `ib_skip_only` 附属网格（如武器瞄具 `60`/`36` 索引）生成 `[Replace]` `handling=skip`，对包外全局特效 `TextureOverride` 仅告警跳过；对于角色包中未引用但仍在 merged-skeleton 占据槽位段的原生组件（`donor_only_components`），按未认领 LOD0 调色板宽度补齐跨组件蒙皮 donor，不额外导出或隐藏原版网格。
 3. **多槽位复合材质变体、条件哈希替换与自发光激活（`export/textures.py`、`export/entry.py`）**：组件级 `comp.texture_refs` 仅对真正的组件级 `[TextureOverride_Texture*]` 生效，防止单绘制贴图跨分支串色。`color_bindings` 支持复合 `&&` 条件与全槽位覆盖（`Diffuse → _BaseMap`、`NormalMap → _BumpMap`/`_SplitNormalMap`、`LightMap → _MetallicGlossMap`、`HighLightMap → _HighlightMap`/`_LineMap` 且保护 1D `_SpecRampMap` LUT 不被 2D 高光图误覆盖、`Emissive/GlowMap → _EmissionMap`），并在部分状态覆盖时自动保留原材质补集分支；未改动几何的原版部件若命中条件全局哈希替换（`conditional_texture_sections`），自动按互斥开关状态克隆原版 LOD0 网格与材质。绑定非全黑自定义自发光贴图（含同几何范围 `CustomShader_*Emissive*` 叠加 pass 折叠）时自动开启 `eiem_float._UseEmission=1`、`keyword._EMISSION=1` 与非黑 `_EmissionColor`（忽略未修改的全黑原版占位贴图）。
 4. **统一原生 UV 坐标系、像素级 Alpha 裁切与开关驱动形态键绑定（`efmi/buffers.py`、`reconstruct.py`、`export/cutouts.py`、`export/textures.py`、`export/shape_bindings.py`）**：Endfield EFMI `VB1`、`EFFMESH`（`eiem_coordinate_space='unity-y-up-left-handed'`）、`EFF_Blender` `UV0` 与 RabbitFX D3D11 HLSL（`int2(size * uv)`）共用同一原生 Unity/D3D11 UV 空间（`v = 0` 对应 DDS 第 `0` 行），解码与重建链路不再做互相抵消的双重 V 翻转（仅当网格显式声明 `eiem_coordinate_space == 'Blender'` 时才翻转 V）。针对 `ps-t61`/`ps-t116`/`RabbitFX\FXMap`/`Cutout` 遮罩，裁切阶段运行在颜色变体之后，先通过 2D 积分图（SAT）+ 10 点重心与三角形内部像素检验精确判断遮罩是否触及网格（未触及区域零开销跳过，100% 遮蔽状态直接剔除）；对支持原生 GPU 像素级 Alpha 测试的 `HGRP/CharacterNPR` 非皮肤/非丝袜材质，保持网格几何 100% 完整，将遮罩烘焙进内容寻址的 `Cutout_*.dds` `_BaseMap` Alpha 通道（`texconv` BC7 压缩；非 DDS 底图先按 D3D11 行序垂直翻转对齐）并激活 `eiem_float._EnableAlphaTest=1`、`eiem_keyword._ALPHATEST_ON=1` 与对应裁剪阈值/队列（不透明 `2450`，透明保持原队列）；仅对 `_BaseMap.a` 承担皮肤/丝袜着色掩码或非支持 Shader 的材质回退至按原生 UV 采样的无损几何三角形裁切。形态键支持 `max_value > 1.0` 超范围滑条与 `-9999` 哨兵默认值回退；由服装开关自动驱动的防穿模形态键通过 Format-3 计算型 `[ParameterEfmiDriven_*]` 与 `[BindingEfmiDriven_*]` 直接绑定到目标 `Part` 的 `shape.weight`。
+
+### LOD0 palette order rule (merged skeleton)
+
+EFMI mod authors always skin against the **LOD0 palette order** of the official
+mesh family (the framework remaps other LODs through LodRemaps). Hash matching
+may pick a higher-LOD official mesh whose palette carries the same bones in a
+different order; `bone_slots.py` therefore substitutes the family LOD0 palette
+order whenever the bone set is identical. The family regex must strip optional
+submesh numeric suffixes (`fur_01_lod0_20` / `fur_01_lod1_8`) — plain `_lodN$`
+silently skips those meshes and mislabels merged slots in donor components
+(T-pose looks perfect because rest skinning is self-cancelling; animation
+exposes the mismatch as rigid spikes). Regression: `tests/test_lod_family_regex.py`.

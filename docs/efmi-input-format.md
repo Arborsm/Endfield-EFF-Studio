@@ -154,6 +154,31 @@ merged skeleton 的 pose 侧语义（nahida 逆向，与本仓库全局槽位表
 
 `parse_mod()`（配合统一的开关状态解析模块 `studio/pipeline/efmi/switch_states.py`）会从前置 `global $xxx = N`、`[Constants]` 里的未注释 `global` 语句，以及 `[CommandListProcessToggles]` 的单变量与复合条件求值收集默认状态并生成 `toggle_aliases`（同源变量的多个互斥复合表达式自动折叠为单个多态开关，零值裸变量在默认态视为隐藏）。当活跃 INI 被自动化改写、persist 默认值只残留在主 INI 的 backup/original/persist 副本中时，这些副本的 `[Constants]` 只作为缺失默认值补源；活跃 INI 中仍存在的声明优先。`global` 初始值不等于最终默认值；梨诺、CB2057 等样例大量 `$draw_*`/随机别名变量会先写成 1，再由 `CommandListProcessToggles` 计算为 0/1。`default_condition_visible()` 仍只是默认状态近似：未知变量按可见处理，不猜测。
 
+### 方向嵌套循环状态机与泛化翻译层（Tangtang 类 EFMI v1 技能轮盘换装）
+
+Tangtang Lil Undead 等 EFMI v1 风格 mod 用游戏内技能轮盘驱动换装，其状态机写法与扁平 `if/elif/else` 链不同：每个状态的赋值嵌套在方向判断内（左/右键正反向走环），外层再套槽位条件：
+
+```
+if $v107 == 0 && $v105 == 1
+    if $v039 == 0
+        if $v106 >= 0
+            $v039 = 1     ; 正向：0 -> 1
+        else
+            $v039 = 4     ; 反向：0 -> 4
+        endif
+    elif $v039 == 1
+        ...
+    else
+        $v039 = 0         ; 防御性复位
+    endif
+endif
+```
+
+`studio/pipeline/efmi/panel_cycles.py` 的 `_directional_cycles` 识别此模式：要求所有状态显式 `elif` 列出、正向边形成单一闭环且状态连续；识别出的变量域直接进入 `key_swaps` 成为多态开关（不再依赖 draw 条件直接引用——Tangtang 的 draw 条件只引用派生布尔变量）。
+
+配套的**泛化翻译层**提取位于 `studio/pipeline/efmi/toggles.py`：任意 `[CommandList*]`（不限于 `[CommandListProcessToggles]`）中满足以下条件的变量被视为纯派生 flag——全部写入点无条件（无 `if` 上下文）、赋值同一布尔表达式、表达式引用的变量闭合于已知域变量或已提取别名。这类变量生成 `['expr', ...]` 别名，导出端布尔求解器递归代入展开，支持链式派生（如 `$v025 = $v043 && $v073`，两者本身也是派生）。带条件写入的变量（状态机变量、reset flag）不会被误吸收。
+
+
 ## Shape Keys 池化位置缓冲（EFMIv1 ShapeKeys 系统）
 
 部分 mod（如 Rossi writing 系）使用 EFMIv1 的 shape key 形变系统：
