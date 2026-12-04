@@ -332,6 +332,7 @@ def bake_shape_defaults_into_geometry(
     objects: list[Any],
     shape_specs: Mapping[str, Mapping[str, Any]],
     efmi_defaults: Mapping[str, Any],
+    user_state: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Flatten each object's shape keys at their EFMI defaults into its mesh.
 
@@ -382,7 +383,7 @@ def bake_shape_defaults_into_geometry(
                 skipped = True
                 break
             default = resolve_shape_default(
-                short_var, shape_specs, efmi_defaults
+                short_var, shape_specs, efmi_defaults, user_state
             )
             if default is None:
                 skipped = True
@@ -393,10 +394,6 @@ def bake_shape_defaults_into_geometry(
                 (coords.reshape((-1, 3)) - base, float(default))
             )
         if skipped or not channels:
-            continue
-        if not any(weight for _, weight in channels):
-            # Every default is zero: the slider's default looks correct without
-            # baking, so keep the working control instead of removing it.
             continue
         positions = bake_shape_positions(base, channels)
         obj.shape_key_clear()
@@ -522,6 +519,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     shape_specs = dict(
         _parse_json_scene_prop(scene, 'efmi_shape_specs_json', {}) or {}
+    )
+    efmi_user_state = dict(
+        _parse_json_scene_prop(scene, 'efmi_user_state_json', {}) or {}
     )
 
     if use_efmi_color_switches:
@@ -2402,7 +2402,10 @@ def main(argv: list[str] | None = None) -> int:
     export_objects = bound + hidden_targets + passthrough_objects
     if bake_shapes:
         baked_shape_objects = bake_shape_defaults_into_geometry(
-            bound + passthrough_objects, shape_specs, efmi_defaults
+            bound + passthrough_objects,
+            shape_specs,
+            efmi_defaults,
+            efmi_user_state,
         )
         if baked_shape_objects:
             print(

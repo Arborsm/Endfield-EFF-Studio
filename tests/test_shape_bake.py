@@ -21,6 +21,13 @@ class ResolveShapeDefaultTests(unittest.TestCase):
             resolve_shape_default('Pregnant', specs, defaults), 0.5
         )
 
+    def test_persisted_user_state_wins_over_the_authored_default(self):
+        specs = {'Pregnant': {'default_value': 1.0}}
+        self.assertEqual(
+            resolve_shape_default('Pregnant', specs, {}, {'pregnant': 0.0}),
+            0.0,
+        )
+
     def test_unknown_or_sentinel_defaults_are_reported_as_none(self):
         self.assertIsNone(resolve_shape_default('Boobsize', {}, {}))
         self.assertIsNone(
@@ -178,8 +185,8 @@ class BakeObjectShapeDefaultsTests(unittest.TestCase):
         self.assertIsNotNone(obj.data.shape_keys)
         np.testing.assert_allclose(obj.data.vertices.co, 0.0)
 
-    def test_zero_defaults_are_not_flattened(self):
-        # default_value is 0 here, so the working slider must stay.
+    def test_zero_defaults_are_flattened_to_the_same_geometry(self):
+        # default_value is 0 here: geometry stays put, the dead slider goes.
         from studio.pipeline.blender.export.entry import (
             bake_shape_defaults_into_geometry,
         )
@@ -195,6 +202,6 @@ class BakeObjectShapeDefaultsTests(unittest.TestCase):
         baked = bake_shape_defaults_into_geometry(
             [target], {'Boobsize': {'default_value': 0.0}}, {}
         )
-        self.assertEqual(baked, [])
-        self.assertIsNotNone(target.data.shape_keys)
+        self.assertEqual(baked, [target.name])
+        self.assertIsNone(target.data.shape_keys)
         np.testing.assert_allclose(target.data.vertices.co, 0.0)

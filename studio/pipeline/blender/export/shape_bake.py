@@ -25,19 +25,30 @@ def resolve_shape_default(
     variable: str,
     specs: Mapping[str, Mapping[str, object]] | None,
     defaults: Mapping[str, object] | None = None,
+    user_state: Mapping[str, object] | None = None,
 ) -> float | None:
     """Return the EFMI default weight of one shape variable, or ``None``.
 
     ``specs`` is keyed by the short shape variable (``Boobsize``), matching the
-    values stored by ``add_linear_shape_keys``.  A missing or sentinel
-    (``-9999``) default means the conversion never learned the authored value;
-    such a channel cannot be baked faithfully and is left untouched.
+    values stored by ``add_linear_shape_keys``.  ``user_state`` is EFMI's live
+    ``d3dx_user.ini`` state and wins over the authored defaults, because that is
+    what the user actually sees in game.  A missing or sentinel (``-9999``)
+    default means the conversion never learned a value; such a channel cannot be
+    baked faithfully and is left untouched.
     """
     name = str(variable or '').strip().lstrip('$').rsplit('\\', 1)[-1]
     if not name:
         return None
+    raw = None
+    if user_state:
+        folded = name.casefold()
+        for key, candidate in user_state.items():
+            if str(key).strip().casefold() == folded:
+                raw = candidate
+                break
     spec = (specs or {}).get(name) or {}
-    raw = spec.get('default_value')
+    if raw is None:
+        raw = spec.get('default_value')
     if raw is None and defaults:
         raw = (defaults or {}).get('$' + name)
     if raw is None:

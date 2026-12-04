@@ -5,7 +5,7 @@
 ## [未发布]
 
 ### 修复
-- **身体网格与官方一致时形态滑条永久为 0（body_writing 类）**：EFMI 身体 Mod 的网格与官方 body 逐字节相同、只多出 `$Boobsize`/`$Pregnant` 形态键时，EFF 运行时对这种 Part 复用原生几何（`SHAPE-RUNTIME-BIND … vertices=0 channels=0`），作者通道不会注册，滑条和预览都不会形变。新增 `--bake-shapes` 导出选项：把每个形态通道按 EFMI 默认权重烘焙进顶点并移除 `[Control*]`/`shape.*`/形态键，默认体型由静态几何确定（默认权重为 0 的通道和插值通道保持原样）。Mod profile 可用 `"bake_shapes": true` 启用，GUI 命令构造与快速单会话管线均已接通。
+- **身体网格与官方一致时形态滑条永久为 0（body_writing 类）**：EFMI 身体 Mod 的网格与官方 body 逐字节相同、只多出 `$Boobsize`/`$Pregnant` 形态键时，EFF 运行时对这种 Part 复用原生几何（`SHAPE-RUNTIME-BIND … vertices=0 channels=0`），作者通道不会注册，滑条和预览都不会形变。新增 `--bake-shapes` 导出选项：把每个形态通道按用户当前 EFMI 权重烘焙进顶点并移除 `[Control*]`/`shape.*`/形态键，默认体型由静态几何确定；权重优先读 `d3dx_user.ini` 的 live persist 状态（例如 `$Pregnant=0` 时不会按 ini 默认值烘焙出肚子），缺失时才回退到 `[Constants]`。插值通道（多帧作者权重）保持原样。Mod profile 可用 `"bake_shapes": true` 启用，GUI 命令构造与快速单会话管线均已接通。
 
 ## [1.1.2] - 2026-12-04
 

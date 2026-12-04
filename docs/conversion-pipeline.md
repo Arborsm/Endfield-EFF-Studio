@@ -304,7 +304,7 @@ plugin\mods\zhuangfangyi-efmi-static-test
 [SHAPE-RUNTIME-BIND] part=PartC6_Component6 vertices=0 channels=0 shapeCompatible=1 nativeShapesRetained=1
 ```
 
-通道数 0 意味着所有滑条永远停在权重 0，游戏和查看器都不会有形变。这类 Mod 用 `--bake-shapes` 转换：导出前把每个通道按 EFMI 默认权重（`[Constants]` / `shape_specs` 里的 `default_value`）累加进顶点坐标，然后删除形态键与 `[Control*]`/`shape.*` 绑定，得到静态的默认体型。默认权重为 0 的通道不烘焙（保留可用的滑条），插值形态通道（`efmi_interpolated_channels`，多帧作者权重）也整体跳过。GUI 侧可通过 Mod profile 的 `"bake_shapes": true` 启用，或调用 CLI `--bake-shapes`。
+通道数 0 意味着所有滑条永远停在权重 0，游戏和查看器都不会有形变。这类 Mod 用 `--bake-shapes` 转换：导出前把每个通道按用户当前 EFMI 权重累加进顶点坐标，然后删除形态键与 `[Control*]`/`shape.*` 绑定，得到静态的默认体型。权重优先取 EFMI 的 live 状态（`d3dx_user.ini` 里按 Mod 路径记录的 `global persist` 值），其次才是 `[Constants]`/`shape_specs` 的 `default_value`——例如用户把 `$Pregnant` 调成 0 时不能按 ini 的 1.0 烘焙出肚子。默认权重为 0 的通道同样会被移除（几何不变），插值形态通道（`efmi_interpolated_channels`，多帧作者权重）整体跳过并保留原滑条。GUI 侧可通过 Mod profile 的 `"bake_shapes": true` 启用，或调用 CLI `--bake-shapes`。
 
 ### 官方骨架 sidecar 复制
 

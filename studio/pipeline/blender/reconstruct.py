@@ -42,6 +42,7 @@ from studio.pipeline.efmi.parser import compact_range  # noqa: E402
 from studio.pipeline.efmi.parser import default_condition_visible  # noqa: E402
 from studio.pipeline.efmi.parser import load_mesh_buffers  # noqa: E402
 from studio.pipeline.efmi.parser import parse_mod  # noqa: E402
+from studio.pipeline.efmi.user_state import read_persisted_user_state  # noqa: E402
 
 _THIS_RES_RE = re.compile(
     r'^this\s*=\s*(?:(?:ref|res|reference)\s+)?([^\s;]+)$',
@@ -1122,6 +1123,11 @@ def write_scene_efmi_metadata(
     )
     scene['efmi_shape_specs_json'] = json.dumps(
         shape_specs, ensure_ascii=False, separators=(',', ':')
+    )
+    scene['efmi_user_state_json'] = json.dumps(
+        read_persisted_user_state(mod_root),
+        ensure_ascii=False,
+        separators=(',', ':'),
     )
 
 
