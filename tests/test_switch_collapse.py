@@ -128,3 +128,14 @@ def test_collapse_rejects_value_outside_switch_domain(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         collapse_switch_variable(package, 'T', 3)
     assert (package / 'mod.ini').read_text(encoding='utf-8') == before
+
+
+def test_collapse_supports_disabled_mod_ini(tmp_path: Path) -> None:
+    package = _make_package(tmp_path / 'pkg')
+    (package / 'mod.ini').rename(package / 'mod.ini.off')
+    reports = collapse_switch_variable(package, 'T', 1)
+    assert reports and reports[0]['remaining_parts'] == 2
+    assert (package / 'mod.ini.off').is_file()
+    assert not (package / 'mod.ini').exists()
+    _, sections, _ = _read_ini(package / 'mod.ini.off')
+    assert not any(section.name.startswith('KeySwitch') for section in sections)

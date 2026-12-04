@@ -202,8 +202,15 @@ def collapse_switch_variable(
     body texture.
     """
     root = Path(package)
-    ini_path = root / 'mod.ini'
-    if not ini_path.is_file():
+    ini_path = next(
+        (
+            candidate
+            for candidate in (root / 'mod.ini', root / 'mod.ini.off')
+            if candidate.is_file()
+        ),
+        None,
+    )
+    if ini_path is None:
         return []
     header, sections, crlf = _read_ini(ini_path)
     found = _switch_kind(sections, label_or_var)

@@ -13,14 +13,10 @@ Part to the first section of the group and deletes the redundant files.
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 import struct
+from pathlib import Path
 
-from studio.pipeline.efmi.vanilla_base import _kv
-from studio.pipeline.efmi.vanilla_base import _read_ini
-from studio.pipeline.efmi.vanilla_base import _Section
-from studio.pipeline.efmi.vanilla_base import _set_kv
-from studio.pipeline.efmi.vanilla_base import _write_ini
+from studio.pipeline.efmi.vanilla_base import _kv, _read_ini, _Section, _set_kv, _write_ini
 
 __all__ = ['dedupe_material_resources', 'dedupe_mesh_resources', 'dedupe_resource_package']
 
@@ -28,6 +24,14 @@ _HEADER = struct.Struct('<16sIIQQ32s')
 _ENVELOPE_MAGIC = b'EFF_AUTHOR_FILE3'
 _EFFMESH_MAGIC = b'EFFMESH\x00'
 _MATERIAL_KIND = 2
+
+
+def _package_ini(root: Path) -> Path | None:
+    for name in ('mod.ini', 'mod.ini.off'):
+        candidate = root / name
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _author_digest(path: Path) -> bytes | None:
@@ -64,11 +68,10 @@ def _author_digest(path: Path) -> bytes | None:
 def dedupe_mesh_resources(package: Path | str) -> list[dict[str, object]]:
     """Rewrite Parts onto shared Mesh sections and delete duplicate resources."""
     root = Path(package)
-    ini_path = root / 'mod.ini'
-    if not ini_path.is_file():
+    ini_path = _package_ini(root)
+    if ini_path is None:
         return []
     header, sections, crlf = _read_ini(ini_path)
-    by_name = {section.name: section for section in sections}
     groups: dict[tuple[bytes, str], list[tuple[_Section, str]]] = {}
     for section in sections:
         if not section.name.startswith('Mesh'):
@@ -120,7 +123,9 @@ def dedupe_mesh_resources(package: Path | str) -> list[dict[str, object]]:
     }]
 
 
-def _material_signature(path: Path, section: _Section) -> tuple[bytes, tuple[tuple[str, str], ...]] | None:
+def _material_signature(
+    path: Path, section: _Section
+) -> tuple[bytes, tuple[tuple[str, str], ...]] | None:
     """Hash a material payload plus its ini-side texture/property overrides."""
     raw = path.read_bytes()
     if len(raw) <= _HEADER.size:
@@ -150,8 +155,8 @@ def _material_signature(path: Path, section: _Section) -> tuple[bytes, tuple[tup
 def dedupe_material_resources(package: Path | str) -> list[dict[str, object]]:
     """Collapse Material sections that differ only by their resource id/path."""
     root = Path(package)
-    ini_path = root / 'mod.ini'
-    if not ini_path.is_file():
+    ini_path = _package_ini(root)
+    if ini_path is None:
         return []
     header, sections, crlf = _read_ini(ini_path)
     groups: dict[tuple[bytes, tuple[tuple[str, str], ...]], list[tuple[_Section, str]]] = {}
