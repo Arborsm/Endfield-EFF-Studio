@@ -142,6 +142,9 @@ export interface StageOptions {
 export interface EffSceneHandle {
   renderer: THREE.WebGLRenderer;
   getVisiblePartNames: () => string[];
+  inspectSkinned: () => Array<Record<string, unknown>>;
+  inspectBones: (pattern?: string) => Array<Record<string, unknown>>;
+  inspectWorstVerts: (meshPattern?: string) => Array<Record<string, unknown>>;
   setPartVisible: (name: string, visible: boolean) => void;
   setMorphInfluence: (name: string, value: number, partName?: string) => void;
   resetMorphs: () => void;
@@ -779,6 +782,142 @@ export function EffScene({
       getVisiblePartNames: () => Array.from(stateRef.current?.meshes ?? [])
         .filter(([, mesh]) => mesh.visible)
         .map(([name]) => name),
+      inspectSkinned: () => {
+        const st = stateRef.current;
+        if (!st) {
+          return [];
+        }
+        const rows: Array<Record<string, unknown>> = [];
+        const tmp = new THREE.Vector3();
+        for (const [name, mesh] of st.meshes) {
+          if (!mesh.visible) {
+            continue;
+          }
+          const skinned = mesh as THREE.SkinnedMesh;
+          const isSkinned = (skinned as unknown as { isSkinnedMesh?: boolean }).isSkinnedMesh;
+          const pos = skinned.geometry?.attributes?.position as THREE.BufferAttribute | undefined;
+          if (!pos) {
+            continue;
+          }
+          let maxY = -1e9;
+          let minY = 1e9;
+          let maxX = 0;
+          let maxZ = 0;
+          const stride = Math.max(1, Math.floor(pos.count / 300));
+          if (isSkinned && typeof skinned.getVertexPosition === 'function') {
+            for (let i = 0; i < pos.count; i += stride) {
+              skinned.getVertexPosition(i, tmp);
+              tmp.applyMatrix4(skinned.matrixWorld);
+              if (tmp.y > maxY) maxY = tmp.y;
+              if (tmp.y < minY) minY = tmp.y;
+              if (Math.abs(tmp.x) > maxX) maxX = Math.abs(tmp.x);
+              if (Math.abs(tmp.z) > maxZ) maxZ = Math.abs(tmp.z);
+            }
+          } else {
+            for (let i = 0; i < pos.count; i += stride) {
+              tmp.fromBufferAttribute(pos, i).applyMatrix4(skinned.matrixWorld);
+              if (tmp.y > maxY) maxY = tmp.y;
+              if (tmp.y < minY) minY = tmp.y;
+              if (Math.abs(tmp.x) > maxX) maxX = Math.abs(tmp.x);
+              if (Math.abs(tmp.z) > maxZ) maxZ = Math.abs(tmp.z);
+            }
+          }
+          rows.push({
+            name,
+            skinned: !!isSkinned,
+            bones: isSkinned && skinned.skeleton ? skinned.skeleton.bones.length : 0,
+            maxY: +maxY.toFixed(3),
+            minY: +minY.toFixed(3),
+            maxX: +maxX.toFixed(3),
+            maxZ: +maxZ.toFixed(3),
+            verts: pos.count,
+          });
+        }
+        return rows;
+      },
+      inspectWorstVerts: (meshPattern = '') => {
+        const st = stateRef.current;
+        if (!st) {
+          return [];
+        }
+        const re = meshPattern ? new RegExp(meshPattern, 'i') : null;
+        const rows: Array<Record<string, unknown>> = [];
+        const tmp = new THREE.Vector3();
+        for (const [name, mesh] of st.meshes) {
+          if (!mesh.visible) {
+            continue;
+          }
+          if (re && !re.test(name)) {
+            continue;
+          }
+          const skinned = mesh as THREE.SkinnedMesh;
+          if (!(skinned as unknown as { isSkinnedMesh?: boolean }).isSkinnedMesh) {
+            continue;
+          }
+          const pos = skinned.geometry?.attributes?.position as THREE.BufferAttribute | undefined;
+          const si = skinned.geometry?.attributes?.skinIndex as THREE.BufferAttribute | undefined;
+          const sw = skinned.geometry?.attributes?.skinWeight as THREE.BufferAttribute | undefined;
+          if (!pos || !si || !sw) {
+            continue;
+          }
+          const worst: Array<Record<string, unknown>> = [];
+          for (let i = 0; i < pos.count; i++) {
+            skinned.getVertexPosition(i, tmp);
+            tmp.applyMatrix4(skinned.matrixWorld);
+            worst.push({
+              i,
+              y: tmp.y, x: +tmp.x.toFixed(3), z: +tmp.z.toFixed(3),
+              si: [si.getX(i), si.getY(i), si.getZ(i), si.getW(i)],
+              sw: [+sw.getX(i).toFixed(2), +sw.getY(i).toFixed(2), +sw.getZ(i).toFixed(2), +sw.getW(i).toFixed(2)],
+            });
+          }
+          worst.sort((a, b) => (b.y as number) - (a.y as number));
+          const boneNames = skinned.skeleton.bones.map(b => b.name);
+          rows.push({
+            mesh: name,
+            boneNames,
+            top: worst.slice(0, 6).map(w => ({ ...w, y: +(w.y as number).toFixed(3) })),
+          });
+        }
+        return rows;
+      },
+      inspectBones: (pattern = '') => {
+        const st = stateRef.current;
+        if (!st) {
+          return [];
+        }
+        const rows: Array<Record<string, unknown>> = [];
+        const re = pattern ? new RegExp(pattern, 'i') : null;
+        const wp = new THREE.Vector3();
+        const seen = new Set<string>();
+        for (const [, mesh] of st.meshes) {
+          const sk = (mesh as THREE.SkinnedMesh).skeleton;
+          if (!sk) {
+            continue;
+          }
+          for (const bone of sk.bones) {
+            let cur: THREE.Object3D | null = bone;
+            const parts: string[] = [];
+            while (cur) { parts.unshift(cur.name); cur = cur.parent; }
+            const full = parts.join('/');
+            if (seen.has(full)) {
+              continue;
+            }
+            seen.add(full);
+            if (re && !re.test(bone.name) && !re.test(full)) {
+              continue;
+            }
+            bone.getWorldPosition(wp);
+            rows.push({
+              name: bone.name,
+              path: full.slice(-120),
+              wx: +wp.x.toFixed(3), wy: +wp.y.toFixed(3), wz: +wp.z.toFixed(3),
+              lp: [bone.position.x, bone.position.y, bone.position.z].map(v => +v.toFixed(3)),
+            });
+          }
+        }
+        return rows;
+      },
       setPartVisible: (name, visible) => {
         const st = stateRef.current;
         if (!st) {

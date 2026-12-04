@@ -100,6 +100,11 @@ export function useViewerDebugBridge({
       playback,
       perfStats: latestStatsRef.current,
     }),
+    inspectSkinned: () => sceneHandle.current?.inspectSkinned?.() ?? [],
+    setPartVisible: (name: string, visible: boolean) => sceneHandle.current?.setPartVisible(name, visible),
+    inspectBones: (pattern?: string) => sceneHandle.current?.inspectBones?.(pattern) ?? [],
+    inspectWorstVerts: (pattern?: string) => sceneHandle.current?.inspectWorstVerts?.(pattern) ?? [],
+    getVisiblePartNames: () => sceneHandle.current?.getVisiblePartNames?.() ?? [],
     setCameraPreset: (preset: CameraPreset, smooth = false) => {
       sceneHandle.current?.setCameraPreset(preset, smooth);
     },

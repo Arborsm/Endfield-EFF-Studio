@@ -108,7 +108,13 @@ async function waitForViewerBridge(page, timeoutMs = 25000) {
   if (!alreadyMounted) {
     await page.keyboard.press('Escape').catch(() => {});
     const tab = page.getByRole('tab', { name: /查看器|Viewer/ }).first();
-    await tab.click({ timeout: 5000 });
+    try {
+      await tab.click({ timeout: 2500 });
+    } catch {
+      // Sidebar-nav shells (no tablist): click the viewer nav button instead.
+      const navBtn = page.locator('button', { hasText: /3D 查看器|查看器|Viewer/ }).first();
+      await navBtn.click({ timeout: 5000 });
+    }
   }
 
   for (;;) {
