@@ -2,7 +2,19 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
-## [Unreleased]
+## [1.1.1] - 2026-12-04
+
+### 修复
+- **EFMI v1 合并骨架布局泛化解析与蒙皮权重坍塌修复**：`bone_slots.py` 的合并骨架偏移表解析从仅识别标准 `CommandListInitializeMergedSkeleton` section 泛化到任意被 `run` 引用的初始化段（兼容 Tangtang 类 v1 INI 的 `$Pool003`/`$Pool002` 数字池间接写法），`resolve_skeleton_layout` 判定逻辑同步统一；修复 GPU 蒙皮组件（身体/服装大件）骨骼索引因布局表缺失被整体塌陷为单骨的问题——受影响 mod 表现为 T-pose 正常、播放动画即全身散架。
+- **物理骨 slot map 骨序与官方骨架 sidecar**：slot map 生成改用官方 lod0 调色板顺序（mod 作者按 lod0 蒙皮，lod0/lod1 骨序不同），并修复带 submesh 后缀的 mesh 文件名（`_lod0_20` 等）逃脱 lod 家族匹配的正则缺陷——修复耳/尾/发物理骨错绑导致的动画黑色长条碎片；导出收尾自动复制官方 `.skeleton` sidecar 进转换包（`copy_official_skeletons` 接入编排器），为无蒙皮权重的物理传递骨提供 rest 层级。
+- **EFMI texture-only 回调查空豁免**：空回调或仅含 `CommandListBackupTextures`/`RestoreTextures`/`SetTextures` 的组件正确判定为「原版几何直绘」，修复误隐藏官方部件的边界 case。
+- **UI/轮盘换装开关完整解析（Tangtang 11 个换装变量全部恢复）**：
+  - `panel_cycles.py` 新增方向嵌套循环状态机识别（`_directional_cycles`）：赋值嵌套在 `if $dir >= 0` 正反向判断内的双向循环变量（技能轮盘+鼠标键驱动）现在能正确提取值域，不再静默丢失；
+  - `toggles.py` 新增泛化翻译层提取：任意 `[CommandList*]`（不限于 `[CommandListProcessToggles]`）中无条件、同表达式、引用闭合的布尔派生赋值（如 `$v035 = $v039 == 3`）生成 `expr` 别名，导出端布尔求解器递归代入，支持链式派生（`$v025 = $v043 && $v073`）；
+  - 循环变量域直接并入 `key_swaps`（不再要求 draw 条件直接引用），多态换装变量导出为运行时多态 `visible` 表达式（如 `(($switch_5 == 0) || ($switch_5 == 1)) && ($switch_8 == 0)`），网格不按状态组合枚举复制。Tangtang 实测 11 个开关默认值与 `global persist` 初始值逐一吻合，viewer 验证 11/11 切换生效。
+
+### 新增
+- **查看器调试桥蒙皮检查 API**：`EffScene` 暴露 `inspectSkinned`/`inspectBones`/`inspectWorstVerts`，支持按部件 dump 蒙皮后顶点世界坐标、骨骼矩阵与权重异常顶点——转换包骨骼问题可在线定位；`capture-contact-sheet.mjs` 适配侧栏导航壳并输出逐开关切换矩阵图（Switch Matrix）。
 
 ## [1.1.0] - 2026-12-03
 
