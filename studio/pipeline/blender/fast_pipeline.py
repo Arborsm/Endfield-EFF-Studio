@@ -728,6 +728,8 @@ def main() -> int:
         ])
     if cfg.get('bake_shapes'):
         export_args.append('--bake-shapes')
+    if cfg.get('body_base', True) is False:
+        export_args.append('--no-body-base')
 
     _run_script_in_process(SCRIPT_DIR / 'export' / 'entry.py', export_args)
     t = _stage_timer('export', t)

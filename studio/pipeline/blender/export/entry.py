@@ -435,6 +435,7 @@ def main(argv: list[str] | None = None) -> int:
     use_ttl_transparent = '--ttl-transparent' in args
     use_efmi_switches = '--efmi-switches' in args
     bake_shapes = '--bake-shapes' in args
+    add_body_base = '--no-body-base' not in args
     use_efmi_color_switches = (
         use_efmi_switches and '--no-color-switches' not in args
     )
@@ -2603,17 +2604,18 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         print('MATERIAL_REPAIRS_FAILED', exc)
     vanilla_base_reports = []
-    try:
-        from EFF_Blender import eiem_format as _mesh_format
-        from studio.pipeline.efmi.vanilla_base import add_body_base_part
-        vanilla_base_reports = add_body_base_part(
-            Path(out),
-            Path(slot_map.get('source_package') or ''),
-            mesh_reader=_mesh_format.read_format3_mesh_resource,
-        )
-        print('BODY_BASE', vanilla_base_reports)
-    except Exception as exc:
-        print('BODY_BASE_FAILED', exc)
+    if add_body_base:
+        try:
+            from EFF_Blender import eiem_format as _mesh_format
+            from studio.pipeline.efmi.vanilla_base import add_body_base_part
+            vanilla_base_reports = add_body_base_part(
+                Path(out),
+                Path(slot_map.get('source_package') or ''),
+                mesh_reader=_mesh_format.read_format3_mesh_resource,
+            )
+            print('BODY_BASE', vanilla_base_reports)
+        except Exception as exc:
+            print('BODY_BASE_FAILED', exc)
 
     try:
         from studio.pipeline.efmi.package_ini import normalize_package_ini

@@ -277,6 +277,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument('--no-switches', action='store_true')
     ap.add_argument(
+        '--no-body-base',
+        action='store_true',
+        help=(
+            'do not add a complement-gated official-body base Part; use when the '
+            'mod already draws a full body in every switch state'
+        ),
+    )
+    ap.add_argument(
         '--bake-shapes',
         action='store_true',
         help=(

@@ -118,7 +118,7 @@ class ConvertCommandTest(unittest.TestCase):
             'modDir': 'D:/mods/foo', 'character': 'lino', 'eff': 'm.eff', 'out': 'D:/out',
             'installDir': 'D:/game/plugin/mods', 'blender': 'C:/blender/blender.exe', 'game': 'D:/game',
             'switches': False, 'colors': False, 'ttl': False, 'physics': 'inherit', 'audit': True,
-            'bakeShapes': True,
+            'bakeShapes': True, 'bodyBase': False,
             'maxTextureSize': 1024, 'allowDownload': False, 'lods': '0,1',
         })
         joined = ' '.join(cmd)
@@ -126,7 +126,7 @@ class ConvertCommandTest(unittest.TestCase):
             '--character lino', '--eff m.eff', '--out D:/out',
             '--install D:/game/plugin/mods', '--blender C:/blender/blender.exe', '--game D:/game',
             '--no-switches', '--no-colors', '--no-ttl', '--physics inherit', '--audit',
-            '--bake-shapes',
+            '--bake-shapes', '--no-body-base',
             '--max-texture-size 1024', '--no-download', '--lods 0,1',
         ):
             self.assertIn(fragment, joined, fragment)

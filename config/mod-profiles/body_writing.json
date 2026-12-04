@@ -1,5 +1,6 @@
 {
     "mod": "body_writing",
-    "notes": "This EFMI body mesh is byte-identical to the official body mesh; the runtime reuses native geometry for it and never registers the authored shape channels (SHAPE-RUNTIME-BIND vertices=0 channels=0). Bake the $Boobsize/$Pregnant defaults into the vertices instead of exporting sliders that can never move.",
-    "bake_shapes": true
+    "notes": "This EFMI body mesh is byte-identical to the official body mesh; the runtime reuses native geometry for it and never registers the authored shape channels (SHAPE-RUNTIME-BIND vertices=0 channels=0). Bake the $Boobsize/$Pregnant defaults into the vertices instead of exporting sliders that can never move. The mod already draws a full body in every writing state (PartC6_Component6__cvar1..3), so the added official-body base Part would only duplicate it (and, after baking, cover the shaped body with an unshaped copy).",
+    "bake_shapes": true,
+    "body_base": false
 }
