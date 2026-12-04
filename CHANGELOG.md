@@ -2,6 +2,17 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
+## [1.1.2] - 2026-12-04
+
+### 修复
+- **对象系统贴图按调用点变量环境分流（Si Ink Mist 全身材质错绑根因）**：Si 类对象系统 Mod 把贴图分发放在无绘制的纯贴图 helper（如 `CommandList019`）中按 `$v076/$v077` 分支选择 Diffuse/LightMap/NormalMap，旧静态 trace 不求值 `if/elif/else`，互斥分支按 first-seen 顺序污染全部绘制——所有对象部件错绑同一套贴图。`_trace_texture_helper` 现在维护局部变量环境并在 `run` 递归时传入调用点快照，分支用三值求值（`&&`/`||` 短路、括号、比较、真值），确定 false 的分支跳过、shader probe（`ps->cb_size`）与对象检测变量保持探索；未赋值变量不再按 0 处理而是不可求值，命名空间变量（`$\Persist\X\name`）按 leaf 名回退解析。修复后 Si 贴图从 21 张恢复为 41 张正确分流。
+- **RabbitFX 跨 IB 双骨骼复制层去重（Last Rite Gratia「胸骨架」双层壳根因）**：RabbitFX Mod 为同一套几何提供 body/chain 两套蒙皮拷贝（position/index 逐字节相同，仅 blend 骨骼索引重映射到 chain 布料骨骼 palette，由运行时 compute shader 驱动布料摆动）；静态转换无法复刻 GPU 骨骼重定向，两层塌缩为完全重合的双壳，渲染上表现为 z-fighting 条纹的骨架状乳胶壳。raw CrossIB 解析后处理现在跨组件按 `(count, first)` 检测重复 draw，丢弃 `_chain\d` 命名的 chain 复制层（保留 body 骨骼版），并按「`_res_copy` 命名 + 顶点数 ≤16 + count ≤12」双重条件过滤跨 IB 身份跳板占位 mesh（6-8 顶点的退化三角形）。Gratia meshes 22 → 18，皮肤镂空壳恢复单层。
+- **贴图语义推断鲁棒性**：`ps-tN->Format == <num>` 数字 DXGI 格式（83=BC5、98=BC7 linear、99=BC7 sRGB）归一化为规范名称参与推断；解析器扫描全 INI 统计每个 `ps-t` 槽位的多数票 format 作为无 hint 绑定点的兜底；`_classify_linear_dds` 法线判定增加物理约束——切空间法线 xy 通道均值必须接近编码零点 0.5，避免把单通道接近满强度的打包 LightMap 误判为法线。
+- **CommandList 间接链与分支变量归属（Si Component3/14 断链）**：`CommandList450 = ref CommandList010` → callback → nested `run` 的间接几何绑定正确归属组件；`$v954/$v955` 等绘制范围变量按分支局部求值不再串臂；对象系统 `CustomShaderP1..Pn` 同几何 shader 实现 pass fan-out 折叠为单一绘制（Si Component3 由数百条重复 draw 收敛到 26 条）；异长 vertex stream 按绘制实际引用范围校验而非要求全流等长（Component14 合法复用长 position/blend 与短 UV 流）。
+- **raw CrossIB 资源名大小写不敏感**：绑定写 `Resource-body01_a_d` 而资源实为 `Resource-Body01_A_D` 时不再静默丢失全部自定义贴图（Last Rite Gratia 贴图 0 → 20）。
+- **EFMI → EFF 打包细节**：只有 `texture_scale/offset` 元数据但无真实贴图绑定的材质不再误判为可写贴图槽（修复 Endministrator hairshadow 导出硬失败）；停止写入不被支持的 `linear.*` EFFMAT 编辑；viewer 专用 `.skeleton` sidecar 不再注册 `[Skeleton*]`（会导致整个 Mod 在 catalog 构建时被拒绝）。
+- **LOD0 entrypoint 优先与高槽位贴图追踪（Gilberta 礼服）**：主 INI 的 LOD0 entrypoint 优先于声明同一 Component 的兄弟 `LOD*.ini` entrypoint（修复 LOD0/LOD1 同几何重复导出）；无绘制 helper 中直写的 `ps-t70/71/72` 高槽位资源绑定参与 draw 材质追踪（RabbitFX save/bind/restore 包装不再丢材质）；自定义法线覆写自动激活 `_UseBumpMap=1` 并将贴图标记为 linear。Gilberta 材质 0 → 7 mesh、5 贴图全恢复。
+
 ## [1.1.1] - 2026-12-04
 
 ### 修复
