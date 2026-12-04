@@ -2501,6 +2501,15 @@ def main(argv: list[str] | None = None) -> int:
         print('MATERIAL_REPAIRS', material_repairs)
     except Exception as exc:
         print('MATERIAL_REPAIRS_FAILED', exc)
+    vanilla_base_reports = []
+    try:
+        from studio.pipeline.efmi.vanilla_base import add_vanilla_base
+        vanilla_base_reports = add_vanilla_base(
+            Path(out), Path(slot_map.get('source_package') or '')
+        )
+        print('VANILLA_BASE', vanilla_base_reports)
+    except Exception as exc:
+        print('VANILLA_BASE_FAILED', exc)
 
     from EFF_Blender import eiem_format
     from studio.pipeline.efmi.packed_shapes import bind_interpolated_channels
