@@ -674,9 +674,16 @@ def add_linear_shape_keys(
     frames: dict[str, list[dict[str, Any]]] = {}
     specs = shape_specs or {}
     for part, variable, dense_delta, *weights in shape_keys:
-        if len(dense_delta) <= int(src_ids.max()):
-            continue
-        local = dense_delta[src_ids].astype(np.float32).copy()
+        need = int(src_ids.max())
+        if len(dense_delta) <= need:
+            # EFMIv1 shape buffers only cover the vertices they actually move; a
+            # draw can reference higher vertex ids from the same VB.  Pad with
+            # zeros instead of dropping the whole morph (the body mesh used to
+            # lose every shape this way).
+            padded = np.zeros((need + 1, 3), dtype=np.float32)
+            padded[: len(dense_delta)] = np.asarray(dense_delta, dtype=np.float32)
+            dense_delta = padded
+        local = np.asarray(dense_delta)[src_ids].astype(np.float32).copy()
         local[:, 0] *= -1.0
         if not np.any(np.abs(local) > 1e-7):
             continue
