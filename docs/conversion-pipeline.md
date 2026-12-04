@@ -310,6 +310,20 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 两者都通过 Mod profile 启用：`body_writing.json` 使用 `{"shape_probe": true, "body_base": false, "bake_shapes": false}`；需要静态版时改成 `{"bake_shapes": true}`。
 
+### 开关冻结与资源裁剪（`--collapse-switch`）
+
+带几十档贴图选择器的 Mod 会把每个状态都展开成独立的 Part/Mesh/Material（Rossi_Bunny 的 `T`/`$switch_16` 有 40 档，共 2567 个 Part）。如果用户只需要其中一档，可在导出收尾把它冻结：
+
+```bash
+python3 -m studio.cli.convert ... \
+  --collapse-switch T=31 \
+  --drop-part 'PartBodyBase_*'
+```
+
+`--collapse-switch LABEL=VALUE` 在 `studio/pipeline/efmi/switch_collapse.py` 中把变量代入每个 Part 的 `visible` 表达式，删除恒为假的 Part，折叠 `[Replace] parts=` 列表，移除该 `[KeySwitchN]`、`[Constants]` 持久值和 `state.ini` 条目，然后裁剪不再被引用的 Mesh/Material/Texture 段与文件，最后再跑一次资源去重。其余开关、形态滑条和材质绑定保持不变。`--drop-part GLOB` 可额外删除仍指向其他贴图的自动底板（例如 `PartBodyBase_*`）。
+
+Rossi_Bunny 冻结 `T=31`（D8 身体贴图）并移除官方身体底板后：Part 2567 → 109、材质 57 → 18、贴图 50 → 11、包体 729 MB → 100 MB，`T` 开关从面板消失，身体材质固定为 `TextureD8`。需要切换身体贴图时，直接替换 `textures/` 下的 DDS 或在 `[Material*]` 中改 `texture._BaseMap` 即可；完整 40 档版本保留在备份目录。
+
 ### 资源去重（导出收尾）
 
 带几十档贴图选择器和颜色变体的 Mod 会为每个 Part 各写一份 Mesh/Material，即使几何或有效材质完全相同（Rossi_Bunny：2567 Mesh = 94 份几何、2558 Material = 57 份有效材质）。`studio/pipeline/efmi/resource_dedupe.py` 在导出收尾按 Mesh 的 EFFMESH author 快照（加 `skeleton`）与 Material 的 payload + 段内 `texture.*`/属性分组，把多个 Part 重写到同一 `[Mesh*]`/`[Material*]` 段并删除重复 `.effres`；不改变 Part 数量、可见性和材质外观，只减少流式加载与运行时资源准备量。Bunny 包 2.3 GB → 729 MB，首载明显加快；仍保留 4K 贴图，需要进一步压缩可用 `--max-texture-size`（有损）。

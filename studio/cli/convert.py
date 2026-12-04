@@ -307,6 +307,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help='disable automatic colour-variant switches detected from EFMI bindings',
     )
     ap.add_argument(
+        '--collapse-switch',
+        action='append',
+        metavar='LABEL=VALUE',
+        help=(
+            'freeze one switch at VALUE, remove its unreachable parts and prune '
+            'unused resources; repeatable, for example --collapse-switch T=31'
+        ),
+    )
+    ap.add_argument(
+        '--drop-part',
+        action='append',
+        metavar='GLOB',
+        help='remove matching parts after collapsing a switch; repeatable',
+    )
+    ap.add_argument(
         '--audit',
         action='store_true',
         help='run full 3-script Blender audits + mod.ini key/texture checks after export',
