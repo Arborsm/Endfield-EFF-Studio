@@ -1,3 +1,4 @@
+"""Unit tests for conditional texture selector branch harvesting."""
 import unittest
 
 from studio.pipeline.efmi.texture_selectors import texture_slot_choices

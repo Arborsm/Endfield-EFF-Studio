@@ -1,3 +1,4 @@
+"""Unit tests for EFMI INI parsing, expressions, and binary buffer decoding."""
 import tempfile
 import unittest
 from pathlib import Path

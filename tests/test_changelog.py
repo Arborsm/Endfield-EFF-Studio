@@ -1,3 +1,4 @@
+"""Unit tests for CHANGELOG.md section parsing and localization."""
 import unittest
 from pathlib import Path
 

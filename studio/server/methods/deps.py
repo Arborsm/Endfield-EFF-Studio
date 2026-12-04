@@ -1,11 +1,11 @@
-"""deps.* methods: probe results plus job-ified install actions."""
+"""deps.* methods: probe results plus single-flight, sequential job-ified install actions."""
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 from studio.deps import wine as wine_status_module
-from studio.deps.resolver import DependencyResolver
 from studio.server.context import ServerContext
 from studio.server.rpc import invalid_params
 
@@ -31,10 +31,45 @@ INSTALL_ACTIONS = {
     'switcher': 'install-switcher',
     'install-switcher': 'install-switcher',
     'uninstall-switcher': 'uninstall-switcher',
+    'bem-tools': 'install-bem-tools',
+    'install-bem-tools': 'install-bem-tools',
+    'update-bem-tools': 'update-bem-tools',
+    'xxmi': 'install-xxmi',
+    'install-xxmi': 'install-xxmi',
+    'uninstall-xxmi': 'uninstall-xxmi',
+    'be-runtime': 'install-be-runtime',
+    'install-be-runtime': 'install-be-runtime',
 }
 
-# Sensible installation order for "install everything missing".
-INSTALL_ALL_ORDER = ['blender', 'addon', 'animestudio', 'shared-tools']
+# Resource lock groups: actions touching the same directory/archive share a single-flight key.
+# Note that install-shared-tools depends on blender + addon, so it shares their resource locks
+# to prevent racing against an in-flight Blender or EFF_Blender download/extraction.
+ACTION_RESOURCES: dict[str, tuple[str, ...]] = {
+    'install-blender': ('blender',),
+    'install-addon': ('eff_addon',),
+    'update-addon': ('eff_addon',),
+    'install-animestudio': ('animestudio',),
+    'update-animestudio': ('animestudio',),
+    'install-shared-tools': ('shared_tools', 'blender', 'eff_addon'),
+    'download-index': ('eff_index', 'animestudio'),
+    'update-index': ('eff_index', 'animestudio'),
+    'import-index': ('eff_index', 'animestudio'),
+    'install-eff-runtime': ('eff_runtime',),
+    'uninstall-eff-runtime': ('eff_runtime',),
+    'install-switcher': ('eff_switcher',),
+    'uninstall-switcher': ('eff_switcher',),
+    'install-bem-tools': ('bem_tools',),
+    'update-bem-tools': ('bem_tools',),
+    'install-xxmi': ('xxmi_launcher',),
+    'uninstall-xxmi': ('xxmi_launcher',),
+    'install-be-runtime': ('be_runtime',),
+}
+
+# Sensible sequential installation order for "install everything missing".
+INSTALL_ALL_ORDER = ['install-blender', 'install-addon', 'install-animestudio', 'install-shared-tools']
+
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_BY_CTX: dict[int, dict[str, str]] = {}
 
 
 def _deps_cli_command(ctx: ServerContext, action: str) -> list[str]:
@@ -47,16 +82,50 @@ def _deps_cli_command(ctx: ServerContext, action: str) -> list[str]:
     return [sys.executable, str(ctx.resource_root / 'studio' / 'cli' / 'deps.py'), '--action', action]
 
 
+def _find_or_reserve_inflight(
+    ctx: ServerContext,
+    resources: set[str],
+    start_fn,
+) -> tuple[str, bool]:
+    """Single-flight guard per ServerContext + resource group.
+
+    Returns ``(job_id, deduplicated)``. Cleans finished jobs automatically before
+    checking for conflicts so only actively running jobs hold locks.
+    """
+    ctx_key = id(ctx)
+    with _INFLIGHT_LOCK:
+        active_map = _INFLIGHT_BY_CTX.setdefault(ctx_key, {})
+        # Prune completed/cancelled/errored entries
+        for rkey in list(active_map):
+            existing = ctx.jobs.get(active_map[rkey])
+            if existing is None or existing.status != 'running':
+                del active_map[rkey]
+        # Reuse existing running job if any target resource is already locked
+        for rkey in sorted(resources):
+            if rkey in active_map:
+                return active_map[rkey], True
+        job = start_fn()
+        for rkey in resources:
+            active_map[rkey] = job.id
+        return job.id, False
+
+
 def register(registry: dict) -> None:
 
     def deps_list(ctx: ServerContext, params):
+        from studio.server.methods.env import probe_env_cached
         settings = ctx.settings()
-        resolver = DependencyResolver(ctx.data_root, interactive=False, assume_yes=False, allow_download=False)
-        info = resolver.probe_all(
+        force = bool((params or {}).get('force')) if isinstance(params, dict) else False
+        info = probe_env_cached(
+            ctx,
             explicit_game=settings.get('game_dir') or None,
             explicit_blender=settings.get('blender_path') or None,
             explicit_animestudio=settings.get('animestudio_path') or None,
             explicit_addon=settings.get('eff_addon_path') or None,
+            explicit_xxmi=settings.get('xxmi_launcher_path') or None,
+            explicit_bem_dir=settings.get('bem_dir') or None,
+            explicit_be_launcher=settings.get('be_launcher_path') or None,
+            force=force,
         )
         missing = [key for key, value in info.items() if isinstance(value, dict) and not value.get('ok', True)]
         return {'deps': info, 'missing': missing}
@@ -66,15 +135,37 @@ def register(registry: dict) -> None:
             raise invalid_params('deps.install expects an object')
         component = str(params.get('component') or '').strip()
         if component == 'all':
-            # Sequential chain in one job: the shell form keeps cancellation
-            # semantics identical to single installs.
-            job_ids = []
-            for comp in INSTALL_ALL_ORDER:
-                job = _start_install(ctx, comp, params)
-                job_ids.append(job.id)
-            return {'jobIds': job_ids}
-        job = _start_install(ctx, component, params)
-        return {'jobId': job.id}
+            raw_list = params.get('components')
+            if isinstance(raw_list, list) and raw_list:
+                steps: list[str] = []
+                for item in raw_list:
+                    mapped = INSTALL_ACTIONS.get(str(item).strip())
+                    if mapped is None:
+                        raise invalid_params(f'unknown dependency component: {item!r}', {'known': sorted(INSTALL_ACTIONS)})
+                    if mapped not in steps:
+                        steps.append(mapped)
+            else:
+                steps = list(INSTALL_ALL_ORDER)
+            resources: set[str] = set()
+            for step in steps:
+                resources.update(ACTION_RESOURCES.get(step, (step,)))
+            job_id, dedup = _find_or_reserve_inflight(
+                ctx,
+                resources,
+                lambda: _start_cli_job(ctx, 'install-all', params, extra_args=['--components', ','.join(steps)]),
+            )
+            return {'jobId': job_id, 'jobIds': [job_id], 'deduplicated': dedup}
+
+        action = INSTALL_ACTIONS.get(component)
+        if action is None:
+            raise invalid_params(f'unknown dependency component: {component!r}', {'known': sorted(INSTALL_ACTIONS)})
+        resources = set(ACTION_RESOURCES.get(action, (action,)))
+        job_id, dedup = _find_or_reserve_inflight(
+            ctx,
+            resources,
+            lambda: _start_cli_job(ctx, action, params),
+        )
+        return {'jobId': job_id, 'deduplicated': dedup}
 
     def deps_cancel(ctx: ServerContext, params):
         job_id = str((params or {}).get('jobId') or '')
@@ -98,33 +189,12 @@ def register(registry: dict) -> None:
     registry['deps.wineStatus'] = deps_wine_status
 
 
-def running_install_job(ctx: ServerContext, action: str):
-    """Return the running install job for *action*, if one exists.
-
-    Repeated clicks used to start a second CLI that then blocked on the addon's
-    ``install.lock`` behind the first download; returning the existing job keeps
-    one download and one progress stream.
-    """
-    for summary in ctx.jobs.list_jobs():
-        if summary.get('status') != 'running':
-            continue
-        if summary.get('kind') == 'deps' and summary.get('label') == action:
-            job = ctx.jobs.get(summary.get('jobId') or '')
-            if job is not None:
-                return job
-    return None
-
-
-def _start_install(ctx: ServerContext, component: str, params: dict):
-    action = INSTALL_ACTIONS.get(component)
-    if action is None:
-        raise invalid_params(f'unknown dependency component: {component!r}', {'known': sorted(INSTALL_ACTIONS)})
-    running = running_install_job(ctx, action)
-    if running is not None:
-        return running
+def _start_cli_job(ctx: ServerContext, action: str, params: dict, *, extra_args: list[str] | None = None):
     settings = ctx.settings()
     cmd = _deps_cli_command(ctx, action)
     cmd.append('--yes')
+    if extra_args:
+        cmd.extend(extra_args)
     game = params.get('game') or settings.get('game_dir')
     blender = params.get('blender') or settings.get('blender_path')
     index_file = params.get('indexFile') or params.get('index_file')

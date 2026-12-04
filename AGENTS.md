@@ -2,7 +2,7 @@
 
 ## Working principles
 
-- This repository is an EFMI/XXMI → EFF conversion research project; every inference must be verified against input files, upstream source code, or offline audit reports.
+- This repository is **Endfield Studio** (`https://github.com/Arborsm/Endfield-Studio`; `studio/version.py` retains `LEGACY_PACKAGE_NAME = 'Endfield-EFF-Studio'` for seamless user data migration) — a multi-ecosystem workbench (`EFF` / `EFMI · XXMI` / `BEM · Better Endfield Next`) and EFMI/XXMI → EFF / BEM conversion project; every inference must be verified against input files, upstream source code, or offline audit reports.
 - Never treat historical export results as a trusted baseline. Rendering anomalies must be dissected layer by layer: INI semantics, index/vertex buffers, vertex groups, merged skeleton, EFF `bone_sources`, materials/textures, physics.
 - Never delete historical baselines; when swapping packages, prefer moving them to `plugin\disabled_mods\` instead of nesting them inside `plugin\mods` subdirectories.
 
@@ -21,17 +21,23 @@
 ## Git and content boundaries
 
 - `inputs/`, `outputs/` and `work/` are local material/artifacts and must not be committed; when untracking, touch only the git index — never delete local files.
-- `reference/upstream/*` are submodules; treat them as read-only unless the task explicitly requires upstream changes.
-- `studio/` holds the product runtime code; `tools/` keeps only the compatibility shim `convert_mod.py` (the frozen `efmi2eff-cli` entry) — do not write new features back into `tools/`. The legacy PySide GUI (`studio/gui`, `tools/convert_gui.py`, `tools/dependency_manager.py`, `packaging/build_release.ps1`) was removed in v1.0.9-dev; the desktop shell is `apps/studio-desktop` (Tauri + `studio_backend.exe` sidecar).
+- `reference/upstream/*` are read-only upstream references unless the task explicitly requires upstream changes. Git-submodule checkouts: `AnimeStudio`/`EFF`/`EFF-blender`/`EFMI-Package`/`EFMI-Tools`/`XXMITools`/`Better-Endfield` (BEM, includes BEM-Tools source under `ui/BetterEndfieldNext.BemTools`). Plain archived copies without public git repos: `EFMITTL` (0.5.7 translucency library, `translucency.ini` + HLSL sources) and `BEM-Tools` (binary zip intentionally untracked, README only).
+- `studio/` holds the product runtime code (`studio/ecosystems/{eff,efmi,bem}/`, `studio/pipeline/{efmi,blender,shared}/`, `studio/viewer/`, `studio/core/`, `studio/deps/`, `studio/server/`, `studio/cli/`, `studio/i18n/`); `tools/` keeps only the compatibility shim `convert_mod.py` (the frozen `efmi2eff-cli` entry) — do not write new features back into `tools/`.
+- PyInstaller freeze specs live in `packaging/{studio-backend,efmi2eff-cli}.spec`, assembled by `packaging/build_tauri_release.ps1` (Windows) and `packaging/build_tauri_release.sh` + `packaging/linux-launcher.sh` (Linux `Endfield-Studio.sh` with legacy `Endfield-EFF-Studio` fallback).
+- The desktop shell is `apps/studio-desktop` (Tauri 2 + `studio_backend` sidecar): `src/pages/library/` hosts the unified EFF/EFMI/BEM mod library, `src/rpc/schema.ts` defines the typed 83-method JSON-RPC contract, and `apps/studio-desktop/scripts/capture-readme.mjs` drives automated WebView2 CDP screenshots.
 
 ## Currently trusted conclusions
 
-- `studio/pipeline/efmi/parser.py` supports `mod.ini`/character-specific INIs, `ref Resource_*` bindings, and `R16_UINT`/`R32_UINT` index buffers.
-- The EFMI merged skeleton is a global slot table; vertex groups may reference bones from other Component palette segments, so export donors must be constrained to the Component that owns the original slot.
+- `studio/pipeline/efmi/parser.py` (with `switch_states.py`, `command_parser.py`, `raw_crossib.py`, `packed_shapes.py`, `deformers.py`) supports `mod.ini`/character- and weapon-specific INIs, multi-INI shared `namespace` trees, `ref`/`res`/`reference` bindings, `R16_UINT`/`R32_UINT` index buffers, `0`-armature static `MeshS_*` meshes (`bones_count == 0`, covering all **87 catalog weapons** `wpn_*` in `config/characters.json` + `config/character_fingerprints.json`), finite-domain boolean visibility (`export/conditions.py`), DirectX-UV `ps-t61`/`ps-t116` cutout masks (`export/cutouts.py`), multi-slot/compound material variants, float-cycle TTL opacity, and switch-driven `[Binding*]` shape controls (`export/shape_bindings.py`).
+- `studio/core/official_sources.py` is the single source of truth for `inputs/eff-character-sources/<stem>.eff` shared by the converter and the 3D viewer.
+- The EFMI merged skeleton is a global slot table (`studio/pipeline/shared/bone_slots.py`); vertex groups may reference bones from other Component palette segments (including `donor_only_components`), so export donors must be constrained to the Component that owns the original slot.
 - The EFF exporter merges `bone_source_candidates` across all meshes on a shared armature by default; this is the identified candidate root cause of 梨诺's runtime stretching. `studio/pipeline/blender/export/entry.py` already scopes catalogs per object and cleans the skin cache.
 - `studio/pipeline/blender/bone_names.py` writes `efmi_vertex_group_bone_slots_json` and `efmi_vertex_group_bone_components_json`; this metadata is required by downstream audits.
 - `plugin\mods\_disabled` is not a reliable disable directory; EFF still scans it. Disabled packages must go to `plugin\disabled_mods\`.
 - Blender 5.2 removed `mesh.create_normals_split()`; EFMI custom normals must be written with `normals_split_custom_set_from_vertices()`. A failed write makes the exporter split every vertex by corner, which shows up in-game as hard edges / low-poly quads.
+- EFF Format 3 replacement renderers keep only one material per Part. Unity renderers with more materials than submeshes repeat the last submesh for each extra material (hair/hairt, eyeshadow overlays, VFX/depth passes); the converter must expand those passes into separate Parts with the original `material_slot`. The offline viewer does not reproduce the full stencil/`_HairBrowMask`/multi-pass semantics, so “viewer hair looks correct” is not an acceptance test. `_DrawUnderBrow` must be preserved; only an inherited `_HairBrowMask` on UV-incompatible replacement geometry is neutralized with threshold `0` when the mod does not supply its own mask.
+- Material datablock `eiem_*` custom properties are copied verbatim into EFFMAT edits by the exporter with no whitelist, while the runtime parser only accepts `float/int/value4/color/texture_scale/texture_offset/keyword/remove/tag/texture/render_queue` kinds. Any other key (e.g. the removed `linear._BaseMap` colorspace annotation) throws `unsupported EFFMAT edit` inside `PrepareDependencyGroup`, aborting the whole prefab dependency group — the mod loads in the log yet silently falls back to vanilla in-game. Texture colorspace is carried by the DDS pixel format and the INI `[Texture*]` `linear=` key, never by material edits.
+- EFF Format 3 `[Skeleton*]` declarations are validated as kind-8 enveloped resources at catalog build time; a raw EFFSKEL copy registered without `type=skeleton` (or with an unenveloped payload) rejects the ENTIRE Mod (`DEMAND-AUTHOR-MOD-SKIP ... missing Skeleton*.type`) while the viewer and switcher GUI keep looking fine. The runtime only consumes author skeletons for meshes that reference them AND rigs with non-source bones, so EFMI conversions ship `.skeleton` files as unregistered viewer-only sidecars; the viewer discovers them by scanning `skeletons/`.
 
 ## Sample status
 
@@ -54,6 +60,7 @@
   - Facial expressions (`face.json`) are bone-driven (no vertex morphs); pass-through facial containers (`face_Head`, `eyeRtJoint`, `eyeLfJoint`) lack mesh inverse-bind entries and require ancestor world-matrix inheritance (`skeleton.ts`) plus unbound-parent transform composition (`faceRig.ts`).
 
 - Ardelia's overview uses a 11.5333 s entrance with a controller handover at 10.7147 s into a 2.5 s loop. The ultimate is a four-part montage with a 2.6667 s shot. Menu GLB clips carry animated eye, brow and mouth joints even when the clip catalog has no `face.anim`. Apply the facial rig's coordinate basis and collapsed-eye-parent compensation to those locals. The neutral expression evaluator must yield while these tracks play. Authored weapons use unweighted GLB sockets absent from EFF mesh palettes.
+- Offline-first Viewer (`studio/viewer/`): `local_anim_index.py`, `local_anim_glb.py`, `local_face_rig.py`, `local_companions.py`, and `local_animations.py` decode ACL v10 skeletal clips, UI `AnimatorController` state machines, 94 bone facial expressions, independent-rig persistent companions (e.g. Ardelia's pink sheep + `viewer.decoClip`), weapon sockets, and synced motion audio (`resolve_local_motion_audio()` + `studiofs.rs` `audio/*` MIME types) directly from local game VFS (`endfield_assets.eidx` + `.ab` + `SkeletalMorph` + `USPC`), falling back automatically to `warfarin_clips.py` only when local assets are absent.
 
 ## Verification requirements
 
@@ -74,6 +81,8 @@ pnpm --dir apps/studio-desktop run typecheck
 pnpm --dir apps/studio-desktop test
 pnpm --dir apps/studio-desktop run build
 cargo check --manifest-path apps/studio-desktop/src-tauri/Cargo.toml
+cargo fmt --manifest-path apps/studio-desktop/src-tauri/Cargo.toml --check
+cargo clippy --manifest-path apps/studio-desktop/src-tauri/Cargo.toml -- -D warnings
 ```
 
 When modifying the C++ plugin, run `cmd /c plugins\eff-mod-switcher\build.bat`; it compiles the DLL/preview/test_core and executes the offline core regression suite. Routine parameter/orchestration iterations do not require the full audit trio every time, but when modifying bones, vertex groups, buffer decoding, coordinate conversion, mesh/bone_sources structure, or onboarding a new character for the first time, run as needed:

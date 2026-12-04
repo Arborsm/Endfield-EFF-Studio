@@ -1,22 +1,21 @@
 """Local dependency and game installation detection."""
+from __future__ import annotations
+
+import json
+import os
 from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, threading, time, urllib.request, zipfile
+import re
+import subprocess  # noqa: F401 - Re-exported for tests patching studio.deps.detection.subprocess.run
+import threading
 
 from studio import platform_compat as pc
 from studio.deps import native_tools
-from studio.paths import app_root
-from studio.i18n import tr
 from studio.deps.constants import (
-    ANIMESTUDIO_SHA256,
-    ANIMESTUDIO_URL,
     ANIMESTUDIO_VERSION,
-    BLENDER_SHA256,
-    BLENDER_URL,
     BLENDER_VERSION,
-    EFF_ADDON_SHA256,
-    EFF_ADDON_URL,
     EFF_ADDON_VERSION,
 )
+from studio.i18n import tr
 
 
 #: ``Player.log`` lines contain paths like ``C:\Games\...\Endfield_Data``.
@@ -50,14 +49,18 @@ def _blender_embedded_python(root: Path) -> Path | None:
 
 def _blender_unicodedata_file(root: Path) -> Path | None:
     """Locate the ``unicodedata`` extension of the embedded Python."""
-    candidates = [
+    direct = (
         root / '5.2' / 'python' / 'DLLs' / 'unicodedata.pyd',
         root / '5.2' / 'python' / 'lib' / 'python3.11' / 'lib-dynload' / 'unicodedata.cpython-311-x86_64-linux-gnu.so',
-    ]
-    candidates.extend(sorted((root / '5.2' / 'python' / 'lib').glob('python3.*/lib-dynload/unicodedata*.so')))
-    for candidate in candidates:
+    )
+    for candidate in direct:
         if candidate.is_file():
             return candidate
+    lib_dir = root / '5.2' / 'python' / 'lib'
+    if lib_dir.is_dir():
+        for candidate in sorted(lib_dir.glob('python3.*/lib-dynload/unicodedata*.so')):
+            if candidate.is_file():
+                return candidate
     return None
 
 
@@ -145,7 +148,7 @@ class DetectionMixin:
     def blender_version(path):
         try:
             cp = pc.run_tool(path, ['--version'], timeout=60, capture=True)
-        except Exception:
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
             return None
         match = re.search(r'Blender\s+(\d+)\.(\d+)\.(\d+)', cp.stdout or '')
         return tuple(int(x) for x in match.groups()) if match else None
@@ -172,7 +175,7 @@ class DetectionMixin:
             timeout = 90 if wine_slowed else 20
         try:
             cp = pc.run_tool(exe, args, timeout=timeout, capture=True)
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
             return str(exc)
         output = cp.stdout or ''
         if cp.returncode != 0 or marker not in output:
@@ -205,7 +208,7 @@ class DetectionMixin:
             if path.is_file():
                 data = json.loads(path.read_text(encoding='utf-8'))
                 return data if isinstance(data, dict) else {}
-        except Exception:
+        except (OSError, ValueError, TypeError):
             pass
         return {}
 
@@ -223,7 +226,7 @@ class DetectionMixin:
             tmp = path.with_suffix('.tmp')
             tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
             os.replace(tmp, path)
-        except Exception:
+        except OSError:
             pass
 
     def validate_blender(self, path):
@@ -320,7 +323,7 @@ class DetectionMixin:
             value = data.get('resourceRoot')
             if isinstance(value, str) and value:
                 return Path(value).expanduser().resolve()
-        except Exception:
+        except (OSError, ValueError, TypeError):
             pass
         return (self.deps_dir / 'eff-resources').resolve()
     def find_eff_native_tools(self):
@@ -332,25 +335,19 @@ class DetectionMixin:
         Windows installs otherwise fetch the same ~93 MB package again).
         """
         override = os.environ.get('EFF_NATIVE_TOOLS_DIR')
-        candidates = []
         if override:
-            candidates.append(Path(override).expanduser())
+            cand = Path(override).expanduser()
+            if native_tools.is_nativepack_dir(cand):
+                return cand.resolve()
         root = self.eff_resource_root()
         installed = native_tools.installed_tools(root)
-        if installed is not None:
-            candidates.append(installed)
+        if installed is not None and native_tools.is_nativepack_dir(installed):
+            return Path(installed).resolve()
+        # Only scan legacy Studio data roots (~Games / %LOCALAPPDATA%) when the
+        # active root has no usable nativepack yet.
         for _label, tools_dir in native_tools.legacy_toolchains():
-            candidates.append(tools_dir)
-        seen: set[str] = set()
-        for candidate in candidates:
-            if not candidate:
-                continue
-            key = str(candidate)
-            if key in seen:
-                continue
-            seen.add(key)
-            if native_tools.is_nativepack_dir(candidate):
-                return Path(candidate).resolve()
+            if tools_dir and native_tools.is_nativepack_dir(tools_dir):
+                return Path(tools_dir).resolve()
         return None
     def native_tools_are_reused(self, tools_dir) -> bool:
         """True when *tools_dir* lives outside the active ``eff-resources``."""
@@ -512,7 +509,7 @@ class DetectionMixin:
                                     pass
                     except OSError:
                         pass
-            except Exception:
+            except (ImportError, OSError):
                 pass
 
         # 3. Epic Games Store manifests
@@ -526,7 +523,7 @@ class DetectionMixin:
                         iloc = mdata.get('InstallLocation')
                         if iloc:
                             _add('Epic Games', iloc)
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         pass
 
         # 3b. Wine prefixes (Linux/macOS): the game is a Windows install living
@@ -593,7 +590,16 @@ class DetectionMixin:
         if typed and self.valid_game_dir(typed):
             return typed.resolve()
         raise RuntimeError('game directory not found; pass --game or set EFMI_GAME')
-    def probe_all(self, explicit_game=None, explicit_blender=None, explicit_addon=None, explicit_animestudio=None):
+    def probe_all(
+        self,
+        explicit_game=None,
+        explicit_blender=None,
+        explicit_addon=None,
+        explicit_animestudio=None,
+        explicit_xxmi=None,
+        explicit_bem_dir=None,
+        explicit_be_launcher=None,
+    ):
         """Fast non-downloading probe of every external dependency & asset index."""
         out = {}
 
@@ -652,14 +658,14 @@ class DetectionMixin:
                         a_ver = str(meta.get('tag') or '').lstrip('v')
                         a_rev = str(meta.get('revision') or '')
                         a_channel = str(meta.get('channel') or '')
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         pass
                 build_file = ad / 'eff-build.json'
                 if build_file.is_file():
                     try:
                         build = json.loads(build_file.read_text(encoding='utf-8-sig'))
                         a_rev = a_rev or str(build.get('revision') or '')
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         pass
                 if not a_ver:
                     init_py = ad / '__init__.py'
@@ -668,7 +674,7 @@ class DetectionMixin:
                             m = re.search(r'"version"\s*:\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)', init_py.read_text(encoding='utf-8', errors='ignore')[:2048])
                             if m:
                                 a_ver = f'{m.group(1)}.{m.group(2)}.{m.group(3)}'
-                        except Exception:
+                        except (OSError, ValueError):
                             pass
                 if not a_ver:
                     a_ver = EFF_ADDON_VERSION
@@ -717,7 +723,7 @@ class DetectionMixin:
                 if vf.is_file():
                     try:
                         as_ver = str(json.loads(vf.read_text(encoding='utf-8-sig')).get('tag') or '').lstrip('v')
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         pass
                 if not as_ver:
                     m = re.search(r'v(\d+\.\d+\.\d+)', exe_p.parent.name, re.IGNORECASE)
@@ -753,7 +759,7 @@ class DetectionMixin:
                 if created:
                     bits.append(tr('deps.hint.index_updated_on', date=created))
                 idx_detail = ' · '.join(bits)
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 idx_detail = f'{idx_mb} MB'
         out['eff_index'] = {
             'name': tr('deps.name.eff_index'),
@@ -769,7 +775,7 @@ class DetectionMixin:
         try:
             from studio.paths import resolve_deps_dir
             deps_dir = resolve_deps_dir(self.root)
-        except Exception:
+        except (OSError, ValueError):
             deps_dir = (self.root / 'dependencies').resolve()
         from studio.core.settings import load_settings as _ls
         custom_deps = bool(str((_ls().get('dependencies_dir') or '')).strip())
@@ -786,7 +792,7 @@ class DetectionMixin:
         try:
             from studio.core.source_versions import scan_source_tree
             scan = scan_source_tree(self.root / 'inputs' / 'eff-character-sources')
-        except Exception:
+        except (OSError, ValueError):
             scan = {'total': 0, 'current': 0, 'stale': 0, 'expected_version': ANIMESTUDIO_VERSION, 'packages': []}
         src_ok = bool(scan['total']) and not scan['stale']
         if not scan['total']:
@@ -839,23 +845,27 @@ class DetectionMixin:
             'installable': False,
         }
 
-        # EFF Runtime framework (eff.dll + proxy loader inside game dir)
+        # EFF Runtime framework (eff.dll or eff.dll.disabled + proxy loader inside game dir)
         eff_installed = False
+        eff_disabled = False
         eff_ver = ''
         eff_path = ''
         eff_hint = ''
         if g_found:
             gpath = Path(g_found)
             eff_dll = gpath / 'plugin' / 'eff.dll'
+            eff_dll_disabled = gpath / 'plugin' / 'eff.dll.disabled'
             proxy_d3d = gpath / 'd3dcompiler_47.dll'
             ver_file = gpath / 'plugin' / '.eff-runtime-version.json'
-            if eff_dll.is_file():
+            active_dll = eff_dll if eff_dll.is_file() else (eff_dll_disabled if eff_dll_disabled.is_file() else None)
+            if active_dll is not None:
                 eff_installed = True
-                eff_path = str(eff_dll.resolve())
+                eff_disabled = (active_dll == eff_dll_disabled)
+                eff_path = str(active_dll.resolve())
                 if ver_file.is_file():
                     try:
                         eff_ver = str(json.loads(ver_file.read_text(encoding='utf-8-sig')).get('tag') or '')
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         pass
                 if not eff_ver:
                     log_f = gpath / 'plugin' / 'eff_log.txt'
@@ -865,7 +875,7 @@ class DetectionMixin:
                             m = re.search(r'\b(v?\d+\.\d+\.\d+)\b', head)
                             if m:
                                 eff_ver = m.group(1) if m.group(1).startswith('v') else 'v' + m.group(1)
-                        except Exception:
+                        except (OSError, ValueError):
                             pass
                 has_proxy = proxy_d3d.is_file() and proxy_d3d.stat().st_size < 1024 * 1024
                 ver_txt = f' {eff_ver}' if eff_ver else ''
@@ -880,6 +890,7 @@ class DetectionMixin:
             'name': tr('deps.name.eff_runtime'),
             'ok': eff_installed,
             'installed': eff_installed,
+            'disabled': eff_disabled,
             'version': eff_ver,
             'path': eff_path,
             'hint': eff_hint,
@@ -893,21 +904,36 @@ class DetectionMixin:
         sw_up_to_date = False
         sw_path = ''
         sw_hint = ''
+        sw_key = 'END'
         if g_found:
             plugin_dir = Path(g_found) / 'plugin'
             dst_dll = plugin_dir / 'eff_mod_switcher.dll'
             dst_icons = plugin_dir / 'eff_mod_switcher_icons'
+            ini_file = plugin_dir / 'eff_mod_switcher.ini'
+            if ini_file.is_file():
+                try:
+                    for raw_line in ini_file.read_text(encoding='utf-8', errors='ignore').splitlines():
+                        line = raw_line.strip()
+                        if not line or line.startswith((';', '#')):
+                            continue
+                        if '=' in line:
+                            k, v = line.split('=', 1)
+                            if k.strip().lower() == 'toggle_key' and v.strip():
+                                sw_key = v.strip().upper()
+                                break
+                except OSError:
+                    pass
             icon_cnt = len(list(dst_icons.glob('*.png'))) if dst_icons.is_dir() else 0
             if dst_dll.is_file():
                 sw_installed = True
                 sw_path = str(dst_dll.resolve())
                 if bundled_dll and self._file_sha256(dst_dll) == self._file_sha256(bundled_dll):
                     sw_up_to_date = True
-                    sw_hint = tr('deps.hint.switcher_latest', count=icon_cnt)
+                    sw_hint = tr('deps.hint.switcher_latest', count=icon_cnt, key=sw_key)
                 elif bundled_dll:
                     sw_hint = tr('deps.hint.switcher_old', count=icon_cnt)
                 else:
-                    sw_hint = tr('deps.hint.switcher_installed', count=icon_cnt)
+                    sw_hint = tr('deps.hint.switcher_installed', count=icon_cnt, key=sw_key)
             else:
                 sw_path = str(plugin_dir.resolve())
                 if bundled_dll:
@@ -922,10 +948,64 @@ class DetectionMixin:
             'ok': sw_installed and (sw_up_to_date or not bundled_dll),
             'installed': sw_installed,
             'needs_update': sw_installed and bool(bundled_dll) and not sw_up_to_date,
+            'toggle_key': sw_key,
             'version': '1.0.0' if sw_up_to_date else (tr('updates.status.old_version') if sw_installed else ''),
             'path': sw_path,
             'bundled_dll': str(bundled_dll) if bundled_dll else '',
             'hint': sw_hint,
             'installable': bool(bundled_dll and g_found),
+        }
+
+        # BEM-Tools (BemConverter.exe + character catalog JSONs for pure-Python BEM conversion)
+        bt_exe, bt_cat, bt_ver = self.find_bem_tools()
+        bt_ok = bt_cat is not None
+        bt_cat_count = len(list(bt_cat.glob('*.json'))) if bt_cat and bt_cat.is_dir() else 0
+        out['bem_tools'] = {
+            'name': 'BEM-Tools (BemConverter & Catalog)',
+            'ok': bt_ok,
+            'installed': bt_exe is not None or bt_cat is not None,
+            'has_converter_exe': bt_exe is not None,
+            'catalog_count': bt_cat_count,
+            'version': bt_ver,
+            'path': str(bt_exe or bt_cat or self.bem_tools_dir()),
+            'hint': (
+                f'BemConverter + {bt_cat_count} catalogs ready'
+                if bt_exe and bt_cat
+                else (f'{bt_cat_count} catalogs available (BemConverter.exe optional)' if bt_cat else 'Install BEM-Tools for BEM conversion')
+            ),
+            'installable': True,
+        }
+
+        # XXMI Launcher (EFMI)
+        xxmi_exe, xxmi_ver, xxmi_managed = self.find_xxmi_launcher(explicit_xxmi)
+        out['xxmi_launcher'] = {
+            'name': 'XXMI Launcher (EFMI)',
+            'ok': xxmi_exe is not None,
+            'installed': xxmi_exe is not None,
+            'managed': xxmi_managed,
+            'version': xxmi_ver,
+            'path': str(xxmi_exe or self.xxmi_launcher_dir()),
+            'hint': (
+                f'XXMI Launcher {xxmi_ver} ready'.strip()
+                if xxmi_exe
+                else 'Install portable XXMI Launcher from GitHub (SpectrumQT/XXMI-Launcher)'
+            ),
+            'installable': True,
+        }
+
+        # Better Endfield Next (BEM runtime app)
+        be_path, be_ver, be_installed = self.find_be_runtime(explicit_bem_dir, explicit_be_launcher)
+        out['be_runtime'] = {
+            'name': 'Better Endfield Next (BEM)',
+            'ok': be_installed,
+            'installed': be_installed,
+            'version': be_ver,
+            'path': str(be_path or self.be_meta_dir()),
+            'hint': (
+                f'Better Endfield Next {be_ver} installed'.strip()
+                if be_installed
+                else 'Download and launch Better Endfield Next installer (Dr-hydra/Better-Endfield)'
+            ),
+            'installable': True,
         }
         return out

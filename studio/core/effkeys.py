@@ -1,9 +1,4 @@
-"""Qt-free EFF hotkey validation, formatting, and default-key resolution.
-
-Historically these lived in studio/gui/keymap.py next to the Qt key-event
-mapping. The RPC backend needs them without pulling PySide6, so the pure
-logic lives here; the GUI module re-exports it and keeps only the Qt glue.
-"""
+"""Qt-free EFF hotkey validation, formatting, and default-key resolution."""
 from __future__ import annotations
 
 import re
@@ -11,32 +6,80 @@ from typing import Any
 
 from studio.pipeline.efmi.keymap import split_key_chord
 
-EFF_SPECIAL_KEYS = {
-    'INSERT', 'DELETE', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN',
-    'LEFT', 'RIGHT', 'UP', 'DOWN', 'SPACE', 'ENTER', 'ESC',
-    'TAB', 'BACKSPACE', 'CAPSLOCK', 'TILDE',
-    'NUMPADPLUS', 'NUMPADMINUS', 'NUMPADMULTIPLY',
-    'NUMPADDIVIDE', 'NUMPADDECIMAL',
+#: Exact special-key vocabulary accepted by ``reference/upstream/EFF/src/eiem_keys.h``
+#: and ``EFF_Blender`` (``eiem_blender_controls.validate_switch_key`` /
+#: ``author_format3._key_chord``).
+EFF_SPECIAL_KEYS = frozenset({
+    'INSERT',
+    'DELETE',
+    'HOME',
+    'END',
+    'PAGEUP',
+    'PAGEDOWN',
+    'LEFT',
+    'RIGHT',
+    'UP',
+    'DOWN',
+    'SPACE',
+    'ENTER',
+    'ESC',
+    'TAB',
+    'BACKSPACE',
+    'CAPSLOCK',
+    'TILDE',
+    '/',
+    'SLASH',
+    'NUMPADPLUS',
+    'NUMPADMINUS',
+    'NUMPADMULTIPLY',
+    'NUMPADDIVIDE',
+    'NUMPADDECIMAL',
+})
+
+_DISPLAY_NAMES = {
+    'CTRL': 'Ctrl',
+    'SHIFT': 'Shift',
+    'ALT': 'Alt',
+    'PAGEUP': 'PageUp',
+    'PAGEDOWN': 'PageDown',
+    'BACKSPACE': 'Backspace',
+    'CAPSLOCK': 'CapsLock',
+    'INSERT': 'Insert',
+    'DELETE': 'Delete',
+    'HOME': 'Home',
+    'END': 'End',
+    'LEFT': 'Left',
+    'RIGHT': 'Right',
+    'UP': 'Up',
+    'DOWN': 'Down',
+    'SPACE': 'Space',
+    'ENTER': 'Enter',
+    'ESC': 'Esc',
+    'TAB': 'Tab',
+    'TILDE': '~',
+    'NUMPADPLUS': 'Numpad+',
+    'NUMPADMINUS': 'Numpad-',
+    'NUMPADMULTIPLY': 'Numpad*',
+    'NUMPADDIVIDE': 'Numpad/',
+    'NUMPADDECIMAL': 'Numpad.',
 }
 
 
 def normalize_switch_chord(raw: str) -> str:
-    """Normalize EFMI/d3dx spellings (``ALT LEFT``, ``VK_UP``) to ``ALT+LEFT``/``UP``."""
+    """Normalize EFMI/d3dx spellings (``ALT LEFT``, ``no_ctrl =``, ``VK_OEM_PERIOD``) to EFF chords."""
     modifiers, key = split_key_chord(raw)
     return '+'.join(modifiers + [key]) if key else ''
 
 
 def validate_eff_key(raw: str) -> str | None:
-    """Validate and normalize a hotkey string using EFF_Blender's exact vocabulary."""
-    parts = [p.strip().upper() for p in re.split(r'[\s+]+', normalize_switch_chord(raw) or '') if p.strip()]
-    if not parts:
+    """Validate and normalize a hotkey string using EFF & EFF_Blender's exact runtime vocabulary."""
+    modifiers, key = split_key_chord(raw)
+    if not key:
         return None
-    modifiers = parts[:-1]
     if any(m not in {'CTRL', 'SHIFT', 'ALT'} for m in modifiers):
         return None
     if len(set(modifiers)) != len(modifiers):
         return None
-    key = parts[-1]
     if not (
         re.fullmatch(r'[A-Z0-9]', key)
         or re.fullmatch(r'NUMPAD[0-9]', key)
@@ -45,46 +88,62 @@ def validate_eff_key(raw: str) -> str | None:
     ):
         return None
     ordered = [m for m in ('CTRL', 'SHIFT', 'ALT') if m in modifiers]
-    return '+'.join(ordered + [key])
+    canonical_key = '/' if key == 'SLASH' else key
+    return '+'.join(ordered + [canonical_key])
 
 
 def format_eff_key_display(key: str) -> str:
-    """Format canonical EFF key (e.g. CTRL+I -> Ctrl+I) like the in-game panel."""
+    """Format canonical EFF key (e.g. ``CTRL+NUMPADDECIMAL`` -> ``Ctrl+Numpad.``) like the in-game panel."""
     if not key:
         return ''
-    nice = {'CTRL': 'Ctrl', 'SHIFT': 'Shift', 'ALT': 'Alt'}
-    return '+'.join(nice.get(p, p) for p in key.split('+'))
+    out_parts: list[str] = []
+    for p in key.split('+'):
+        up = p.upper()
+        if up in _DISPLAY_NAMES:
+            out_parts.append(_DISPLAY_NAMES[up])
+        elif re.fullmatch(r'NUMPAD[0-9]', up):
+            out_parts.append('Numpad' + up[6:])
+        else:
+            out_parts.append(p)
+    return '+'.join(out_parts)
 
 
-def _clean_switch_label(variable):
-    raw=variable.lstrip('$')
+def _clean_switch_label(variable: str) -> str:
+    raw = variable.lstrip('$')
     if '\\' in raw:
-        raw=raw.rsplit('\\',1)[-1]
-    raw=re.sub(r'^(?:ui_show_|zfgui_show_)','',raw,flags=re.IGNORECASE)
-    raw=re.sub(r'^draw_(?:component_|c)\d+_(?:[0-9a-f]{8}_)?','',raw,flags=re.IGNORECASE)
-    raw=re.sub(r'^swapvar_','',raw,flags=re.IGNORECASE)
-    raw=raw.strip('_ ')
-    return raw or ('EFMI_'+variable.lstrip('$').replace('\\','_'))
+        raw = raw.rsplit('\\', 1)[-1]
+    raw = re.sub(r'^(?:ui_show_|zfgui_show_)', '', raw, flags=re.IGNORECASE)
+    raw = re.sub(r'^draw_(?:component_|c)\d+_(?:[0-9a-f]{8}_)?', '', raw, flags=re.IGNORECASE)
+    raw = re.sub(r'^swapvar_', '', raw, flags=re.IGNORECASE)
+    raw = raw.strip('_ ')
+    return raw or ('EFMI_' + variable.lstrip('$').replace('\\', '_'))
 
 
-def allocate_switch_label(variable, occupied, preferred=''):
+def allocate_switch_label(variable: str, occupied: set[str], preferred: str = '') -> str:
+    """Allocate a unique UTF-8-bounded collection/switch label."""
     default_col_name = _clean_switch_label(variable)
     desired_label = preferred or default_col_name
-    def fit_utf8(text,max_bytes=58):
-        if len(text.encode('utf-8'))<=max_bytes:
+
+    def fit_utf8(text: str, max_bytes: int = 58) -> str:
+        if len(text.encode('utf-8')) <= max_bytes:
             return text
-        out_chars=[]; used_b=0
+        out_chars: list[str] = []
+        used_bytes = 0
         for ch in text:
-            b=len(ch.encode('utf-8'))
-            if used_b+b>max_bytes: break
-            out_chars.append(ch); used_b+=b
+            byte_len = len(ch.encode('utf-8'))
+            if used_bytes + byte_len > max_bytes:
+                break
+            out_chars.append(ch)
+            used_bytes += byte_len
         return ''.join(out_chars) or default_col_name
-    base_col=fit_utf8(desired_label,58)
-    col_name=base_col; suffix=2
+
+    base_col = fit_utf8(desired_label, 58)
+    col_name = base_col
+    suffix = 2
     while col_name in occupied:
-        tag='_%d'%suffix
-        col_name=fit_utf8(desired_label,58-len(tag))+tag
-        suffix+=1
+        tag = f'_{suffix}'
+        col_name = fit_utf8(desired_label, 58 - len(tag)) + tag
+        suffix += 1
     return col_name
 
 
@@ -108,21 +167,36 @@ def switch_order(variable: str) -> tuple[int, str, str]:
 
 
 RESERVED_SWITCH_KEYS = frozenset({
-    'F9', 'F10', 'F11', 'F12', 'INSERT', 'INS', 'HOME', 'END', 'ESCAPE',
-    'ESC', 'PRINTSCREEN', 'ALT+F4',
+    'F9',
+    'F10',
+    'F11',
+    'F12',
+    'INSERT',
+    'INS',
+    'HOME',
+    'END',
+    'ESCAPE',
+    'ESC',
+    'PRINTSCREEN',
+    'ALT+F4',
 })
-FALLBACK_SWITCH_KEYS = (
+FALLBACK_SWITCH_KEYS = tuple(
     [f'{mod}+{i}' for mod in ('CTRL+SHIFT', 'CTRL+ALT', 'SHIFT+ALT') for i in range(1, 10)]
-    + [f'{mod}+{letter}' for mod in ('CTRL+SHIFT', 'CTRL+ALT') for letter in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ']
+    + [
+        f'{mod}+{letter}'
+        for mod in ('CTRL+SHIFT', 'CTRL+ALT')
+        for letter in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    ]
     + [f'{mod}+F{i}' for mod in ('CTRL', 'SHIFT') for i in range(1, 9)]
     + [f'{mod}+{i}' for mod in ('ALT', 'CTRL', 'SHIFT') for i in range(1, 10)]
     + [f'F{i}' for i in (*range(4, 9), *range(13, 25))]
 )
 
 
-def allocate_switch_key(raw, used, validate):
-    raw = normalize_switch_chord(raw) or raw
-    for candidate in (raw, *FALLBACK_SWITCH_KEYS):
+def allocate_switch_key(raw: str, used: set[str], validate: Any) -> str:
+    """Allocate a non-conflicting EFF hotkey from ``raw`` or the fallback pool."""
+    normalized = normalize_switch_chord(raw) or raw
+    for candidate in (normalized, *FALLBACK_SWITCH_KEYS):
         if not candidate:
             continue
         try:

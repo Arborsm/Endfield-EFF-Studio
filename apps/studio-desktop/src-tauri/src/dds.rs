@@ -36,7 +36,10 @@ fn cache_key(src: &Path, size: u64, mtime_secs: u64, max_size: u32, flip_y: bool
     // Second pass with reversed salt to get 20+ hex chars and low collision rate.
     let mut h2 = DefaultHasher::new();
     hi.hash(&mut h2);
-    src.file_name().and_then(|s| s.to_str()).unwrap_or("").hash(&mut h2);
+    src.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .hash(&mut h2);
     format!("rs_{hi:016x}{:04x}", h2.finish() & 0xffff)
 }
 
@@ -73,11 +76,10 @@ pub fn decode_dds_to_cache_sync(
     max_size: u32,
     flip_y: bool,
 ) -> Result<DecodedTexInfo, String> {
-    let pkg_canon = fs::canonicalize(package_dir)
-        .map_err(|e| format!("invalid package dir: {e}"))?;
+    let pkg_canon =
+        fs::canonicalize(package_dir).map_err(|e| format!("invalid package dir: {e}"))?;
     let joined = pkg_canon.join(dds_rel);
-    let src = fs::canonicalize(&joined)
-        .map_err(|e| format!("dds not found ({dds_rel}): {e}"))?;
+    let src = fs::canonicalize(&joined).map_err(|e| format!("dds not found ({dds_rel}): {e}"))?;
     if !src.starts_with(&pkg_canon) || !src.is_file() {
         return Err(format!("dds path escapes package: {dds_rel}"));
     }
@@ -110,8 +112,8 @@ pub fn decode_dds_to_cache_sync(
     let dds = ddsfile::Dds::read(&mut reader).map_err(|e| format!("parse dds failed: {e}"))?;
 
     let (mip, needs_resize) = pick_mipmap_for_max_size(&dds, max_size);
-    let mut img = image_dds::image_from_dds(&dds, mip)
-        .map_err(|e| format!("decode dds failed: {e}"))?;
+    let mut img =
+        image_dds::image_from_dds(&dds, mip).map_err(|e| format!("decode dds failed: {e}"))?;
 
     if needs_resize && max_size > 0 && img.width().max(img.height()) > max_size {
         let scale = max_size as f64 / img.width().max(img.height()) as f64;
@@ -126,7 +128,8 @@ pub fn decode_dds_to_cache_sync(
 
     let (width, height) = (img.width(), img.height());
     let tmp_path: PathBuf = cache_dir.join(format!("{key}.{}.tmp.png", std::process::id()));
-    img.save(&tmp_path).map_err(|e| format!("write png failed: {e}"))?;
+    img.save(&tmp_path)
+        .map_err(|e| format!("write png failed: {e}"))?;
     if let Err(err) = fs::rename(&tmp_path, &out_path) {
         if !out_path.is_file() {
             let _ = fs::remove_file(&tmp_path);

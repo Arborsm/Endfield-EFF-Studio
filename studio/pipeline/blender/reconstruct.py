@@ -1,44 +1,76 @@
-"""Blender-side reconstruction runner for the Zhuangfangyi EFMI sample.
+"""Blender-side reconstruction runner for EFMI mods.
 
 Run with:
-blender -b --factory-startup -noaudio --python blender_reconstruct.py -- <mod_root> <output_blend> <preview_dir> <manifest_json>
+blender -b --factory-startup -noaudio --python studio/pipeline/blender/reconstruct.py -- <mod_root> <output_blend> <preview_dir> <manifest_json> [diffuse_manifest]
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 import math
 from pathlib import Path
 import re
 import sys
 import time
-import traceback
+from typing import Any
 
-import bpy
+try:
+    import bpy
+except ImportError:  # pragma: no cover - imported outside Blender
+    bpy = None  # type: ignore[assignment]
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from studio.pipeline.efmi.bone_offsets import resolve_draw_bone_offset  # noqa: E402
 from studio.pipeline.blender.export.conditions import combine_conditions  # noqa: E402
-from studio.pipeline.efmi.deformers import extract_linear_delta, scan_linear_shape_keys  # noqa: E402
-from studio.pipeline.efmi.parser import (  # noqa: E402
-    parse_mod,
-    load_mesh_buffers,
-    compact_range,
-    default_condition_visible,
+from studio.pipeline.blender.export.shape_bindings import (  # noqa: E402
+    extract_shape_control_specs,
+)
+from studio.pipeline.efmi.bone_offsets import resolve_draw_bone_offset  # noqa: E402
+from studio.pipeline.efmi.buffers import decode_indices  # noqa: E402
+from studio.pipeline.efmi.buffers import decode_normals_10_10_10_2  # noqa: E402
+from studio.pipeline.efmi.buffers import decode_packed_tangents  # noqa: E402
+from studio.pipeline.efmi.buffers import decode_positions  # noqa: E402
+from studio.pipeline.efmi.buffers import decode_texcoords  # noqa: E402
+from studio.pipeline.efmi.buffers import read_structured  # noqa: E402
+from studio.pipeline.efmi.buffers import resource_path  # noqa: E402
+from studio.pipeline.efmi.deformers import extract_linear_delta  # noqa: E402
+from studio.pipeline.efmi.deformers import scan_linear_shape_keys  # noqa: E402
+from studio.pipeline.efmi.parser import compact_range  # noqa: E402
+from studio.pipeline.efmi.parser import default_condition_visible  # noqa: E402
+from studio.pipeline.efmi.parser import load_mesh_buffers  # noqa: E402
+from studio.pipeline.efmi.parser import parse_mod  # noqa: E402
+
+_THIS_RES_RE = re.compile(
+    r'^this\s*=\s*(?:(?:ref|res|reference)\s+)?([^\s;]+)$',
+    re.IGNORECASE,
+)
+_PERSIST_DECL_RE = re.compile(
+    r'^(?:global\s+)?persist\s+(\$[A-Za-z0-9_\\]+)',
+    re.IGNORECASE,
 )
 
 
-def parse_args():
-    argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
-    if len(argv) < 4:
-        raise SystemExit('usage: blender_reconstruct.py -- <mod_root> <output_blend> <preview_dir> <manifest_json>')
-    return [Path(x) for x in argv[:4]] + [Path(argv[4]) if len(argv)>4 else None]
+def parse_args(argv: list[str] | None = None) -> list[Path | None]:
+    """Parse CLI arguments after ``--``."""
+    if argv is None:
+        args = sys.argv[sys.argv.index('--') + 1 :] if '--' in sys.argv else []
+    else:
+        args = list(argv)
+    if len(args) < 4:
+        raise SystemExit(
+            'usage: studio/pipeline/blender/reconstruct.py -- '
+            '<mod_root> <output_blend> <preview_dir> <manifest_json>'
+        )
+    return [Path(x) for x in args[:4]] + [
+        Path(args[4]) if len(args) > 4 else None
+    ]
 
 
-def reset_scene():
+def reset_scene() -> Any:
+    """Reset Blender to an empty metric scene."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.unit_settings.system = 'METRIC'
@@ -46,28 +78,30 @@ def reset_scene():
     return scene
 
 
-def new_collection(name: str, parent=None):
+def new_collection(name: str, parent: Any = None) -> Any:
+    """Create and link a Blender collection."""
     col = bpy.data.collections.new(name)
     (parent or bpy.context.scene.collection).children.link(col)
     return col
 
 
 def safe_name(name: str, limit: int = 58) -> str:
+    """Sanitize a string for Blender object/datablock names."""
     bad = '<>:"/\\|?*'
     for ch in bad:
         name = name.replace(ch, '_')
     return name[:limit]
 
 
-def load_image(path: Path):
+def load_image(path: Path) -> Any:
+    """Load and pack an image into Blender if present."""
     if not path.is_file():
         return None
     try:
         img = bpy.data.images.load(str(path), check_existing=True)
-        # Keep the reconstruction self-contained. Preview PNGs are intentionally small.
         try:
             img.pack()
-        except Exception:
+        except RuntimeError:
             pass
         return img
     except Exception as exc:
@@ -75,8 +109,13 @@ def load_image(path: Path):
         return None
 
 
-def material_for(resource_name: str | None, texture_path: Path | None):
-    mat_name = safe_name(resource_name.replace('Resource-', 'M_') if resource_name else 'M_untextured')
+def material_for(resource_name: str | None, texture_path: Path | None) -> Any:
+    """Create or reuse a preview material for reconstructed viewport inspection."""
+    mat_name = safe_name(
+        resource_name.replace('Resource-', 'M_')
+        if resource_name
+        else 'M_untextured'
+    )
     mat = bpy.data.materials.get(mat_name)
     if mat:
         return mat
@@ -101,7 +140,377 @@ def material_for(resource_name: str | None, texture_path: Path | None):
     return mat
 
 
-def set_custom_props(obj, draw, comp, blend_mode: str, unique_vertices: int):
+def genuine_component_texture_refs(comp: Any, parsed: Any) -> dict[str, str]:
+    """Return component-wide fallback textures, excluding mid-CommandList bleed.
+
+    When all draws on ``comp`` have empty ``draw.texture_refs``, ``comp.texture_refs``
+    represents genuine component-wide bindings (e.g. non-merged RabbitFX INIs).
+    When individual draws carry scoped ``draw.texture_refs``, only resources
+    originating from ``[TextureOverride*]`` ``this = ...`` hash overrides qualify
+    as component-wide fallbacks for draws whose ``draw.texture_refs`` was empty.
+    """
+    comp_tex = dict(getattr(comp, 'texture_refs', {}) or {})
+    if not comp_tex:
+        return {}
+    draws = list(getattr(comp, 'draws', ()) or ())
+    any_draw_has_tex = any(bool(getattr(d, 'texture_refs', None)) for d in draws)
+    if not any_draw_has_tex:
+        return comp_tex
+
+    hash_override_resources: set[str] = set()
+    sections = list(
+        getattr(parsed, 'all_sections', None)
+        or getattr(parsed, 'sections', ())
+        or ()
+    )
+    for sec in sections:
+        if not sec.name.casefold().startswith('textureoverride'):
+            continue
+        for raw in sec.lines or ():
+            ln = raw.partition(';')[0].strip()
+            m = _THIS_RES_RE.match(ln)
+            if m:
+                hash_override_resources.add(m.group(1).casefold())
+
+    draw_bound_resources = {
+        str(res).casefold()
+        for d in draws
+        for res in (getattr(d, 'texture_refs', {}) or {}).values()
+    }
+    filtered: dict[str, str] = {}
+    for kind, res_name in comp_tex.items():
+        rcf = str(res_name).casefold()
+        if rcf in hash_override_resources or rcf not in draw_bound_resources:
+            filtered[kind] = res_name
+    return filtered
+
+
+def resolve_draw_texture_overrides(
+    draw: Any,
+    comp_fallbacks: dict[str, str],
+    parsed: Any,
+    extra_draw_refs: Mapping[str, str] | None = None,
+) -> dict[str, dict[str, str]]:
+    """Merge ``draw.texture_refs`` over verified ``comp_fallbacks``."""
+    src_tex = dict(comp_fallbacks)
+    src_tex.update(getattr(draw, 'texture_refs', {}) or {})
+    if extra_draw_refs:
+        for k, v in extra_draw_refs.items():
+            src_tex.setdefault(k, v)
+    texture_meta: dict[str, dict[str, str]] = {}
+    for kind, resource_name in src_tex.items():
+        resource = parsed.resources.get(resource_name)
+        if resource and resource.normalized_filename:
+            texture_meta[kind] = {
+                'resource': resource_name,
+                'path': resource.normalized_filename,
+            }
+    return texture_meta
+
+
+def effective_draw_resources(
+    mod_root: Path,
+    parsed: Any,
+    comp: Any,
+    draw: Any,
+) -> dict[str, str]:
+    """Resolve ``(ib, vb0, vb1, vb2)`` for ``draw``, handling static/multi-LOD binds."""
+    res_names = dict(getattr(comp, 'resources', {}) or {})
+    res_names.update(getattr(draw, 'resources', {}) or {})
+    defaults = getattr(parsed, 'defaults', {}) or {}
+    if res_names.get('vb2') and (
+        res_names.get('vb2') == res_names.get('vb0')
+        or defaults.get('$bones_count') == 0
+    ):
+        res_names.pop('vb2', None)
+
+    ib_name = res_names.get('ib', '')
+    ib_def = parsed.resources.get(ib_name) if ib_name else None
+    need_count = int(getattr(draw, 'first', 0)) + int(getattr(draw, 'count', 0))
+    if ib_def and ib_def.normalized_filename and need_count > 0:
+        ib_path = (mod_root / ib_def.normalized_filename).resolve()
+        elem_bytes = 2 if '16' in str(ib_def.format or '') else 4
+        if ib_path.is_file() and (ib_path.stat().st_size // elem_bytes) < need_count:
+            sections = list(
+                getattr(parsed, 'all_sections', None)
+                or getattr(parsed, 'sections', ())
+                or ()
+            )
+            cur_group: dict[str, str] = {}
+            groups: list[dict[str, str]] = []
+            for sec in sections:
+                if f'component{comp.component_id}' not in sec.name.lower():
+                    continue
+                for raw in sec.lines or ():
+                    ln = raw.partition(';')[0].strip()
+                    low = ln.lower()
+                    if low.startswith(('if ', 'elif ', 'else', 'endif')):
+                        if cur_group.get('ib'):
+                            groups.append(dict(cur_group))
+                        cur_group = {}
+                        continue
+                    m_slot = re.match(
+                        r'^(ib|vb0|vb1|vb2)\s*=\s*(?:ref\s+)?(\S+)$',
+                        ln,
+                        re.IGNORECASE,
+                    )
+                    if m_slot:
+                        cur_group[m_slot.group(1).lower()] = m_slot.group(2)
+                if cur_group.get('ib'):
+                    groups.append(dict(cur_group))
+                cur_group = {}
+            for grp in groups:
+                cand_ib = parsed.resources.get(grp.get('ib', ''))
+                if not cand_ib or not cand_ib.normalized_filename:
+                    continue
+                cand_p = (mod_root / cand_ib.normalized_filename).resolve()
+                c_bytes = 2 if '16' in str(cand_ib.format or '') else 4
+                if cand_p.is_file() and (cand_p.stat().st_size // c_bytes) >= need_count:
+                    res_names.update(grp)
+                    if res_names.get('vb2') and (
+                        res_names.get('vb2') == res_names.get('vb0')
+                        or defaults.get('$bones_count') == 0
+                    ):
+                        res_names.pop('vb2', None)
+                    break
+    return res_names
+
+
+def load_draw_buffers_safe(
+    mod_root: Path,
+    parsed: Any,
+    resource_names: Mapping[str, str],
+) -> dict[str, Any]:
+    """Load draw buffers, decoding 0-bone static meshes when ``vb2`` is absent."""
+    if resource_names.get('vb2'):
+        return load_mesh_buffers(mod_root, parsed, dict(resource_names))
+
+    def _res(key: str) -> Any:
+        rname = resource_names.get(key)
+        rd = parsed.resources.get(rname) if rname else None
+        if rd is None or not rd.normalized_filename:
+            raise KeyError(rname or key)
+        return rd
+
+    ib_def = _res('ib')
+    vb0_def = _res('vb0')
+    vb1_def = _res('vb1')
+    ib = decode_indices(resource_path(mod_root, ib_def), ib_def)
+    position_path = resource_path(mod_root, vb0_def)
+    if vb0_def.stride == 40:
+        rows = (
+            read_structured(position_path, 40)
+            .copy()
+            .view('<f4')
+            .reshape(-1, 10)
+        )
+        pos = rows[:, :3].copy()
+        normals = rows[:, 3:6].copy()
+        tangents: np.ndarray | None = rows[:, 6:].copy()
+    elif (
+        vb0_def.stride == 24
+        and (vb0_def.format or '').upper().removeprefix('DXGI_FORMAT_')
+        == 'R32G32B32_FLOAT'
+    ):
+        rows = (
+            read_structured(position_path, 24)
+            .copy()
+            .view('<f4')
+            .reshape(-1, 6)
+        )
+        pos, normals = rows[:, :3].copy(), rows[:, 3:].copy()
+        tangents = None
+    else:
+        pos, encoded = decode_positions(position_path, vb0_def.stride or 16)
+        normals = decode_normals_10_10_10_2(encoded)
+        tangents = decode_packed_tangents(encoded, normals)
+    uv, extra_uvs = decode_texcoords(
+        resource_path(mod_root, vb1_def), vb1_def.stride or 8
+    )
+    if len(pos) != len(uv):
+        raise ValueError(
+            f'static vertex stream length mismatch: pos={len(pos)} uv={len(uv)}'
+        )
+    weights = np.zeros((len(pos), 4), dtype=np.float32)
+    blend_indices = np.zeros((len(pos), 4), dtype=np.uint16)
+    return {
+        'ib': ib,
+        'positions': pos,
+        'position_path': str(position_path.resolve()),
+        'normals': normals,
+        **({'tangents': tangents} if tangents is not None else {}),
+        'uv': uv,
+        'extra_uvs': extra_uvs,
+        'weights': weights,
+        'blend_indices': blend_indices,
+        'blend_mode': 'static',
+    }
+
+
+def coalesce_emissive_overlay_draws(
+    comp: Any,
+    parsed: Any,
+) -> tuple[list[tuple[int, Any]], dict[int, dict[str, str]]]:
+    """Fold additive ``CustomShader_*Emissive*`` overlay passes onto base draws.
+
+    When an EFMI mod draws an opaque base pass ``(first, count)`` followed by a
+    ``CustomShader_*Emissive*`` / ``*Glow*`` additive overlay pass over the exact
+    same ``(first, count)`` index range, exporting both as separate EFF ``Part``s
+    would z-fight and overwrite the base PBR diffuse.  This helper folds the
+    overlay's ``Emissive``/``GlowMap`` resource onto the matching base draw and
+    drops the duplicate geometry pass.
+    """
+    draws = list(getattr(comp, 'draws', ()) or ())
+    if len(draws) < 2:
+        return list(enumerate(draws)), {}
+
+    defaults = dict(getattr(parsed, 'defaults', {}) or {})
+    dynamic = set(getattr(parsed, 'dynamic_variables', set()) or ())
+    extra_refs_by_idx: dict[int, dict[str, str]] = {}
+    dropped_indices: set[int] = set()
+
+    def _is_emissive_overlay(d: Any) -> bool:
+        mname = str(getattr(d, 'mesh_name', '') or '').lower()
+        if 'customshader' not in mname:
+            return False
+        return 'emissive' in mname or 'glow' in mname
+
+    # Scan INI sections once for `ps-t* = ref Resource*Emissive*` inside
+    # `CustomShader_*` sections in case `d.texture_refs` didn't classify `ps-t62`.
+    section_emissive_res: dict[str, str] = {}
+    for sec in (
+        getattr(parsed, 'all_sections', None)
+        or getattr(parsed, 'sections', ())
+        or ()
+    ):
+        if 'customshader' not in sec.name.lower():
+            continue
+        for raw in sec.lines or ():
+            ln = raw.partition(';')[0].strip()
+            m_tex = re.match(
+                r'^ps-t\d+\s*=\s*(?:ref\s+)?([A-Za-z0-9_\\]+)$',
+                ln,
+                re.IGNORECASE,
+            )
+            if m_tex:
+                rname = m_tex.group(1)
+                if 'emissive' in rname.lower() or 'glow' in rname.lower():
+                    section_emissive_res[sec.name.casefold()] = rname
+
+    base_indices = [
+        idx for idx, d in enumerate(draws) if not _is_emissive_overlay(d)
+    ]
+    if not base_indices:
+        return list(enumerate(draws)), {}
+
+    for idx, d in enumerate(draws):
+        if not _is_emissive_overlay(d):
+            continue
+        matching_bases = [
+            b_idx
+            for b_idx in base_indices
+            if int(draws[b_idx].first) == int(d.first)
+            and int(draws[b_idx].count) == int(d.count)
+        ]
+        if not matching_bases:
+            continue
+        dropped_indices.add(idx)
+        # Only transfer the overlay's emissive map if this overlay branch is
+        # reachable at default state (e.g. skip dead `$is_maxpot == 1` branch).
+        if not default_condition_visible(d.conditions, defaults, dynamic):
+            continue
+        em_res = (getattr(d, 'texture_refs', {}) or {}).get(
+            'Emissive'
+        ) or (getattr(d, 'texture_refs', {}) or {}).get('GlowMap')
+        if not em_res:
+            em_res = section_emissive_res.get(
+                str(getattr(d, 'mesh_name', '')).casefold()
+            )
+        if em_res:
+            for b_idx in matching_bases:
+                extra_refs_by_idx.setdefault(b_idx, {}).setdefault(
+                    'Emissive', em_res
+                )
+
+    kept = [
+        (idx, d) for idx, d in enumerate(draws) if idx not in dropped_indices
+    ]
+    return kept, extra_refs_by_idx
+
+
+def extract_persist_variables(parsed: Any) -> list[str]:
+    """Return sorted ``$var`` names declared ``persist`` in ``[Constants]``."""
+    explicit = set(getattr(parsed, 'persist_variables', set()) or ())
+    sections = list(
+        getattr(parsed, 'all_sections', None)
+        or getattr(parsed, 'sections', ())
+        or ()
+    )
+    for sec in sections:
+        if sec.name.casefold() != 'constants':
+            continue
+        for raw in sec.lines or ():
+            ln = raw.partition(';')[0].strip()
+            m = _PERSIST_DECL_RE.match(ln)
+            if m:
+                explicit.add(m.group(1))
+    return sorted(explicit)
+
+
+def extract_float_key_swaps(parsed: Any) -> dict[str, list[float]]:
+    """Return float cycle domains (e.g. ``$stocking_opacity = [1.0, 0.85, ...]``)."""
+    out: dict[str, list[float]] = {}
+    raw_map = getattr(parsed, 'float_key_swaps', None) or {}
+    for k, vals in raw_map.items():
+        flist = [float(v) for v in vals]
+        if any(not float(v).is_integer() for v in flist):
+            out[str(k)] = flist
+
+    sections = list(
+        getattr(parsed, 'all_sections', None)
+        or getattr(parsed, 'sections', ())
+        or ()
+    )
+    for sec in sections:
+        if not sec.name.casefold().startswith('key'):
+            continue
+        cond = str(sec.kv.get('condition') or sec.kv.get('Condition') or '').strip()
+        for raw in sec.lines or ():
+            ln = raw.partition(';')[0].strip()
+            if not ln.startswith('$') or '=' not in ln:
+                continue
+            lhs, rhs = (p.strip() for p in ln.split('=', 1))
+            parts = [p.strip() for p in rhs.split(',') if p.strip()]
+            if len(parts) < 2:
+                continue
+            try:
+                fvals = [float(p) for p in parts]
+            except ValueError:
+                continue
+            if any(not fv.is_integer() for fv in fvals) and lhs not in out:
+                out[lhs] = fvals
+                # Ensure `key_swaps` knows the key if not disabled by `condition = 0`.
+                if lhs not in parsed.key_swaps:
+                    key_str = '' if cond == '0' else str(
+                        sec.kv.get('key') or sec.kv.get('Key') or ''
+                    )
+                    parsed.key_swaps[lhs] = {
+                        'section': sec.name,
+                        'key': key_str,
+                        'type': 'cycle',
+                        'values': list(range(len(fvals))),
+                    }
+    return out
+
+
+def set_custom_props(
+    obj: Any,
+    draw: Any,
+    comp: Any,
+    blend_mode: str,
+    unique_vertices: int,
+) -> None:
+    """Attach EFMI draw/component custom properties onto ``obj``."""
     obj['efmi_component'] = comp.component_id
     obj['efmi_hash'] = comp.hash or ''
     obj['efmi_mesh_name'] = draw.mesh_name
@@ -110,22 +519,63 @@ def set_custom_props(obj, draw, comp, blend_mode: str, unique_vertices: int):
     obj['efmi_conditions'] = combine_conditions(draw.conditions)
     obj['efmi_ttl_draw'] = draw.ttl
     if draw.ttl_alpha is not None:
-        obj['efmi_ttl_alpha'] = draw.ttl_alpha
+        obj['efmi_ttl_alpha'] = float(draw.ttl_alpha)
+    ttl_alpha_expr = getattr(draw, 'ttl_alpha_expr', None)
+    if ttl_alpha_expr:
+        obj['efmi_ttl_alpha_expr'] = str(ttl_alpha_expr)
     if draw.ttl_mask_channel is not None:
         obj['efmi_ttl_mask_channel'] = draw.ttl_mask_channel
-    obj['efmi_color_bindings_json'] = json.dumps(draw.color_bindings, ensure_ascii=False, separators=(',', ':'))
+    obj['efmi_color_bindings_json'] = json.dumps(
+        draw.color_bindings,
+        ensure_ascii=False,
+        separators=(',', ':'),
+    )
+    cutout_refs = getattr(draw, 'cutout_refs', None) or []
+    if cutout_refs:
+        serializable_cutouts = [
+            [list(conds) if isinstance(conds, (list, tuple)) else [str(conds)], str(res)]
+            for conds, res in cutout_refs
+        ]
+        obj['efmi_cutout_refs_json'] = json.dumps(
+            serializable_cutouts,
+            ensure_ascii=False,
+            separators=(',', ':'),
+        )
     if draw.runtime_texture_slots:
         obj['efmi_runtime_texture_slots_json'] = json.dumps(
-            draw.runtime_texture_slots, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+            draw.runtime_texture_slots,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(',', ':'),
         )
     obj['efmi_commented_vertex_count'] = draw.commented_vertex_count or -1
     obj['efmi_unique_vertex_count'] = unique_vertices
     obj['efmi_blend_mode'] = blend_mode
-    obj['reconstruction_status'] = 'geometry_uv_normals_numeric_vertex_groups'
+    obj['reconstruction_status'] = (
+        'geometry_uv_normals_static'
+        if blend_mode == 'static'
+        else 'geometry_uv_normals_numeric_vertex_groups'
+    )
 
 
-def add_vertex_groups(obj, weights, blend_indices):
-    groups = {}
+def add_vertex_groups(
+    obj: Any,
+    weights: np.ndarray,
+    blend_indices: np.ndarray,
+) -> None:
+    """Create ``vg_<slot>`` vertex groups from decoded skinning buffers."""
+    if (
+        weights.size == 0
+        or (weights.ndim == 2 and weights.shape[1] == 0)
+        or blend_indices.size == 0
+    ):
+        obj['efmi_vertex_group_meaning'] = (
+            'static unweighted mesh (bones_count == 0)'
+        )
+        obj['efmi_vertex_group_count'] = 0
+        return
+
+    groups: dict[int, Any] = {}
     batches: dict[tuple[int, int], list[int]] = {}
     unweighted: list[tuple[int, int]] = []
     for vi, (wrow, irow) in enumerate(zip(weights, blend_indices)):
@@ -134,8 +584,6 @@ def add_vertex_groups(obj, weights, blend_indices):
             bone = int(bone)
             if weight <= 0.0:
                 continue
-            # Use the original normalized integer as batch key; this avoids one
-            # Blender Python call per vertex influence while preserving exact weights.
             weight_u16 = int(round(float(weight) * 65535.0))
             if weight_u16 <= 0:
                 continue
@@ -149,7 +597,11 @@ def add_vertex_groups(obj, weights, blend_indices):
         existing_bones = {b for b, _ in batches}
         default_bone = next(iter(sorted(existing_bones)), 0)
         for vi, fb in unweighted:
-            bone = fb if (fb in existing_bones or not existing_bones) else default_bone
+            bone = (
+                fb
+                if (fb in existing_bones or not existing_bones)
+                else default_bone
+            )
             batches.setdefault((bone, 65535), []).append(vi)
         obj['unweighted_verts_repaired'] = len(unweighted)
 
@@ -160,109 +612,149 @@ def add_vertex_groups(obj, weights, blend_indices):
             groups[bone] = group
         group.add(vertex_ids, weight_u16 / 65535.0, 'REPLACE')
 
-    obj['efmi_vertex_group_meaning'] = 'numeric merged-skeleton bone slots; bone names are not present in the EFMI package'
+    obj['efmi_vertex_group_meaning'] = (
+        'numeric merged-skeleton bone slots; bone names are not present in the EFMI package'
+    )
     obj['efmi_vertex_group_count'] = len(groups)
 
 
-def apply_boss_palette(obj, slot_map, component):
+def apply_boss_palette(
+    obj: Any,
+    slot_map: dict[str, Any],
+    component: dict[str, Any],
+) -> None:
+    """Remap SiBoss compute-baked bone weights and apply authored mesh scale."""
     from mathutils import Matrix
     from studio.pipeline.efmi.boss_palettes import bake_weights
 
     rows = {**slot_map['boss_shared_rows'], **component['boss_rows']}
-    # Prefer this component's donor when the same native path occurs in
-    # multiple palettes. Combine identical paths before the four-weight limit.
-    paths = {int(slot): info['path'] for entry in slot_map['components'].values()
-             for slot, info in entry['slots'].items()}
+    paths = {
+        int(slot): info['path']
+        for entry in slot_map['components'].values()
+        for slot, info in entry['slots'].items()
+    }
     canonical = {path: slot for slot, path in paths.items()}
-    canonical.update({info['path']: int(slot) for slot, info in component['slots'].items()})
-    rows = {key: [(canonical[paths[slot]], w) for slot, w in row] for key, row in rows.items()}
-    groups = {group.index: int(group.name[3:]) for group in obj.vertex_groups}
+    canonical.update({
+        info['path']: int(slot) for slot, info in component['slots'].items()
+    })
+    remapped_rows = {
+        key: [(canonical[paths[slot]], w) for slot, w in row]
+        for key, row in rows.items()
+    }
+    groups = {
+        group.index: int(group.name[3:]) for group in obj.vertex_groups
+    }
     weights = np.zeros((len(obj.data.vertices), 4), dtype=np.float32)
     indices = np.zeros(weights.shape, dtype=np.int32)
     for vertex in obj.data.vertices:
         for j, item in enumerate(vertex.groups):
             weights[vertex.index, j] = item.weight
             indices[vertex.index, j] = groups[item.group]
-    weights, indices = bake_weights(weights, indices, rows)
+    weights, indices = bake_weights(weights, indices, remapped_rows)
     obj.vertex_groups.clear()
     add_vertex_groups(obj, weights, indices)
-    obj.data.transform(Matrix.Scale(slot_map['boss_mesh_scale'], 4), shape_keys=True)
+    obj.data.transform(
+        Matrix.Scale(slot_map['boss_mesh_scale'], 4), shape_keys=True
+    )
 
 
-def add_linear_shape_keys(obj, positions, src_ids, shape_keys):
-    """Attach GIMI-style linear morph targets as relative Blender shape keys.
-
-    `positions` is the compacted, X-flipped vertex array exactly as written to the
-    mesh; `src_ids` maps compact vertices back to the component VB0 index space the
-    dense deltas live in. The upstream EFF exporter turns every user shape key into
-    a blend-shape channel and sparsifies zero deltas automatically, so no metadata
-    JSON is required.
-    """
-    added = []
-    if not shape_keys:
+def add_linear_shape_keys(
+    obj: Any,
+    positions: np.ndarray,
+    src_ids: np.ndarray,
+    shape_keys: list[Any] | None,
+    shape_specs: dict[str, dict[str, Any]] | None = None,
+) -> list[str]:
+    """Attach linear/packed morph targets as relative Blender shape keys."""
+    added: list[str] = []
+    if not shape_keys or len(src_ids) == 0:
         return added
     if obj.data.shape_keys is None:
         obj.shape_key_add(name='Basis', from_mix=False)
-    frames = {}
+    frames: dict[str, list[dict[str, Any]]] = {}
+    specs = shape_specs or {}
     for part, variable, dense_delta, *weights in shape_keys:
         if len(dense_delta) <= int(src_ids.max()):
             continue
         local = dense_delta[src_ids].astype(np.float32).copy()
-        # Same authoring-space X mirror as the base positions (vector mirror,
-        # no translation): the exporter converts both back consistently.
         local[:, 0] *= -1.0
         if not np.any(np.abs(local) > 1e-7):
             continue
+        short_var = str(variable).lstrip('$').rsplit('\\', 1)[-1]
+        spec = specs.get(short_var) or {}
+        s_min = float(spec.get('min_value', 0.0))
+        s_max = float(spec.get('max_value', 1.0))
         key = obj.shape_key_add(name=str(part), from_mix=False)
         co = positions + local
         flat = np.empty(len(co) * 3, dtype=np.float32)
         flat[:] = co.reshape(-1)
         key.data.foreach_set('co', flat)
-        key.slider_min = 0.0
-        key.slider_max = 1.0
+        key.slider_min = min(0.0, s_min)
+        key.slider_max = max(1.0, s_max)
         key.value = 0.0
-        obj[f'efmi_shapekey_{part}_variable'] = variable
+        obj[f'efmi_shapekey_{part}_variable'] = short_var
         if weights:
-            frames.setdefault(variable, []).append({'key': key.name, 'weight': weights[0]})
+            frames.setdefault(short_var, []).append({
+                'key': key.name,
+                'weight': weights[0],
+            })
         added.append(str(part))
     if frames:
         obj.data['eiem_blend_shapes_json'] = json.dumps([
-            {'name': name, 'frames': entries} for name, entries in frames.items()])
+            {'name': name, 'frames': entries}
+            for name, entries in frames.items()
+        ])
         obj['efmi_interpolated_channels'] = json.dumps(sorted(frames))
     return added
 
 
-def read_diffuse_variants(path):
+def read_diffuse_variants(path: Path | str | None) -> dict[str, Any]:
+    """Load optional pre-baked compute-shader diffuse variant manifest."""
     return json.loads(Path(path).read_text(encoding='utf-8')) if path else {}
 
 
-def build_mesh_object(draw, comp, buffers, collection, material, defaults, parsed=None, shape_keys=None, diffuse_variants=None):
+def build_mesh_object(
+    draw: Any,
+    comp: Any,
+    buffers: dict[str, Any],
+    collection: Any,
+    material: Any,
+    defaults: dict[str, Any],
+    parsed: Any = None,
+    shape_keys: list[Any] | None = None,
+    diffuse_variants: dict[str, Any] | None = None,
+    shape_specs: dict[str, dict[str, Any]] | None = None,
+) -> tuple[Any, int, int]:
+    """Reconstruct one EFMI draw range into a Blender mesh object."""
     compact = compact_range(
-        buffers['positions'], buffers['uv'], buffers['normals'],
-        buffers['weights'], buffers['blend_indices'], buffers['ib'],
-        draw.first, draw.count, buffers.get('extra_uvs'),
+        buffers['positions'],
+        buffers['uv'],
+        buffers['normals'],
+        buffers['weights'],
+        buffers['blend_indices'],
+        buffers['ib'],
+        draw.first,
+        draw.count,
+        buffers.get('extra_uvs'),
     )
     src_ids = compact['src_ids']
     faces_np = compact['faces']
     positions = compact['positions'].copy()
     uv = compact['uv']
     normals = compact['normals'].copy()
-    # EFMI/3dmigoto positions are already in the game's left-handed mesh space.
-    # Blender's officially imported EFF meshes use the mirrored authoring-space X,
-    # so convert once here; the EFF exporter will convert back on write.
     positions[:, 0] *= -1.0
     normals[:, 0] *= -1.0
-    # Mirroring X reverses triangle orientation. Restore the original winding so
-    # exported meshes keep the same front faces as the source data.
     faces_np = faces_np[:, ::-1]
 
-    # Drop degenerate 3D triangles (repeated vertices or zero 3D area) which are
-    # invisible in-game but cause Blender/EFF_Blender tangent generation to fail.
     p0 = positions[faces_np[:, 0]]
     p1 = positions[faces_np[:, 1]]
     p2 = positions[faces_np[:, 2]]
     area2 = np.linalg.norm(np.cross(p1 - p0, p2 - p0), axis=1)
-    non_dup = (faces_np[:, 0] != faces_np[:, 1]) & (faces_np[:, 1] != faces_np[:, 2]) & (faces_np[:, 2] != faces_np[:, 0])
+    non_dup = (
+        (faces_np[:, 0] != faces_np[:, 1])
+        & (faces_np[:, 1] != faces_np[:, 2])
+        & (faces_np[:, 2] != faces_np[:, 0])
+    )
     valid_tri = non_dup & np.isfinite(area2) & (area2 > 1e-12)
     dropped_tris = int(len(faces_np) - np.sum(valid_tri))
     if dropped_tris > 0 and np.any(valid_tri):
@@ -271,9 +763,12 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
     condition_suffix = ''
     if draw.conditions:
         condition_suffix = '__' + '_'.join(
-            x.replace('$', '').replace(' ', '').replace('==', '=') for x in draw.conditions
+            x.replace('$', '').replace(' ', '').replace('==', '=')
+            for x in draw.conditions
         )
-    obj_name = safe_name(f"C{comp.component_id}_{draw.mesh_name}{condition_suffix}")
+    obj_name = safe_name(
+        f'C{comp.component_id}_{draw.mesh_name}{condition_suffix}'
+    )
     mesh = bpy.data.meshes.new(obj_name)
     obj = bpy.data.objects.new(obj_name, mesh)
     if dropped_tris > 0:
@@ -285,15 +780,12 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
     mesh.validate(verbose=False)
     mesh.update()
 
-    # UVs are loop data. from_pydata preserves the input triangle order, so the
-    # flattened compact face array is the loop-source order for a triangle-only mesh.
     face_flat = faces_np.reshape(-1)
-    # positions/uv/normals returned by compact_range are already compacted,
-    # so loop lookup uses compact vertex ids directly rather than original ids.
     uv_layer = mesh.uv_layers.new(name='UV0')
-    uv_blender = uv.copy()
-    uv_blender[:, 1] = 1.0 - uv_blender[:, 1]
-    tri_uv = uv_blender[faces_np].astype(np.float32)
+    # `decode_texcoords` already preserves native Unity/D3D11 UV0 (matching
+    # `EFF_Blender` `eiem_coordinate_space = 'unity-y-up-left-handed'`), so
+    # write directly into `UV0` without flipping V.
+    tri_uv = uv[faces_np].astype(np.float32)
     tri_uv[~np.isfinite(tri_uv)] = 0.0
     du1 = tri_uv[:, 1, 0] - tri_uv[:, 0, 0]
     dv1 = tri_uv[:, 1, 1] - tri_uv[:, 0, 1]
@@ -302,8 +794,6 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
     uv_area = np.abs(du1 * dv2 - dv1 * du2)
     bad_uv = ~np.isfinite(uv_area) | (uv_area < 1e-10)
     if np.any(bad_uv):
-        # Nudge collapsed/zero-area UV triangles by 1e-4 so EFF_Blender's
-        # orthogonalize_missing_tangents always gets a usable finite tangent.
         tri_uv[bad_uv, 1, 0] = tri_uv[bad_uv, 0, 0] + 1e-4
         tri_uv[bad_uv, 1, 1] = tri_uv[bad_uv, 0, 1]
         tri_uv[bad_uv, 2, 0] = tri_uv[bad_uv, 0, 0]
@@ -327,8 +817,12 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
         uv2_layer = mesh.uv_layers.new(name='UV2')
         loop_uv2 = uv2[:, :2][face_flat].reshape(-1).astype(np.float32)
         uv2_layer.data.foreach_set('uv', loop_uv2)
-        zw_attr = mesh.attributes.new(name='UV2_ZW', type='FLOAT2', domain='POINT')
-        zw_attr.data.foreach_set('vector', uv2[:, 2:4].reshape(-1).astype(np.float32))
+        zw_attr = mesh.attributes.new(
+            name='UV2_ZW', type='FLOAT2', domain='POINT'
+        )
+        zw_attr.data.foreach_set(
+            'vector', uv2[:, 2:4].reshape(-1).astype(np.float32)
+        )
         uv_slots.append({
             'channel': 2,
             'layer': 'UV2',
@@ -336,15 +830,18 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
             'zw': 'UV2_ZW',
         })
         uv_dimensions[2] = 4
-    mesh['author_uv_dimensions_json'] = json.dumps(uv_dimensions, separators=(',', ':'))
-    mesh['eiem_uv_dimensions_json'] = json.dumps(uv_dimensions, separators=(',', ':'))
+    mesh['author_uv_dimensions_json'] = json.dumps(
+        uv_dimensions, separators=(',', ':')
+    )
+    mesh['eiem_uv_dimensions_json'] = json.dumps(
+        uv_dimensions, separators=(',', ':')
+    )
     mesh['author_uv_slots_json'] = json.dumps(uv_slots, separators=(',', ':'))
 
-    # Import the encoded per-vertex normals as custom split normals. Blender
-    # 4.1+ (including 5.x) writes them directly from vertices; the removed
-    # create_normals_split() API must not be used here.
     try:
-        mesh.polygons.foreach_set('use_smooth', np.ones(len(mesh.polygons), dtype=np.int8))
+        mesh.polygons.foreach_set(
+            'use_smooth', np.ones(len(mesh.polygons), dtype=np.int8)
+        )
         n_arr = normals.astype(np.float32).copy()
         n_len = np.linalg.norm(n_arr, axis=1)
         bad_n = ~np.isfinite(n_len) | (n_len <= 1e-6)
@@ -378,8 +875,11 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
         obj['normal_import_warning'] = str(exc)
 
     if 'tangents' in buffers:
+        from studio.pipeline.blender.export.transfer import (
+            record_normal_baseline,
+        )
         from studio.pipeline.efmi.buffers import sanitize_authored_tangents
-        from studio.pipeline.blender.export.transfer import record_normal_baseline
+
         frames = buffers['tangents'][src_ids].copy()
         if np.any(frames[:, 3]):
             frames[:, 0] *= -1
@@ -391,83 +891,262 @@ def build_mesh_object(draw, comp, buffers, collection, material, defaults, parse
                     ('TangentSign', 'FLOAT', 'value', clean_frames[:, 3]),
                     ('SourceNormal', 'FLOAT_VECTOR', 'vector', clean_n),
                 ):
-                    attr = mesh.attributes.new(name=name, type=kind, domain='POINT')
-                    attr.data.foreach_set(field, np.ascontiguousarray(values).ravel())
+                    attr = mesh.attributes.new(
+                        name=name, type=kind, domain='POINT'
+                    )
+                    attr.data.foreach_set(
+                        field, np.ascontiguousarray(values).ravel()
+                    )
                 record_normal_baseline(mesh)
 
     if material:
         obj.data.materials.append(material)
 
+    blend_mode = str(buffers.get('blend_mode', ''))
+    weights = compact['weights']
     blend_indices = compact['blend_indices']
-    effective_bone_offset = int(comp.bone_index_offset or 0)
-    if parsed is not None and not getattr(parsed, 'has_merged_skeleton', True):
-        # Cross-IB draws borrow another component's blend buffer; their weights
-        # index that provider's palette, not the consumer's palette.
-        effective_bone_offset = resolve_draw_bone_offset(comp, draw, parsed.components)
-    if effective_bone_offset:
-        blend_indices = blend_indices.astype(np.uint32) + effective_bone_offset
-    add_vertex_groups(obj, compact['weights'], blend_indices)
+    if (
+        blend_mode == 'static'
+        or weights.size == 0
+        or (weights.ndim == 2 and weights.shape[1] == 0)
+    ):
+        obj['efmi_vertex_group_meaning'] = (
+            'static unweighted mesh (bones_count == 0)'
+        )
+        obj['efmi_vertex_group_count'] = 0
+    else:
+        effective_bone_offset = int(comp.bone_index_offset or 0)
+        if parsed is not None and not getattr(
+            parsed, 'has_merged_skeleton', True
+        ):
+            effective_bone_offset = resolve_draw_bone_offset(
+                comp, draw, parsed.components
+            )
+        if effective_bone_offset:
+            blend_indices = blend_indices.astype(np.uint32) + effective_bone_offset
+        add_vertex_groups(obj, weights, blend_indices)
+
     if shape_keys:
-        added = add_linear_shape_keys(obj, positions, src_ids, shape_keys)
+        added = add_linear_shape_keys(
+            obj, positions, src_ids, shape_keys, shape_specs=shape_specs
+        )
         if added:
             obj['efmi_shape_keys'] = ','.join(added)
-    set_custom_props(obj, draw, comp, str(buffers['blend_mode']), len(src_ids))
+    set_custom_props(obj, draw, comp, blend_mode, len(src_ids))
     if diffuse_variants:
-        outputs = {resource.casefold() for resource in draw.runtime_texture_slots.values()}
+        outputs = {
+            resource.casefold()
+            for resource in draw.runtime_texture_slots.values()
+        }
         matched = outputs.intersection(diffuse_variants)
         if len(matched) == 1:
-            obj['efmi_baked_diffuse_variants_json'] = json.dumps(diffuse_variants[next(iter(matched))])
+            obj['efmi_baked_diffuse_variants_json'] = json.dumps(
+                diffuse_variants[next(iter(matched))]
+            )
     collection.objects.link(obj)
-    dynamic_variables = set(getattr(parsed, 'dynamic_variables', set()) or ()) if parsed is not None else set()
-    if not default_condition_visible(draw.conditions, defaults, dynamic_variables):
+    dynamic_variables = (
+        set(getattr(parsed, 'dynamic_variables', set()) or ())
+        if parsed is not None
+        else set()
+    )
+    if not default_condition_visible(
+        draw.conditions, defaults, dynamic_variables
+    ):
         obj.hide_set(True)
         obj['hidden_by_default_key_state'] = True
 
     return obj, len(src_ids), len(faces_np)
 
 
-def load_draw_shape_keys(mod_root, parsed):
-    by_buffer = {}
-    linear_keys = scan_linear_shape_keys(getattr(parsed, 'all_sections', None) or parsed.sections, parsed.resources)
+def clone_mesh_object(
+    template_obj: Any,
+    draw: Any,
+    comp: Any,
+    buffers: dict[str, Any],
+    collection: Any,
+    defaults: dict[str, Any],
+    parsed: Any = None,
+    unique_vertices: int = 0,
+    triangle_count: int = 0,
+    diffuse_variants: dict[str, Any] | None = None,
+) -> tuple[Any, int, int]:
+    """Fast-path clone for repeated draws sharing identical buffer slice & bone palette."""
+    condition_suffix = ''
+    if draw.conditions:
+        condition_suffix = '__' + '_'.join(
+            x.replace('$', '').replace(' ', '').replace('==', '=')
+            for x in draw.conditions
+        )
+    obj_name = safe_name(
+        f'C{comp.component_id}_{draw.mesh_name}{condition_suffix}'
+    )
+    obj = template_obj.copy()
+    obj.data = template_obj.data.copy()
+    obj.name = obj_name
+    obj.data.name = obj_name
+    for stale_key in (
+        'efmi_ttl_alpha',
+        'efmi_ttl_alpha_expr',
+        'efmi_ttl_mask_channel',
+        'efmi_cutout_refs_json',
+        'efmi_runtime_texture_slots_json',
+        'efmi_baked_diffuse_variants_json',
+        'efmi_texture_overrides_json',
+        'hidden_by_default_key_state',
+    ):
+        if stale_key in obj:
+            del obj[stale_key]
+    set_custom_props(
+        obj, draw, comp, str(buffers.get('blend_mode', '')), unique_vertices
+    )
+    if diffuse_variants:
+        outputs = {
+            resource.casefold()
+            for resource in draw.runtime_texture_slots.values()
+        }
+        matched = outputs.intersection(diffuse_variants)
+        if len(matched) == 1:
+            obj['efmi_baked_diffuse_variants_json'] = json.dumps(
+                diffuse_variants[next(iter(matched))]
+            )
+    collection.objects.link(obj)
+    dynamic_variables = (
+        set(getattr(parsed, 'dynamic_variables', set()) or ())
+        if parsed is not None
+        else set()
+    )
+    if not default_condition_visible(
+        draw.conditions, defaults, dynamic_variables
+    ):
+        obj.hide_set(True)
+        obj['hidden_by_default_key_state'] = True
+    else:
+        obj.hide_set(False)
+    return obj, unique_vertices, triangle_count
+
+
+def load_draw_shape_keys(mod_root: Path, parsed: Any) -> dict[Path, list[Any]]:
+    """Collect linear, packed, and interpolated shape-key deltas per VB0 path."""
+    by_buffer: dict[Path, list[Any]] = {}
+    sections = getattr(parsed, 'all_sections', None) or parsed.sections
+    linear_keys = scan_linear_shape_keys(sections, parsed.resources)
     for lk in linear_keys:
         if lk.component is None or not lk.blend_filename or not lk.base_filename:
             continue
         try:
-            delta = extract_linear_delta(mod_root / lk.base_filename, mod_root / lk.blend_filename)
+            delta = extract_linear_delta(
+                mod_root / lk.base_filename, mod_root / lk.blend_filename
+            )
         except Exception as exc:
             print(f'WARNING shape key {lk.part} comp{lk.component}: {exc}')
             continue
         base = (mod_root / lk.base_filename).resolve()
         by_buffer.setdefault(base, []).append((lk.part, lk.variable, delta))
 
-    from studio.pipeline.efmi.packed_shapes import interpolated_draw_shapes, packed_draw_shapes
-    for base, shape in packed_draw_shapes(mod_root, parsed.all_sections, parsed.resources):
+    from studio.pipeline.efmi.packed_shapes import interpolated_draw_shapes
+    from studio.pipeline.efmi.packed_shapes import packed_draw_shapes
+
+    for base, shape in packed_draw_shapes(mod_root, sections, parsed.resources):
         by_buffer.setdefault(base, []).append(shape)
-    for base, shape in interpolated_draw_shapes(mod_root, parsed.all_sections, parsed.resources):
+    for base, shape in interpolated_draw_shapes(
+        mod_root, sections, parsed.resources
+    ):
         by_buffer.setdefault(base, []).append(shape)
     return by_buffer
 
 
-def main():
-    mod_root, output_blend, preview_dir, manifest_path, diffuse_manifest = parse_args()
+def write_scene_efmi_metadata(
+    scene: Any,
+    mod_root: Path,
+    parsed: Any,
+    manifest_resources: dict[str, Any],
+    failed_cids: set[int],
+    shape_specs: dict[str, dict[str, Any]],
+) -> None:
+    """Persist scene-level EFMI semantic metadata for ``export/entry.py``."""
+    float_swaps = extract_float_key_swaps(parsed)
+    persist_vars = extract_persist_variables(parsed)
+    cond_tex_overrides = [
+        {
+            'hash': str(item.get('hash', '')),
+            'conditions': list(item.get('conditions') or ()),
+            'resource': str(item.get('resource', '')),
+            'path': str(item.get('path', '')),
+        }
+        for item in (getattr(parsed, 'conditional_texture_overrides', ()) or ())
+        if isinstance(item, dict)
+    ]
+    scene['efmi_reconstruction_source'] = str(mod_root)
+    scene['efmi_key_swaps_json'] = json.dumps(
+        parsed.key_swaps, ensure_ascii=False, separators=(',', ':')
+    )
+    scene['efmi_float_key_swaps_json'] = json.dumps(
+        float_swaps, ensure_ascii=False, separators=(',', ':')
+    )
+    scene['efmi_persist_variables_json'] = json.dumps(
+        persist_vars, ensure_ascii=False, separators=(',', ':')
+    )
+    scene['efmi_defaults_json'] = json.dumps(
+        parsed.defaults, ensure_ascii=False, separators=(',', ':')
+    )
+    scene['efmi_dynamic_variables_json'] = json.dumps(
+        sorted(getattr(parsed, 'dynamic_variables', set()) or ()),
+        ensure_ascii=False,
+        separators=(',', ':'),
+    )
+    scene['efmi_resources_json'] = json.dumps(
+        manifest_resources, ensure_ascii=False, separators=(',', ':')
+    )
+    scene['efmi_failed_components_json'] = json.dumps(
+        sorted(failed_cids), separators=(',', ':')
+    )
+    scene['efmi_toggle_aliases_json'] = json.dumps(
+        getattr(parsed, 'toggle_aliases', {}) or {},
+        ensure_ascii=False,
+        separators=(',', ':'),
+    )
+    scene['efmi_conditional_texture_overrides_json'] = json.dumps(
+        cond_tex_overrides, ensure_ascii=False, separators=(',', ':')
+    )
+    scene['efmi_shape_specs_json'] = json.dumps(
+        shape_specs, ensure_ascii=False, separators=(',', ':')
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for standalone EFMI `.blend` reconstruction."""
+    mod_root, output_blend, preview_dir, manifest_path, diffuse_manifest = (
+        parse_args(argv)
+    )
+    assert mod_root is not None
+    assert output_blend is not None
+    assert preview_dir is not None
+    assert manifest_path is not None
     start = time.time()
     scene = reset_scene()
     parsed = parse_mod(mod_root)
+    shape_specs = extract_shape_control_specs(parsed)
     shapes_by_buffer = load_draw_shape_keys(mod_root, parsed)
     diffuse_variants = read_diffuse_variants(diffuse_manifest)
 
-    root_col = new_collection('Zhuangfangyi Summer Collection - reconstructed')
-    manifest = {
+    root_col = new_collection('EFMI Reconstructed')
+    manifest: dict[str, Any] = {
         'source': str(mod_root),
         'output_blend': str(output_blend),
         'key_swaps': parsed.key_swaps,
-        'resources': {name: {'filename': res.filename, 'normalized_filename': res.normalized_filename} for name, res in parsed.resources.items()},
+        'resources': {
+            name: {
+                'filename': res.filename,
+                'normalized_filename': res.normalized_filename,
+            }
+            for name, res in parsed.resources.items()
+        },
         'objects': [],
         'warnings': [],
         'notes': [
             'Geometry, UV0, encoded normals and numeric merged-skeleton vertex groups were reconstructed.',
-            'Bone names, original skeleton hierarchy, exact material parameters and EFMITTL translucency are not present in the EFMI package.',
-            'Hidden objects are variants whose simple swapkey condition is false at default persisted key state 0.',
+            'Bone names, original skeleton hierarchy, exact material parameters and EFMITTL translucency are resolved during official attach and export.',
+            'Hidden objects are variants whose condition evaluates false at default persisted key state.',
         ],
     }
 
@@ -475,19 +1154,31 @@ def main():
     for cid, comp in sorted(parsed.components.items()):
         if not comp.draws:
             continue
-        comp_col = new_collection(f'Component{cid}_{comp.hash or "unknown"}', root_col)
+        comp_col = new_collection(
+            f'Component{cid}_{comp.hash or "unknown"}', root_col
+        )
+        buffer_cache: dict[Any, Any] = {}
 
-        buffer_cache = {}
+        def buffers_for_draw(
+            draw: Any,
+            _comp: Any = comp,
+            _cache: dict[Any, Any] = buffer_cache,
+        ) -> dict[str, Any]:
+            resource_names = effective_draw_resources(
+                mod_root, parsed, _comp, draw
+            )
+            cache_key = tuple(
+                (key, resource_names.get(key, ''))
+                for key in ('ib', 'vb0', 'vb1', 'vb2')
+            )
+            if cache_key not in _cache:
+                _cache[cache_key] = load_draw_buffers_safe(
+                    mod_root, parsed, resource_names
+                )
+            return _cache[cache_key]
 
-        def buffers_for_draw(draw):
-            resource_names = dict(comp.resources)
-            resource_names.update(draw.resources or {})
-            cache_key = tuple((key, resource_names.get(key, '')) for key in ('ib', 'vb0', 'vb1', 'vb2'))
-            if cache_key not in buffer_cache:
-                buffer_cache[cache_key] = load_mesh_buffers(mod_root, parsed, resource_names)
-            return buffer_cache[cache_key]
-
-        diffuse_res = comp.texture_refs.get('Diffuse')
+        comp_fallbacks = genuine_component_texture_refs(comp, parsed)
+        diffuse_res = comp_fallbacks.get('Diffuse')
         diffuse_file = None
         if diffuse_res and diffuse_res in parsed.resources:
             filename = parsed.resources[diffuse_res].normalized_filename
@@ -495,28 +1186,43 @@ def main():
                 diffuse_file = preview_dir / (Path(filename).stem + '.png')
         material = material_for(diffuse_res, diffuse_file)
 
-        any_draw_has_tex = any(bool(d.texture_refs) for d in comp.draws)
-        for draw_index, draw in enumerate(comp.draws):
+        kept_draws, extra_emissive_by_idx = coalesce_emissive_overlay_draws(
+            comp, parsed
+        )
+        any_draw_has_tex = any(
+            bool(d.texture_refs) or bool(extra_emissive_by_idx.get(idx))
+            for idx, d in kept_draws
+        )
+        for draw_index, draw in kept_draws:
             try:
                 buffers = buffers_for_draw(draw)
                 obj, unique_vertices, triangle_count = build_mesh_object(
-                    draw, comp, buffers, comp_col, material, parsed.defaults, parsed=parsed,
-                    shape_keys=shapes_by_buffer.get(Path(buffers['position_path'])),
+                    draw,
+                    comp,
+                    buffers,
+                    comp_col,
+                    material,
+                    parsed.defaults,
+                    parsed=parsed,
+                    shape_keys=shapes_by_buffer.get(
+                        Path(buffers['position_path'])
+                    ),
                     diffuse_variants=diffuse_variants,
+                    shape_specs=shape_specs,
                 )
-                texture_meta = {}
-                if any_draw_has_tex:
-                    src_tex = dict(comp.texture_refs or {})
-                    src_tex.update(draw.texture_refs or {})
-                else:
-                    src_tex = comp.texture_refs
-                for kind, resource_name in (src_tex or {}).items():
-                    resource = parsed.resources.get(resource_name)
-                    if resource and resource.normalized_filename:
-                        texture_meta[kind] = {'resource': resource_name, 'path': resource.normalized_filename}
+                texture_meta = resolve_draw_texture_overrides(
+                    draw,
+                    comp_fallbacks,
+                    parsed,
+                    extra_draw_refs=extra_emissive_by_idx.get(draw_index),
+                )
                 if texture_meta or any_draw_has_tex:
-                    obj['efmi_texture_overrides_json'] = json.dumps(texture_meta, ensure_ascii=False, separators=(',', ':'))
-                entry = {
+                    obj['efmi_texture_overrides_json'] = json.dumps(
+                        texture_meta,
+                        ensure_ascii=False,
+                        separators=(',', ':'),
+                    )
+                entry: dict[str, Any] = {
                     'object': obj.name,
                     'component': cid,
                     'hash': comp.hash,
@@ -527,43 +1233,61 @@ def main():
                     'triangles': triangle_count,
                     'unique_vertices': unique_vertices,
                     'commented_vertex_count': draw.commented_vertex_count,
-                    'hidden_by_default_key_state': bool(obj.get('hidden_by_default_key_state', False)),
+                    'hidden_by_default_key_state': bool(
+                        obj.get('hidden_by_default_key_state', False)
+                    ),
                 }
-                if draw.commented_vertex_count and draw.commented_vertex_count != unique_vertices:
+                if (
+                    draw.commented_vertex_count
+                    and draw.commented_vertex_count != unique_vertices
+                ):
                     entry['vertex_count_mismatch'] = True
                     manifest['warnings'].append(
-                        f'{obj.name}: INI comment says {draw.commented_vertex_count} vertices, actual unique range vertices {unique_vertices}'
+                        f'{obj.name}: INI comment says {draw.commented_vertex_count} '
+                        f'vertices, actual unique range vertices {unique_vertices}'
                     )
                 manifest['objects'].append(entry)
-                print(f'OBJECT {obj.name}: {triangle_count} tris, {unique_vertices} verts')
+                print(
+                    f'OBJECT {obj.name}: {triangle_count} tris, {unique_vertices} verts'
+                )
             except Exception as exc:
                 failed_cids.add(cid)
                 warning = f'Component{cid} draw {draw_index} {draw.mesh_name}: {exc}'
                 print('WARNING', warning)
                 manifest['warnings'].append(warning)
 
-    scene['efmi_reconstruction_source'] = str(mod_root)
-    scene['efmi_key_swaps_json'] = json.dumps(parsed.key_swaps, ensure_ascii=False, separators=(',', ':'))
-    scene['efmi_defaults_json'] = json.dumps(parsed.defaults, ensure_ascii=False, separators=(',', ':'))
-    scene['efmi_dynamic_variables_json'] = json.dumps(sorted(getattr(parsed, 'dynamic_variables', set()) or ()), ensure_ascii=False, separators=(',', ':'))
-    scene['efmi_resources_json'] = json.dumps(manifest['resources'], ensure_ascii=False, separators=(',', ':'))
-    scene['efmi_failed_components_json'] = json.dumps(sorted(failed_cids), separators=(',', ':'))
-    scene['efmi_toggle_aliases_json'] = json.dumps(getattr(parsed, 'toggle_aliases', {}) or {}, ensure_ascii=False, separators=(',', ':'))
+    write_scene_efmi_metadata(
+        scene,
+        mod_root,
+        parsed,
+        manifest['resources'],
+        failed_cids,
+        shape_specs,
+    )
     scene['efmi_reconstruction_notes'] = manifest['notes'][0]
-    scene['efmi_missing_for_full_restore'] = 'bone names/hierarchy, Unity asset identities, original material parameters, EFMITTL render semantics'
+    scene['efmi_missing_for_full_restore'] = (
+        'bone names/hierarchy, Unity asset identities, original material parameters'
+    )
 
     output_blend.parent.mkdir(parents=True, exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=str(output_blend), check_existing=False)
+    bpy.ops.wm.save_as_mainfile(
+        filepath=str(output_blend), check_existing=False
+    )
 
     manifest['elapsed_seconds'] = round(time.time() - start, 3)
     manifest['object_count'] = len(manifest['objects'])
     manifest['triangle_count'] = sum(x['triangles'] for x in manifest['objects'])
-    manifest['vertex_count_sum_across_split_objects'] = sum(x['unique_vertices'] for x in manifest['objects'])
+    manifest['vertex_count_sum_across_split_objects'] = sum(
+        x['unique_vertices'] for x in manifest['objects']
+    )
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf-8')
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf-8'
+    )
     print(f'SAVED {output_blend}')
     print(f'MANIFEST {manifest_path}')
     print(f'ELAPSED {manifest["elapsed_seconds"]}s')
+    return 0
 
 
 if __name__ == '__main__':

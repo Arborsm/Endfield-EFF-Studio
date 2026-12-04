@@ -1,13 +1,18 @@
 {
   "nav": {
-    "home": "Home",
+    "home": "Overview & Runtime",
     "workspace": "Convert",
     "queue": "Queue",
-    "library": "Library",
+    "library": "EFF Library",
     "deps": "Dependencies",
-    "logs": "Logs",
-    "viewer": "Viewer",
-    "gamebanana": "GameBanana"
+    "logs": "Jobs & Logs",
+    "viewer": "3D Viewer",
+    "gamebanana": "GameBanana",
+    "ecoOverview": "Overview & Launch",
+    "efmiLibrary": "EFMI Mods",
+    "bemOverview": "Overview & Runtime",
+    "bemConvert": "BEM Convert",
+    "bemLibrary": "BEM Library"
   },
   "shell": {
     "toggleTheme": "Toggle light/dark theme",
@@ -17,20 +22,26 @@
     "minimize": "Minimize",
     "maximize": "Maximize",
     "restore": "Restore",
+    "ecosystemTabs": "Ecosystem mode tabs",
+    "modeSection": "{{mode}} Workspace",
+    "primaryNav": "Primary navigation",
+    "sharedSection": "Shared Tools",
+    "runningJobs": "{{count}} job(s) running",
     "dropOverlayTitle": "Drop to load mod(s)",
-    "dropHintViewer": "Accepts an exported EFF package folder",
+    "dropHintViewer": "Accepts EFF, BEM (.bem / BEM-ZIP), or EFMI mod folders",
     "dropHintQueue": "Accepts EFMI mod folders or .zip / .7z / .rar archives — auto-detects characters and enqueues",
-    "dropHintDefault": "Accepts EFMI folders/archives (1 -> Convert, 2+ -> Queue) and EFF packages",
+    "dropHintDefault": "Accepts EFMI, EFF, and .bem / BEM-ZIP packages — routed by active ecosystem tab",
     "dropViewer": "Loaded in Viewer: {{name}}",
     "dropPhaseStart": "Preparing dropped files…",
     "dropPhaseScan": "Scanning content…",
     "dropPhaseExtract": "Extracting",
     "dropPhaseStage": "Staging files",
     "dropPhaseDetect": "Detecting character",
-    "dropPhaseImport": "Importing EFF package",
+    "dropPhaseImport": "Importing mod package",
     "dropPhaseDone": "Done",
     "dropPhaseError": "Error",
-    "dropWorkspaceOne": "Loaded EFMI mod: {{name}}"
+    "dropWorkspaceOne": "Loaded EFMI mod: {{name}}",
+    "dropBemOne": "Loaded in BEM Converter: {{name}}"
   },
   "backend": {
     "connecting": "Connecting to backend…",
@@ -39,6 +50,14 @@
   },
   "home": {
     "title": "Environment",
+    "dashboardTitle": "Endfield Mod Control Center",
+    "gameReady": "Game Ready",
+    "installedModsLabel": "Active / Total Mods",
+    "installXxmi": "Install XXMI",
+    "installEff": "Install EFF Runtime",
+    "installBe": "Install Better Endfield",
+    "toolchainTitle": "Environment & Toolchains",
+    "manageDeps": "Manage Dependencies",
     "blender": "Blender",
     "addon": "EFF add-on",
     "sharedTools": "Shared tools",
@@ -84,7 +103,8 @@
     "colVersion": "Version",
     "colStatus": "Status",
     "colAction": "Action",
-    "updateBtn": "Update"
+    "updateBtn": "Update",
+    "manageMods": "Manage mods"
   },
   "deps": {
     "title": "Dependencies",
@@ -97,7 +117,8 @@
     "status": {
       "updateAvailable": "Update available",
       "notInstalled": "Not installed",
-      "notReady": "Not ready"
+      "notReady": "Not ready",
+      "installedDisabled": "Installed (Disabled)"
     },
     "customPath": "Custom path",
     "blender": "Blender",
@@ -153,9 +174,44 @@
       "uninstall": "Uninstall",
       "updatePlugin": "Update plugin",
       "reinstall": "Reinstall",
-      "checkUpdate": "Check updates"
+      "checkUpdate": "Check updates",
+      "downloadLaunchSetup": "Download & Run Setup"
     },
-    "depsDir": "Dependencies directory"
+    "depsDir": "Dependencies directory",
+    "xxmiLauncherCard": "XXMI Launcher (EFMI)",
+    "beRuntimeCard": "Better Endfield Next (BEM Runtime)",
+    "allUpToDate": "All components up to date",
+    "openRelease": "Download",
+    "remoteLatest": "Latest {{version}}",
+    "ecoTabsLabel": "Dependencies by ecosystem",
+    "efmiRuntimeCard": "XXMI / EFMI Runtime & Paths",
+    "bemRuntimeCard": "Better Endfield (BEM) Runtime & Paths",
+    "efmiNoExtraTools": "EFMI is the native source-mod ecosystem. Only XXMI Launcher and your EFMI Mods folder are needed — no Blender or converter tools required.",
+    "cacheTitle": "Cache & Storage",
+    "cacheSummaryLine": "Total {{total}} · Safely reclaimable {{reclaimable}}",
+    "cacheHint": "Inspect and clean temporary extracts, texture caches, and AnimeStudio bundle caches.",
+    "cacheCleanSafe": "Clean Safe Caches",
+    "cacheClearOne": "Clear",
+    "cacheFiles": "files",
+    "cache": {
+      "droppedEfmi": "Dropped Archive Staging (work/dropped-efmi)",
+      "exports": "Conversion Export Copies (outputs/exports)",
+      "convertWork": "Conversion Work & Logs (work/convert)",
+      "officialBlend": "Official Character .blend Cache",
+      "viewerTex": "3D Viewer Texture Cache (viewer-tex)",
+      "viewerCache": "EFMI/BEM Viewer Mesh Cache",
+      "viewerOfficial": "Non-Character Official Viewer Cache",
+      "animestudioBundles": "AnimeStudio Raw .ab Bundle Cache",
+      "downloads": "Installer & Download Cache",
+      "officialSources": "Official Character Base Packages (eff-character-sources)"
+    },
+    "autoDetectPlaceholder": "Leave blank to auto-detect",
+    "beLauncher": "Better Endfield launcher path",
+    "bemDir": "Better Endfield custom-model folder",
+    "bemTools": "BEM-Tools (BemConverter & Catalog)",
+    "efmiModsDir": "EFMI Mods folder (XXMI)",
+    "notConfigured": "Folder not configured",
+    "xxmiLauncher": "XXMI Launcher.exe path"
   },
   "logs": {
     "title": "Logs",
@@ -193,7 +249,16 @@
     "dark": "Dark",
     "light": "Light",
     "system": "System",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "browse": "Browse",
+    "clear": "Clear",
+    "delete": "Delete",
+    "loading": "Loading…",
+    "more": "More",
+    "openDir": "Open folder",
+    "refresh": "Refresh",
+    "save": "Save",
+    "search": "Search…"
   },
   "library": {
     "activate": "Activate",
@@ -216,6 +281,7 @@
     "dropStaged": "queued {{count}} EFMI mod(s) for conversion",
     "dropUnknown": "nothing recognized in dropped items",
     "dropUnknownDetail": "{{count}} unrecognized: {{detail}}",
+    "dropDuplicateDetail": "already in the conversion queue, skipped {{count}} item(s): {{detail}}",
     "dropReason": {
       "notModDir": "no recognizable mod content in folder",
       "unsupportedFiletype": "unsupported file type",
@@ -223,6 +289,7 @@
       "missing": "path does not exist",
       "error": "processing error",
       "generic": "unrecognized content",
+      "alreadyQueued": "already in the conversion queue",
       "more": " and more"
     },
     "efmiBatch": "Convert all EFMI",
@@ -239,6 +306,12 @@
     "noSwitches": "This package has no key switches.",
     "preview3d": "Open in 3D Viewer",
     "preview3dShort": "3D View",
+    "conflictCount": "{{count}} character conflicts",
+    "exclusivePerChar": "Exclusive per char",
+    "profiles": "Profiles",
+    "profilePlaceholder": "Save active mods as profile…",
+    "noProfiles": "No saved profiles yet",
+    "convertToBem": "Convert to BEM",
     "search": "Search mods…",
     "texopt": "Optimize textures",
     "texoptNone": "no mods in the active folder to optimize",
@@ -258,7 +331,13 @@
     "showChars": "Show chars",
     "quickPreview": "Zoom",
     "emptyFilter": "No mods match the current filters",
-    "clearFilters": "Reset filters"
+    "clearFilters": "Reset filters",
+    "deleteConfirmBody": "Permanently delete {{name}}? This cannot be undone.",
+    "dropImportedBem": "Imported {{count}} BEM package(s)",
+    "dropImportedEfmi": "Deployed {{count}} EFMI mod(s)",
+    "importOk": "Import complete",
+    "otherChar": "Uncategorized",
+    "totalMods": "Total"
   },
   "queue": {
     "empty": "Queue is empty — click Add Folder / Add Archive / Scan EFMI above, or add from the Convert page",
@@ -336,6 +415,11 @@
     "summaryColors": "Colors",
     "summaryAudit": "Audit",
     "summaryPhysics": "Physics",
+    "healthMeshes": "{{count}} meshes",
+    "healthTextures": "{{count}} textures",
+    "healthSwitches": "{{count}} switches",
+    "healthControls": "{{count}} sliders",
+    "healthRepaired": "{{count}} repaired",
     "summaryStatic": "Static only",
     "optSwitches": "Key switches",
     "optColors": "Color variants",
@@ -360,7 +444,9 @@
       "physics": "Physics",
       "export": "Export",
       "install": "Install"
-    }
+    },
+    "addToQueue": "Add to queue",
+    "sourceMods": "Source EFMI mods"
   },
   "gb": {
     "total": "{{count}} total",
@@ -455,7 +541,16 @@
       "activeSection": "Active",
       "historySection": "History",
       "failedWith": "Download failed: {{error}}"
-    }
+    },
+    "deployFailedFallback": "Deploy or conversion failed — click to deploy to native EFMI instead",
+    "deployToBem": "Deploy to BEM",
+    "deployToEff": "Deploy to EFF",
+    "deployToEfmi": "Deploy to EFMI",
+    "deployedBem": "Deployed {{count}} package(s) to BEM",
+    "deployedEfmi": "Deployed {{count}} mod(s) to EFMI (XXMI)",
+    "downloadOnly": "Download only",
+    "fallbackDeployEfmi": "Deploy to native EFMI",
+    "queuedForEff": "Queued {{count}} item(s) for EFF conversion"
   },
   "viewer": {
     "axisViews": {
@@ -477,6 +572,10 @@
     "loadingClip": "Baking bone clip…",
     "noSkeleton": "No skeleton in package",
     "screenshot": "Screenshot",
+    "saveCover": "Set as cover",
+    "coverSaved": "Saved as mod cover",
+    "compareOriginal": "Compare original",
+    "backToMod": "Back to mod",
     "screenshot2x": "2x Hi-Res Shot",
     "previousClip": "Previous animation",
     "nextClip": "Next animation",
@@ -497,7 +596,7 @@
     "presetNamePlaceholder": "Save switches as preset…",
     "shapeControls": "Shape Controls",
     "searchParts": "Filter parts…",
-    "pickerTitle": "Select EFF Mod Package",
+    "pickerTitle": "Select Mod Package",
     "pickFolder": "Browse folder…",
     "pickFolderShort": "Browse",
     "manualPath": "Enter path manually",
@@ -525,9 +624,9 @@
     "sourceLibrary": "Library",
     "sourceExports": "Exports",
     "sourceOfficial": "Official",
-    "noPackages": "No installed or exported EFF packages found yet. Click Browse folder… above or jump from Library.",
-    "pickerNoLibrary": "Enter an exported EFF package directory path, or configure the game directory in Dependencies.",
-    "welcomeHint": "Pick an installed or exported EFF package below, click Browse folder…, or drag a package folder here.",
+    "noPackages": "No mod packages found for this loader. Click Browse folder… above or jump from Library.",
+    "pickerNoLibrary": "Enter a mod package path, or configure directories in Dependencies.",
+    "welcomeHint": "Pick an EFMI, EFF, or BEM mod package below, click Browse folder…, or drag a mod here.",
     "quickLibrary": "Quick load from Library",
     "switchPkg": "Switch mod",
     "keySwitches": "Key switches",
@@ -538,7 +637,12 @@
     "hideAll": "Hide all",
     "searchClips": "Search animations…",
     "clipAll": "All",
-    "noClips": "No Warfarin animation clips available for this character",
+    "noClips": "No animation clips available for this character",
+    "loadingClipsList": "Loading animations…",
+    "cancelLoad": "Cancel",
+    "phaseVfs": "Initializing local game archive (first open ~5s)…",
+    "phaseUnpack": "Unpacking model & textures from game…",
+    "phaseUnpackDetail": "Unpacking {{name}} from game…",
     "noMorphs": "This model has no Shape/Morph targets (some characters use bone-driven expressions).",
     "resetDefaults": "Reset defaults",
     "hideHud": "Hide HUD",
@@ -631,6 +735,8 @@
     },
     "anim": {
       "autoPlayDefault": "Auto-play default animation",
+      "sourceLocal": "Local offline",
+      "sourceOnline": "Warfarin online",
       "tabFeatured": "Featured",
       "all": "All clips",
       "group": {
@@ -745,6 +851,92 @@
       "attack4": "Basic attack 4",
       "formation5": "Formation pose 5",
       "attack5": "Basic attack 5"
+    },
+    "sourceEff": "EFF",
+    "sourceBem": "BEM",
+    "sourceEfmi": "EFMI",
+    "face": {
+      "autoBlink": "Auto blink"
     }
+  },
+  "eco": {
+    "efmi": {
+      "name": "EFMI (XXMI)",
+      "tagline": "Source mod management, XXMI launcher, and one-click conversion"
+    },
+    "eff": {
+      "name": "EFF",
+      "tagline": "Full Blender reconstruction pipeline, key switches, and in-game switcher"
+    },
+    "bem": {
+      "name": "BEM (Better Endfield)",
+      "tagline": "Blender-free pure Python fast converter and Better Endfield mod library"
+    }
+  },
+  "loader": {
+    "matrixTitle": "Three-Ecosystem Loader & Runtime Control",
+    "matrixSubtitle": "Each loader keeps its native toggle semantics without touching shared proxy DLLs",
+    "coexistenceWarn": "Notice: Both EFF and BEM runtimes are enabled. Replacing the same character in both loaders may conflict; keep only one active if needed.",
+    "coexistenceNote": "Both EFF and BEM are enabled — their proxies are independent and compatible side-by-side; just avoid enabling duplicate mods for the same character in both loaders.",
+    "efmiDesc": "XXMI injects at game launch with no persistent DLL toggle; choose Vanilla or EFMI launch.",
+    "effDesc": "Renames plugin/eff.dll only without touching shared proxy DLLs; restart game to apply.",
+    "bemDesc": "Updates runtime.ini [CustomModel] and verifies Better Endfield ownership on xinput1_4.dll.",
+    "launchMode": "Launch-time",
+    "notInstalled": "Not installed",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "ready": "Ready",
+    "launchEfmiBtn": "Launch EFMI",
+    "launchVanillaBtn": "Launch Vanilla",
+    "launchBemBtn": "Launch BE",
+    "effToggled": "Toggled eff.dll (shared proxy untouched; restart game to apply)",
+    "bemToggled": "Updated BEM runtime state (restart game to apply)",
+    "launchedEfmi": "Launched Endfield via XXMI Launcher (EFMI)",
+    "launchedBem": "Launched Better Endfield",
+    "launchedVanilla": "Launched vanilla Endfield"
+  },
+  "efmi": {
+    "pickFolderTitle": "Select EFMI mod folder",
+    "emptyTitle": "No EFMI mods found",
+    "emptyHint": "Configure your XXMI EFMI Mods folder in Dependencies, or drop a mod archive anywhere.",
+    "convertToEff": "Send to EFF Converter",
+    "convertToBem": "Convert to BEM",
+    "overviewModsTitle": "EFMI Mods Status",
+    "overviewTipsTitle": "About EFMI Mode",
+    "overviewTipsBody": "EFMI is the source ecosystem itself (no converter tab). Toggle mods via DISABLED prefixes, launch via XXMI, preview directly in 3D, or send mods to EFF / BEM."
+  },
+  "bem": {
+    "pickFileTitle": "Select .bem or BEM archive",
+    "pickEfmiMod": "Select source EFMI mod folder",
+    "emptyTitle": "No BEM mods yet",
+    "emptyHint": "Use BEM Convert in the top-right to turn EFMI mods into .bem files, or drop a .bem file here.",
+    "localLibraryHint": "Better Endfield not detected locally; using Studio local BEM library",
+    "autoDisabledPeers": "Automatically disabled {{count}} conflicting BEM mod(s) for the same character",
+    "selectionSaved": "Saved to runtime.ini",
+    "optionsBtn": "Options",
+    "presetHint": "Choose the default appearance, option groups, or driver hotkeys saved to runtime.ini:",
+    "optionsSection": "BEM Option Groups",
+    "driverHotkeysSection": "BEM 1.5 Driver Hotkeys (driver_hotkeys)",
+    "hotkeyPlaceholder": "e.g. F7 / CTRL+1",
+    "resetDefaults": "Reset Defaults",
+    "overviewModsTitle": "BEM Mods Status",
+    "overviewTipsTitle": "BEM Fast Pipeline",
+    "overviewTipsBody": "BEM conversion runs in pure Python with zero Blender dependency — passthrough geometry + merged-skeleton vb2 remapping in seconds for Windows & Android.",
+    "sourceSelection": "1. Select Source EFMI Mod",
+    "modPathPlaceholder": "Select or drop an EFMI mod folder…",
+    "previewSource": "Preview Source",
+    "charOverridePlaceholder": "Character ID (leave blank to auto-detect)",
+    "autoDeploy": "Add to BEM library after converting",
+    "autoEnable": "And enable it now",
+    "converting": "Converting…",
+    "startConvert": "Convert to .bem",
+    "previewOutput": "Preview .bem in 3D",
+    "execDeck": "2. Conversion log",
+    "logIdle": "Pick a mod and click Convert to .bem. The log shows up here.",
+    "stageParse": "Parse INI",
+    "stageMatch": "Match character",
+    "stageRemap": "Remap bones",
+    "stagePack": "Pack .bem",
+    "stageDeploy": "Output"
   }
 }

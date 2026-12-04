@@ -1,17 +1,16 @@
 """library.* methods: EFF mod library scan and lifecycle operations.
 
-The EFF library lives in `<game_dir>/plugin/mods` (active) and
-`<game_dir>/plugin/mod_library` (archive). Every mutation emits
+The EFF library lives in ``<game_dir>/plugin/mods`` (active) and
+``<game_dir>/plugin/mod_library`` (archive). Every mutation emits
 ``mods.changed`` so connected frontends rescan. Preview images are exposed
 through dynamic fs roots, never as raw paths the webview cannot read.
 """
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import sys
 import tempfile
-import threading
-from pathlib import Path
 
 from studio.core.mod_library.activation import (
     activate_mod_in_library,
@@ -20,106 +19,39 @@ from studio.core.mod_library.activation import (
     delete_eff_mod,
 )
 from studio.core.mod_library.importer import import_eff_source
-from studio.core.mod_library.scanner import scan_eff_library
+from studio.core.mod_library.scanner import scan_eff_library as scan_raw_eff_library
+from studio.core.mod_library.service import (
+    LIBRARY_MUTATION_LOCK,
+    resolve_plugin_dir,
+    scan_eff_library as scan_eff_library_service,
+    thumbnail_for,
+)
 from studio.core.mod_library.switches import load_eff_mod_switches, save_eff_mod_switches
+from studio.core.mod_profiles import (
+    delete_mod_profile,
+    get_mod_profile,
+    list_mod_profiles,
+    save_mod_profile,
+)
 from studio.server.context import ServerContext
 from studio.server.rpc import invalid_params
 
-# Serialize all library mutations: they move directories around and a
-# concurrent scan+delete could otherwise race.
-_MUTATION_LOCK = threading.Lock()
+_MUTATION_LOCK = LIBRARY_MUTATION_LOCK
+_thumbnail_for = thumbnail_for
 
 
 def _plugin_dir(ctx: ServerContext, params: dict | None) -> Path:
-    explicit = (params or {}).get('gameDir') if isinstance(params, dict) else None
-    game_dir = explicit or ctx.settings().get('game_dir')
-    if not game_dir:
-        # Fall back to the resolver's auto-detection: the game directory is
-        # normally discovered, not configured, and settings may never have
-        # been written on a fresh profile.
-        try:
-            from studio.deps.resolver import DependencyResolver
-            probe = DependencyResolver(ctx.data_root, interactive=False, assume_yes=False, allow_download=False).probe_all()
-            detected = probe.get('game_dir') or {}
-            if detected.get('ok') and detected.get('path'):
-                game_dir = detected['path']
-        except Exception:
-            pass
-    if not game_dir:
-        raise invalid_params('game directory is not configured; set settings.game_dir first')
-    plugin = (Path(str(game_dir)) / 'plugin').resolve()
-    if not plugin.is_dir():
-        raise invalid_params(f'plugin directory not found: {plugin}')
-    return plugin
-
-
-def _thumbnail_for(ctx: ServerContext, src: Path) -> Path | None:
-    """Return a crisp HiDPI thumbnail for ``src``, generating it into the
-    data-root cache on first use. Full-resolution 4K PNGs decode slowly on
-    the webview main thread during fast scrolling, while a 720px Lanczos
-    JPEG stays sharp on HiDPI displays and decodes in ~1-2ms."""
     try:
-        from PIL import Image, ImageOps
-    except ImportError:
-        return None
-    cache_dir = ctx.data_root / 'cache' / 'thumbnails'
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    stat = src.stat()
-    import hashlib
-    digest = hashlib.md5(str(src).encode('utf-8'), usedforsecurity=False).hexdigest()[:16]
-    key = f'{digest}_{int(stat.st_mtime)}_{stat.st_size}_720.jpg'
-    dest = cache_dir / key
-    if dest.is_file():
-        return dest
-    try:
-        with Image.open(src) as opened:
-            img = ImageOps.exif_transpose(opened)
-            img.thumbnail((720, 720), Image.Resampling.LANCZOS)
-            img.convert('RGB').save(dest, 'JPEG', quality=90, optimize=True)
-        return dest
-    except Exception:
-        return None
+        return resolve_plugin_dir(ctx, params)
+    except (FileNotFoundError, ValueError) as exc:
+        raise invalid_params(str(exc)) from exc
 
 
 def _scan(ctx: ServerContext, params: dict | None) -> dict:
-    plugin = _plugin_dir(ctx, params)
-    force = bool((params or {}).get('force')) if isinstance(params, dict) else False
-    result = scan_eff_library(ctx.resource_root, plugin, force=force)
-    # Expose preview images through the fs root system. Thumbnails are
-    # preferred: they decode in a fraction of the time the full-resolution
-    # originals need, which keeps virtualized scrolling smooth.
-    plugin_root = ctx.register_dynamic_root('game-plugin', plugin)
-    cache_dir = ctx.data_root / 'cache' / 'thumbnails'
-    cache_root = ctx.register_dynamic_root('thumbnails', cache_dir)
-    # Warm thumbnails in parallel only when not yet cached on disk.
-    sources = [Path(e.get('preview_path') or '') for e in result['entries'] if e.get('preview_path')]
-    thumbs: dict[str, Path | None] = {}
-    if sources:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            for src_path, thumb in zip(sources, pool.map(lambda s: _thumbnail_for(ctx, s), sources)):
-                thumbs[str(src_path)] = thumb
-    for entry in result['entries']:
-        preview = entry.pop('preview_path', '') or ''
-        entry['preview'] = None
-        entry['previewFull'] = None
-        if preview:
-            src_path = Path(preview)
-            full_ref = None
-            if plugin_root and src_path.is_file():
-                try:
-                    rel = src_path.resolve().relative_to(plugin).as_posix()
-                    full_ref = {'rootId': plugin_root, 'relativePath': rel}
-                except ValueError:
-                    pass
-            entry['previewFull'] = full_ref
-            thumb = thumbs.get(preview) if src_path.is_file() else None
-            if thumb and cache_root:
-                entry['preview'] = {'rootId': cache_root, 'relativePath': thumb.name}
-            elif full_ref:
-                entry['preview'] = full_ref
-    result['pluginRootId'] = plugin_root
-    return result
+    try:
+        return scan_eff_library_service(ctx, params)
+    except (FileNotFoundError, ValueError) as exc:
+        raise invalid_params(str(exc)) from exc
 
 
 def _changed(ctx: ServerContext) -> dict:
@@ -127,12 +59,17 @@ def _changed(ctx: ServerContext) -> dict:
         snap = _scan(ctx, None)
         ctx.notify('mods.changed', snap)
         return snap
-    except Exception:
+    except Exception:  # noqa: BLE001 - Broad catch: notification refresh must not fail mutation
         ctx.notify('mods.changed', {})
         return {}
 
 
-def _folder_path(ctx: ServerContext, params: dict, *, must_exist: bool = True) -> tuple[Path, Path]:
+def _folder_path(
+    ctx: ServerContext,
+    params: dict,
+    *,
+    must_exist: bool = True,
+) -> tuple[Path, Path]:
     plugin = _plugin_dir(ctx, params)
     folder = str(params.get('folder') or '')
     in_mods = bool(params.get('inMods', True))
@@ -142,14 +79,30 @@ def _folder_path(ctx: ServerContext, params: dict, *, must_exist: bool = True) -
     path = (base / folder).resolve()
     try:
         path.relative_to(base.resolve())
-    except ValueError:
-        raise invalid_params('folder escapes the library root')
+    except ValueError as exc:
+        raise invalid_params('folder escapes the library root') from exc
     if must_exist and not path.is_dir():
         raise invalid_params(f'mod folder not found: {folder}')
     return plugin, path
 
 
+def import_into_library(
+    ctx: ServerContext,
+    targets: list,
+    params: dict | None = None,
+) -> list[str]:
+    """Module-level EFF import shared by ``library.drop`` and ``gb.download``."""
+    with LIBRARY_MUTATION_LOCK:
+        plugin = _plugin_dir(ctx, params or {})
+        imported = []
+        for target in targets:
+            imported.extend(import_eff_source(Path(target), plugin, overwrite=False))
+    _changed(ctx)
+    return [str(p) for p in imported]
+
+
 def register(registry: dict) -> None:
+    """Register ``library.*`` JSON-RPC handlers."""
 
     def library_scan(ctx: ServerContext, params):
         return _scan(ctx, params if isinstance(params, dict) else None)
@@ -157,16 +110,42 @@ def register(registry: dict) -> None:
     def library_activate(ctx: ServerContext, params):
         if not isinstance(params, dict):
             raise invalid_params('library.activate expects an object')
-        with _MUTATION_LOCK:
+        exclusive = bool(params.get('exclusive'))
+        deactivated_others: list[str] = []
+        with LIBRARY_MUTATION_LOCK:
             plugin, path = _folder_path(ctx, params)
+            if exclusive:
+                current_scan = scan_raw_eff_library(ctx.resource_root, plugin, force=False)
+                entries = current_scan.get('entries') or []
+                target_entry = next(
+                    (e for e in entries if e.get('folder_name') == path.name),
+                    None,
+                )
+                target_char = (
+                    str((target_entry or {}).get('char_display') or '').strip().casefold()
+                )
+                if target_char and target_char not in ('-', '—', '未知', 'unknown'):
+                    for e in entries:
+                        fname = str(e.get('folder_name') or '')
+                        if fname and fname != path.name and e.get('active'):
+                            peer_char = str(e.get('char_display') or '').strip().casefold()
+                            if peer_char == target_char:
+                                try:
+                                    deactivate_mod_to_library(plugin, fname)
+                                    deactivated_others.append(fname)
+                                except (OSError, RuntimeError, ValueError) as exc:
+                                    ctx.log_warning(
+                                        'library.activate',
+                                        f'exclusive deactivate failed for {fname}: {exc}',
+                                    )
             result = activate_mod_in_library(ctx.resource_root, plugin, path.name)
         snap = _changed(ctx)
-        return {'result': result, 'scan': snap}
+        return {'result': result, 'deactivated': deactivated_others, 'scan': snap}
 
     def library_deactivate(ctx: ServerContext, params):
         if not isinstance(params, dict):
             raise invalid_params('library.deactivate expects an object')
-        with _MUTATION_LOCK:
+        with LIBRARY_MUTATION_LOCK:
             plugin, path = _folder_path(ctx, params)
             outcome = deactivate_mod_to_library(plugin, path.name)
         snap = _changed(ctx)
@@ -175,7 +154,7 @@ def register(registry: dict) -> None:
     def library_archive(ctx: ServerContext, params):
         if not isinstance(params, dict):
             raise invalid_params('library.archive expects an object')
-        with _MUTATION_LOCK:
+        with LIBRARY_MUTATION_LOCK:
             plugin, path = _folder_path(ctx, params)
             moved = archive_mods_to_library(ctx.resource_root, plugin, [path.name])
         snap = _changed(ctx)
@@ -186,7 +165,7 @@ def register(registry: dict) -> None:
             raise invalid_params('library.delete expects an object')
         if params.get('confirm') is not True:
             raise invalid_params('library.delete requires "confirm": true')
-        with _MUTATION_LOCK:
+        with LIBRARY_MUTATION_LOCK:
             plugin, path = _folder_path(ctx, params)
             in_mods = bool(params.get('inMods', True))
             delete_eff_mod(plugin, path.name, in_mods)
@@ -199,9 +178,13 @@ def register(registry: dict) -> None:
         source = Path(str(params['sourcePath']))
         if not source.exists():
             raise invalid_params(f'import source not found: {source}')
-        with _MUTATION_LOCK:
+        with LIBRARY_MUTATION_LOCK:
             plugin = _plugin_dir(ctx, params)
-            imported = import_eff_source(source, plugin, overwrite=bool(params.get('overwrite')))
+            imported = import_eff_source(
+                source,
+                plugin,
+                overwrite=bool(params.get('overwrite')),
+            )
         _changed(ctx)
         return {'imported': [str(p) for p in imported]}
 
@@ -218,11 +201,20 @@ def register(registry: dict) -> None:
         edits = params.get('edits')
         if not ini_path or not isinstance(edits, dict):
             raise invalid_params('library.saveSwitches requires "iniPath" and "edits" object')
-        with _MUTATION_LOCK:
+        key_switch_enabled = (
+            params.get('keySwitchEnabled')
+            if isinstance(params.get('keySwitchEnabled'), bool)
+            else None
+        )
+        normalized_edits = {
+            str(k): {str(ek): str(ev) for ek, ev in (v or {}).items()}
+            for k, v in edits.items()
+        }
+        with LIBRARY_MUTATION_LOCK:
             saved = save_eff_mod_switches(
                 Path(str(ini_path)),
-                {str(k): {str(ek): str(ev) for ek, ev in (v or {}).items()} for k, v in edits.items()},
-                key_switch_enabled=params.get('keySwitchEnabled') if isinstance(params.get('keySwitchEnabled'), bool) else None,
+                normalized_edits,
+                key_switch_enabled=key_switch_enabled,
             )
         _changed(ctx)
         return {'saved': str(saved)}
@@ -233,7 +225,9 @@ def register(registry: dict) -> None:
             raise invalid_params('library.optimizeTextures expects an object')
         folders = params.get('folders')
         if not isinstance(folders, list) or not folders:
-            raise invalid_params('library.optimizeTextures requires a non-empty "folders" list')
+            raise invalid_params(
+                'library.optimizeTextures requires a non-empty "folders" list'
+            )
         plugin = _plugin_dir(ctx, params)
         mod_dirs = []
         for entry in folders:
@@ -243,14 +237,19 @@ def register(registry: dict) -> None:
             candidate = (base / folder).resolve()
             try:
                 candidate.relative_to(base.resolve())
-            except ValueError:
-                raise invalid_params(f'folder escapes library root: {folder}')
+            except ValueError as exc:
+                raise invalid_params(f'folder escapes library root: {folder}') from exc
             if candidate.is_dir():
                 mod_dirs.append(candidate)
         if not mod_dirs:
             raise invalid_params('no valid mod folders to optimize')
         spec = tempfile.NamedTemporaryFile(
-            mode='w', suffix='.json', prefix='texopt-mods-', delete=False, encoding='utf-8')
+            mode='w',
+            suffix='.json',
+            prefix='texopt-mods-',
+            delete=False,
+            encoding='utf-8',
+        )
         json.dump([str(p) for p in mod_dirs], spec)
         spec.close()
         if getattr(sys, 'frozen', False):
@@ -268,21 +267,8 @@ def register(registry: dict) -> None:
         job = ctx.jobs.start('texopt', cmd, cwd=ctx.resource_root, label='texture-optimize')
         return {'jobId': job.id, 'modCount': len(mod_dirs)}
 
-
-    def import_into_library(ctx: ServerContext, targets: list, params: dict) -> list[str]:
-        """Shared EFF import used by library.drop and gb.download."""
-        with _MUTATION_LOCK:
-            plugin = _plugin_dir(ctx, params)
-            imported = []
-            for target in targets:
-                imported.extend(import_eff_source(Path(target), plugin, overwrite=False))
-        _changed(ctx)
-        return [str(p) for p in imported]
-
     def library_drop(ctx: ServerContext, params):
-        """Classify dropped paths: EFF packages import straight into the
-        library; EFMI directories/archives stage under the EFMI mods area
-        and are reported back so the frontend can offer conversion."""
+        """Classify dropped paths: import EFF packages or stage EFMI mods."""
         if not isinstance(params, dict) or not isinstance(params.get('paths'), list):
             raise invalid_params('library.drop requires a "paths" list')
         from studio.core.mod_library.drop import classify_and_prepare_drop
@@ -291,18 +277,27 @@ def register(registry: dict) -> None:
         outcomes = []
         total_paths = len(params['paths'])
 
-        def notify(path: Path, index: int, phase: str, bytes_done: int = 0, bytes_total: int = 0) -> None:
+        def notify(
+            path: Path,
+            index: int,
+            phase: str,
+            bytes_done: int = 0,
+            bytes_total: int = 0,
+        ) -> None:
             try:
-                ctx.notify('drop.progress', {
-                    'path': str(path),
-                    'name': path.name,
-                    'index': index,
-                    'total': total_paths,
-                    'phase': phase,
-                    'bytesDone': bytes_done,
-                    'bytesTotal': bytes_total,
-                })
-            except Exception:
+                ctx.notify(
+                    'drop.progress',
+                    {
+                        'path': str(path),
+                        'name': path.name,
+                        'index': index,
+                        'total': total_paths,
+                        'phase': phase,
+                        'bytesDone': bytes_done,
+                        'bytesTotal': bytes_total,
+                    },
+                )
+            except OSError:
                 pass
 
         for index, raw in enumerate(params['paths'], 1):
@@ -312,27 +307,49 @@ def register(registry: dict) -> None:
                 continue
             notify(src_path, index, 'scan')
 
-            def progress(phase: str, done: int, total: int, _src: Path = src_path, _index: int = index) -> None:
+            def progress(
+                phase: str,
+                done: int,
+                total: int,
+                _src: Path = src_path,
+                _index: int = index,
+            ) -> None:
                 notify(_src, _index, phase, done, total)
 
             try:
-                kind, targets, reason = classify_and_prepare_drop(src_path, staging_root, progress=progress)
-            except Exception as exc:  # noqa: BLE001 - per-file isolation
-                outcomes.append({'path': str(src_path), 'kind': 'error', 'error': str(exc)[:200]})
+                kind, targets, reason = classify_and_prepare_drop(
+                    src_path,
+                    staging_root,
+                    progress=progress,
+                )
+            except Exception as exc:  # noqa: BLE001 - Broad catch: per-file isolation
+                outcomes.append(
+                    {'path': str(src_path), 'kind': 'error', 'error': str(exc)[:200]}
+                )
                 notify(src_path, index, 'error')
                 continue
             if kind == 'eff':
                 notify(src_path, index, 'import')
                 imported = import_into_library(ctx, targets or [src_path], params)
-                outcomes.append({'path': str(src_path), 'kind': 'eff', 'imported': imported})
+                outcomes.append(
+                    {'path': str(src_path), 'kind': 'eff', 'imported': imported}
+                )
             elif kind == 'efmi':
-                outcomes.append({
-                    'path': str(src_path),
-                    'kind': 'efmi',
-                    'staged': [str(t) for t in targets],
-                })
+                outcomes.append(
+                    {
+                        'path': str(src_path),
+                        'kind': 'efmi',
+                        'staged': [str(t) for t in targets],
+                    }
+                )
             else:
-                outcomes.append({'path': str(src_path), 'kind': 'unknown', 'reason': reason or 'not_mod_dir'})
+                outcomes.append(
+                    {
+                        'path': str(src_path),
+                        'kind': 'unknown',
+                        'reason': reason or 'not_mod_dir',
+                    }
+                )
             notify(src_path, index, 'done')
         if any(o['kind'] == 'eff' for o in outcomes):
             _changed(ctx)
@@ -345,14 +362,20 @@ def register(registry: dict) -> None:
         from studio.core.characters import auto_detect_character
         from studio.core.mod_library.efmi_scan import scan_efmi_mods_dir
         from studio.server.methods.queue import queue_for
-        base = params.get('dir') or ctx.settings().get('efmi_mods_dir') or str(ctx.data_root / 'inputs' / 'efmi-mods')
+        base = (
+            params.get('dir')
+            or ctx.settings().get('efmi_mods_dir')
+            or str(ctx.data_root / 'inputs' / 'efmi-mods')
+        )
         mods = scan_efmi_mods_dir(Path(str(base)))
         names = params.get('names')
         if isinstance(names, list) and names:
             mods = [m for m in mods if m.get('name') in names]
         if not mods:
             return {'added': []}
-        default_install = str(params.get('installDir') or ctx.settings().get('install_dir') or '').strip()
+        default_install = str(
+            params.get('installDir') or ctx.settings().get('install_dir') or ''
+        ).strip()
         items = []
         for mod in mods:
             mod_path = Path(mod['path'])
@@ -364,7 +387,7 @@ def register(registry: dict) -> None:
                     det_val, reason_val = auto_detect_character(None, mod_path)
                     det = det_val or ''
                     reason = reason_val or ''
-                except Exception:
+                except (OSError, ValueError, RuntimeError):
                     det, reason = '', ''
             item = {
                 'modDir': mod['path'],
@@ -379,6 +402,156 @@ def register(registry: dict) -> None:
             items.append(item)
         return {'added': queue_for(ctx).add(items)}
 
+    def library_profiles_list(ctx: ServerContext, params):
+        eco = (
+            str((params or {}).get('ecosystem') or '').strip().lower() or None
+            if isinstance(params, dict)
+            else None
+        )
+        return {'profiles': list_mod_profiles(ctx.data_root, ecosystem=eco)}
+
+    def library_profiles_save(ctx: ServerContext, params):
+        if not isinstance(params, dict) or not str(params.get('name') or '').strip():
+            raise invalid_params('library.profiles.save requires "name"')
+        name = str(params['name']).strip()
+        eco = str(params.get('ecosystem') or 'eff').strip().lower()
+        active_mods: list[str] = []
+        state_snapshots: dict[str, str] = {}
+        if eco == 'eff':
+            plugin = _plugin_dir(ctx, params)
+            scan = scan_raw_eff_library(ctx.resource_root, plugin, force=False)
+            for e in scan.get('entries') or []:
+                if not e.get('active'):
+                    continue
+                fname = str(e.get('folder_name') or '')
+                if not fname:
+                    continue
+                active_mods.append(fname)
+                state_path = Path(str(e.get('path') or '')) / 'state.ini'
+                if state_path.is_file():
+                    try:
+                        state_snapshots[fname] = state_path.read_text(
+                            encoding='utf-8',
+                            errors='replace',
+                        )
+                    except OSError:
+                        pass
+        else:
+            from studio.ecosystems.registry import get_adapter
+            adapter = get_adapter(eco)
+            scan = adapter.scan_mods(ctx, force=False)
+            for e in scan.get('entries') or []:
+                if e.get('enabled'):
+                    mid = str(e.get('id') or e.get('name') or '')
+                    if mid:
+                        active_mods.append(mid)
+        saved = save_mod_profile(
+            ctx.data_root,
+            name=name,
+            ecosystem=eco,
+            active_mods=active_mods,
+            state_snapshots=state_snapshots,
+        )
+        return {'profile': saved, 'profiles': list_mod_profiles(ctx.data_root, ecosystem=eco)}
+
+    def library_profiles_apply(ctx: ServerContext, params):
+        if not isinstance(params, dict) or not params.get('id'):
+            raise invalid_params('library.profiles.apply requires "id"')
+        profile = get_mod_profile(ctx.data_root, str(params['id']))
+        if profile is None:
+            raise invalid_params(f'profile not found: {params["id"]}')
+        eco = str(profile.get('ecosystem') or 'eff').lower()
+        wanted = {str(x) for x in (profile.get('activeMods') or [])}
+        states = profile.get('stateIni') or {}
+        activated: list[str] = []
+        deactivated: list[str] = []
+        if eco == 'eff':
+            with LIBRARY_MUTATION_LOCK:
+                plugin = _plugin_dir(ctx, params)
+                scan = scan_raw_eff_library(ctx.resource_root, plugin, force=True)
+                entries = scan.get('entries') or []
+                for e in entries:
+                    fname = str(e.get('folder_name') or '')
+                    if not fname:
+                        continue
+                    is_active = bool(e.get('active'))
+                    if is_active and fname not in wanted:
+                        try:
+                            deactivate_mod_to_library(plugin, fname)
+                            deactivated.append(fname)
+                        except (OSError, RuntimeError, ValueError) as exc:
+                            ctx.log_warning(
+                                'library.profiles.apply',
+                                f'deactivate {fname}: {exc}',
+                            )
+                for e in entries:
+                    fname = str(e.get('folder_name') or '')
+                    if not fname or fname not in wanted:
+                        continue
+                    if not e.get('active'):
+                        try:
+                            activate_mod_in_library(ctx.resource_root, plugin, fname)
+                            activated.append(fname)
+                        except (OSError, RuntimeError, ValueError) as exc:
+                            ctx.log_warning(
+                                'library.profiles.apply',
+                                f'activate {fname}: {exc}',
+                            )
+                    if fname in states and isinstance(states[fname], str):
+                        dest_state = plugin / 'mods' / fname / 'state.ini'
+                        if dest_state.parent.is_dir():
+                            try:
+                                dest_state.write_text(states[fname], encoding='utf-8')
+                            except OSError:
+                                pass
+            snap = _changed(ctx)
+            return {
+                'ok': True,
+                'profile': profile,
+                'activated': activated,
+                'deactivated': deactivated,
+                'scan': snap,
+            }
+        from studio.ecosystems.registry import get_adapter
+        adapter = get_adapter(eco)
+        scan = adapter.scan_mods(ctx, force=True)
+        for e in scan.get('entries') or []:
+            mid = str(e.get('id') or e.get('name') or '')
+            if not mid:
+                continue
+            is_on = bool(e.get('enabled'))
+            in_active = bool(e.get('in_active_dir', True))
+            if is_on and mid not in wanted:
+                try:
+                    adapter.set_mod_enabled(ctx, mid, False, in_active_dir=in_active)
+                    deactivated.append(mid)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    ctx.log_warning('library.profiles.apply', f'disable {eco}/{mid}: {exc}')
+            elif not is_on and mid in wanted:
+                try:
+                    adapter.set_mod_enabled(ctx, mid, True, in_active_dir=in_active)
+                    activated.append(mid)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    ctx.log_warning('library.profiles.apply', f'enable {eco}/{mid}: {exc}')
+        snap = adapter.scan_mods(ctx, force=True)
+        return {
+            'ok': True,
+            'profile': profile,
+            'activated': activated,
+            'deactivated': deactivated,
+            'scan': snap,
+        }
+
+    def library_profiles_delete(ctx: ServerContext, params):
+        if not isinstance(params, dict) or not params.get('id'):
+            raise invalid_params('library.profiles.delete requires "id"')
+        deleted = delete_mod_profile(ctx.data_root, str(params['id']))
+        eco = str(params.get('ecosystem') or '').strip().lower() or None
+        return {
+            'deleted': deleted,
+            'profiles': list_mod_profiles(ctx.data_root, ecosystem=eco),
+        }
+
     registry['library.scan'] = library_scan
     registry['library.activate'] = library_activate
     registry['library.deactivate'] = library_deactivate
@@ -390,14 +563,7 @@ def register(registry: dict) -> None:
     registry['library.optimizeTextures'] = library_optimize_textures
     registry['library.drop'] = library_drop
     registry['library.efmiBatch'] = library_efmi_batch
-
-
-def import_into_library(ctx: ServerContext, targets: list, params: dict | None = None) -> list[str]:
-    """Module-level EFF import shared by library.drop and gb.download."""
-    with _MUTATION_LOCK:
-        plugin = _plugin_dir(ctx, params or {})
-        imported = []
-        for target in targets:
-            imported.extend(import_eff_source(Path(target), plugin, overwrite=False))
-    _changed(ctx)
-    return [str(p) for p in imported]
+    registry['library.profiles.list'] = library_profiles_list
+    registry['library.profiles.save'] = library_profiles_save
+    registry['library.profiles.apply'] = library_profiles_apply
+    registry['library.profiles.delete'] = library_profiles_delete

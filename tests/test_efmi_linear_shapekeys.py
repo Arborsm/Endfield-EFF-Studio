@@ -8,7 +8,7 @@ import tempfile
 
 import numpy as np
 
-from tests._bootstrap import *  # noqa: F401,F403
+from tests import _bootstrap  # noqa: F401
 
 from studio.pipeline.efmi.deformers import extract_linear_delta, scan_linear_shape_keys
 

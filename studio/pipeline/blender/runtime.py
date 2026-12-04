@@ -4,8 +4,9 @@ def ensure_eff_addon():
     import bpy
     try:
         import addon_utils
+
         addon_utils.enable('EFF_Blender')
-    except Exception:
+    except (ImportError, RuntimeError, ValueError):
         pass
 
     try:
@@ -16,12 +17,14 @@ def ensure_eff_addon():
             'or provide a bundled addon-scripts/addons/EFF_Blender directory'
         ) from exc
 
-    def ops_ready():
+    def ops_ready() -> bool:
         try:
-            return (hasattr(bpy.ops, 'eiem') and
-                    hasattr(bpy.ops.eiem, 'import_package') and
-                    hasattr(bpy.ops.eiem, 'export_package'))
-        except Exception:
+            return (
+                hasattr(bpy.ops, 'eiem')
+                and hasattr(bpy.ops.eiem, 'import_package')
+                and hasattr(bpy.ops.eiem, 'export_package')
+            )
+        except (AttributeError, RuntimeError):
             return False
 
     if not ops_ready():

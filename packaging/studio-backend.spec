@@ -1,0 +1,111 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec for the Studio JSON-RPC backend sidecar.
+
+Builds ``studio_backend`` / ``studio_backend.exe``: the Qt-free RPC host that
+the Tauri desktop shell spawns. It must stay PySide-free so no GUI stack loads
+inside the protocol process. ``numpy`` and ``Pillow`` ship inside because
+``efmi.inspect`` and viewer helpers parse geometry and textures in-process.
+"""
+
+import os
+import sys
+
+ROOT = os.path.abspath(os.path.join(SPECPATH, '..'))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+_py_path = os.environ.get('PYTHONPATH', '')
+if ROOT not in _py_path.split(os.pathsep):
+    os.environ['PYTHONPATH'] = (
+        f'{ROOT}{os.pathsep}{_py_path}' if _py_path else ROOT
+    )
+
+_extra_hidden = [
+    'ast',
+    'cffi',
+    'clr',
+    'clr_loader',
+    'clr_loader.hostfxr',
+    'clr_loader.netfx',
+    'clr_loader.netfx_loader',
+    'clr_loader.util',
+    'clr_loader.util.find',
+    'configparser',
+    'dataclasses',
+    'json',
+    'numpy',
+    'PIL',
+    'PIL.Image',
+    'py7zr',
+    'pythonnet',
+    'zstandard',
+    'studio.core.animestudio_runtime',
+    'studio.core.cache_manager',
+    'studio.core.endfield_exporter',
+    'studio.core.local_anim_glb',
+    'studio.core.local_anim_index',
+    'studio.core.local_animations',
+    'studio.core.local_face_rig',
+    'studio.core.mod_profiles',
+    'studio.core.official_sources',
+]
+_extra_datas = []
+try:
+    from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+    _extra_hidden += (
+        collect_submodules('clr_loader')
+        + collect_submodules('pythonnet')
+        + collect_submodules('studio.core')
+        + collect_submodules('studio.ecosystems')
+        + collect_submodules('studio.server.methods')
+    )
+    if os.path.isdir(os.path.join(ROOT, 'studio', 'viewer')):
+        _extra_hidden += collect_submodules('studio.viewer')
+    _extra_datas += (
+        collect_data_files('pythonnet') + collect_data_files('clr_loader')
+    )
+except ImportError:
+    pass
+
+a = Analysis(
+    [os.path.join(ROOT, 'studio', 'server', '__main__.py')],
+    pathex=[ROOT],
+    binaries=[],
+    datas=_extra_datas,
+    hiddenimports=sorted(set(_extra_hidden)),
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[
+        'PySide6',
+        'PyQt5',
+        'PyQt6',
+        'shiboken6',
+        'tkinter',
+        'matplotlib',
+    ],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name='studio_backend',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=True,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)

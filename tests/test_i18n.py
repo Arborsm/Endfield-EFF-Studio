@@ -1,3 +1,4 @@
+"""Unit tests for Studio backend translation lookup and fallback behavior."""
 import os
 import unittest
 from unittest.mock import patch

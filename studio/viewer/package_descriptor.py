@@ -1,0 +1,989 @@
+"""Reusable EFF Format-3 / official package descriptor and material property parser.
+
+Extracted from ``studio.server.methods.viewer`` so ``studio.ecosystems`` and
+offline tools can inspect EFF packages without importing RPC transport modules.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+from typing import Any
+
+from studio.core.effres import EffresError, read_material_resource, read_mesh_resource_meta
+from studio.core.official_sources import find_official_character_source
+from studio.viewer.warfarin_clips import resolve_character_key
+
+_VAR_RE = re.compile(r'\$([A-Za-z0-9_]+)')
+_VAR_EQ_RE = re.compile(r'\$([A-Za-z0-9_]+)\s*==\s*(-?\d+)')
+
+
+def natural_key(text: str) -> list[int | str]:
+    """Return a natural-sort key splitting digit runs into integers."""
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r'(\d+)', text or '')]
+
+
+_natural_key = natural_key
+
+
+def friendly_part_name(part_name: str) -> str:
+    """Strip EFF/EFMI prefixes and hashes for human-readable part labels."""
+    clean = re.sub(r'^Part', '', part_name)
+    clean = re.sub(r'^(?:C\d+_[0-9a-f]{6,10}-\d+-\d+|C\d+)_', '', clean)
+    clean = re.sub(r'_copy(?=_|$)', '', clean)
+    clean = re.sub(r'^CommandList', '', clean)
+    return clean.strip(' _.') or part_name
+
+
+_friendly_part_name = friendly_part_name
+
+
+def friendly_component_label(target_asset: str, replace_key: str) -> str:
+    """Format an Endfield asset stem into a friendly component group label."""
+    raw = target_asset or replace_key
+    m = re.match(r'^S_(?:actor|wpn|npc)_[a-z0-9]+_(.+?)(?:_lod\d+)?$', raw, re.I)
+    if m:
+        return m.group(1).replace('_', ' ').title()
+    return raw
+
+
+_friendly_component_label = friendly_component_label
+
+
+def norm_pkg_name(name: str) -> str:
+    """Normalized dedupe key for package folder names (matches efmi_scan normalization)."""
+    return re.sub(r'[^a-z0-9一-鿿]+', '', name.lower().removesuffix('-eff'))
+
+
+_norm_pkg_name = norm_pkg_name
+
+
+def parse_package_ini(path: Path) -> dict[str, dict[str, str]]:
+    """Parse a package INI with upstream-style conditional stripping.
+
+    Sections inside ``if``/``endif`` control blocks are skipped; duplicate-key
+    tolerant, case-preserving.
+    """
+    sections: dict[str, dict[str, str]] = {}
+    cur: str | None = None
+    conditional_depth = 0
+    for raw in path.read_text(encoding='utf-8', errors='replace').splitlines():
+        s = raw.strip()
+        if not s or s.startswith(';'):
+            continue
+        first = s.split(None, 1)[0].lower() if s else ''
+        if first in ('if', 'ifdef', 'ifndef'):
+            conditional_depth += 1
+            continue
+        if first == 'endif':
+            conditional_depth = max(0, conditional_depth - 1)
+            continue
+        if first in ('elif', 'else'):
+            continue
+        if conditional_depth:
+            continue
+        m = re.fullmatch(r'\[(.+)\]', s)
+        if m:
+            cur = m.group(1)
+            sections.setdefault(cur, {})
+            continue
+        if cur is not None and '=' in s:
+            key, value = s.split('=', 1)
+            sections[cur][key.strip()] = value.strip()
+    return sections
+
+
+def _parse_constants(fields: dict[str, str]) -> dict[str, dict[str, Any]]:
+    constants: dict[str, dict[str, Any]] = {}
+    for raw_key, raw_value in fields.items():
+        persist = False
+        key = raw_key
+        if key.lower().startswith('persist '):
+            persist = True
+            key = key.split(None, 1)[1].strip()
+        if not key.startswith('$'):
+            continue
+        try:
+            value: float | int = int(raw_value)
+        except ValueError:
+            try:
+                value = float(raw_value)
+            except ValueError:
+                value = 0
+        constants[key] = {'value': value, 'persist': persist}
+    return constants
+
+
+def _csv_ints(raw: str) -> list[int]:
+    out = []
+    for piece in raw.split(','):
+        piece = piece.strip()
+        if not piece:
+            continue
+        try:
+            out.append(int(piece))
+        except ValueError:
+            pass
+    return out
+
+
+def _extract_actor(
+    materials: dict,
+    material_payloads: dict,
+    replaces: dict,
+    renders: dict | None = None,
+    pkg_dir: Path | None = None,
+) -> str:
+    for payload in material_payloads.values():
+        m = re.search(r'source=assets/beyond/arts/entity/actor/[^/]+/([^/]+)/', payload or '', re.I)
+        if m:
+            return m.group(1).lower()
+    for mat in materials.values():
+        m = re.search(
+            r'assets/beyond/arts/entity/actor/[^/]+/([^/]+)/',
+            mat.get('sourcePath') or '',
+            re.I,
+        )
+        if m:
+            return m.group(1).lower()
+    for rep in replaces.values():
+        m = re.search(
+            r'assets/beyond/arts/entity/actor/[^/]+/([^/]+)/',
+            rep.get('targetPath') or '',
+            re.I,
+        )
+        if m:
+            return m.group(1).lower()
+        m2 = re.match(r'^S_actor_([a-z0-9]+)_', rep.get('targetAsset') or '', re.I)
+        if m2:
+            return m2.group(1).lower()
+    for ren in (renders or {}).values():
+        m = re.match(r'^S_actor_(?:lod_)?([a-z0-9]+)_', ren.get('asset') or '', re.I)
+        if m:
+            return m.group(1).lower()
+    if pkg_dir is not None:
+        m = re.match(
+            r'^chr_\d+_([a-z0-9]+?)(?:ink|unmasked|past)?(?:_postmodel)?(?:\.eff)?$',
+            pkg_dir.name,
+            re.I,
+        )
+        if m:
+            return m.group(1).lower()
+    return ''
+
+
+def _parse_vec_csv(raw: str, expected: int) -> list[float] | None:
+    parts = [p.strip() for p in raw.split(',')]
+    if len(parts) < expected:
+        return None
+    try:
+        return [float(parts[i]) for i in range(expected)]
+    except ValueError:
+        return None
+
+
+def extract_material_props(material_payloads: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """Decode EFFMAT text and embedded Unity JSON dumps into viewer shader properties."""
+    out: dict[str, dict[str, Any]] = {}
+    for mat_key, payload in material_payloads.items():
+        if not payload:
+            continue
+        props: dict[str, Any] = {}
+        keywords: list[str] = []
+        floats: dict[str, float] = {}
+        colors: dict[str, list[float]] = {}
+        tex_scales: dict[str, list[float]] = {}
+        tex_offsets: dict[str, list[float]] = {}
+        effmat_textures: dict[str, str] = {}
+
+        # 1. Plain-text EFFMAT key=value baseline
+        for raw_line in payload.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith((';', '#')) or '=' not in line:
+                continue
+            k, v = line.split('=', 1)
+            k = k.strip()
+            v = v.strip()
+            if k == 'name':
+                props['name'] = v
+            elif k == 'source':
+                props['source'] = v
+            elif k == 'render_queue':
+                try:
+                    props['renderQueue'] = int(v)
+                except ValueError:
+                    pass
+            elif k.startswith('float.'):
+                try:
+                    floats[k[6:]] = float(v)
+                except ValueError:
+                    pass
+            elif k.startswith('value4.'):
+                vec = _parse_vec_csv(v, 4)
+                if vec is not None:
+                    colors[k[7:]] = vec
+            elif k.startswith('texture_scale.'):
+                vec = _parse_vec_csv(v, 2)
+                if vec is not None:
+                    tex_scales[k[14:]] = vec
+            elif k.startswith('texture_offset.'):
+                vec = _parse_vec_csv(v, 2)
+                if vec is not None:
+                    tex_offsets[k[15:]] = vec
+            elif k.startswith('texture.'):
+                effmat_textures[k[8:]] = v
+
+        # 2. Embedded Unity JSON dump (author-exported .eff packages)
+        imp_m = re.search(r';EFF_MATERIAL_IMPORT=(\{.*?\})\s*?$', payload, re.S)
+        if imp_m:
+            try:
+                doc = json.loads(imp_m.group(1))
+                val = doc.get('value') or {}
+                keywords = [kw for kw in (val.get('m_ValidKeywords') or []) if isinstance(kw, str)]
+                saved = val.get('m_SavedProperties') or {}
+                for row in saved.get('m_Floats') or []:
+                    if isinstance(row, dict) and isinstance(row.get('first'), str):
+                        try:
+                            floats[row['first']] = float(row.get('second'))
+                        except (TypeError, ValueError):
+                            pass
+                for row in saved.get('m_Colors') or []:
+                    if (
+                        isinstance(row, dict)
+                        and isinstance(row.get('first'), str)
+                        and isinstance(row.get('second'), dict)
+                    ):
+                        c = row['second']
+                        colors[row['first']] = [
+                            float(c.get('r', 1)),
+                            float(c.get('g', 1)),
+                            float(c.get('b', 1)),
+                            float(c.get('a', 1)),
+                        ]
+            except (ValueError, TypeError):
+                pass
+
+        if keywords:
+            props['keywords'] = keywords
+        if effmat_textures:
+            props['effmatTextures'] = effmat_textures
+
+        if '_EnableOIT' in floats:
+            props['shaderFamily'] = 'surface'
+        elif '_SplitNormalMap' in tex_scales or '_LineMap' in effmat_textures:
+            props['shaderFamily'] = 'hair'
+        elif '_SDFLightmap' in tex_scales:
+            props['shaderFamily'] = 'skin'
+        elif (
+            '_MainTex' in effmat_textures
+            and '_ProcedureAlpha' in floats
+            and '_DisturbTex1' in effmat_textures
+        ):
+            props['shaderFamily'] = 'mesh-effect'
+            props['meshEffect'] = {
+                'floats': floats,
+                'colors': colors,
+                'scales': tex_scales,
+                'offsets': tex_offsets,
+            }
+        if '_UseCharacterFur' in floats:
+            props['characterFur'] = floats['_UseCharacterFur'] > 0.5
+
+        if '_AlphaClipThreshold' in floats:
+            props['cutoff'] = floats['_AlphaClipThreshold']
+        elif '_Cutoff' in floats:
+            props['cutoff'] = floats['_Cutoff']
+
+        if '_AlphaClip' in floats or '_EnableAlphaTest' in floats:
+            props['alphaClip'] = (
+                max(floats.get('_AlphaClip', 0), floats.get('_EnableAlphaTest', 0)) > 0.5
+            )
+        if any('ALPHATEST' in kw.upper() for kw in keywords):
+            props['alphaClip'] = True
+
+        if '_BlendMode' in floats:
+            props['blendMode'] = int(round(floats['_BlendMode']))
+        if '_SrcBlend' in floats:
+            props['srcBlend'] = int(round(floats['_SrcBlend']))
+        if '_DstBlend' in floats:
+            props['dstBlend'] = int(round(floats['_DstBlend']))
+        if '_AlphaPremultiply' in floats:
+            props['alphaPremultiply'] = floats['_AlphaPremultiply'] > 0.5
+        if '_Cull' in floats:
+            props['cull'] = int(round(floats['_Cull']))
+        if '_ZWrite' in floats:
+            props['depthWrite'] = floats['_ZWrite'] > 0.5
+        if '_ZTest' in floats:
+            props['zTest'] = int(round(floats['_ZTest']))
+        if '_PreZStencilRefOption' in floats:
+            props['preZStencilRef'] = int(round(floats['_PreZStencilRefOption']))
+        if '_HairStencilRef' in floats:
+            props['hairStencilRef'] = int(round(floats['_HairStencilRef']))
+        if '_DrawUnderBrow' in floats:
+            props['drawUnderBrow'] = floats['_DrawUnderBrow'] > 0.5
+        if '_QueueOffset' in floats:
+            props['queueOffset'] = int(round(floats['_QueueOffset']))
+        if '_TransparentSortPriority' in floats:
+            props['transparentSortPriority'] = int(round(floats['_TransparentSortPriority']))
+        if '_ShadowOverIris' in floats:
+            props['shadowOverIris'] = int(round(floats['_ShadowOverIris']))
+        if '_DisableDrawUnderHair' in floats:
+            props['disableDrawUnderHair'] = floats['_DisableDrawUnderHair'] > 0.5
+        if '_EnablePreDepthPass' in floats:
+            props['enablePreDepthPass'] = floats['_EnablePreDepthPass'] > 0.5
+
+        if (
+            (
+                ('_Surface' in floats and floats['_Surface'] > 0.5)
+                or ('_SurfaceType' in floats and floats['_SurfaceType'] > 0.5)
+            )
+            or floats.get('_BlendMode', 0.0) >= 3.5
+            or (floats.get('_SrcBlend', 1.0) == 5.0 and floats.get('_DstBlend', 0.0) == 10.0)
+            or any('ALPHABLEND' in kw.upper() or 'TRANSPARENT' in kw.upper() for kw in keywords)
+        ):
+            props['transparent'] = True
+
+        mat_id_text = f"{mat_key} {props.get('name', '')} {props.get('source', '')}".lower()
+        use_gray_alpha = floats.get('_UseGrayAsAlpha', 0.0) > 0.5
+        if '_UseGrayAsAlpha' in floats:
+            props['useGrayAsAlpha'] = use_gray_alpha
+        if (
+            '_ShadowOverIris' in floats
+            or use_gray_alpha
+            or re.search(r'(?:eyeshadow|eyewhiteshadow|hairshadow|clothshadow)', mat_id_text)
+        ):
+            props['isShadowOverlay'] = True
+
+        if '_BaseColor' in colors:
+            props['baseColor'] = colors['_BaseColor']
+        if '_AvatarCustomizeEnable' in floats:
+            props['avatarCustomize'] = floats['_AvatarCustomizeEnable'] > 0.5
+        for src_k, dst_k in (
+            ('_CustomizeBaseColor', 'customizeBaseColor'),
+            ('_CustomizeBaseTintColor', 'customizeBaseTintColor'),
+            ('_CustomizeAddTintColor', 'customizeAddTintColor'),
+            ('_HairBaseTintColor', 'hairBaseTintColor'),
+            ('_HairAddTintColor', 'hairAddTintColor'),
+        ):
+            if src_k in colors:
+                props[dst_k] = colors[src_k]
+
+        # Gate emission strictly on _UseEmission when present (avoids face whiteout).
+        if '_UseEmission' in floats:
+            props['useEmission'] = floats['_UseEmission'] > 0.5
+        elif any('EMISSION' in kw.upper() for kw in keywords):
+            props['useEmission'] = True
+        else:
+            props['useEmission'] = False
+
+        if '_EmissionColor' in colors:
+            props['emissionColor'] = colors['_EmissionColor']
+        if '_EmissionBrightness' in floats:
+            props['emissionBrightness'] = floats['_EmissionBrightness']
+
+        bool_map = (
+            ('_UseDiffRampMap', 'useDiffRamp'),
+            ('_UseSpecRampMap', 'useSpecRamp'),
+            ('_UseShadowLutTex', 'useShadowLut'),
+            ('_UseSDFLightmap', 'useSdf'),
+            ('_UseLineMap', 'useLineMap'),
+            ('_UseMatcap', 'useMatcap'),
+            ('_SilkStockings', 'silkStockings'),
+            ('_FurDyeEnable', 'furDyeEnable'),
+            ('_FurDirMapEnable', 'furDirMapEnable'),
+            ('_EnableOutline', 'enableOutline'),
+            ('_EnableOutlineMask', 'enableOutlineMask'),
+            ('_OutlineTransparent', 'outlineTransparent'),
+            ('_EyeHighLight', 'eyeHighlight'),
+        )
+        for src_k, dst_k in bool_map:
+            if src_k in floats:
+                props[dst_k] = floats[src_k] > 0.5
+
+        float_map = (
+            ('_ShadowColorBrightness', 'shadowBrightness'),
+            ('_ShadowColorSaturation', 'shadowSaturation'),
+            ('_Specular', 'specular'),
+            ('_SpecRampIridescentMode', 'specRampIridescence'),
+            ('_MatcapNormalScale', 'eyeMatcapScale'),
+            ('_SilkStockingsMinAffect', 'stockingMin'),
+            ('_SilkStockingsMaxAffect', 'stockingMax'),
+            ('_Metallic', 'metallic'),
+            ('_BumpScale', 'bumpScale'),
+            ('_Anisotropy', 'anisotropy'),
+            ('_AnisotropyIntensity', 'anisotropyIntensity'),
+            ('_AnisotropyValue', 'anisotropyValue'),
+            ('_AnisotropyValue2', 'anisotropyValue2'),
+            ('_AnisotropyRange2', 'anisotropyRange2'),
+            ('_AnisotropyDirX', 'anisotropyDirectionX'),
+            ('_AnisotropyEdgeFade', 'anisotropyEdgeFade'),
+            ('_SpecBumpScale', 'specBumpScale'),
+            ('_LineAmount', 'lineAmount'),
+            ('_LineValue', 'lineValue'),
+            ('_LineIntensity', 'lineIntensity'),
+            ('_LineRange', 'lineRange'),
+            ('_LineSaturation', 'lineSaturation'),
+            ('_FurDyeIntensity', 'furDyeIntensity'),
+            ('_OutlineWidth', 'outlineWidth'),
+            ('_OutlineColorBrightness', 'outlineBrightness'),
+            ('_OutlineColorSaturation', 'outlineSaturation'),
+            ('_OutlineOffsetZ', 'outlineOffsetZ'),
+        )
+        for src_k, dst_k in float_map:
+            if src_k in floats:
+                props[dst_k] = floats[src_k]
+
+        if '_LineMap' in tex_scales:
+            props['lineMapScale'] = tex_scales['_LineMap']
+        if '_LineMap' in tex_offsets:
+            props['lineMapOffset'] = tex_offsets['_LineMap']
+        if '_AnisotropyColor2' in colors:
+            props['anisotropyColor2'] = colors['_AnisotropyColor2']
+
+        if '_SDFRimColor' in colors:
+            props['sdfRimColor'] = colors['_SDFRimColor']
+        if '_SilkStockingsColor' in colors:
+            props['stockingColor'] = colors['_SilkStockingsColor']
+        if '_SilkStockingsDryColor' in colors:
+            props['stockingDryColor'] = colors['_SilkStockingsDryColor']
+        if '_MatcapColor' in colors:
+            props['eyeMatcapColor'] = colors['_MatcapColor']
+        if '_EyeHighLightColor' in colors:
+            props['eyeHighlightColor'] = colors['_EyeHighLightColor']
+        if '_EyeScatteringColor' in colors:
+            props['eyeScatteringColor'] = colors['_EyeScatteringColor']
+
+        if props:
+            out[mat_key] = props
+    return out
+
+
+_extract_material_props = extract_material_props
+
+
+def _build_switch_groups(
+    constants: dict,
+    key_switches: list[dict],
+    parts: dict,
+    state_ini: dict | None,
+) -> list[dict]:
+    """Group switch variables from KeySwitch sections, Constants, and Part expressions."""
+    by_var: dict[str, dict] = {}
+    for var_raw, info in constants.items():
+        var = var_raw.lstrip('$')
+        default_val = info.get('value', 0)
+        current_val = default_val
+        if state_ini and var_raw in state_ini:
+            try:
+                current_val = int(state_ini[var_raw])
+            except ValueError:
+                pass
+        by_var[var] = {
+            'variable': f'${var}',
+            'name': var,
+            'label': var,
+            'key': '',
+            'type': 'cycle',
+            'defaultValue': default_val,
+            'currentValue': current_val,
+            'values': [default_val],
+            'valuePartCounts': {},
+        }
+
+    for ks in key_switches:
+        var = (ks.get('variable') or '').lstrip('$')
+        if not var:
+            continue
+        entry = by_var.setdefault(
+            var,
+            {
+                'variable': f'${var}',
+                'name': var,
+                'label': var,
+                'key': '',
+                'type': ks.get('type') or 'cycle',
+                'defaultValue': 0,
+                'currentValue': 0,
+                'values': [0, 1],
+                'valuePartCounts': {},
+            },
+        )
+        if ks.get('label'):
+            entry['label'] = ks['label']
+        if ks.get('key'):
+            entry['key'] = ks['key']
+        vals = list(entry['values'])
+        for v in ks.get('values') or []:
+            if v not in vals:
+                vals.append(v)
+        entry['values'] = sorted(vals) if all(isinstance(v, (int, float)) for v in vals) else vals
+
+    for pinfo in parts.values():
+        vis = pinfo.get('visible') or ''
+        for vm in _VAR_EQ_RE.finditer(vis):
+            var, val_s = vm.group(1), vm.group(2)
+            try:
+                val = int(val_s)
+            except ValueError:
+                continue
+            entry = by_var.setdefault(
+                var,
+                {
+                    'variable': f'${var}',
+                    'name': var,
+                    'label': var,
+                    'key': '',
+                    'type': 'cycle',
+                    'defaultValue': 0,
+                    'currentValue': 0,
+                    'values': [0, 1],
+                    'valuePartCounts': {},
+                },
+            )
+            if val not in entry['values']:
+                entry['values'].append(val)
+                entry['values'] = sorted(entry['values'])
+            counts = entry['valuePartCounts']
+            counts[str(val)] = counts.get(str(val), 0) + 1
+
+    groups = list(by_var.values())
+    groups.sort(key=lambda g: natural_key(g.get('label') or g.get('name') or ''))
+    return groups
+
+
+def _build_part_groups(parts: dict, replaces: dict) -> list[dict]:
+    part_to_group: dict[str, tuple[str, str]] = {}
+    for rep_key, rep in replaces.items():
+        glabel = friendly_component_label(rep.get('targetAsset') or '', rep_key)
+        for p in rep.get('parts') or []:
+            pname = re.sub(r'^Part', '', p.strip())
+            part_to_group[pname] = (rep_key, glabel)
+
+    grouped: dict[str, dict] = {}
+    for pname in parts:
+        gkey, glabel = part_to_group.get(pname, ('other', 'Other Parts'))
+        grp = grouped.setdefault(gkey, {'key': gkey, 'label': glabel, 'parts': []})
+        entry: dict[str, Any] = {
+            'name': pname,
+            'displayName': friendly_part_name(pname),
+        }
+        if 'defaultVisible' in parts[pname]:
+            entry['defaultVisible'] = parts[pname]['defaultVisible']
+        grp['parts'].append(entry)
+    return list(grouped.values())
+
+
+def resolve_package_ini(pkg_dir: Path) -> Path | None:
+    """Locate the package INI at the package root.
+
+    Library-archived packages keep their INI disabled as ``mod.ini.off`` until
+    activation renames it back, so both names are accepted.
+    """
+    live = pkg_dir / 'mod.ini'
+    if live.is_file():
+        return live
+    off = pkg_dir / 'mod.ini.off'
+    if off.is_file():
+        return off
+    return None
+
+
+def describe_package(pkg_dir: Path) -> dict[str, Any]:
+    """Parse an EFF Format-3 or unpacked official `.eff` package into a viewer model."""
+    pkg_dir = Path(pkg_dir).resolve()
+    ini_path = resolve_package_ini(pkg_dir)
+    if ini_path is None:
+        raise FileNotFoundError(f'mod.ini not found in {pkg_dir}')
+    sections = parse_package_ini(ini_path)
+
+    mod = sections.get('Mod', {})
+    textures = {}
+    materials = {}
+    meshes = {}
+    skeletons = {}
+    renders = {}
+    parts: dict[str, dict[str, Any]] = {}
+    replaces = {}
+    key_switches = []
+    shape_controls = []
+
+    for section, fields in sections.items():
+        if section.startswith('Texture'):
+            textures[section] = {
+                'dds': fields.get('dds', ''),
+                'path': fields.get('path', ''),
+                'linear': fields.get('linear', 'true').lower() not in ('false', '0'),
+                'filter': fields.get('filter', ''),
+                'wrap': fields.get('wrap', ''),
+                'aniso': fields.get('aniso', ''),
+                'mipBias': fields.get('mip_bias', ''),
+                'sourceAsset': fields.get('source.asset', ''),
+            }
+        elif section.startswith('Material'):
+            bindings = {
+                k[len('texture.') :]: v
+                for k, v in fields.items()
+                if k.startswith('texture.')
+            }
+            materials[section] = {
+                'path': fields.get('path', ''),
+                'sourcePath': fields.get('source.path', ''),
+                'textureBindings': bindings,
+            }
+        elif section.startswith('Mesh'):
+            meshes[section] = {'path': fields.get('path', '')}
+        elif section.startswith('Skeleton'):
+            skeletons[section] = {'path': fields.get('path', '')}
+        elif section.startswith('Render'):
+            mat_slots = []
+            for idx in range(16):
+                mk = fields.get(f'material.{idx}')
+                if not mk:
+                    break
+                mat_slots.append(mk)
+            renders[section] = {
+                'asset': fields.get('asset', ''),
+                'mesh': fields.get('mesh', ''),
+                'material': fields.get('material.0', ''),
+                'materials': mat_slots,
+            }
+        elif section.startswith('Part'):
+            parts[section[len('Part') :]] = {
+                'mesh': fields.get('mesh', ''),
+                'visible': fields.get('visible', ''),
+                'materialSlot': fields.get('material_slot', ''),
+                'shapeBindings': {k[6:]: v for k, v in fields.items() if k.startswith('shape.')},
+                'material': fields.get('material', ''),
+            }
+        elif section.startswith('Replace'):
+            replaces[section[len('Replace') :]] = {
+                'targetAsset': fields.get('target.asset', ''),
+                'targetPath': fields.get('target.path', ''),
+                'parts': [p.strip() for p in fields.get('parts', '').split(',') if p.strip()],
+                'handling': fields.get('handling', ''),
+            }
+        elif section.startswith('KeySwitch'):
+            variable = ''
+            values: list[int] = []
+            for key, value in fields.items():
+                if key.startswith('$'):
+                    variable = key
+                    values = _csv_ints(value)
+            key_switches.append(
+                {
+                    'section': section,
+                    'key': fields.get('key', ''),
+                    'type': fields.get('type', 'cycle'),
+                    'variable': variable,
+                    'values': values,
+                    'label': fields.get('label', ''),
+                }
+            )
+        elif section.startswith('ShapeControl') or re.fullmatch(r'Control\d+', section):
+            shape_controls.append(
+                {
+                    'section': section,
+                    'variable': (
+                        fields.get('variable')
+                        or next((k for k in fields if k.startswith('$')), '')
+                    ),
+                    'label': fields.get('label', ''),
+                    'min': fields.get('min', '0'),
+                    'max': fields.get('max', '1'),
+                }
+            )
+
+    key_switches.sort(key=lambda ks: natural_key(ks.get('label') or ks.get('section') or ''))
+
+    # Converted packages intentionally do not register `[Skeleton*]` INI
+    # sections: the game runtime parses them as Format-3 kind-8 resources and
+    # rejects the whole Mod when the declaration is not a sha256-enveloped
+    # payload. The `.skeleton` sidecars are viewer-only rest hierarchies, so
+    # discover them straight from the `skeletons/` directory instead.
+    declared_skel_paths = {entry.get('path', '') for entry in skeletons.values()}
+    skel_dir = pkg_dir / 'skeletons'
+    if skel_dir.is_dir():
+        for skl in sorted(skel_dir.glob('*.skeleton')):
+            rel = f'skeletons/{skl.name}'
+            if rel in declared_skel_paths:
+                continue
+            skeletons.setdefault(f'Skeleton{skl.stem}_0', {'path': rel})
+
+    mesh_meta = {}
+    for mesh_key, mesh_info in meshes.items():
+        rel = mesh_info.get('path') or ''
+        if not rel:
+            continue
+        mesh_path = (pkg_dir / rel).resolve()
+        try:
+            mesh_path.relative_to(pkg_dir)
+        except ValueError:
+            continue
+        if not mesh_path.is_file():
+            mesh_meta[mesh_key] = {'error': 'missing', 'path': rel}
+            continue
+        try:
+            meta = read_mesh_resource_meta(mesh_path)
+            mesh_meta[mesh_key] = {
+                'path': rel,
+                'part': meta.part,
+                'vertexCount': meta.vertex_count,
+                'indexCount': meta.index_count,
+                'shapeNames': meta.shape_names,
+                'boneCount': len(meta.bone_paths),
+                'authorOffset': meta.author_offset,
+                'authorLength': meta.author_bytes,
+                'authorHash': meta.author_hash,
+                'material': meta.material,
+            }
+        except EffresError as exc:
+            mesh_meta[mesh_key] = {'error': str(exc)[:120], 'path': rel}
+
+    material_payloads = {}
+    for mat_key, mat_info in materials.items():
+        rel = mat_info.get('path') or ''
+        if not rel:
+            continue
+        mat_path = (pkg_dir / rel).resolve()
+        try:
+            mat_path.relative_to(pkg_dir)
+        except ValueError:
+            continue
+        if not mat_path.is_file():
+            continue
+        try:
+            material_payloads[mat_key] = read_material_resource(mat_path).effmat_text
+        except EffresError:
+            pass
+
+    state_ini = None
+    state_path = pkg_dir / 'state.ini'
+    if state_path.is_file():
+        try:
+            state_ini = {
+                key.strip(): value.strip()
+                for key, value in (
+                    line.split('=', 1)
+                    for line in state_path.read_text(encoding='utf-8', errors='replace').splitlines()
+                    if '=' in line and not line.strip().startswith((';', '['))
+                )
+            }
+        except OSError:
+            state_ini = None
+
+    constants = _parse_constants(sections.get('Constants', {}))
+    for rep in replaces.values():
+        lower_asset = (rep.get('targetAsset') or '').lower()
+        if not lower_asset:
+            continue
+        if (
+            'vfx' in lower_asset
+            or 'toppotential' in lower_asset
+            or '_skill_' in lower_asset
+            or lower_asset.startswith('s_wpn_')
+        ):
+            for raw_part in rep.get('parts') or []:
+                pname = re.sub(r'^Part', '', raw_part.strip())
+                if pname in parts:
+                    parts[pname]['defaultVisible'] = False
+    actor = _extract_actor(materials, material_payloads, replaces, renders=renders, pkg_dir=pkg_dir)
+    material_props = extract_material_props(material_payloads)
+    switch_groups = _build_switch_groups(constants, key_switches, parts, state_ini)
+    part_groups = _build_part_groups(parts, replaces)
+
+    # Synthesize LOD0 parts from official [Render*] sections when no [Part*] exists
+    if not parts and renders:
+        synth_groups: dict[str, dict] = {}
+        has_actor_meshes = any(r['asset'].lower().startswith('s_actor_') for r in renders.values())
+        for rkey, rinfo in renders.items():
+            asset = rinfo.get('asset') or rkey
+            if re.search(r'_lod[1-9]\d*(?:_|$)', asset, re.I):
+                continue
+            pname = re.sub(r'^S_actor_(?:lod_)?[a-z0-9]+_', '', asset, flags=re.I)
+            pname = re.sub(r'_lod0$', '', pname, flags=re.I) or asset
+            lower_asset = asset.lower()
+            effect = (
+                'vfx' in lower_asset
+                or 'toppotential' in lower_asset
+                or '_skill_' in lower_asset
+            )
+            weapon = has_actor_meshes and lower_asset.startswith('s_wpn_')
+            default_visible = not (effect or weapon)
+            parts[pname] = {
+                'sourceAsset': asset,
+                'mesh': rinfo.get('mesh') or '',
+                'visible': '',
+                'materialSlot': '0',
+                'material': rinfo.get('material') or '',
+                'materials': rinfo.get('materials') or [],
+                'defaultVisible': default_visible,
+            }
+            if (
+                'face' in lower_asset
+                or 'iris' in lower_asset
+                or 'brow' in lower_asset
+                or 'eye' in lower_asset
+            ):
+                gkey, glabel = ('face', 'Face & Eyes')
+            elif 'hair' in lower_asset:
+                gkey, glabel = ('hair', 'Hair')
+            elif 'body' in lower_asset:
+                gkey, glabel = ('body', 'Body')
+            elif effect:
+                gkey, glabel = ('vfx', 'Effects')
+            else:
+                gkey, glabel = ('cloth', 'Outfit')
+            grp = synth_groups.setdefault(gkey, {'key': gkey, 'label': glabel, 'parts': []})
+            grp['parts'].append(
+                {
+                    'name': pname,
+                    'displayName': pname.replace('_', ' ').title(),
+                    'defaultVisible': default_visible,
+                }
+            )
+        part_groups = list(synth_groups.values())
+
+    return {
+        'id': mod.get('id', pkg_dir.name),
+        'format': mod.get('format', ''),
+        'actor': actor,
+        'keySwitchEnabled': mod.get('key_switch_enabled', '1').lower() not in ('0', 'false'),
+        'constants': constants,
+        'textures': textures,
+        'materials': materials,
+        'materialPayloads': material_payloads,
+        'materialProps': material_props,
+        'meshes': meshes,
+        'skeletons': skeletons,
+        'meshMeta': mesh_meta,
+        'parts': parts,
+        'partGroups': part_groups,
+        'replaces': replaces,
+        'keySwitches': key_switches,
+        'switchGroups': switch_groups,
+        'shapeControls': shape_controls,
+        'stateIni': state_ini,
+    }
+
+
+def resolve_toon_textures(ctx: Any, model: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Map material toon/character-source texture slots to PNGs under official character sources."""
+    payloads = model.get('materialPayloads') or {}
+    actor = str(model.get('actor') or '')
+    if not actor:
+        for payload in payloads.values():
+            m = re.search(
+                r'source=assets/beyond/arts/entity/actor/[^/]+/([^/]+)/',
+                payload or '',
+                re.I,
+            )
+            if m:
+                actor = m.group(1)
+                break
+    if not actor:
+        return {}
+    resource_root = getattr(ctx, 'resource_root', None)
+    base_key = resolve_character_key(actor) or ''
+    src_dir = find_official_character_source(
+        ctx.data_root,
+        internal=base_key,
+        actor=actor,
+        resource_root=resource_root,
+        require_textures=True,
+    )
+    if src_dir is None:
+        return {}
+    root_id = ctx.register_dynamic_root('viewer-charsrc', src_dir)
+    interesting = frozenset(
+        {
+            '_BaseMap',
+            '_BumpMap',
+            '_MetallicGlossMap',
+            '_DiffRampMap',
+            '_SpecRampMap',
+            '_SDFLightmap',
+            '_SDFMask',
+            '_ShadowLutTex',
+            '_HighlightMap',
+            '_OutlineMask',
+            '_EmissionMap',
+            '_LineMap',
+            '_SplitNormalMap',
+            '_MatcapTex',
+            '_FurDyeMap',
+            '_FurDirMap',
+            '_FurMap',
+        }
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for mat_key, payload in payloads.items():
+        if not payload:
+            continue
+        slots: dict[str, Any] = {}
+        # 1. Plain-text EFFMAT texture.<Slot>=Texture<asset>_<digits>
+        for raw_line in payload.splitlines():
+            s = raw_line.strip()
+            if not s.startswith('texture.') or '=' not in s:
+                continue
+            k, v = s.split('=', 1)
+            slot = k[8:].strip()
+            if slot not in interesting:
+                continue
+            asset = re.sub(r'^Texture', '', v.strip())
+            asset = re.sub(r'_\d+$', '', asset)
+            if not asset:
+                continue
+            rel = f'textures/{asset}.png'
+            if (src_dir / rel).is_file():
+                slots[slot] = {'rootId': root_id, 'relativePath': rel, 'ref': asset}
+
+        # 2. Embedded Unity EFF_MATERIAL_IMPORT texture patches
+        if 'EFF_MATERIAL_IMPORT' in payload:
+            m = re.search(r';EFF_MATERIAL_IMPORT=(\{.*?\})\s*?$', payload, re.S)
+            if m:
+                try:
+                    doc = json.loads(m.group(1))
+                except ValueError:
+                    doc = None
+                if doc:
+                    value = doc.get('value') or {}
+                    props = value.get('m_SavedProperties') or {}
+                    texenvs = props.get('m_TexEnvs') or []
+                    slot_names = {}
+                    for idx, env in enumerate(texenvs):
+                        first = env.get('first') if isinstance(env, dict) else None
+                        if isinstance(first, str):
+                            slot_names[idx] = first
+                    patches = doc.get('texturePatches') or doc.get('patches') or []
+                    if not patches:
+                        for v in doc.values():
+                            if (
+                                isinstance(v, list)
+                                and v
+                                and isinstance(v[0], dict)
+                                and 'field' in v[0]
+                            ):
+                                patches = v
+                                break
+                    slot_assets = {}
+                    for patch in patches:
+                        field = str(patch.get('field', ''))
+                        pm = re.match(
+                            r'\$\.m_SavedProperties\.m_TexEnvs\[(\d+)\]\.second\.m_Texture',
+                            field,
+                        )
+                        if pm and patch.get('asset'):
+                            slot_assets[int(pm.group(1))] = str(patch['asset'])
+                    for idx, asset in slot_assets.items():
+                        slot = slot_names.get(idx, '')
+                        if slot not in interesting:
+                            continue
+                        rel = f'textures/{asset}.png'
+                        if (src_dir / rel).is_file():
+                            slots[slot] = {'rootId': root_id, 'relativePath': rel, 'ref': asset}
+        if slots:
+            out[mat_key] = slots
+    return out
+
+
+_resolve_toon_textures = resolve_toon_textures

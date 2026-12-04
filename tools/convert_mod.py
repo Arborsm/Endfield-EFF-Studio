@@ -12,6 +12,6 @@ from studio.cli.convert import main  # noqa: E402
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - Broad catch: top-level CLI entrypoint error reporter
         print('ERROR', exc, file=sys.stderr)
         raise SystemExit(1)

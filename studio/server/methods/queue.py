@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import itertools
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
 
 from studio.core.characters import auto_detect_character
-from studio.core.mod_library.drop import classify_and_prepare_drop
+from studio.core.mod_library.drop import STAGED_MARKER, classify_and_prepare_drop
 from studio.server.context import ServerContext
 from studio.server.methods.efmi import build_convert_command
 from studio.server.rpc import invalid_params
@@ -27,7 +28,8 @@ _METADATA_KEYS = {
 _EDITABLE_KEYS = {
     'enabled', 'character', 'installDir', 'out', 'lods',
     'switches', 'colors', 'ttl', 'physics', 'audit',
-    'maxTextureSize', 'allowDownload',
+    'maxTextureSize', 'allowDownload', 'targetEcosystem',
+    'deploy', 'autoEnable', 'bemDir',
 }
 
 
@@ -59,8 +61,10 @@ class SessionQueue:
             'currentJobId': self._current_job.id if self._current_job else None,
         })
 
-    def add(self, entries: list[dict]) -> list[dict]:
+    def add_detailed(self, entries: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Add entries and report active duplicates separately from unrecognized input."""
         added = []
+        duplicates = []
         with self._lock:
             seen_active = {
                 _norm_mod_key(i['modDir'])
@@ -70,6 +74,12 @@ class SessionQueue:
             for entry in entries:
                 mod_key = _norm_mod_key(str(entry.get('modDir') or ''))
                 if mod_key in seen_active:
+                    mod_dir = str(entry.get('modDir') or '')
+                    duplicates.append({
+                        'path': mod_dir,
+                        'name': str(entry.get('name') or Path(mod_dir).name),
+                        'reason': 'already_queued',
+                    })
                     continue
                 seen_active.add(mod_key)
                 item = dict(entry)
@@ -82,13 +92,65 @@ class SessionQueue:
                 added.append(dict(item))
         if added:
             self._changed()
+        return added, duplicates
+
+    def add(self, entries: list[dict]) -> list[dict]:
+        added, _duplicates = self.add_detailed(entries)
         return added
 
+    def _staged_root_for(self, mod_dir_raw: str) -> Path | None:
+        """Return the top-level ``work/dropped-efmi/<stem>`` staged dir if *mod_dir_raw* lives inside it."""
+        if not mod_dir_raw:
+            return None
+        staging_base = (self.ctx.data_root / 'work' / 'dropped-efmi').resolve()
+        try:
+            mod_path = Path(str(mod_dir_raw)).resolve()
+            rel = mod_path.relative_to(staging_base)
+        except (OSError, ValueError):
+            return None
+        if not rel.parts:
+            return None
+        candidate = staging_base / rel.parts[0]
+        if candidate.is_dir() and (candidate / STAGED_MARKER).is_file():
+            return candidate
+        return None
+
+    def _cleanup_unreferenced_staging(self, candidate_roots: list[Path]) -> None:
+        """Delete staged dropped-efmi folders that no active/failed/pending item still needs."""
+        if not candidate_roots:
+            return
+        with self._lock:
+            still_needed: set[str] = set()
+            for item in self._items:
+                if item.get('status') in ('pending', 'running', 'error', 'cancelled'):
+                    root = self._staged_root_for(str(item.get('modDir') or ''))
+                    if root is not None:
+                        still_needed.add(os.path.normcase(str(root)))
+        seen: set[str] = set()
+        for root in candidate_roots:
+            key = os.path.normcase(str(root))
+            if key in seen or key in still_needed:
+                continue
+            seen.add(key)
+            if root.is_dir() and (root / STAGED_MARKER).is_file():
+                shutil.rmtree(root, ignore_errors=True)
+
     def remove(self, queue_id: str) -> bool:
+        removed_roots: list[Path] = []
         with self._lock:
             before = len(self._items)
-            self._items = [i for i in self._items if i['queueId'] != queue_id or i['status'] == 'running']
+            kept = []
+            for i in self._items:
+                if i['queueId'] == queue_id and i['status'] != 'running':
+                    sr = self._staged_root_for(str(i.get('modDir') or ''))
+                    if sr is not None:
+                        removed_roots.append(sr)
+                else:
+                    kept.append(i)
+            self._items = kept
         changed = len(self._items) != before
+        if removed_roots:
+            self._cleanup_unreferenced_staging(removed_roots)
         if changed:
             self._changed()
         return changed
@@ -110,16 +172,26 @@ class SessionQueue:
         return changed
 
     def clear(self, only_finished: bool = False) -> int:
+        removed_roots: list[Path] = []
         with self._lock:
             before = len(self._items)
-            if only_finished:
-                self._items = [
-                    i for i in self._items
-                    if i.get('status') not in ('done', 'error', 'cancelled')
-                ]
-            else:
-                self._items = [i for i in self._items if i.get('status') == 'running']
+            kept = []
+            for i in self._items:
+                drop_it = (
+                    i.get('status') in ('done', 'error', 'cancelled')
+                    if only_finished
+                    else i.get('status') != 'running'
+                )
+                if drop_it:
+                    sr = self._staged_root_for(str(i.get('modDir') or ''))
+                    if sr is not None:
+                        removed_roots.append(sr)
+                else:
+                    kept.append(i)
+            self._items = kept
             cleared = before - len(self._items)
+        if removed_roots:
+            self._cleanup_unreferenced_staging(removed_roots)
         if cleared:
             self._changed()
         return cleared
@@ -185,12 +257,18 @@ class SessionQueue:
             self._changed()
             try:
                 opts = {k: v for k, v in item.items() if k not in _METADATA_KEYS}
-                if not str(opts.get('installDir') or '').strip():
-                    default_install = str(self.ctx.settings().get('install_dir') or '').strip()
-                    if default_install:
-                        opts['installDir'] = default_install
-                cmd = build_convert_command(self.ctx, opts)
-                job = self.ctx.jobs.start('convert', cmd, cwd=self.ctx.resource_root, label=item['name'])
+                target_eco = str(opts.get('targetEcosystem') or 'eff').strip().lower()
+                if target_eco == 'bem':
+                    from studio.ecosystems.bem.adapter import build_bem_convert_command
+                    cmd = build_bem_convert_command(self.ctx, opts)
+                    job = self.ctx.jobs.start('bem-convert', cmd, cwd=self.ctx.resource_root, label=item['name'])
+                else:
+                    if not str(opts.get('installDir') or '').strip():
+                        default_install = str(self.ctx.settings().get('install_dir') or '').strip()
+                        if default_install:
+                            opts['installDir'] = default_install
+                    cmd = build_convert_command(self.ctx, opts)
+                    job = self.ctx.jobs.start('convert', cmd, cwd=self.ctx.resource_root, label=item['name'])
                 self._current_job = job
                 self._set_item(item['queueId'], jobId=job.id)
                 while job.status == 'running':
@@ -200,7 +278,11 @@ class SessionQueue:
                 status = 'done' if job.status == 'done' else ('cancelled' if job.status == 'cancelled' else 'error')
                 artifacts = dict(getattr(job, 'artifacts', {}) or {})
                 self._set_item(item['queueId'], status=status, error=job.error or '', artifacts=artifacts)
-            except Exception as exc:  # noqa: BLE001 - item isolation
+                if status == 'done':
+                    sr = self._staged_root_for(str(item.get('modDir') or ''))
+                    if sr is not None:
+                        self._cleanup_unreferenced_staging([sr])
+            except Exception as exc:  # noqa: BLE001 - Broad catch: queue item isolation boundary
                 self._set_item(item['queueId'], status='error', error=str(exc))
             self._current_job = None
             self._changed()
@@ -256,7 +338,11 @@ def register(registry: dict) -> None:
         staging_root = ctx.data_root / 'work' / 'dropped-efmi'
         staging_root.mkdir(parents=True, exist_ok=True)
         shared_opts: dict = {}
-        for key in ('installDir', 'lods', 'switches', 'colors', 'ttl', 'physics', 'audit', 'maxTextureSize', 'allowDownload'):
+        for key in (
+            'installDir', 'lods', 'switches', 'colors', 'ttl', 'physics',
+            'audit', 'maxTextureSize', 'allowDownload', 'targetEcosystem',
+            'deploy', 'autoEnable', 'bemDir',
+        ):
             if key in params and params[key] not in (None, ''):
                 shared_opts[key] = params[key]
         entries: list[dict] = []
@@ -275,7 +361,7 @@ def register(registry: dict) -> None:
                     'bytesDone': bytes_done,
                     'bytesTotal': bytes_total,
                 })
-            except Exception:
+            except Exception:  # noqa: BLE001 - Broad catch: progress notification must never abort ingest loop
                 pass
 
         for index, raw in enumerate(params['paths'], 1):
@@ -290,7 +376,7 @@ def register(registry: dict) -> None:
 
             try:
                 kind, targets, reason = classify_and_prepare_drop(src, staging_root, progress=progress)
-            except Exception as exc:  # noqa: BLE001 - per-path isolation
+            except Exception as exc:  # noqa: BLE001 - Broad catch: per-path isolation
                 unknown.append({'path': str(src), 'name': src.name, 'reason': str(exc)[:160]})
                 notify(src, index, 'error')
                 continue
@@ -302,7 +388,7 @@ def register(registry: dict) -> None:
                     notify(src, index, 'detect')
                     try:
                         det, reason = auto_detect_character(None, dpath)
-                    except Exception:
+                    except (OSError, ValueError, RuntimeError):
                         det, reason = None, ''
                     entry = {
                         **shared_opts,
@@ -317,8 +403,13 @@ def register(registry: dict) -> None:
             else:
                 unknown.append({'path': str(src), 'name': src.name, 'reason': reason or 'not_mod_dir'})
             notify(src, index, 'done')
-        added = queue_for(ctx).add(entries) if entries else []
-        return {'added': added, 'effPaths': eff_paths, 'unknown': unknown}
+        added, duplicates = queue_for(ctx).add_detailed(entries) if entries else ([], [])
+        return {
+            'added': added,
+            'effPaths': eff_paths,
+            'unknown': unknown,
+            'duplicates': duplicates,
+        }
 
     def queue_update(ctx: ServerContext, params):
         if not isinstance(params, dict):

@@ -30,13 +30,54 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: apps/studio-desktop/pnpm-lock.yaml
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Tauri Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/studio-desktop/src-tauri
+          shared-key: studio-desktop-windows-x64
+
       - name: Compile eff_mod_switcher & run C++ unit tests
         shell: cmd
         run: plugins\eff-mod-switcher\build.bat
 
-      - name: Verify Python syntax, unit tests & headless backend contract
+      - name: Verify Python syntax, unit tests & i18n catalogs
         shell: pwsh
         run: |
           python -m compileall -q studio scripts tests tools
           python -m unittest discover -s tests -v
           python scripts/check_i18n.py
+          python scripts/generate_switcher_i18n.py --check
+          python scripts/generate_blender_preview_i18n.py --check
+
+      - name: Verify Studio Desktop frontend
+        shell: pwsh
+        working-directory: apps/studio-desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm test
+          pnpm run build
+
+      - name: Verify Tauri Rust shell (rustfmt & clippy)
+        shell: pwsh
+        working-directory: apps/studio-desktop/src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy -- -D warnings

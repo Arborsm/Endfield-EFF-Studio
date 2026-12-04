@@ -90,13 +90,25 @@ class FrozenLayoutTests(unittest.TestCase):
         # portable heuristic must not fire.
         other = self.base / 'installed-bin'
         other.mkdir()
-        exe = str(other / 'Endfield-EFF-Studio.exe')
+        exe = str(other / 'Endfield-Studio.exe')
         appdata = self.base / 'appdata-empty'
         local = self.base / 'localappdata'
         env = _patch_env(remove=(DATA_ROOT_ENV,), APPDATA=str(appdata), LOCALAPPDATA=str(local))
         with env, self._frozen(exe=exe):
-            expected = (local / 'Endfield-EFF-Studio' / 'data').resolve()
+            expected = (local / 'Endfield-Studio' / 'data').resolve()
             self.assertEqual(sp.data_root(), expected)
+
+    def test_installed_layout_inherits_legacy_localappdata_when_present(self):
+        other = self.base / 'installed-bin-legacy'
+        other.mkdir()
+        exe = str(other / 'Endfield-Studio.exe')
+        appdata = self.base / 'appdata-empty'
+        local = self.base / 'localappdata-legacy'
+        legacy = local / 'Endfield-EFF-Studio' / 'data'
+        legacy.mkdir(parents=True)
+        env = _patch_env(remove=(DATA_ROOT_ENV,), APPDATA=str(appdata), LOCALAPPDATA=str(local))
+        with env, self._frozen(exe=exe):
+            self.assertEqual(sp.data_root(), legacy.resolve())
 
 
 class SplitRootConsumerTests(unittest.TestCase):

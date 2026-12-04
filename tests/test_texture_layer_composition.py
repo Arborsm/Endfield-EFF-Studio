@@ -1,3 +1,4 @@
+"""Unit tests for multi-layer untinted RGBA diffuse composition."""
 import unittest
 
 import numpy as np

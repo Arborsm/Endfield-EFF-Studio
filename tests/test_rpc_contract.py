@@ -22,7 +22,8 @@ sys.path.insert(0, str(REPO))
 
 EXPECTED_METHODS = {
     'app.info', 'app.shutdown', 'app.setLanguage', 'app.checkUpdates',
-    'app.launcherState', 'app.setLauncherDataRoot', 'app.pickDirectory', 'app.pickFile', 'app.pickSaveFile', 'app.openPath', 'fs.roots',
+    'app.launcherState', 'app.setLauncherDataRoot', 'app.pickDirectory', 'app.pickFile', 'app.pickSaveFile', 'app.openPath',
+    'app.cacheSummary', 'app.clearCache', 'fs.roots',
     'settings.get', 'settings.set',
     'env.probe',
     'deps.list', 'deps.install', 'deps.cancel', 'deps.wineStatus',
@@ -35,9 +36,13 @@ EXPECTED_METHODS = {
     'library.scan', 'library.activate', 'library.deactivate', 'library.archive',
     'library.delete', 'library.import', 'library.getSwitches', 'library.saveSwitches',
     'library.optimizeTextures', 'library.drop', 'library.efmiBatch',
-    'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.potential', 'viewer.motionAsset', 'viewer.stage', 'viewer.decoClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig',
+    'library.profiles.list', 'library.profiles.save', 'library.profiles.apply', 'library.profiles.delete',
+    'viewer.describe', 'viewer.texture', 'viewer.clips', 'viewer.fetchClip', 'viewer.potential', 'viewer.motionAsset', 'viewer.stage', 'viewer.decoClip', 'viewer.saveState', 'viewer.listPackages', 'viewer.faceRig', 'viewer.savePreview',
     'gb.categories', 'gb.feed', 'gb.detail', 'gb.posts', 'gb.postReplies', 'gb.updates',
-    'gb.download.start', 'gb.download.list', 'gb.download.cancel', 'gb.download.remove', 'gb.download.clear',
+    'gb.download.start', 'gb.download.redeploy', 'gb.download.list', 'gb.download.cancel', 'gb.download.remove', 'gb.download.clear',
+    'ecosystem.list', 'ecosystem.status', 'ecosystem.toggleRuntime', 'ecosystem.launchGame',
+    'ecosystem.mods.scan', 'ecosystem.mods.toggle', 'ecosystem.mods.delete', 'ecosystem.mods.import',
+    'ecosystem.bem.saveSelection', 'ecosystem.convert', 'ecosystem.drop',
 }
 
 
@@ -466,6 +471,31 @@ class JobManagerCancelTest(unittest.TestCase):
         from studio.server.jobs import JobManager
         mgr = JobManager(lambda m, p: None)
         self.assertFalse(mgr.cancel('job-404'))
+
+    def test_progress_lines_are_mirrored_into_job_log(self):
+        import time
+        from studio.server.jobs import JobManager
+        events = []
+        mgr = JobManager(lambda method, params: events.append((method, params)))
+        script = (
+            "import json; "
+            "print('[PROGRESS] '+json.dumps({'stage':'parse','name':'Parsing mod','percent':10}), flush=True); "
+            "print('ordinary output', flush=True)"
+        )
+        job = mgr.start('test', [sys.executable, '-c', script], cwd=str(REPO))
+        deadline = time.time() + 10
+        while time.time() < deadline and job.status == 'running':
+            time.sleep(0.05)
+        self.assertEqual(job.status, 'done')
+        log_lines = [
+            line
+            for method, params in events
+            if method == 'job.log'
+            for line in params.get('lines', [])
+        ]
+        self.assertIn('[progress] 10% Parsing mod', log_lines)
+        self.assertIn('ordinary output', log_lines)
+        self.assertFalse(any(line.startswith('[PROGRESS]') for line in log_lines))
 
 
 if __name__ == '__main__':

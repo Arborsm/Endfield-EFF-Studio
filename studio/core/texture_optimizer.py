@@ -10,19 +10,22 @@ in-place is 100% compatible without re-exporting meshes or materials.
 """
 from __future__ import annotations
 
+import argparse
+from collections.abc import Callable
 import concurrent.futures
+import json
 import os
+from pathlib import Path
 import re
 import shutil
 import struct
 import tempfile
-from pathlib import Path
+from typing import Any
 
 from studio import platform_compat as pc
-from studio.i18n import tr
-from typing import Any, Callable
-
 from studio.deps.resolver import DependencyResolver
+from studio.i18n import tr
+from studio.paths import resource_root
 
 BACKUP_DIR_NAME = '.orig_textures_backup'
 
@@ -36,7 +39,12 @@ DXGI_BC7_UNORM_SRGB = 99
 
 
 def find_texconv(root: Path) -> Path | None:
-    resolver = DependencyResolver(root, interactive=False, assume_yes=False, allow_download=False)
+    resolver = DependencyResolver(
+        root,
+        interactive=False,
+        assume_yes=False,
+        allow_download=False,
+    )
     tools_dir = resolver.find_eff_native_tools()
     if tools_dir:
         cand = tools_dir / 'nativepack' / 'texconv.exe'
@@ -49,7 +57,8 @@ def find_texconv(root: Path) -> Path | None:
 def read_dds_info(path: Path) -> dict[str, Any] | None:
     """Parse basic DDS header (width, height, mips, fourcc, dxgi_format, is_srgb, is_uncompressed)."""
     try:
-        hdr = path.open('rb').read(148)
+        with path.open('rb') as stream:
+            hdr = stream.read(148)
     except OSError:
         return None
     if len(hdr) < 128 or hdr[:4] != b'DDS ':
@@ -92,7 +101,7 @@ def parse_ini_texture_linear_map(mod_dir: Path) -> dict[str, bool]:
         if low.startswith('dds='):
             cur_dds = s.split('=', 1)[1].strip().replace('\\', '/').lower()
         elif low.startswith('linear=') and cur_dds:
-            linear_map[cur_dds] = (low.split('=', 1)[1].strip() == 'true')
+            linear_map[cur_dds] = low.split('=', 1)[1].strip() == 'true'
     return linear_map
 
 
@@ -105,11 +114,7 @@ def _choose_target_spec(
     compress_rgba: bool,
     half_step: bool = False,
 ) -> tuple[int, int, str] | None:
-    """Return (new_w, new_h, texconv_format) if file needs optimization, else None.
-
-    When `half_step=True`, textures >= 4096px are halved by 1 step (8K->4K, 4K->2K, min 2048px)
-    to preserve relative clarity of 2x2 stitched atlases while cutting VRAM by 75%.
-    """
+    """Return (new_w, new_h, texconv_format) if file needs optimization, else None."""
     w, h = info['width'], info['height']
     if w <= 0 or h <= 0:
         return None
@@ -124,9 +129,9 @@ def _choose_target_spec(
             need_resize = False
     else:
         target_long = max_dim
-        need_resize = (max_dim > 0 and longest > max_dim)
+        need_resize = max_dim > 0 and longest > max_dim
 
-    need_compress = (compress_rgba and info['is_uncompressed'])
+    need_compress = compress_rgba and info['is_uncompressed']
     if not need_resize and not need_compress:
         return None
 
@@ -144,7 +149,11 @@ def _choose_target_spec(
         fmt = 'BC7_UNORM' if linear_map[rel] else 'BC7_UNORM_SRGB'
     elif info['is_srgb']:
         fmt = 'BC7_UNORM_SRGB'
-    elif re.search(r'(?:normal|_n\.|_hn\.|lightmap|_p\.|_m\.|emissive|emission)', dds_path.name, re.IGNORECASE):
+    elif re.search(
+        r'(?:normal|_n\.|_hn\.|lightmap|_p\.|_m\.|emissive|emission)',
+        dds_path.name,
+        re.IGNORECASE,
+    ):
         fmt = 'BC7_UNORM'
     else:
         fmt = 'BC7_UNORM_SRGB' if info['dxgi'] == DXGI_BC7_UNORM_SRGB else 'BC7_UNORM'
@@ -180,9 +189,11 @@ def analyze_packages(
             if not info:
                 continue
             total_dds += 1
-            spec = _choose_target_spec(p, md, info, lmap, max_dim, compress_rgba, half_step=half_step)
+            spec = _choose_target_spec(
+                p, md, info, lmap, max_dim, compress_rgba, half_step=half_step
+            )
             if spec is not None:
-                nw, nh, fmt = spec
+                nw, nh, _fmt = spec
                 candidate_dds += 1
                 before_bytes += info['size']
                 bpp = 1.0
@@ -217,22 +228,37 @@ def optimize_eff_packages(
         raise RuntimeError(tr('texture_optimizer.errors.texconv_missing'))
 
     tasks: list[tuple[Path, Path, dict[str, Any], int, int, str]] = []
+    skipped = 0
     for md in mod_dirs:
         md = Path(md).resolve()
         lmap = parse_ini_texture_linear_map(md)
         for p in _iter_package_dds(md):
             info = read_dds_info(p)
             if not info:
+                skipped += 1
                 continue
-            spec = _choose_target_spec(p, md, info, lmap, max_dim, compress_rgba, half_step=half_step)
+            spec = _choose_target_spec(
+                p, md, info, lmap, max_dim, compress_rgba, half_step=half_step
+            )
             if spec is not None:
                 tasks.append((md, p, info, spec[0], spec[1], spec[2]))
+            else:
+                skipped += 1
 
     total = len(tasks)
     if total == 0:
-        return {'optimized': 0, 'skipped': 0, 'failed': 0, 'before_mb': 0.0, 'after_mb': 0.0, 'saved_mb': 0.0}
+        return {
+            'optimized': 0,
+            'skipped': skipped,
+            'failed': 0,
+            'before_mb': 0.0,
+            'after_mb': 0.0,
+            'saved_mb': 0.0,
+        }
 
-    def _run_one(item: tuple[Path, Path, dict[str, Any], int, int, str]) -> tuple[str, int, int, str]:
+    def _run_one(
+        item: tuple[Path, Path, dict[str, Any], int, int, str],
+    ) -> tuple[str, int, int, str]:
         if cancel_check and cancel_check():
             return 'cancelled', 0, 0, ''
         md, dds_path, info, nw, nh, fmt = item
@@ -240,21 +266,26 @@ def optimize_eff_packages(
         mips_arg = str(info['mips']) if info['mips'] == 1 else '0'
         with tempfile.TemporaryDirectory(prefix='eff_texopt_') as td:
             args = [
-                '-f', fmt,
+                '-f',
+                fmt,
                 '-dx10',
-                '-w', str(nw),
-                '-h', str(nh),
-                '-m', mips_arg,
-                '-y', '-nologo',
-                '-o', td,
+                '-w',
+                str(nw),
+                '-h',
+                str(nh),
+                '-m',
+                mips_arg,
+                '-y',
+                '-nologo',
+                '-o',
+                td,
                 str(dds_path),
             ]
-            # texconv.exe is a Windows PE; on Linux it runs through Wine with
-            # the output directory and input texture translated.
             cp = pc.run_tool(texconv, args, capture=True)
             out_file = Path(td) / (dds_path.stem + '.dds')
             if cp.returncode != 0 or not out_file.is_file():
-                return 'failed', orig_sz, orig_sz, f'{dds_path.name}: {(cp.stdout or "").strip()[-160:]}'
+                tail = (cp.stdout or '').strip()[-160:]
+                return 'failed', orig_sz, orig_sz, f'{dds_path.name}: {tail}'
             new_sz = out_file.stat().st_size
             if new_sz < 148:
                 return 'failed', orig_sz, orig_sz, f'{dds_path.name}: output too small'
@@ -293,6 +324,7 @@ def optimize_eff_packages(
 
     return {
         'optimized': optimized,
+        'skipped': skipped,
         'failed': failed,
         'before_mb': round(before_bytes / 1048576, 1),
         'after_mb': round(after_bytes / 1048576, 1),
@@ -323,3 +355,61 @@ def restore_texture_backups(mod_dirs: list[Path]) -> dict[str, int]:
         if any_here:
             restored_mods += 1
     return {'restored_mods': restored_mods, 'restored_files': restored_files}
+
+
+def emit_texopt_progress(done: int, total: int, name: str) -> None:
+    """Emit a structured `[PROGRESS]` line for job-stream consumers."""
+    percent = round(done / total * 100, 1) if total else 100.0
+    payload = {
+        'stage': 'texopt',
+        'step': 'optimize',
+        'name': name,
+        'percent': percent,
+        'done': done,
+        'total': total,
+    }
+    print(f'[PROGRESS] {json.dumps(payload, ensure_ascii=False)}', flush=True)
+
+
+def run_texopt_cli(argv: list[str] | None = None) -> int:
+    """Execute texture optimization CLI arguments and stream progress."""
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--mods', required=True, help='JSON file containing a list of mod directories')
+    ap.add_argument('--max-dim', type=int, default=2048)
+    ap.add_argument('--no-compress', action='store_true')
+    ap.add_argument('--half-step', action='store_true')
+    ap.add_argument('--backup', action='store_true')
+    ap.add_argument('--analyze-only', action='store_true')
+    args = ap.parse_args(argv)
+
+    mod_dirs = [Path(p) for p in json.loads(Path(args.mods).read_text(encoding='utf-8'))]
+    root = resource_root()
+
+    if args.analyze_only:
+        result = analyze_packages(
+            mod_dirs,
+            max_dim=args.max_dim,
+            compress_rgba=not args.no_compress,
+            half_step=args.half_step,
+        )
+        print(f'ANALYSIS {json.dumps(result)}', flush=True)
+        return 0
+
+    result = optimize_eff_packages(
+        root,
+        mod_dirs,
+        max_dim=args.max_dim,
+        compress_rgba=not args.no_compress,
+        half_step=args.half_step,
+        backup=args.backup,
+        progress_cb=emit_texopt_progress,
+    )
+    skipped = result.get('skipped', 0)
+    print(
+        f"RESULT optimized={result['optimized']} skipped={skipped} "
+        f"failed={result['failed']} saved_mb={result['saved_mb']:.1f}",
+        flush=True,
+    )
+    done_payload = {'stage': 'texopt', 'step': 'done', 'name': 'done', 'percent': 100}
+    print(f'[PROGRESS] {json.dumps(done_payload, ensure_ascii=False)}', flush=True)
+    return 0 if result['failed'] == 0 else 1

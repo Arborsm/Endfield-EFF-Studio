@@ -27,8 +27,10 @@ from pathlib import Path
 from studio import platform_compat as _host
 
 DATA_ROOT_ENV = 'EFMI2EFF_DATA_ROOT'
+ALT_DATA_ROOT_ENV = 'ENDFIELD_STUDIO_DATA_ROOT'
 
-_LAUNCHER_CONFIG_DIR = 'Endfield-EFF-Studio'
+_LAUNCHER_CONFIG_DIR = 'Endfield-Studio'
+_LEGACY_LAUNCHER_CONFIG_DIR = 'Endfield-EFF-Studio'
 _LAUNCHER_CONFIG_NAME = 'install.json'
 
 
@@ -69,18 +71,26 @@ def _launcher_config_path() -> Path | None:
     return _host.launcher_config_path(_LAUNCHER_CONFIG_DIR, _LAUNCHER_CONFIG_NAME)
 
 
+def _legacy_launcher_config_path() -> Path | None:
+    roaming = os.environ.get('APPDATA')
+    if not roaming:
+        return None
+    return Path(roaming) / _LEGACY_LAUNCHER_CONFIG_DIR / _LAUNCHER_CONFIG_NAME
+
+
 DEPS_DIR_ENV = 'EFMI2EFF_DEPS_DIR'
+ALT_DEPS_DIR_ENV = 'ENDFIELD_STUDIO_DEPS_DIR'
 
 
 def resolve_deps_dir(fallback_root: Path | None = None) -> Path:
     """Effective dependencies directory (blender/animestudio/addon/index caches).
 
-    Resolution order: ``EFMI2EFF_DEPS_DIR`` env var, then the
-    ``dependencies_dir`` key in gui-settings.json (users who already have the
-    multi-GB toolchain elsewhere can point Studio at it), finally
+    Resolution order: ``ENDFIELD_STUDIO_DEPS_DIR`` / ``EFMI2EFF_DEPS_DIR`` env var,
+    then the ``dependencies_dir`` key in gui-settings.json (users who already have
+    the multi-GB toolchain elsewhere can point Studio at it), finally
     ``<fallback_root or data_root>/dependencies``.
     """
-    raw = os.environ.get(DEPS_DIR_ENV)
+    raw = os.environ.get(ALT_DEPS_DIR_ENV) or os.environ.get(DEPS_DIR_ENV)
     if raw and raw.strip():
         return Path(raw.strip()).expanduser().resolve()
     try:
@@ -90,22 +100,24 @@ def resolve_deps_dir(fallback_root: Path | None = None) -> Path:
             custom = str(data.get('dependencies_dir') or '').strip()
             if custom:
                 return Path(custom).expanduser().resolve()
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError):
         pass
     base = Path(fallback_root).resolve() if fallback_root else data_root()
     return (base / 'dependencies').resolve()
 
 
 def read_launcher_config() -> dict:
-    """Read the small fixed launcher config, tolerating every failure."""
-    path = _launcher_config_path()
-    if path is None or not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    """Read the small fixed launcher config, falling back to the legacy config dir."""
+    for path in (_launcher_config_path(), _legacy_launcher_config_path()):
+        if path is None or not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding='utf-8-sig'))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError, TypeError):
+            continue
+    return {}
 
 
 def write_launcher_config(config: dict) -> Path:
@@ -133,9 +145,11 @@ def data_root() -> Path:
        write permission there).
     4. Frozen portable layout: program resources live next to the exe, so the
        exe directory is the data root as before.
-    5. Fallback: ``%LOCALAPPDATA%/Endfield-EFF-Studio/data``.
+    5. Fallback: ``%LOCALAPPDATA%/Endfield-Studio/data`` (auto-inheriting
+       ``%LOCALAPPDATA%/Endfield-EFF-Studio/data`` if it exists while the new
+       location does not).
     """
-    override = os.environ.get(DATA_ROOT_ENV, '').strip()
+    override = (os.environ.get(ALT_DATA_ROOT_ENV) or os.environ.get(DATA_ROOT_ENV, '')).strip()
     if override:
         return Path(override).expanduser().resolve()
     if not is_frozen():
@@ -153,7 +167,12 @@ def data_root() -> Path:
     for candidate in (exe_dir, exe_dir / '_internal'):
         if candidate.joinpath(*markers).is_file() or candidate.joinpath(*legacy_markers).is_file():
             return exe_dir
-    return (_host.local_app_data_dir() / _LAUNCHER_CONFIG_DIR / 'data').resolve()
+    base = _host.local_app_data_dir()
+    preferred = (base / _LAUNCHER_CONFIG_DIR / 'data').resolve()
+    legacy = (base / _LEGACY_LAUNCHER_CONFIG_DIR / 'data').resolve()
+    if not preferred.exists() and legacy.exists():
+        return legacy
+    return preferred
 
 
 def resource_file(*parts: str) -> Path:

@@ -94,7 +94,10 @@ pub fn open_path(path: String) -> Result<(), String> {
 
     #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
     {
-        Err(format!("unsupported platform for open_path: {}", target.display()))
+        Err(format!(
+            "unsupported platform for open_path: {}",
+            target.display()
+        ))
     }
 }
 

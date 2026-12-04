@@ -5,12 +5,13 @@ param(
   [switch]$SkipPluginBuild,
   [switch]$SkipFrontend,
   [switch]$SkipFreeze,
+  [switch]$SkipSmokeTest,
   [string]$AddonSource = "$env:APPDATA\Blender Foundation\Blender\5.2\scripts\addons\EFF_Blender"
 )
 # Tauri-era portable release assembly.
 #
 # Produces a portable directory with three executables at the root:
-#   Endfield-EFF-Studio.exe                        Tauri host (the shell)
+#   Endfield-Studio.exe                            Tauri host (the shell)
 #   studio_backend-x86_64-pc-windows-msvc.exe      frozen JSON-RPC sidecar
 #   efmi2eff-cli.exe                               conversion CLI
 # plus the resource tree (studio/, tools/, locales/, config/, assets/,
@@ -50,14 +51,11 @@ try {
 
   if (-not $SkipFreeze) {
     Write-Host "=== Freezing studio_backend.exe ==="
-    & $py -m PyInstaller --noconfirm --clean studio-backend.spec
+    & $py -m PyInstaller --noconfirm --clean packaging/studio-backend.spec
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller backend build failed" }
 
     Write-Host "=== Freezing efmi2eff-cli.exe ==="
-    & $py -m PyInstaller --noconfirm --clean --onefile --console --name efmi2eff-cli `
-      --hidden-import=configparser --hidden-import=dataclasses --hidden-import=ast `
-      --hidden-import=numpy --hidden-import=PIL --hidden-import=PIL.Image `
-      --paths=. tools/convert_mod.py
+    & $py -m PyInstaller --noconfirm --clean packaging/efmi2eff-cli.spec
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller CLI build failed" }
   }
 
@@ -131,10 +129,17 @@ try {
   }
 
   Copy-Item README.md "$Output/README.md" -ErrorAction SilentlyContinue
+  Copy-Item README.zh-CN.md "$Output/README.zh-CN.md" -ErrorAction SilentlyContinue
   Copy-Item CHANGELOG.md "$Output/CHANGELOG.md" -ErrorAction SilentlyContinue
   Copy-Item LICENSE "$Output/LICENSE" -ErrorAction SilentlyContinue
   if (Test-Path docs) {
     Copy-Item -Recurse docs "$Output/docs"
+  }
+
+  if (-not $SkipSmokeTest) {
+    Write-Host "=== Running frozen backend smoke test ==="
+    & $py scripts/smoke_frozen_backend.py --exe "$Output/studio_backend-x86_64-pc-windows-msvc.exe" --resource-root "$Output" --data-root "$Output"
+    if ($LASTEXITCODE -ne 0) { throw "Frozen backend smoke test failed ($LASTEXITCODE)" }
   }
 
   if ($Zip) {

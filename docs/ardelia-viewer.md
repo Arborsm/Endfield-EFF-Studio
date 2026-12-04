@@ -16,10 +16,10 @@
 
 ## 动作、表情和声音
 
-- **总览只剩最后一段。** 原先按单个动作文件播放，遗漏了菜单控制器的入场和过渡。现在从 `menu.json` 的状态和 `exit` 生成播放顺序。总览入场片长 11.5333 秒，在 10.7147 秒开始与 2.5 秒的待机片段交接，淡入 0.8628 秒，此后只循环待机。从武器页返回总览时要选对应的返回动作。本次角色清单有 304 个原始动作、42 个精选条目。后者包括菜单 13、移动 11、战斗 18。[动作编排](../studio/core/viewer_motion.py)
+- **总览只剩最后一段。** 原先按单个动作文件播放，遗漏了菜单控制器的入场和过渡。现在从 `menu.json` 的状态和 `exit` 生成播放顺序。总览入场片长 11.5333 秒，在 10.7147 秒开始与 2.5 秒的待机片段交接，淡入 0.8628 秒，此后只循环待机。从武器页返回总览时要选对应的返回动作。本次角色清单有 304 个原始动作、42 个精选条目。后者包括菜单 13、移动 11、战斗 18。[动作编排](../studio/viewer/motion.py)
 - **终结技要按片段时间采样。** `moves.json` 中四段分别在 0、3.2、4.5667、5.7333 秒开始，总长 7.4333 秒。前 2.6667 秒有专用镜头。身体、随从、表情、武器和音效共用播放时间，经每段的偏移和速度换算到源片段，暂停与拖动进度都走这条路径。[时间轴](../apps/studio-desktop/src/viewer/motionProgram.ts)
 - **人物、羊和武器有三种绑定。** 人物每根骨骼按 `GLB当前世界矩阵 × GLB静置世界矩阵的逆 × EFF静置世界矩阵` 重定向，各网格保留自己的逆绑定矩阵。羊使用独立骨架，经过 X 轴镜像后播放同骨架动作，避免耳骨同名冲突。武器用 GLB 的挂点轨道，EFF 蒙皮骨表里可能没有这些挂点。[动作烘焙](../apps/studio-desktop/src/viewer/animation.ts) · [挂点与特效](../apps/studio-desktop/src/viewer/motionDecor.ts)
-- **面部数据来自两处。** 即使动作清单没有 `face.anim`，菜单 GLB 仍可能包含眼、眉、嘴的动态骨轨。播放这些轨道时，默认表情逐帧写回会把变化覆盖。当前保留动作面骨、手选表情和自动眨眼各自的控制条件。声音接入片段配轨和中、英、日、韩语音事件。满潜另外加载粒子清单与星形贴图，桌面实测的挂点为 `L_ribbonA_07_jnt` 和 `R_ribbonA_07_jnt`。[面部求值](../apps/studio-desktop/src/viewer/faceRig.ts) · [声音调度](../apps/studio-desktop/src/viewer/motionAudio.ts) · [满潜资源](../studio/core/viewer_potential.py)
+- **面部数据来自两处。** 即使动作清单没有 `face.anim`，菜单 GLB 仍可能包含眼、眉、嘴的动态骨轨。播放这些轨道时，默认表情逐帧写回会把变化覆盖。当前保留动作面骨、手选表情和自动眨眼各自的控制条件。声音接入片段配轨和中、英、日、韩语音事件。满潜另外加载粒子清单与星形贴图，桌面实测的挂点为 `L_ribbonA_07_jnt` 和 `R_ribbonA_07_jnt`。[面部求值](../apps/studio-desktop/src/viewer/faceRig.ts) · [声音调度](../apps/studio-desktop/src/viewer/motionAudio.ts) · [满潜资源](../studio/viewer/potential.py)
 
 武器和终结技还要核对挂点与特效出现的时刻。原生窗口逐帧记录中，武器页 0.1 秒未显示武器，1.1 秒已显示；终结技 2.6 秒仍在专用镜头内，3.4 秒已回到 20° 视角。特效的持续发射与瞬时爆发共用粒子数上限，拖动进度时按出生时间和寿命还原该帧。该上限已有回归测试。[播放与粒子测试](../apps/studio-desktop/src/viewer/motionProgram.test.ts)
 
@@ -62,3 +62,11 @@
 本机测量记录位于 `work/ardelia-viewer-ux/`。逐帧动作见 `native-motion.json`，缩放修复前后见 `zoom-before.json` 和 `zoom-final.json`，轮廓光与镜头重置见 `verified-controls.json`，功能恢复和导出见 `restored-checks.json` 和 `restored-mod-checks.json`。动作清单位于 `work/warfarin-cache/chr_0025_ardelia/`。
 
 丝袜误差只测了总览 9.9 秒的正面和侧面两个机位。裙摆织纹、局部阴影边缘，以及终结技烟雾的亮度和覆盖范围仍与参考站有差异。
+
+## v1.1.0 全离线本地 VFS 升级与多生态直览（`studio/viewer/`）
+
+查看器后端模块已统一抽离至 [`studio/viewer/`](../studio/viewer/__init__.py)（`studio/core/` 保留兼容重导出垫片），前端面板拆解为 [`ViewerModelPanel.tsx`](../apps/studio-desktop/src/pages/viewer/ViewerModelPanel.tsx)、[`ViewerAnimationPanel.tsx`](../apps/studio-desktop/src/pages/viewer/ViewerAnimationPanel.tsx)、[`ViewerExpressionPanel.tsx`](../apps/studio-desktop/src/pages/viewer/ViewerExpressionPanel.tsx) 与 [`useViewerCapture.ts`](../apps/studio-desktop/src/pages/viewer/useViewerCapture.ts)，默认切换为**本地离线优先（Offline-First）**模式：
+
+- **本地 VFS 骨骼动画与表情直解**：[`local_anim_index.py`](../studio/viewer/local_anim_index.py)、[`local_anim_glb.py`](../studio/viewer/local_anim_glb.py)、[`local_face_rig.py`](../studio/viewer/local_face_rig.py) 与 [`local_animations.py`](../studio/viewer/local_animations.py) 直接读取本地游戏 `endfield_assets.eidx`、`.ab`、`Json/SkeletalMorph` 与 `USPC` 字符串池，离线解码 ACL v10 骨骼动画为标准 GLB（与参考 GLB 误差 `< 1e-5`）、解析本地 UI `AnimatorController` 菜单状态机及 94 组骨骼面部表情（仅在缺少本地游戏资产时自动回退 [`warfarin_clips.py`](../studio/viewer/warfarin_clips.py) 在线源）。
+- **离线伴生实体（粉羊）与同步动作音效**：[`local_companions.py`](../studio/viewer/local_companions.py) 离线索引 `abilityEntities`、`decoPrefabs` 与 `propClips`，为艾尔黛拉按需解包挂载常驻粉羊伴生包并按菜单 `decoControllers` 状态配对直解 `viewer.decoClip`（过滤 `disappear`/`display_off` 隐藏态，停止时恢复 `effRest`）；`resolve_local_motion_audio()` 按动作 `m_Name` 桥接音轨与中/英/日/韩语音事件，配合 [`studiofs.rs`](../apps/studio-desktop/src-tauri/src/studiofs.rs) `audio/*` MIME 映射与 `MotionAudio` 自动解锁实现离线有声播放。
+- **透发眼部模板测试、多生态直览与封面裁切**：对齐终末地/Warfarin 模板缓冲与双通道 `hairt` 渲染；支持直接打开 **EFF / EFMI / BEM** 三生态模组包及本地动态发现的 37 位可操作干员（含米米诺 `chr_0039_mimino`）与全部图鉴武器，并提供一键「对比原版」与「设为封面」（居中裁切写入 4:3 `preview.jpg`）。

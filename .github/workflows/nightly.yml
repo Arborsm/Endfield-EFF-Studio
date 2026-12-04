@@ -92,7 +92,7 @@ jobs:
           make_latest: false
           body: |
             Automated nightly build from `main` (`${{ steps.check_diff.outputs.short_sha }}`).
-            Includes the latest Endfield EFF Studio GUI/CLI and `eff_mod_switcher.dll`.
+            Includes the latest Endfield Studio GUI/CLI and `eff_mod_switcher.dll`.
           files: |
             ${{ env.STUDIO_ZIP }}
             ${{ env.SWITCHER_ZIP }}

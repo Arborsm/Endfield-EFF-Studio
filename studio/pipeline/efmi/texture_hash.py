@@ -1,32 +1,561 @@
 """3DMigoto resource hashes for streamed, block-compressed Texture2D assets."""
+from __future__ import annotations
+
 import json
 from pathlib import Path
 import re
 import struct
+from typing import Any
+
+from studio.pipeline.efmi.command_parser import BranchTracker
+from studio.pipeline.efmi.visibility import is_runtime_scope_variable
+
+_CRC32C_POLY = 0x82F63B78
 
 
 def _table_entry(byte: int) -> int:
     for _ in range(8):
-        byte = (byte >> 1) ^ (0x82F63B78 if byte & 1 else 0)
+        byte = (byte >> 1) ^ (_CRC32C_POLY if byte & 1 else 0)
     return byte
 
 
 _CRC32C_TABLE = tuple(map(_table_entry, range(256)))
 
+_NP_TABLE = None
+_COMBINE_CACHE: dict[int, tuple] = {}
+_NP_LANES = 4096
 
-def crc32c_append(previous: int, data: bytes) -> int:
+
+def _gf2_mul_vec(mat: list[int], vec: int) -> int:
+    res = 0
+    for i in range(32):
+        if vec & 1:
+            res ^= mat[i]
+        vec >>= 1
+    return res
+
+
+def _gf2_square(mat: list[int]) -> list[int]:
+    return [_gf2_mul_vec(mat, row) for row in mat]
+
+
+def _combine_tables_for(stripe_len: int):
+    cached = _COMBINE_CACHE.get(stripe_len)
+    if cached is not None:
+        return cached
+    import numpy as np
+
+    odd = [_CRC32C_POLY] + [1 << i for i in range(31)]
+    mat = _gf2_square(_gf2_square(_gf2_square(odd)))
+    op = [1 << i for i in range(32)]
+    cur = mat
+    n = stripe_len
+    while n > 0:
+        if n & 1:
+            op = [_gf2_mul_vec(cur, row) for row in op]
+        cur = _gf2_square(cur)
+        n >>= 1
+    tabs = tuple(
+        np.array(
+            [_gf2_mul_vec(op, b << shift) for b in range(256)], dtype=np.uint32
+        )
+        for shift in (0, 8, 16, 24)
+    )
+    _COMBINE_CACHE[stripe_len] = tabs
+    return tabs
+
+
+def _crc32c_scalar(previous: int, data: bytes) -> int:
     crc = previous ^ 0xFFFFFFFF
+    table = _CRC32C_TABLE
     for byte in data:
-        crc = _CRC32C_TABLE[(crc ^ byte) & 255] ^ (crc >> 8)
+        crc = table[(crc ^ byte) & 255] ^ (crc >> 8)
     return crc ^ 0xFFFFFFFF
 
 
-def texture2d_hash(mip0: bytes, width: int, height: int, mip_count: int,
-                   dxgi_format: int) -> str:
+def crc32c_append(previous: int, data: bytes) -> int:
+    """Compute Castagnoli CRC32C; uses NumPy parallel-stripe vectorization for large buffers."""
+    n = len(data)
+    if n < 16384:
+        return _crc32c_scalar(previous, data)
+    try:
+        import numpy as np
+    except ImportError:
+        return _crc32c_scalar(previous, data)
+    global _NP_TABLE
+    if _NP_TABLE is None:
+        _NP_TABLE = np.array(_CRC32C_TABLE, dtype=np.uint32)
+    lanes = _NP_LANES
+    stripe_len = n // lanes
+    used = stripe_len * lanes
+    arr = np.frombuffer(data, dtype=np.uint8, count=used).reshape(
+        lanes, stripe_len
+    )
+    crcs = np.zeros(lanes, dtype=np.uint32)
+    crcs[0] = np.uint32(previous ^ 0xFFFFFFFF)
+    mask = np.uint32(0xFF)
+    shift = np.uint32(8)
+    table = _NP_TABLE
+    for col in range(stripe_len):
+        crcs = table[(crcs ^ arr[:, col]) & mask] ^ (crcs >> shift)
+    c0, c1, c2, c3 = _combine_tables_for(stripe_len)
+    acc = int(crcs[0])
+    for i in range(1, lanes):
+        acc = (
+            int(
+                c0[acc & 0xFF]
+                ^ c1[(acc >> 8) & 0xFF]
+                ^ c2[(acc >> 16) & 0xFF]
+                ^ c3[(acc >> 24) & 0xFF]
+            )
+            ^ int(crcs[i])
+        )
+    crc = acc ^ 0xFFFFFFFF
+    if used < n:
+        crc = _crc32c_scalar(crc, data[used:])
+    return crc
+
+
+_UNMODIFIED_DUMP_CACHE: dict[tuple[str, int, int, str], bool] = {}
+
+_OFFICIAL_STREAM_FORMATS: dict[tuple[str, int], tuple[int, int]] = {
+    ('BC7', 1): (99, 16),
+    ('BC7', 0): (98, 16),
+    ('BC5', 0): (83, 16),
+    ('BC3', 1): (78, 16),
+    ('BC3', 0): (77, 16),
+    ('DXT5', 1): (78, 16),
+    ('DXT5', 0): (77, 16),
+}
+_DXGI_BLOCK_BYTES: dict[int, int] = {
+    70: 8, 71: 8, 72: 8, 79: 8, 80: 8, 81: 8,
+    73: 16, 74: 16, 75: 16, 76: 16, 77: 16, 78: 16,
+    82: 16, 83: 16, 84: 16,
+    94: 16, 95: 16, 96: 16, 97: 16, 98: 16, 99: 16,
+}
+_DXGI_RGBA8_FORMATS = frozenset({28, 29, 87, 91})
+
+
+def is_unmodified_texture_dump(path: Path, digest: str) -> bool:
+    """Return True when ``path`` still hashes to its own 3DMigoto ``digest``.
+
+    EFMI-Tools dumps every texture bound during Frame Analysis and emits
+    ``[TextureOverride_Texture*]`` sections even for untouched vanilla textures
+    (often at reduced mip levels when dumped under Medium/Low texture quality).
+    If the DDS mip-0 payload still computes back to ``digest`` under a valid
+    D3D11 mip count (``1``, header mip count, or full mip chain), the file is a
+    bit-for-bit unmodified vanilla dump and applying it is a no-op (or a
+    resolution downgrade in EFF).
+    """
+    digest_low = str(digest or '').strip().lower()
+    if not re.fullmatch(r'[0-9a-f]{8}', digest_low):
+        return False
+    if path.suffix.lower() != '.dds' or not path.is_file():
+        return False
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    cache_key = (str(path), st.st_mtime_ns, st.st_size, digest_low)
+    cached = _UNMODIFIED_DUMP_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    matched = False
+    try:
+        with path.open('rb') as handle:
+            hdr = handle.read(148)
+            if len(hdr) >= 128 and hdr[:4] == b'DDS ':
+                height = int.from_bytes(hdr[12:16], 'little')
+                width = int.from_bytes(hdr[16:20], 'little')
+                dds_mips = int.from_bytes(hdr[28:32], 'little')
+                fourcc = hdr[84:88]
+                hdr_len = 128
+                fmts: tuple[int, ...] = ()
+                size = 0
+                if fourcc == b'DX10' and len(hdr) >= 148:
+                    hdr_len = 148
+                    dxgi = int.from_bytes(hdr[128:132], 'little')
+                    if dxgi in _DXGI_BLOCK_BYTES:
+                        bpb = _DXGI_BLOCK_BYTES[dxgi]
+                        size = ((width + 3) // 4) * ((height + 3) // 4) * bpb
+                        fmts = (dxgi,)
+                    elif dxgi in _DXGI_RGBA8_FORMATS:
+                        size = width * height * 4
+                        fmts = (dxgi,)
+                elif fourcc in (b'ATI2', b'BC5U'):
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+                    fmts = (83,)
+                elif fourcc == b'BC5S':
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+                    fmts = (84,)
+                elif fourcc in (b'ATI1', b'BC4U'):
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 8
+                    fmts = (80,)
+                elif fourcc == b'DXT1':
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 8
+                    fmts = (71, 72)
+                elif fourcc == b'DXT3':
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+                    fmts = (74, 75)
+                elif fourcc == b'DXT5':
+                    size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+                    fmts = (77, 78)
+
+                if fmts and width > 0 and height > 0 and size > 0:
+                    handle.seek(hdr_len)
+                    mip0 = handle.read(size)
+                    if len(mip0) == size:
+                        mip_crc = crc32c_append(0, mip0)
+                        full_mc = max(width, height).bit_length()
+                        cand_mips = {1, full_mc}
+                        if 1 <= dds_mips <= full_mc:
+                            cand_mips.add(dds_mips)
+                        for fmt in fmts:
+                            for mc in cand_mips:
+                                desc = struct.pack(
+                                    '<11I',
+                                    width,
+                                    height,
+                                    mc,
+                                    1,
+                                    fmt,
+                                    1,
+                                    0,
+                                    0,
+                                    8,
+                                    0,
+                                    0,
+                                )
+                                if f'{crc32c_append(mip_crc, desc):08x}' == digest_low:
+                                    matched = True
+                                    break
+                            if matched:
+                                break
+    except OSError:
+        matched = False
+
+    if len(_UNMODIFIED_DUMP_CACHE) > 2048:
+        _UNMODIFIED_DUMP_CACHE.clear()
+    _UNMODIFIED_DUMP_CACHE[cache_key] = matched
+    return matched
+
+
+def _load_or_compute_official_texture_hashes(package: Path) -> dict[str, str]:
+    """Return ``{digest: authorSection}`` for streamed official Texture2Ds.
+
+    Indexes mip levels 0, 1, and 2 (when ``min(w, h) >= 64``) so mods dumped
+    under Unity Medium/Low texture quality (``globalTextureMipmapLimit`` 1 or 2)
+    still resolve to their authoritative official texture section.
+    """
+    root = package / 'source'
+    manifest = root / 'manifest.json'
+    if not manifest.is_file():
+        return {}
+    st = manifest.stat()
+    cache_file = root / '.texture-hashes.json'
+    if cache_file.is_file():
+        try:
+            doc = json.loads(cache_file.read_text(encoding='utf-8'))
+            if (
+                isinstance(doc, dict)
+                and doc.get('version') == 2
+                and doc.get('mtime_ns') == st.st_mtime_ns
+                and doc.get('size') == st.st_size
+                and isinstance(doc.get('hashes'), dict)
+            ):
+                return {str(k): str(v) for k, v in doc['hashes'].items()}
+        except (OSError, UnicodeError, ValueError):
+            pass
+
+    by_digest: dict[str, str] = {}
+    reduced_digests: dict[str, str] = {}
+    for item in json.loads(manifest.read_text(encoding='utf-8-sig')).get(
+        'resources', []
+    ):
+        if item.get('type') != 'Texture2D' or not item.get('authorSection'):
+            continue
+        details = item['details']
+        fmt_info = _OFFICIAL_STREAM_FORMATS.get(
+            (details.get('format'), details.get('colorSpace'))
+        )
+        stream = details.get('stream')
+        if fmt_info is None or not stream:
+            continue
+        fmt, bpb = fmt_info
+        width, height = details['width'], details['height']
+        mip_count = details['mipCount']
+        path = root / 'streams' / (Path(stream['path']).name + '.bytes')
+        if not path.is_file() or stream['offset'] < 0:
+            continue
+        section_name = str(item['authorSection'])
+        stream_end = stream['offset'] + stream['size']
+        offset = stream['offset']
+        with path.open('rb') as handle:
+            for level in range(min(3, mip_count)):
+                lw = max(1, width >> level)
+                lh = max(1, height >> level)
+                if level > 0 and (lw < 64 or lh < 64):
+                    break
+                size = ((lw + 3) // 4) * ((lh + 3) // 4) * bpb
+                if size <= 0 or offset + size > stream_end:
+                    break
+                handle.seek(offset)
+                mip = handle.read(size)
+                if len(mip) != size:
+                    break
+                digest = texture2d_hash(mip, lw, lh, mip_count - level, fmt)
+                if level == 0:
+                    by_digest[digest] = section_name
+                else:
+                    reduced_digests.setdefault(digest, section_name)
+                offset += size
+
+    for digest, section_name in reduced_digests.items():
+        by_digest.setdefault(digest, section_name)
+
+    try:
+        tmp = cache_file.with_suffix('.tmp')
+        tmp.write_text(
+            json.dumps({
+                'version': 2,
+                'mtime_ns': st.st_mtime_ns,
+                'size': st.st_size,
+                'hashes': by_digest,
+            }),
+            encoding='utf-8',
+        )
+        tmp.replace(cache_file)
+    except OSError:
+        pass
+    return by_digest
+
+
+def official_texture_hashes(package: Path) -> dict[str, str]:
+    """Return ``{digest: authorSection}`` for streamed official Texture2Ds in ``package``."""
+    return _load_or_compute_official_texture_hashes(package)
+
+
+def texture2d_hash(
+    mip0: bytes,
+    width: int,
+    height: int,
+    mip_count: int,
+    dxgi_format: int,
+) -> str:
     """Hash the first mip and the D3D11 shader-resource texture descriptor."""
-    descriptor = struct.pack('<11I', width, height, mip_count, 1, dxgi_format,
-                             1, 0, 0, 8, 0, 0)
+    descriptor = struct.pack(
+        '<11I', width, height, mip_count, 1, dxgi_format, 1, 0, 0, 8, 0, 0
+    )
     return f'{crc32c_append(crc32c_append(0, mip0), descriptor):08x}'
+
+
+_THIS_BIND_RE = re.compile(
+    r'^this\s*=\s*(?:(?:ref|res|reference)\s+)?(Resource[\\\w.-]+)$',
+    re.IGNORECASE,
+)
+_META_KV_RE = re.compile(
+    r'^(?:hash|match_priority|filter_index|allow_duplicate_hash)\s*=',
+    re.IGNORECASE,
+)
+
+
+def _is_pure_runtime_guard(cond: str, switch_vars_cf: set[str]) -> bool:
+    """Return True when ``cond`` only checks non-switch runtime detection/scope state."""
+    if not cond or not cond.strip():
+        return False
+    vars_in = re.findall(r'\$[\\\w]+', cond)
+    if not vars_in:
+        return False
+    for var in vars_in:
+        low = var.casefold()
+        if low in switch_vars_cf:
+            return False
+        if '\\' in low and ('$' + low.rsplit('\\', 1)[-1]) in switch_vars_cf:
+            return False
+        if not is_runtime_scope_variable(var):
+            return False
+    return True
+
+
+def _parse_texture_override_bindings(
+    section: Any,
+    resources_cf: dict[str, Any],
+    switch_vars_cf: set[str],
+) -> tuple[str | None, list[tuple[tuple[str, ...], str, Any]], bool]:
+    """Parse ``this = Resource*`` bindings and their non-runtime condition stacks."""
+    if not section.name.casefold().startswith('textureoverride'):
+        return None, [], False
+    kv = getattr(section, 'kv', None) or {}
+    digest = str(kv.get('hash', '')).strip().lower()
+    if not re.fullmatch(r'[0-9a-f]{8}', digest):
+        return None, [], False
+
+    tracker = BranchTracker()
+    bindings: list[tuple[tuple[str, ...], str, Any]] = []
+    malformed = False
+    saw_this = False
+    for raw in section.lines:
+        line = raw.partition(';')[0].strip()
+        if not line or _META_KV_RE.match(line):
+            continue
+        low = line.lower()
+        if low.startswith('if '):
+            tracker.push_if(line[3:].strip())
+            continue
+        if low.startswith('elif '):
+            tracker.next_elif(line[5:].strip())
+            continue
+        if low.startswith('else if '):
+            tracker.next_elif(line[8:].strip())
+            continue
+        if low == 'else':
+            tracker.next_else()
+            continue
+        if low == 'endif':
+            tracker.pop_endif()
+            continue
+        m = _THIS_BIND_RE.match(line)
+        if m:
+            saw_this = True
+            res_name = m.group(1)
+            res_obj = resources_cf.get(res_name.casefold())
+            non_runtime_conds: list[str] = []
+            for cond in tracker.conditions:
+                if not _is_pure_runtime_guard(cond, switch_vars_cf):
+                    non_runtime_conds.append(cond)
+            bindings.append((tuple(non_runtime_conds), res_name, res_obj))
+            continue
+        if re.match(r'^checktextureoverride\s*=', line, re.I):
+            continue
+        malformed = True
+
+    if not saw_this:
+        return None, [], False
+    if tracker.frames:
+        malformed = True
+    return digest, bindings, malformed
+
+
+def extract_conditional_texture_overrides(
+    sections: list[Any],
+    resources: dict[str, Any],
+    key_swaps: dict[str, Any] | None = None,
+    dynamic_variables: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Extract switch-conditioned ``[TextureOverride_*]`` hash replacements."""
+    resources_cf = {
+        name.casefold(): (name, res) for name, res in (resources or {}).items()
+    }
+    switch_vars_cf = {k.casefold() for k in (key_swaps or {})}
+    dyn_cf = {k.casefold() for k in (dynamic_variables or set())}
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, tuple[str, ...], str]] = set()
+
+    for section in sections:
+        digest, bindings, _malformed = _parse_texture_override_bindings(
+            section,
+            {k: v[1] for k, v in resources_cf.items()},
+            switch_vars_cf,
+        )
+        if not digest or not bindings:
+            continue
+        for cond_tuple, raw_res_name, res_obj in bindings:
+            if not cond_tuple or res_obj is None or not res_obj.normalized_filename:
+                continue
+            cond_vars = [
+                v.casefold()
+                for c in cond_tuple
+                for v in re.findall(r'\$[\\\w]+', c)
+            ]
+            if not cond_vars:
+                continue
+            if switch_vars_cf and not any(
+                v in switch_vars_cf
+                or ('\\' in v and ('$' + v.rsplit('\\', 1)[-1]) in switch_vars_cf)
+                for v in cond_vars
+            ):
+                if all(v in dyn_cf for v in cond_vars):
+                    continue
+            canon_res_name = resources_cf[raw_res_name.casefold()][0]
+            key = (digest, cond_tuple, canon_res_name)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                'hash': digest,
+                'section': section.name,
+                'conditions': cond_tuple,
+                'resource': canon_res_name,
+                'path': res_obj.normalized_filename,
+            })
+    return out
+
+
+def resolve_texture_sections(
+    parsed: Any, package: Path
+) -> tuple[dict[str, str], list[str]]:
+    """Resolve static primary-INI replacements against streamed official textures."""
+    resources_cf = {
+        name.casefold(): resource for name, resource in parsed.resources.items()
+    }
+    key_swaps = getattr(parsed, 'key_swaps', None) or {}
+    switch_vars_cf = {k.casefold() for k in key_swaps}
+    targets: dict[str, set[str | None]] = {}
+    warnings: list[str] = []
+    mod_root_raw = getattr(parsed, 'root', None)
+    mod_root = Path(mod_root_raw) if mod_root_raw is not None else None
+    scan_sections = getattr(parsed, 'all_sections', None) or parsed.sections
+    for section in scan_sections:
+        digest, bindings, malformed = _parse_texture_override_bindings(
+            section, resources_cf, switch_vars_cf
+        )
+        if not digest:
+            continue
+        if len(bindings) != 1 or malformed:
+            targets.setdefault(digest, set()).add(None)
+            continue
+        cond_tuple, _res_name, resource = bindings[0]
+        if cond_tuple or not resource or not resource.normalized_filename:
+            targets.setdefault(digest, set()).add(None)
+        elif mod_root is not None and is_unmodified_texture_dump(
+            mod_root / resource.normalized_filename, digest
+        ):
+            # Bit-for-bit unmodified vanilla dump (no-op at runtime; skipping
+            # avoids packing redundant files or downgrading high-res official
+            # mip-0 textures to low-quality mip-1/2 dumps).
+            continue
+        else:
+            targets.setdefault(digest, set()).add(resource.normalized_filename)
+
+    sections: dict[str, str] = {}
+    if not targets:
+        return sections, warnings
+    root = package / 'source'
+    manifest = root / 'manifest.json'
+    if not manifest.is_file():
+        return {}, ['TextureOverride hashes require source/manifest.json']
+    official_hashes = _load_or_compute_official_texture_hashes(package)
+    matched: set[str] = set()
+    for digest, author_section in official_hashes.items():
+        if digest not in targets:
+            continue
+        matched.add(digest)
+        candidates = targets[digest]
+        if len(candidates) == 1 and None not in candidates:
+            only = next(iter(candidates))
+            if only is not None:
+                sections[author_section] = only
+    for digest, candidates in sorted(targets.items()):
+        if None in candidates or len(candidates) != 1:
+            warnings.append(
+                f'TextureOverride {digest}: conditional or conflicting replacements'
+            )
+        elif digest not in matched:
+            warnings.append(
+                f'TextureOverride {digest}: no verified official texture'
+            )
+    return sections, warnings
 
 
 _BINDING_RE = re.compile(r'this\s*=\s*(?:ref\s+)?(resource\w+)')
@@ -100,7 +629,7 @@ def _classify_override(section, resources):
     return ('variant', variable, choices, else_resource)
 
 
-def resolve_texture_sections(parsed, package: Path):
+def resolve_texture_variants(parsed, package: Path):
     """Resolve primary-INI texture overrides against streamed official textures.
 
     Returns ``(sections, variants, warnings)``: ``sections`` maps an official

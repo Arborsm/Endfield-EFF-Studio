@@ -1,4 +1,4 @@
-﻿"""High-level in-process Endfield asset exporter built on pythonnet.
+"""High-level in-process Endfield asset exporter built on pythonnet.
 
 Replaces the PowerShell reflection scripts (export_npc_assets.ps1,
 export_facility_assets.ps1) and the AnimeStudio.CLI subprocess boundary.
@@ -7,44 +7,49 @@ typetree decoding, EFFMESH/EFFMAT payload writing and prefab package export.
 """
 from __future__ import annotations
 
-import threading
+import json
 from pathlib import Path
+import threading
+from typing import Any
 
-from studio.core.animestudio_runtime import animestudio_runtime, AnimeStudioRuntime
+from studio.core.animestudio_runtime import AnimeStudioRuntime, animestudio_runtime
 
 _STATIC = None
-_EXPORTER_CACHE: dict[str, 'EndfieldExporter'] = {}
+_EXPORTER_CACHE: dict[str, EndfieldExporter] = {}
 _EXPORTER_LOCK = threading.RLock()
 
 
-def _to_python(value, depth: int = 0):
-    """Convert TypeTreeHelper OrderedDictionary trees into plain python data."""
+def to_python(value: Any, depth: int = 0) -> Any:
+    """Convert TypeTreeHelper OrderedDictionary trees into plain Python data."""
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     if depth > 24:
         return None
     if hasattr(value, 'Keys'):
-        return {str(key): _to_python(value[key], depth + 1) for key in value.Keys}
+        return {str(key): to_python(value[key], depth + 1) for key in value.Keys}
     type_name = type(value).__name__
     if type_name in ('Byte[]',):
         return bytes(value)
     try:
-        return [_to_python(item, depth + 1) for item in value]
+        return [to_python(item, depth + 1) for item in value]
     except TypeError:
         return str(value)
+
+
+_to_python = to_python
 
 
 class EndfieldExporter:
     """Process-local facade over AnimeStudio's .NET export machinery."""
 
-    def __init__(self, tool_dir: Path, game_dir: Path, workspace: Path):
+    def __init__(self, tool_dir: Path, game_dir: Path, workspace: Path) -> None:
         self.tool_dir = Path(tool_dir)
         self.game_dir = Path(game_dir)
         self.workspace = Path(workspace)
+        self._lock = threading.RLock()
         self.runtime: AnimeStudioRuntime = animestudio_runtime(self.tool_dir)
         self.archive = self.runtime.open_vfs(self.game_dir)
         gui = self.runtime.gui_assembly
-        flags = self.runtime.System.Reflection.BindingFlags if hasattr(self.runtime, 'System') else None
         from System.Reflection import BindingFlags
         static = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public
         self._writer_type = gui.GetType('AnimeStudio.GUI.EiemPackageWriter', True)
@@ -53,16 +58,31 @@ class EndfieldExporter:
         self._prefab_command = gui.GetType('AnimeStudio.GUI.EndfieldPrefabPackageCommand', True)
         self._export_one = self._prefab_command.GetMethod('ExportOne', static)
 
+    def archive_keys(self, prefix: str = '', suffix: str = '') -> list[str]:
+        with self._lock:
+            out: list[str] = []
+            for raw_key in self.archive.Entries.Keys:
+                key = str(raw_key)
+                if prefix and not key.startswith(prefix):
+                    continue
+                if suffix and not key.endswith(suffix):
+                    continue
+                out.append(key)
+            return out
+
     def read_vfs(self, vfs_path: str) -> bytes:
-        return bytes(self.archive.ReadPayload(vfs_path))
+        with self._lock:
+            return bytes(self.archive.ReadPayload(vfs_path))
 
     def extract_bundle(self, bundle: str) -> str:
-        return self.archive.ExtractToCache(bundle, str(self.workspace))
+        with self._lock:
+            return self.archive.ExtractToCache(bundle, str(self.workspace))
 
     def load_bundle(self, bundle: str):
-        manager = self.runtime.new_assets_manager()
-        self.runtime.load_files(manager, [self.extract_bundle(bundle)])
-        return manager
+        with self._lock:
+            manager = self.runtime.new_assets_manager()
+            self.runtime.load_files(manager, [self.extract_bundle(bundle)])
+            return manager
 
     @staticmethod
     def find_object(manager, path_id: int, kind: str | None = None):
@@ -72,7 +92,7 @@ class EndfieldExporter:
                     obj = assets.ObjectsDic[path_id]
                     if kind is None or type(obj).__name__ == kind:
                         return obj
-            except Exception:
+            except Exception:  # noqa: BLE001 - Broad catch: CLR dictionary lookup failure
                 continue
         return None
 
@@ -84,7 +104,7 @@ class EndfieldExporter:
                     obj = assets.ObjectsDic[path_id]
                     if type(obj).__name__ == kind:
                         out.append(obj)
-            except Exception:
+            except Exception:  # noqa: BLE001 - Broad catch: CLR dictionary lookup failure
                 continue
         return out
 
@@ -93,42 +113,58 @@ class EndfieldExporter:
         typed = obj.ToType()
         if typed is None:
             raise ValueError(f'no embedded typetree for {obj.m_Name}')
-        return _to_python(typed)
+        return to_python(typed)
 
-    def export_mesh_payload(self, mesh_obj, source: str, bone_paths: list[str], output: Path) -> None:
+    def export_mesh_payload(
+        self,
+        mesh_obj,
+        source: str,
+        bone_paths: list[str],
+        output: Path,
+    ) -> None:
         from System import Array, String
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
-        self._write_mesh.Invoke(None, [str(output), mesh_obj, source, Array[String](list(bone_paths))])
+        with self._lock:
+            self._write_mesh.Invoke(
+                None,
+                [str(output), mesh_obj, source, Array[String](list(bone_paths))],
+            )
 
     def export_texture_png(self, texture_obj, output: Path) -> None:
-        from System.IO import File, FileMode
+        from System.IO import File
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
-        stream = File.Create(str(output))
-        try:
-            self._write_texture.Invoke(None, [texture_obj, stream])
-        finally:
-            stream.Dispose()
+        with self._lock:
+            stream = File.Create(str(output))
+            try:
+                self._write_texture.Invoke(None, [texture_obj, stream])
+            finally:
+                stream.Dispose()
 
     def export_prefab_package(self, prefab_path: str, package_dir: Path) -> None:
-        self._export_one.Invoke(None, [self.archive, str(self.workspace), prefab_path, str(package_dir), None, None])
+        with self._lock:
+            self._export_one.Invoke(
+                None,
+                [self.archive, str(self.workspace), prefab_path, str(package_dir), None, None],
+            )
 
     def serialize_object_json(self, obj) -> str:
         # Replicates CLI ExportJSONFile: JsonConvert.SerializeObject(item.Asset).
-        import clr
-        bin_dir = Path(self.tool_dir) / 'bin'
-        if not (bin_dir / 'Newtonsoft.Json.dll').is_file():
-            bin_dir = Path(self.tool_dir)
-        try:
-            clr.AddReference(str(bin_dir / 'Newtonsoft.Json.dll'))
-        except Exception:
-            pass
-        from Newtonsoft.Json import JsonConvert, JsonSerializerSettings, Formatting
-        from Newtonsoft.Json.Converters import StringEnumConverter
-        settings = JsonSerializerSettings()
-        settings.Converters.Add(StringEnumConverter())
-        return JsonConvert.SerializeObject(obj, Formatting.Indented, settings)
+        with self._lock:
+            import clr
+            bin_dir = Path(self.tool_dir) / 'bin'
+            if not (bin_dir / 'Newtonsoft.Json.dll').is_file():
+                bin_dir = Path(self.tool_dir)
+            try:
+                clr.AddReference(str(bin_dir / 'Newtonsoft.Json.dll'))
+            except Exception:  # noqa: BLE001 - Broad catch: CLR assembly already loaded or optional
+                pass
+            from Newtonsoft.Json import Formatting, JsonConvert, JsonSerializerSettings
+            from Newtonsoft.Json.Converters import StringEnumConverter
+            settings = JsonSerializerSettings()
+            settings.Converters.Add(StringEnumConverter())
+            return JsonConvert.SerializeObject(obj, Formatting.Indented, settings)
 
 
 def extract_entries(exporter: EndfieldExporter, entries: list[dict], destination: Path) -> None:
@@ -141,8 +177,6 @@ def extract_entries(exporter: EndfieldExporter, entries: list[dict], destination
       Mesh          {pathId, source, bundle, output, boneMap[{hash,path}]}
       Texture2D     {pathId, source, bundle, output}
     """
-    import json as _json
-
     destination = Path(destination)
     for entry in entries:
         if entry.get('kind') != 'VfsFile':
@@ -164,7 +198,11 @@ def extract_entries(exporter: EndfieldExporter, entries: list[dict], destination
             binary = [item for item in group if item['kind'] not in ('MonoBehaviour', 'Material')]
             for entry in serialized:
                 matches = []
-                path_id = int(str(entry['pathId'])) if entry.get('pathId') not in (None, '') else None
+                path_id = (
+                    int(str(entry['pathId']))
+                    if entry.get('pathId') not in (None, '')
+                    else None
+                )
                 for assets in manager.assetsFileList:
                     try:
                         if path_id is not None and assets.ObjectsDic.ContainsKey(path_id):
@@ -174,29 +212,42 @@ def extract_entries(exporter: EndfieldExporter, entries: list[dict], destination
                             continue
                         if path_id is None:
                             for obj in assets.Objects:
-                                if type(obj).__name__ == entry['kind'] and getattr(obj, 'm_Name', '') == entry['name']:
+                                if (
+                                    type(obj).__name__ == entry['kind']
+                                    and getattr(obj, 'm_Name', '') == entry['name']
+                                ):
                                     matches.append(obj)
-                    except Exception:
+                    except Exception:  # noqa: BLE001 - Broad catch: CLR asset iteration failure
                         continue
                 if len(matches) != 1:
-                    raise ValueError(f"Expected one serialized object for {entry['name']}, found {len(matches)}")
+                    raise ValueError(
+                        f"Expected one serialized object for {entry['name']}, found {len(matches)}"
+                    )
                 output = destination / entry['output']
                 output.parent.mkdir(parents=True, exist_ok=True)
                 if entry['kind'] == 'Material':
                     output.write_text(exporter.serialize_object_json(matches[0]), encoding='utf-8')
                 else:
                     data = exporter.object_to_dict(matches[0])
-                    output.write_text(_json.dumps(data, ensure_ascii=False), encoding='utf-8')
+                    output.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
             for entry in binary:
                 path_id = int(str(entry['pathId']))
                 objects = exporter.find_objects(manager, path_id, entry['kind'])
                 if len(objects) != 1:
-                    raise ValueError(f"Cannot uniquely resolve {entry['kind']} {path_id} in {bundle}")
+                    raise ValueError(
+                        f"Cannot uniquely resolve {entry['kind']} {path_id} in {bundle}"
+                    )
                 asset = objects[0]
                 output = destination / entry['output']
                 if entry['kind'] == 'Mesh':
-                    table = {str(int(row['hash']) & 0xFFFFFFFF): str(row['path']) for row in entry.get('boneMap') or []}
-                    bone_paths = [table.get(str(int(h) & 0xFFFFFFFF), '') for h in asset.m_BoneNameHashes]
+                    table = {
+                        str(int(row['hash']) & 0xFFFFFFFF): str(row['path'])
+                        for row in entry.get('boneMap') or []
+                    }
+                    bone_paths = [
+                        table.get(str(int(h) & 0xFFFFFFFF), '')
+                        for h in asset.m_BoneNameHashes
+                    ]
                     exporter.export_mesh_payload(asset, str(entry['source']), bone_paths, output)
                 elif entry['kind'] == 'Texture2D':
                     exporter.export_texture_png(asset, output)
@@ -205,8 +256,14 @@ def extract_entries(exporter: EndfieldExporter, entries: list[dict], destination
         finally:
             try:
                 manager.ClearLoadedAssets()
-            except Exception:
+            except Exception:  # noqa: BLE001 - Broad catch: CLR cleanup should not mask errors
                 pass
+
+
+def is_exporter_cached(tool_dir: Path, game_dir: Path, workspace: Path) -> bool:
+    key = f'{Path(tool_dir)}|{Path(game_dir)}|{Path(workspace)}'
+    with _EXPORTER_LOCK:
+        return key in _EXPORTER_CACHE
 
 
 def endfield_exporter(tool_dir: Path, game_dir: Path, workspace: Path) -> EndfieldExporter:

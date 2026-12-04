@@ -43,7 +43,7 @@ def system_language() -> str:
     candidates: list[str] = []
     try:
         candidates.append(locale.getlocale()[0] or '')
-    except Exception:
+    except (ValueError, TypeError, locale.Error):
         pass
     for key in ('LC_ALL', 'LC_MESSAGES', 'LANG'):
         if os.environ.get(key):
@@ -103,7 +103,7 @@ def load_catalog(language: str, namespace: str = _NAMESPACE, root: Path | None =
         payload = json.loads(path.read_text(encoding='utf-8-sig'))
         messages = payload.get('messages', payload) if isinstance(payload, dict) else {}
         catalog = {str(k): str(v) for k, v in messages.items()} if isinstance(messages, dict) else {}
-    except Exception:
+    except (OSError, ValueError, TypeError):
         catalog = {}
     if root is None:
         _catalogs[key] = catalog
@@ -170,5 +170,5 @@ def tr(message_key: str, namespace: str = _NAMESPACE, language: str | None = Non
         template = message_key
     try:
         return template.format(**params)
-    except Exception:
+    except (KeyError, IndexError, ValueError):
         return template

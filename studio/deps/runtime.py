@@ -1,21 +1,13 @@
 """EFF runtime framework installation logic."""
-from pathlib import Path
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+from __future__ import annotations
 
-from studio.paths import app_root
+import json
+from pathlib import Path
+import shutil
+import time
+
 from studio.deps.progress import emit_progress
 from studio.i18n import tr
-from studio.deps.constants import (
-    ANIMESTUDIO_SHA256,
-    ANIMESTUDIO_URL,
-    ANIMESTUDIO_VERSION,
-    BLENDER_SHA256,
-    BLENDER_URL,
-    BLENDER_VERSION,
-    EFF_ADDON_SHA256,
-    EFF_ADDON_URL,
-    EFF_ADDON_VERSION,
-)
 
 
 class RuntimeMixin:
@@ -71,6 +63,14 @@ class RuntimeMixin:
                 except PermissionError as exc:
                     raise RuntimeError(tr('deps.errors.write_file_busy', path=rel.as_posix())) from exc
 
+            # If EFF was previously toggled off via eff.dll.disabled, clean it up so fresh deploy doesn't leave duplicates
+            disabled_dll = plugin_dir / 'eff.dll.disabled'
+            if disabled_dll.is_file():
+                try:
+                    disabled_dll.unlink()
+                except OSError:
+                    pass
+
             ver_meta = plugin_dir / '.eff-runtime-version.json'
             ver_meta.write_text(json.dumps({
                 'tag': tag,
@@ -89,7 +89,7 @@ class RuntimeMixin:
         plugin_dir = game_dir / 'plugin'
         emit_progress(stage='eff_runtime', name=tr('deps.progress.uninstalling_eff_runtime'), percent=50)
         removed = False
-        for rel in ('plugin/eff.dll', 'plugin/package-protocol.json', 'plugin/.eff-runtime-version.json'):
+        for rel in ('plugin/eff.dll', 'plugin/eff.dll.disabled', 'plugin/package-protocol.json', 'plugin/.eff-runtime-version.json'):
             p = game_dir / rel
             if p.is_file():
                 try:

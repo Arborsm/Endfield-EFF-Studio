@@ -1,20 +1,21 @@
+"""Unit tests for EFMI switch condition translation and default visibility."""
 import unittest
 
 import _bootstrap  # noqa: F401
-from studio.pipeline.blender.export.conditions import (
-    FALSE,
-    combine_conditions,
-    condition_alternatives,
-    split_top_level,
-    strip_outer_parens,
-)
-from studio.pipeline.efmi.visibility import (
-    collect_dynamic_variables,
-    default_condition_visible,
-)
-from studio.pipeline.efmi.model import ComponentDef, DrawRange, IniSection
+from studio.pipeline.blender.export.conditions import FALSE
+from studio.pipeline.blender.export.conditions import combine_conditions
+from studio.pipeline.blender.export.conditions import condition_alternatives
+from studio.pipeline.blender.export.conditions import split_top_level
+from studio.pipeline.blender.export.conditions import strip_outer_parens
 from studio.pipeline.efmi.command_parser import drop_shader_variant_draws
+from studio.pipeline.efmi.model import ComponentDef
+from studio.pipeline.efmi.model import DrawRange
+from studio.pipeline.efmi.model import IniSection
+from studio.pipeline.efmi.switch_state import pass_through_visible
+from studio.pipeline.efmi.switch_state import visible_at_defaults
 from studio.pipeline.efmi.toggles import collect_defaults_and_toggle_aliases
+from studio.pipeline.efmi.visibility import collect_dynamic_variables
+from studio.pipeline.efmi.visibility import default_condition_visible
 
 
 JK_DOMAINS = {'$shoe': [1, 0, 2], '$UP': [0, 1], '$skirt': [0, 1], '$color': [1, 0]}
@@ -54,10 +55,18 @@ class ConditionTranslationTests(unittest.TestCase):
                          [[('$shoe', 0)], [('$shoe', 2)]])
         self.assertEqual(translate('$shoe != 1'), [[('$shoe', 0)], [('$shoe', 2)]])
 
-    def test_overlapping_disjunction_is_left_visible_rather_than_duplicated(self):
-        # `($a == 1) || ($b == 1)` cannot be split into mutually exclusive parts.
+    def test_overlapping_disjunction_is_partitioned_without_overlap(self):
+        # `($a == 1) || ($b == 1)` is partitioned into pairwise-disjoint DNF terms:
+        # `$shoe == 1` OR (`$shoe != 1 && $skirt == 1`).
         result = translate('($shoe == 1) || ($skirt == 1)')
-        self.assertIsNone(result)
+        self.assertEqual(
+            result,
+            [
+                [('$shoe', 1)],
+                [('$shoe', 0), ('$skirt', 1)],
+                [('$shoe', 2), ('$skirt', 1)],
+            ],
+        )
 
     def test_runtime_and_shader_guards_are_ignored(self):
         self.assertIsNone(translate('!(ps == 1718.1)'))
@@ -165,6 +174,20 @@ class DefaultVisibilityTests(unittest.TestCase):
         self.assertFalse(default_condition_visible(['(($shoe == 2))'], JK_DEFAULTS, JK_DYNAMIC))
         self.assertTrue(default_condition_visible(['($shoe == 0 || $shoe == 2)'], JK_DEFAULTS, JK_DYNAMIC))
 
+    def test_bare_variables_use_numeric_truthiness(self):
+        # A bare `if $flag` evaluates to the numeric default (int 0/1), not a
+        # bool; zero must still hide the draw and non-zero must keep it.
+        self.assertFalse(default_condition_visible(['$hb'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['$color'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['!$hb'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertFalse(default_condition_visible(['!$color'], JK_DEFAULTS, JK_DYNAMIC))
+
+    def test_bare_variables_inside_boolean_operators(self):
+        self.assertFalse(default_condition_visible(['($hb && $shoe == 0)'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertFalse(default_condition_visible(['($hb || $skirt)'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['($hb || $color)'], JK_DEFAULTS, JK_DYNAMIC))
+        self.assertTrue(default_condition_visible(['($color && $shoe == 0)'], JK_DEFAULTS, JK_DYNAMIC))
+
     def test_unknown_runtime_values_do_not_hide_parts(self):
         self.assertTrue(default_condition_visible(['($mod_enabled && $object_detected)'], JK_DEFAULTS, JK_DYNAMIC))
         self.assertTrue(default_condition_visible(['!(ps == 1718.1)'], JK_DEFAULTS, JK_DYNAMIC))
@@ -178,6 +201,57 @@ class DefaultVisibilityTests(unittest.TestCase):
         ]
         dynamic = collect_dynamic_variables(sections)
         self.assertEqual(dynamic, {'$hb'})
+
+
+class SwitchStateVisibilityTests(unittest.TestCase):
+    SWITCHES = {'$hb', '$shoe', '$skirt', '$color'}
+
+    def test_bare_switch_default_zero_hides_pass_through(self):
+        # Regression: bare `if $mask` returns int 0 at default, which is not
+        # the `False` singleton — the pass-through must still count as hidden.
+        self.assertFalse(visible_at_defaults(['$hb'], JK_DEFAULTS, self.SWITCHES))
+        self.assertFalse(pass_through_visible([['$hb']], JK_DEFAULTS, self.SWITCHES))
+
+    def test_bare_switch_default_nonzero_stays_visible(self):
+        self.assertTrue(visible_at_defaults(['$color'], JK_DEFAULTS, self.SWITCHES))
+        self.assertTrue(pass_through_visible([['$color']], JK_DEFAULTS, self.SWITCHES))
+
+    def test_compound_switch_conditions(self):
+        self.assertFalse(visible_at_defaults(['$hb && $shoe == 0'], JK_DEFAULTS, self.SWITCHES))
+        self.assertTrue(visible_at_defaults(['$color && $shoe == 0'], JK_DEFAULTS, self.SWITCHES))
+        self.assertFalse(pass_through_visible([['$hb || $skirt']], JK_DEFAULTS, self.SWITCHES))
+
+    def test_unconditional_pass_through_stays_visible(self):
+        self.assertTrue(pass_through_visible([['$hb'], []], JK_DEFAULTS, self.SWITCHES))
+
+    def test_switch_state_reexport_and_blender_import_safety(self):
+        import importlib
+
+        from studio.pipeline.efmi import switch_state, switch_states
+
+        for attr in (
+            'condition_variables',
+            'intersect_switch_conditions',
+            'pass_through_visible',
+            'switch_states',
+            'visible_at_defaults',
+        ):
+            self.assertIs(getattr(switch_state, attr), getattr(switch_states, attr))
+
+        for mod_name in (
+            'studio.pipeline.blender.bone_slots',
+            'studio.pipeline.blender.official_attach',
+            'studio.pipeline.blender.bone_names',
+            'studio.pipeline.blender.cloth_weights',
+            'studio.pipeline.blender.physics',
+            'studio.pipeline.blender.prepare_shared_tools',
+            'studio.pipeline.blender.audits.exported_bone_sources',
+            'studio.pipeline.blender.audits.import_geometry',
+            'studio.pipeline.blender.audits.verify_import',
+            'studio.pipeline.blender.export.entry',
+        ):
+            mod = importlib.import_module(mod_name)
+            self.assertTrue(callable(getattr(mod, 'main', None)), mod_name)
 
 
 if __name__ == '__main__':

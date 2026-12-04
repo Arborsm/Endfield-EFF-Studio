@@ -1,3 +1,4 @@
+"""Unit tests for untinted and TTL diffuse texture baking."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest

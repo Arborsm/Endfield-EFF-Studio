@@ -1,3 +1,4 @@
+"""Unit tests for uncompressed RGBA8 linear and sRGB DDS encoding."""
 from io import BytesIO
 import struct
 import unittest

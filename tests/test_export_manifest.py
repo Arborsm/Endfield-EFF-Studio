@@ -1,3 +1,4 @@
+"""Unit tests for EFF export manifest writing and staleness checks."""
 import tempfile
 import unittest
 from pathlib import Path

@@ -1,11 +1,13 @@
-"""Multi-module update checker for Endfield EFF Studio.
+"""Multi-module update checker for Endfield Studio.
 
 Checks GitHub Releases for:
-  1. Endfield EFF Studio itself (Eleanor-Mint/Endfield-EFF-Studio)
+  1. Endfield Studio itself (Arborsm/Endfield-Studio)
   2. EFF Runtime framework (ssice-a/EFF)
   3. EFF_Blender addon (ssice-a/EFF-blender)
   4. AnimeStudio (ssice-a/AnimeStudio)
   5. Bundled EFF Mod Switcher DLL (local SHA-256 comparison against installed plugin)
+  6. BEM-Tools & Better Endfield Next runtime (Dr-hydra/Better-Endfield)
+  7. XXMI Launcher (SpectrumQT/XXMI-Launcher)
 
 Uses concurrent requests with short timeouts and a disk cache so network issues
 never block the UI or exhaust GitHub unauthenticated rate limits.
@@ -48,7 +50,7 @@ def _fetch_latest_github_release(repo: str, timeout: float = 10.0) -> dict[str, 
     req = urllib.request.Request(
         url,
         headers={
-            'User-Agent': f'Endfield-EFF-Studio/{APP_VERSION}',
+            'User-Agent': f'Endfield-Studio/{APP_VERSION}',
             'Accept': 'application/vnd.github+json',
         },
     )
@@ -73,7 +75,7 @@ def _github_json(url: str, timeout: float = 10.0) -> dict[str, Any]:
     req = urllib.request.Request(
         url,
         headers={
-            'User-Agent': f'Endfield-EFF-Studio/{APP_VERSION}',
+            'User-Agent': f'Endfield-Studio/{APP_VERSION}',
             'Accept': 'application/vnd.github+json',
         },
     )
@@ -113,7 +115,7 @@ def _compare_revisions(repo: str, base: str, head: str, timeout: float = 8.0) ->
     try:
         data = _github_json(f'https://api.github.com/repos/{repo}/compare/{base}...{head}', timeout)
         return str(data.get('status') or '')
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError):
         return ''
 
 
@@ -121,7 +123,7 @@ def _load_cache(cache_path: Path) -> dict[str, Any]:
     try:
         if cache_path.is_file():
             return json.loads(cache_path.read_text(encoding='utf-8-sig'))
-    except Exception:
+    except (OSError, ValueError, TypeError):
         pass
     return {}
 
@@ -130,7 +132,7 @@ def _save_cache(cache_path: Path, data: dict[str, Any]) -> None:
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    except Exception:
+    except (OSError, TypeError, ValueError):
         pass
 
 
@@ -150,6 +152,8 @@ def check_all_updates(
         'eff_runtime': 'ssice-a/EFF',
         'eff_addon': 'ssice-a/EFF-blender',
         'animestudio': 'ssice-a/AnimeStudio',
+        'bem_tools': 'Dr-hydra/Better-Endfield',
+        'xxmi_launcher': 'SpectrumQT/XXMI-Launcher',
     }
 
     remote_results: dict[str, dict[str, Any]] = {}
@@ -171,7 +175,7 @@ def check_all_updates(
             for fut, key in futs.items():
                 try:
                     remote_results[key] = fut.result()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - Broad catch: isolate per-repo ThreadPoolExecutor worker failure
                     old = (cached.get('repos') or {}).get(key)
                     if old and old.get('ok'):
                         remote_results[key] = dict(old, stale=True, error=str(exc))
@@ -317,6 +321,87 @@ def check_all_updates(
         'published_at': as_rem.get('published_at') or '',
         'status_text': tr('updates.status.upstream_update_available', version=as_tag) if as_has else (tr('updates.status.latest_short') if as_rem.get('ok') else tr('updates.status.network_failed')),
         'error': as_rem.get('error') or '',
+    })
+
+    # 6. BEM-Tools (Better Endfield Next)
+    bt_info = env.get('bem_tools') or {}
+    bt_local = str(bt_info.get('version') or '')
+    bt_installed = bool(bt_info.get('installed'))
+    bt_rem = remote_results.get('bem_tools') or {}
+    bt_tag = bt_rem.get('tag') or ''
+    bt_has = bool(bt_installed and bt_local and bt_rem.get('ok') and is_newer_version(bt_local, bt_tag))
+    modules.append({
+        'key': 'bem_tools',
+        'name': 'BEM-Tools (Better Endfield)',
+        'local_version': f'v{bt_local.lstrip("v")}' if bt_local else tr('updates.status.not_installed'),
+        'remote_version': bt_tag or '-',
+        'has_update': bt_has,
+        'can_in_app_update': True,
+        'action': 'install-bem-tools',
+        'url': bt_rem.get('url') or 'https://github.com/Dr-hydra/Better-Endfield/releases',
+        'notes': bt_rem.get('notes') or '',
+        'published_at': bt_rem.get('published_at') or '',
+        'status_text': tr('updates.status.upstream_update_available', version=bt_tag) if bt_has else (tr('updates.status.latest_short') if bt_rem.get('ok') else tr('updates.status.network_failed')),
+        'error': bt_rem.get('error') or '',
+    })
+
+    # 7. Better Endfield Next (BEM runtime app — shares Dr-hydra/Better-Endfield release)
+    be_info = env.get('be_runtime') or {}
+    be_local = str(be_info.get('version') or '')
+    be_installed = bool(be_info.get('installed'))
+    be_tag = bt_tag
+    be_has = bool(be_installed and be_local and bt_rem.get('ok') and is_newer_version(be_local, be_tag))
+    if not be_installed:
+        be_status = tr('updates.status.not_installed_latest', version=be_tag) if be_tag else tr('updates.status.not_installed')
+    elif be_has:
+        be_status = tr('updates.status.update_available', version=be_tag)
+    elif not be_local and be_tag:
+        be_status = tr('updates.status.installed_remote_latest', version=be_tag)
+    else:
+        be_status = tr('updates.status.latest') if bt_rem.get('ok') else tr('updates.status.network_failed')
+    modules.append({
+        'key': 'be_runtime',
+        'name': 'Better Endfield Next (BEM)',
+        'local_version': be_local or (tr('updates.status.installed') if be_installed else tr('updates.status.not_installed')),
+        'remote_version': be_tag or '-',
+        'has_update': be_has,
+        'can_in_app_update': True,
+        'action': 'install-be-runtime',
+        'url': bt_rem.get('url') or 'https://github.com/Dr-hydra/Better-Endfield/releases',
+        'notes': bt_rem.get('notes') or '',
+        'published_at': bt_rem.get('published_at') or '',
+        'status_text': be_status,
+        'error': bt_rem.get('error') or '',
+    })
+
+    # 8. XXMI Launcher (EFMI)
+    xx_info = env.get('xxmi_launcher') or {}
+    xx_local = str(xx_info.get('version') or '')
+    xx_installed = bool(xx_info.get('installed'))
+    xx_rem = remote_results.get('xxmi_launcher') or {}
+    xx_tag = xx_rem.get('tag') or ''
+    xx_has = bool(xx_installed and xx_local and xx_rem.get('ok') and is_newer_version(xx_local, xx_tag))
+    if not xx_installed:
+        xx_status = tr('updates.status.not_installed_latest', version=xx_tag) if xx_tag else tr('updates.status.not_installed')
+    elif xx_has:
+        xx_status = tr('updates.status.update_available', version=xx_tag)
+    elif not xx_local and xx_tag:
+        xx_status = tr('updates.status.installed_remote_latest', version=xx_tag)
+    else:
+        xx_status = tr('updates.status.latest') if xx_rem.get('ok') else tr('updates.status.network_failed')
+    modules.append({
+        'key': 'xxmi_launcher',
+        'name': 'XXMI Launcher (EFMI)',
+        'local_version': xx_local or (tr('updates.status.installed') if xx_installed else tr('updates.status.not_installed')),
+        'remote_version': xx_tag or '-',
+        'has_update': xx_has,
+        'can_in_app_update': True,
+        'action': 'install-xxmi',
+        'url': xx_rem.get('url') or 'https://github.com/SpectrumQT/XXMI-Launcher/releases',
+        'notes': xx_rem.get('notes') or '',
+        'published_at': xx_rem.get('published_at') or '',
+        'status_text': xx_status,
+        'error': xx_rem.get('error') or '',
     })
 
     updates = [m for m in modules if m['has_update']]

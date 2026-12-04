@@ -26,6 +26,7 @@ import argparse
 import concurrent.futures as cf
 import json
 import re
+import struct
 import sys
 import time
 from pathlib import Path
@@ -33,11 +34,11 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from studio.paths import data_root as _data_root  # noqa: E402
 DATA = _data_root()
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 MOD_LIBRARY = Path('E:/Games/GRYPHLINK/games/Arknights Endfield/plugin/mod_library')
 GAME_MODS = Path('E:/Games/GRYPHLINK/games/Arknights Endfield/plugin/mods')
@@ -152,7 +153,7 @@ def eval_visible_expr(expr: str, variables: dict[str, int]) -> bool | None:
 
     try:
         result = parse_or()
-    except Exception:
+    except (IndexError, ValueError, TypeError):
         return None
     if unknown[0]:
         return None
@@ -168,7 +169,7 @@ def load_efmi_side(mod_dir: Path, eff_source: Path | None, eiem):
     pipeline's own slot map: match each component's primary match_index_count to
     official meshes (exact count, lowest LOD tier first) and use that palette."""
     import studio.pipeline.efmi.parser as emr
-    from studio.pipeline.efmi.buffers import load_mesh_buffers, decode_indices
+    from studio.pipeline.efmi.buffers import load_mesh_buffers
 
     parsed = emr.parse_mod(mod_dir)
 
@@ -179,7 +180,7 @@ def load_efmi_side(mod_dir: Path, eff_source: Path | None, eiem):
             lm = lod_token.search(p.stem)
             try:
                 m = eiem.read_mesh(p)
-            except Exception:
+            except (OSError, ValueError, KeyError, struct.error):
                 continue
             official.append({
                 'file': p.name, 'lod': int(lm.group(1)) if lm else 0,
@@ -239,7 +240,7 @@ def load_efmi_side(mod_dir: Path, eff_source: Path | None, eiem):
             if key not in cache:
                 try:
                     cache[key] = load_mesh_buffers(mod_dir, parsed, resource_names)
-                except Exception as exc:
+                except (OSError, ValueError, KeyError, struct.error) as exc:
                     warnings.append(f'C{cid}: buffer decode failed: {exc}')
                     cache[key] = None
             buffers = cache[key]
@@ -250,7 +251,7 @@ def load_efmi_side(mod_dir: Path, eff_source: Path | None, eiem):
                 pos = buffers['positions']
                 weights = buffers['weights']
                 blend = buffers['blend_indices']
-            except Exception:
+            except (KeyError, TypeError):
                 continue
             first, count = int(draw.first), int(draw.count)
             if first + count > len(ib):
@@ -343,7 +344,7 @@ def load_export_side(pkg_dir: Path, eiem):
             continue
         try:
             m = eiem.read_format3_mesh_resource(mp)
-        except Exception as exc:
+        except (OSError, ValueError, KeyError, struct.error) as exc:
             meshes.append({'part': part['part'], 'error': str(exc)})
             continue
         vtx = np.asarray(m['vertices'][: m['vertex_count'] * 3], dtype=np.float32).reshape((-1, 3))
@@ -655,7 +656,8 @@ def check_mirror_sanity(export, max_pairs=4000):
     worst = []
     for mesh in export['meshes']:
         pos = mesh.get('positions')
-        if pos is None or len(pos) < 100:
+        dom_leaf = mesh.get('dom_leaf') or []
+        if pos is None or len(pos) < 100 or len(dom_leaf) < len(pos):
             continue
         idx_by_key = {}
         qx = np.round(pos[:, 0] * 10000.0).astype(np.int64)
@@ -705,7 +707,7 @@ def check_unresolved_bones(export, eff_source: Path | None, eiem):
     for p in (eff_source / 'meshes').glob('*_lod0*.mesh'):
         try:
             m = eiem.read_mesh(p)
-        except Exception:
+        except (OSError, ValueError, KeyError, struct.error):
             continue
         for bp in (m.get('bone_paths') or []):
             official_bones.add(bp.rsplit('/', 1)[-1])
@@ -736,7 +738,7 @@ def analyze_one(pkg_dir: Path, mod_dir: Path | None, eff_source: Path | None, ei
     if mod_dir and mod_dir.is_dir():
         try:
             efmi = load_efmi_side(mod_dir, eff_source, eiem)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Broad catch: report EFMI parse failure without aborting package checks
             report['errors'].append(f'efmi parse failed: {exc}')
     else:
         report['errors'].append('no efmi source resolved; source-dependent checks skipped')
@@ -827,7 +829,7 @@ def resolve_mod_source(pkg_name: str) -> tuple[Path | None, str]:
         spec.loader.exec_module(mod)
     except SystemExit:
         pass
-    except Exception:
+    except Exception:  # noqa: BLE001 - Broad catch: optional batch reconvert script import boundary
         return None, 'reconvert import failed'
     dl_index = {}
     if mod.DOWNLOADS.is_dir():

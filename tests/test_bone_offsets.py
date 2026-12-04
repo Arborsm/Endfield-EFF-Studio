@@ -1,3 +1,4 @@
+"""Unit tests for cross-IB and per-component draw bone-offset resolution."""
 import unittest
 from types import SimpleNamespace
 

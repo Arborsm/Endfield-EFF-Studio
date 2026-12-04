@@ -1,3 +1,4 @@
+"""Unit tests for shader input stream resource binding resolution."""
 import tempfile
 import unittest
 from pathlib import Path

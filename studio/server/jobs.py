@@ -170,6 +170,7 @@ class JobManager:
                 # cancel() arrived between start() and Popen(): stop it now.
                 kill_process_tree(proc)
             assert proc.stdout is not None
+            last_progress_log_key = None
             for raw in proc.stdout:
                 line = raw.rstrip('\n')
                 progress = parse_progress_line(line)
@@ -179,6 +180,16 @@ class JobManager:
                     payload = {'jobId': job.id}
                     payload.update(progress)
                     self._notify('job.progress', payload)
+                    try:
+                        percent = int(progress.get('percent') or 0)
+                    except (TypeError, ValueError):
+                        percent = 0
+                    stage = str(progress.get('stage') or '')
+                    name = str(progress.get('name') or stage or 'progress')
+                    progress_log_key = (stage, name, percent // 10)
+                    if progress_log_key != last_progress_log_key:
+                        push_line(f'[progress] {percent}% {name}')
+                        last_progress_log_key = progress_log_key
                     continue
                 artifact = parse_artifact_line(line)
                 if artifact is not None:
@@ -192,7 +203,7 @@ class JobManager:
             if code != 0 and not job.cancel_requested:
                 tail = job.log_ring[-5:] if job.log_ring else []
                 job.error = f'exit code {code}' + ((': ' + tail[-1][:200]) if tail else '')
-        except Exception as exc:  # noqa: BLE001 - job isolation boundary
+        except Exception as exc:  # noqa: BLE001 - Broad catch: job worker isolation boundary
             job.exit_code = -1 if job.cancel_requested else 1
             job.status = 'cancelled' if job.cancel_requested else 'error'
             job.error = str(exc)

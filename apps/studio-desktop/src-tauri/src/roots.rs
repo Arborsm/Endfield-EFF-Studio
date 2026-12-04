@@ -15,6 +15,12 @@ pub struct RootRegistry {
     roots: RwLock<HashMap<String, PathBuf>>,
 }
 
+impl Default for RootRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RootRegistry {
     pub fn new() -> Self {
         Self {

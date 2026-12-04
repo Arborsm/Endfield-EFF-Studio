@@ -1,8 +1,8 @@
 {
     "$schema": "https://schema.tauri.app/config/2",
-    "productName": "Endfield-EFF-Studio",
-    "version": "1.0.11-LinuxV1",
-    "identifier": "com.endfield.eff-studio",
+    "productName": "Endfield-Studio",
+    "version": "1.1.2",
+    "identifier": "com.endfield.studio",
     "build": {
         "frontendDist": "../dist",
         "devUrl": "http://localhost:3100",
@@ -12,7 +12,7 @@
     "app": {
         "windows": [
             {
-                "title": "Endfield EFF Studio",
+                "title": "Endfield Studio",
                 "width": 1360,
                 "height": 860,
                 "minWidth": 980,
@@ -30,11 +30,6 @@
     "bundle": {
         "active": true,
         "targets": "all",
-        "icon": [
-            "icons/32x32.png",
-            "icons/128x128.png",
-            "icons/128x128@2x.png",
-            "icons/icon.ico"
-        ]
+        "icon": ["icons/icon.ico"]
     }
 }

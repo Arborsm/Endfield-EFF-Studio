@@ -1,30 +1,439 @@
-"""Command-list texture tracing and dispatch harvesting for EFMI parsing."""
+"""Command-list execution, texture slot state, cutouts, and variant harvesting."""
 from __future__ import annotations
 
-import re  # noqa: F401  (used by moved parser blocks)
+from dataclasses import dataclass
+from dataclasses import field
+from itertools import product
+import re
+from typing import Any
 
-from studio.pipeline.efmi.expressions import eval_default_expression  # noqa: F401  (used by moved parser blocks)
-from studio.pipeline.efmi.model import ComponentDef, DrawRange, IniSection
 from studio.pipeline.efmi.component_scan import resolve_section_name
+from studio.pipeline.efmi.expressions import eval_condition_default
+from studio.pipeline.efmi.expressions import eval_default_expression
+from studio.pipeline.efmi.model import ComponentDef
+from studio.pipeline.efmi.model import ConditionExpr
+from studio.pipeline.efmi.model import DrawRange
+from studio.pipeline.efmi.model import IniSection
+from studio.pipeline.efmi.visibility import default_condition_visible
+from studio.pipeline.efmi.visibility import is_runtime_scope_variable
 
+PS_SLOT_TO_KIND: dict[str, str] = {
+    'ps-t0': 'Diffuse',
+    'ps-t1': 'NormalMap',
+    'ps-t2': 'LightMap',
+    'ps-t3': 'LightMap',
+    'ps-t4': 'Mask',
+    'ps-t19': 'Emissive',
+    'ps-t20': 'Emissive',
+    'ps-t22': 'Emissive',
+}
 
-_COLOR_CONDITION_RE = re.compile(r'\$(\w*(?:color|makeup|style|variant)\w*)\s*==\s*(-?\d+)', re.IGNORECASE)
+_COLOR_CONDITION_RE = re.compile(
+    r'\$(\w*(?:color|makeup|style|variant)\w*)\s*==\s*(-?\d+)', re.IGNORECASE
+)
 _COLOR_CONDITION_NEGATED_RE = re.compile(
-    r'!\(\s*\$(\w*(?:color|makeup|style|variant)\w*)\s*==\s*(-?\d+)\s*\)', re.IGNORECASE)
+    r'!\(\s*\$(\w*(?:color|makeup|style|variant)\w*)\s*==\s*(-?\d+)\s*\)',
+    re.IGNORECASE,
+)
+_REF_KW = r'(?:(?:ref|res|reference)\s+)?'
+_ATOM_EQ_RE = re.compile(r'^\(?\s*(\$[\\\w]+)\s*==\s*(-?\d+)\s*\)?$')
+_VAR_ASSIGN_RE = re.compile(r'^(?:local\s+)?\$(\w+)\s*=\s*(-?\d+)\s*$', re.IGNORECASE)
+_VAR_TOKEN_RE = re.compile(r'\$(\w+)')
+_CUTOUT_SLOTS = frozenset({'ps-t61', 'ps-t116'})
+
+_POOL_COPY_RE = re.compile(
+    r'^(Pool\w+)\s*\[[^\]]*\]\s*=\s*copy\s+(Resource[^\s,;]+)', re.IGNORECASE
+)
+_SMALL_INT_ASSIGN_RE = re.compile(r'^\$[A-Za-z0-9_]+\s*=\s*(\d+)\s*$')
 
 
-def color_condition(condition: str, defaults: dict[str, int]) -> tuple[str, int] | None:
-    """Return ``($variable, value)`` for a colour-variant condition.
+def scan_pool_copy_initializers(sections, components) -> tuple[dict, dict]:
+    """Pre-scan ``PoolNNN[...] = copy ResourceX`` initializers.
 
-    Handles both the non-default branch (``$color == 0``) and the ``else`` branch
-    (``!($color == 0)``), which selects the default value. Recording both sides
-    is required to export a colour variant at all: the EFF exporter needs the
-    default texture (value 1) plus at least one alternative (value 0).
+    EFMI shape-key pipelines copy each component's rest vertex data into
+    RWBuffer pool elements and then bind ``vb0 = ref Pool008[$v021]`` at draw
+    time; the pool element itself has no CPU-side bytes, so the draw must fall
+    back to the copied source resource.  Initializer blocks set a
+    small-integer variable to the component id immediately before each copy
+    (e.g. ``$v004 = 3`` for component 3), which we track per section in line
+    order.  Returns ``(pool_copies, pool_first_copy)`` mapping
+    ``(pool, component_id) -> resource`` and ``pool -> first resource``.
     """
-    text = str(condition or '').strip()
-    while (text.startswith('(') and text.endswith(')')
-           and text.count('(') == text.count(')')):
-        text = text[1:-1].strip()
+    pool_copies: dict[tuple[str, int], str] = {}
+    pool_first_copy: dict[str, str] = {}
+    for init_sec in sections:
+        last_ints: list[int] = []
+        for raw in init_sec.lines:
+            line = raw.split(';', 1)[0].strip()
+            si = _SMALL_INT_ASSIGN_RE.match(line)
+            if si:
+                last_ints.append(int(si.group(1)))
+                if len(last_ints) > 4:
+                    last_ints.pop(0)
+                continue
+            pm = _POOL_COPY_RE.match(line)
+            if not pm:
+                continue
+            pool_name = pm.group(1).casefold()
+            copy_res = pm.group(2)
+            pool_first_copy.setdefault(pool_name, copy_res)
+            for hint in reversed(last_ints):
+                key = (pool_name, hint)
+                if key not in pool_copies and hint in components:
+                    pool_copies[key] = copy_res
+                    break
+    return pool_copies, pool_first_copy
+
+
+def make_pool_copy_resolver(sections, components):
+    """Build a ``resolve_pool_copy(pool_name, component_id)`` closure."""
+    pool_copies, pool_first_copy = scan_pool_copy_initializers(sections, components)
+
+    def resolve_pool_copy(pool_name: str, cid: int) -> str | None:
+        key = (pool_name.casefold(), cid)
+        if key in pool_copies:
+            return pool_copies[key]
+        return pool_first_copy.get(pool_name.casefold())
+
+    return resolve_pool_copy
+
+
+def _strip_parens(text: str) -> str:
+    """Strip balanced enclosing parentheses."""
+    s = str(text or '').strip()
+    while len(s) >= 2 and s[0] == '(' and s[-1] == ')':
+        depth = 0
+        wraps = True
+        for idx, ch in enumerate(s):
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0 and idx < len(s) - 1:
+                    wraps = False
+                    break
+        if wraps and depth == 0:
+            s = s[1:-1].strip()
+        else:
+            break
+    return s
+
+
+def _split_top_and(expr: str) -> list[str]:
+    """Split top-level ``&&`` conjunctions outside parentheses."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    idx = 0
+    while idx < len(expr):
+        ch = expr[idx]
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth = max(0, depth - 1)
+        elif depth == 0 and expr.startswith('&&', idx):
+            part = expr[start:idx].strip()
+            if part:
+                parts.append(part)
+            idx += 2
+            start = idx
+            continue
+        idx += 1
+    tail = expr[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _split_top_or(expr: str) -> list[str]:
+    """Split top-level ``||`` disjunctions outside parentheses."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    idx = 0
+    while idx < len(expr):
+        ch = expr[idx]
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth = max(0, depth - 1)
+        elif depth == 0 and expr.startswith('||', idx):
+            part = expr[start:idx].strip()
+            if part:
+                parts.append(part)
+            idx += 2
+            start = idx
+            continue
+        idx += 1
+    tail = expr[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _eval_sc(expr: str, values: dict) -> bool | None:
+    """Three-valued evaluation with ``&&``/``||`` short-circuiting.
+
+    Unlike :func:`eval_condition_default`, a conjunction with one definitely
+    false term is false even when sibling terms are unknowable (runtime probes
+    such as ``ps->cb_size``).  Variables resolve only from ``values`` — callers
+    pass just the command-list-tracked assignments so user switch defaults
+    never collapse runtime variant branches.
+    """
+    text = str(expr or '').strip()
+    if not text:
+        return None
+    stripped = _strip_parens(text)
+    if stripped != text and stripped:
+        return _eval_sc(stripped, values)
+    or_parts = _split_top_or(text)
+    if len(or_parts) > 1:
+        verdicts = [_eval_sc(part, values) for part in or_parts]
+        if any(v is True for v in verdicts):
+            return True
+        if all(v is False for v in verdicts):
+            return False
+        return None
+    and_parts = _split_top_and(text)
+    if len(and_parts) > 1:
+        verdicts = [_eval_sc(part, values) for part in and_parts]
+        if any(v is False for v in verdicts):
+            return False
+        if all(v is True for v in verdicts):
+            return True
+        return None
+    vars_in = re.findall(r'\$[\\\w]+', text)
+    if vars_in:
+        values_cf = {str(k).casefold() for k in values}
+
+        def _resolvable(name: str) -> bool:
+            if name in values or name.casefold() in values_cf:
+                return True
+            if '\\' in name:
+                leaf = '$' + name.rsplit('\\', 1)[-1]
+                if leaf in values or leaf.casefold() in values_cf:
+                    return True
+            return False
+
+        if any(not _resolvable(v) for v in vars_in):
+            return None
+    return eval_condition_default(text, values)
+
+
+def _conjunction_equalities(expr: str) -> dict[str, int] | None:
+    """Return ``{var_cf: int_val}`` if ``expr`` is a pure conjunction of ``$v == N``."""
+    stripped = _strip_parens(expr)
+    if '||' in stripped:
+        return None
+    terms = _split_top_and(stripped)
+    if not terms:
+        return None
+    mapping: dict[str, int] = {}
+    for term in terms:
+        m = _ATOM_EQ_RE.fullmatch(_strip_parens(term))
+        if not m:
+            return None
+        mapping[m.group(1).casefold()] = int(m.group(2))
+    return mapping
+
+
+def _arm_contradicts_prior(prior_arm: str, current_eqs: dict[str, int] | None) -> bool:
+    """Return True when ``current_eqs`` logically entails ``!(prior_arm)``."""
+    if not current_eqs:
+        return False
+    prior_eqs = _conjunction_equalities(prior_arm)
+    if not prior_eqs:
+        return False
+    if not set(prior_eqs).issubset(current_eqs):
+        return False
+    return any(prior_eqs[var] != current_eqs[var] for var in prior_eqs)
+
+
+def compose_branch_condition(
+    prior_arms: list[str], current_arm: str | None
+) -> str:
+    """Build exact branch condition ``!(A1) && !(A2) && B`` with sound pruning."""
+    current_clean = str(current_arm).strip() if current_arm is not None else None
+    current_eqs = (
+        _conjunction_equalities(current_clean)
+        if current_clean is not None
+        else None
+    )
+    negated_terms: list[str] = []
+    for arm in prior_arms:
+        clean = _strip_parens(arm)
+        if not clean:
+            continue
+        if _arm_contradicts_prior(clean, current_eqs):
+            continue
+        term = f'!({clean})'
+        if term not in negated_terms:
+            negated_terms.append(term)
+    if current_clean is None:
+        return ' && '.join(negated_terms)
+    if not negated_terms:
+        return current_clean
+    wrapped_cur = (
+        f'({current_clean})'
+        if ('||' in current_clean and not (current_clean.startswith('(') and current_clean.endswith(')')))
+        else current_clean
+    )
+    return ' && '.join([*negated_terms, wrapped_cur])
+
+
+def simplify_else_over_domain(
+    expr: str, switch_domains: dict[str, list[int]]
+) -> str:
+    """Simplify ``!($v == 0) && !($v == 1)`` to ``$v == 2`` when domain leaves 1 value."""
+    terms = _split_top_and(expr)
+    if not terms:
+        return expr
+    var_name = ''
+    excluded: set[int] = set()
+    for term in terms:
+        t = _strip_parens(term)
+        if not t.startswith('!'):
+            return expr
+        inner = _strip_parens(t[1:])
+        m = _ATOM_EQ_RE.fullmatch(inner)
+        if not m:
+            return expr
+        if not var_name:
+            var_name = m.group(1)
+        elif m.group(1).casefold() != var_name.casefold():
+            return expr
+        excluded.add(int(m.group(2)))
+    domain = switch_domains.get(var_name.casefold())
+    if not domain:
+        return expr
+    remaining = [val for val in domain if val not in excluded]
+    if len(remaining) == 1:
+        return f'{var_name} == {remaining[0]}'
+    return expr
+
+
+@dataclass
+class BranchTracker:
+    """Stack of active ``if / elif / else / endif`` conditional frames."""
+
+    frames: list[tuple[list[str], str]] = field(default_factory=list)
+
+    def push_if(self, cond: str) -> None:
+        self.frames.append(([], cond.strip()))
+
+    def next_elif(self, cond: str) -> None:
+        if self.frames:
+            priors, cur = self.frames[-1]
+            if cur:
+                priors.append(cur)
+            self.frames[-1] = (priors, cond.strip())
+
+    def next_else(self) -> None:
+        if self.frames:
+            priors, cur = self.frames[-1]
+            if cur:
+                priors.append(cur)
+            self.frames[-1] = (priors, '')
+
+    def pop_endif(self) -> str:
+        if not self.frames:
+            return ''
+        priors, cur = self.frames.pop()
+        return compose_branch_condition(priors, cur if cur else None)
+
+    @property
+    def conditions(self) -> list[str]:
+        out: list[str] = []
+        for priors, cur in self.frames:
+            built = compose_branch_condition(priors, cur if cur else None)
+            if built:
+                out.append(built)
+        return out
+
+    def __bool__(self) -> bool:
+        return bool(self.frames)
+
+
+class VariableStateTracker:
+    """Branch-aware integer variable state for linear CommandList tracing.
+
+    Integer assignments inside one ``if`` arm must be visible to draws in that
+    same arm, but must not leak into sibling arms.  When an arm is the path
+    taken at default state, its final assignments remain visible after
+    ``endif`` (matching the previous default-state approximation); otherwise
+    the pre-branch state is restored.
+    """
+
+    def __init__(self, variables: dict[str, int], branches: BranchTracker, defaults: dict | None):
+        self.variables = variables
+        self.branches = branches
+        self.defaults = dict(defaults or {})
+        self.frames: list[dict[str, Any]] = []
+
+    def _replace(self, values: dict[str, int]) -> None:
+        self.variables.clear()
+        self.variables.update(values)
+
+    def push_if(self) -> None:
+        self.frames.append({
+            'saved': dict(self.variables),
+            'default_vars': None,
+        })
+
+    def _finish_arm(self) -> None:
+        if not self.frames:
+            return
+        frame = self.frames[-1]
+        if _branch_arms_active_at_defaults(
+            self.branches, _merged_var_values(self.defaults, self.variables)
+        ):
+            frame['default_vars'] = dict(self.variables)
+        self._replace(frame['saved'])
+
+    def switch_arm(self) -> None:
+        self._finish_arm()
+
+    def pop_endif(self) -> None:
+        if not self.frames:
+            return
+        self._finish_arm()
+        frame = self.frames.pop()
+        self._replace(frame['default_vars'] or frame['saved'])
+
+
+def _merged_var_values(
+    defaults: dict | None, variables: dict[str, int] | None
+) -> dict:
+    """Combine ``$``-prefixed defaults with walk-tracked ``variables`` (no prefix)."""
+    merged = dict(defaults or {})
+    for key, value in (variables or {}).items():
+        merged['$' + str(key).lstrip('$')] = value
+    return merged
+
+
+def _branch_arms_active_at_defaults(branches, values) -> bool:
+    """True when every current arm on the stack is the arm taken at default state.
+
+    ``priors`` holds the preceding ``if``/``elif`` arms of a chain: the current arm
+    only executes when all of them are false. The current arm itself must evaluate
+    true unless it is an ``else`` arm (empty condition). Unknown runtime probes
+    (``ps->cb_size`` etc.) evaluate ``None`` and therefore count as inactive,
+    preserving the shader-probe protection this guards against.
+    """
+    for priors, cur in branches.frames:
+        for prior in priors:
+            if eval_condition_default(prior, values) is not False:
+                return False
+        if cur and eval_condition_default(cur, values) is not True:
+            return False
+    return True
+
+
+def color_condition(
+    condition: str, defaults: dict[str, int | float]
+) -> tuple[str, int] | None:
+    """Legacy single-variable colour condition helper kept for compatibility."""
+    text = _strip_parens(str(condition or ''))
     match = _COLOR_CONDITION_RE.fullmatch(text)
     if match:
         return '$' + match.group(1), int(match.group(2))
@@ -40,16 +449,211 @@ def color_condition(condition: str, defaults: dict[str, int]) -> tuple[str, int]
     return None
 
 
+# DXGI numeric format ids observed in object-system mods (e.g. Si Ink Mist
+# writes ``ps-t17->Format == 99`` instead of the textual DXGI_FORMAT_* name).
+# Only entries that influence semantic kind inference need canonical names.
+DXGI_NUMERIC_FORMAT_NAMES = {
+    28: 'DXGI_FORMAT_R8G8B8A8_UNORM',
+    29: 'DXGI_FORMAT_R8G8B8A8_UNORM_SRGB',
+    71: 'DXGI_FORMAT_BC1_UNORM',
+    72: 'DXGI_FORMAT_BC1_UNORM_SRGB',
+    74: 'DXGI_FORMAT_BC2_UNORM',
+    75: 'DXGI_FORMAT_BC2_UNORM_SRGB',
+    77: 'DXGI_FORMAT_BC3_UNORM',
+    78: 'DXGI_FORMAT_BC3_UNORM_SRGB',
+    83: 'DXGI_FORMAT_BC5_UNORM',
+    84: 'DXGI_FORMAT_BC5_SNORM',
+    87: 'DXGI_FORMAT_B8G8R8A8_UNORM',
+    91: 'DXGI_FORMAT_B8G8R8A8_UNORM_SRGB',
+    95: 'DXGI_FORMAT_BC6H_UF16',
+    96: 'DXGI_FORMAT_BC6H_SF16',
+    98: 'DXGI_FORMAT_BC7_UNORM',
+    99: 'DXGI_FORMAT_BC7_UNORM_SRGB',
+}
+
+
+def normalize_dxgi_format_token(token: str) -> str:
+    """Normalize a DXGI format token (textual or numeric) to canonical name."""
+    tok = token.strip()
+    if tok.isdigit():
+        mapped = DXGI_NUMERIC_FORMAT_NAMES.get(int(tok))
+        if mapped:
+            return mapped
+        return f'DXGI_FORMAT_UNKNOWN_{tok}'
+    return tok.upper()
+
+
 def extract_slot_format_hints(cond_stack: list[str]) -> dict[str, str]:
+    """Extract ``ps-tN->Format == DXGI_FORMAT_*`` hints from active guards."""
     hints: dict[str, str] = {}
     for cond in cond_stack:
-        for fm in re.finditer(r'(ps-t\d+)->Format\s*==\s*(DXGI_FORMAT_[A-Z0-9_]+)', cond, re.IGNORECASE):
-            hints[fm.group(1).lower()] = fm.group(2).upper()
+        for fm in re.finditer(
+            r'(ps-t\d+)->Format\s*==\s*(DXGI_FORMAT_[A-Z0-9_]+|\d+)',
+            cond,
+            re.IGNORECASE,
+        ):
+            hints[fm.group(1).lower()] = normalize_dxgi_format_token(fm.group(2))
     return hints
 
 
+def _is_secondary_filter_slot(slot_tok: str, current_tex: dict[str, str], kind: str) -> bool:
+    """Return True when ``ps-t[Filter_*_MaxPot]`` would clobber base ``Diffuse``."""
+    if not slot_tok.startswith('ps-t['):
+        return False
+    low = slot_tok.lower()
+    if any(tok in low for tok in ('maxpot', 'max_pot', 'potential', 'variant')):
+        return kind in current_tex
+    return False
+
+
+def _infer_ps_slot_kind(
+    slot_tok: str,
+    resource_name: str,
+    condition_stack: list[str],
+    infer_texture_kind: Any,
+) -> str | None:
+    """Infer texture role for ``ps-t*`` via ``infer_texture_kind`` before ``PS_SLOT_TO_KIND``."""
+    hints = extract_slot_format_hints(condition_stack)
+    hint = hints.get(slot_tok)
+    if hint is None:
+        owner = getattr(infer_texture_kind, '__self__', None)
+        slot_hints = getattr(owner, 'slot_format_hints', None)
+        if isinstance(slot_hints, dict):
+            hint = slot_hints.get(slot_tok)
+    kind = infer_texture_kind(resource_name, format_hint=hint)
+    if kind is None and '[' in slot_tok:
+        kind = infer_texture_kind(slot_tok)
+    if kind is None:
+        kind = PS_SLOT_TO_KIND.get(slot_tok)
+    return kind
+
+
+def _is_backup_or_null_resource(name: str) -> bool:
+    """Return True when ``name`` is ``null`` or a transient backup/alias slot."""
+    low = str(name or '').strip().lower()
+    return not low or low == 'null' or any(
+        tok in low for tok in ('backup', 'saved', 'slotentry', 'cutoutselected')
+    )
+
+
+def _is_cutout_resource(resource_name: str, slot_tok: str = '') -> bool:
+    low = resource_name.lower()
+    if any(bad in low for bad in ('backup', 'saved', 'selected', 'outlinemask')):
+        return False
+    if slot_tok in _CUTOUT_SLOTS:
+        return True
+    return 'fxmap' in low or 'cutout' in low
+
+
+def _is_user_switch_branch(
+    cond: str,
+    switch_domains_cf: dict[str, list[int]],
+    dynamic_cf: set[str],
+) -> bool:
+    """Return True when ``cond`` tests at least one user switch variable."""
+    vars_in = re.findall(r'\$[\\\w]+', cond)
+    if not vars_in:
+        return False
+    has_switch = False
+    for var in vars_in:
+        low = var.casefold()
+        leaf_cf = ('$' + var.rsplit('\\', 1)[-1]).casefold() if '\\' in var else low
+        if is_runtime_scope_variable(var) or low in dynamic_cf:
+            continue
+        if low in switch_domains_cf or leaf_cf in switch_domains_cf:
+            has_switch = True
+        else:
+            return False
+    return has_switch
+
+
+def _filter_user_conditions(
+    cond_stack: list[str],
+    dynamic_cf: set[str],
+) -> tuple[str, ...]:
+    """Keep only user-state conditions from ``cond_stack`` (dropping shader/pass guards)."""
+    kept: list[str] = []
+    for cond in cond_stack:
+        low = cond.lower()
+        if any(
+            tok in low
+            for tok in (
+                'draw_type',
+                'ps->cb_',
+                'hammingdistance',
+                '->format',
+                'o0 ===',
+                'o0 !==',
+                'rt_width',
+                'cutout_scope_active',
+            )
+        ):
+            continue
+        if re.search(r'\b(?:vs|ps)\s*[!=]=', low):
+            continue
+        vars_in = re.findall(r'\$[\\\w]+', cond)
+        if vars_in and all(
+            is_runtime_scope_variable(v) or v.casefold() in dynamic_cf
+            for v in vars_in
+        ):
+            continue
+        if not vars_in and re.search(r'\bx\d+\s*==', low):
+            continue
+        kept.append(cond)
+    return tuple(kept)
+
+
+def is_non_lod0_branch(stack: list[str]) -> bool:
+    """Return True when ``stack`` can only execute at a reduced LOD (LOD1+).
+
+    Handles ``$lod_level``, ``$lod_detected``, and ``$mesh_lod`` (including
+    ``elif`` / ``else`` negations such as ``!($mesh_lod == 0)``).
+    """
+    lod_var_re = re.compile(r'\$(?:lod_level|lod_detected|mesh_lod)\b', re.IGNORECASE)
+    lod_zero_re = re.compile(
+        r'\$(?:lod_level|lod_detected|mesh_lod)\s*==\s*0\b', re.IGNORECASE
+    )
+    for cond in stack:
+        text = cond.strip()
+        if not lod_var_re.search(text):
+            continue
+        for conjunct in _split_top_and(text):
+            c = _strip_parens(conjunct)
+            if not lod_var_re.search(c):
+                continue
+            if c.startswith('!'):
+                inner = _strip_parens(c[1:])
+                if lod_zero_re.fullmatch(inner):
+                    return True
+                continue
+            if lod_zero_re.fullmatch(c):
+                continue
+            return True
+    return False
+
+
+def _is_shadow_only_guard(cond: str) -> bool:
+    """Return True when ``cond`` tests null render target ``o0 === null`` (shadow pass)."""
+    low = cond.lower()
+    return 'o0 === null' in low and '!' not in low.split('o0 === null')[0]
+
+
 class TextureHelperTracer:
-    def __init__(self, section_map, draw_re, ttl_run_re, texture_bind_re, texture_kind_names, resources, defaults, infer_texture_kind):
+    """Tracer for non-draw texture setup helpers."""
+
+    def __init__(
+        self,
+        section_map,
+        draw_re,
+        ttl_run_re,
+        texture_bind_re,
+        texture_kind_names,
+        resources,
+        defaults,
+        infer_texture_kind,
+        key_swaps=None,
+        dynamic_variables=None,
+    ):
         self.section_map = section_map
         self.draw_re = draw_re
         self.ttl_run_re = ttl_run_re
@@ -58,6 +662,8 @@ class TextureHelperTracer:
         self.resources = resources
         self.defaults = defaults
         self.infer_texture_kind = infer_texture_kind
+        self.key_swaps = key_swaps or {}
+        self.dynamic_variables = set(dynamic_variables or ())
 
     @staticmethod
     def extract_slot_format_hints(cond_stack: list[str]) -> dict[str, str]:
@@ -67,119 +673,247 @@ class TextureHelperTracer:
         self,
         helper_name: str,
         out_textures: dict[str, str],
-        out_color_bindings: list[dict],
+        out_color_bindings: dict[str, dict[str, str]] | list[dict],
         visited: set[str] | None = None,
+        direct_colors: dict[str, dict[str, str]] | None = None,
+        var_env: dict[str, int] | None = None,
     ) -> None:
+        root_trace = direct_colors is None
+        if direct_colors is None:
+            direct_colors = {}
         if visited is None:
             visited = set()
         if helper_name in visited or len(visited) > 8:
             return
         low_name = helper_name.lower()
-        if any(skip in low_name for skip in ('efmiv1\\', 'rabbitfx\\', 'efmittl\\', 'restore', 'exit', 'customshader_', 'mergedskeleton', 'clear')):
+        if any(
+            skip in low_name
+            for skip in (
+                'efmiv1\\',
+                'rabbitfx\\',
+                'efmittl\\',
+                'restore',
+                'texturesend',
+                'cutoutend',
+                'nativeend',
+                'exit',
+                'customshader_',
+                'mergedskeleton',
+                'clear',
+            )
+        ):
             return
-        sec = self.section_map.get(helper_name)
+        sec = resolve_section_name(self.section_map, helper_name)
         if sec is None or re.fullmatch(r'CommandList_Draw_Component\d+', sec.name):
             return
-        if any(self.draw_re.search(raw.strip()) or self.ttl_run_re.match(raw.strip()) for raw in sec.lines):
+        if any(
+            self.draw_re.search(raw.strip()) or self.ttl_run_re.match(raw.strip())
+            for raw in sec.lines
+        ):
             return
         visited.add(helper_name)
-        h_conds: list[str] = []
+        branches = BranchTracker()
         aliases: dict[str, str] = {}
-        alias_colors: dict[str, list[dict]] = {}
-        alias_re = re.compile(r'^(Resource\w+)\s*=\s*(?:ref|reference)\s+(Resource[^\s]+)', re.IGNORECASE)
-        ps_assign_re = re.compile(r'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*(?:(?:ref|reference)\s+)?(Resource[^\s]+)', re.IGNORECASE)
+        alias_colors: dict[str, dict[str, str]] = {}
+        alias_re = re.compile(
+            rf'^(Resource\w+)\s*=\s*{_REF_KW}(Resource[^\s;]+)', re.IGNORECASE
+        )
+        ps_assign_re = re.compile(
+            rf'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*{_REF_KW}(Resource[^\s;]+)',
+            re.IGNORECASE,
+        )
+        dynamic_cf = {str(v).casefold() for v in self.dynamic_variables}
+
+        # Object-system texture dispatch (Si Ink Mist CommandList019 style):
+        # helpers branch on plain integer variables such as ``$v076`` that the
+        # *caller* assigned immediately before ``run =``.  Those values are
+        # deterministic runtime state for this invocation, so arms that cannot
+        # execute must be skipped instead of first/last-seen merged.  Variables
+        # absent from the tracked environment (user switches, object-detection
+        # flags, shader probes) keep the verdict unknown and the arm is still
+        # explored, preserving colour-variant harvesting.
+        local_vars: dict[str, int] = dict(var_env or {})
+        eval_frames: list[dict[str, bool]] = []
+
+        def _verdict(cond: str) -> bool | None:
+            env = {'$' + str(k).lstrip('$'): v for k, v in local_vars.items()}
+            return _eval_sc(cond, env)
+
+        def _frames_active() -> bool:
+            return all(fr['active'] for fr in eval_frames)
+
+        def user_condition_key(cond_stack: list[str]) -> str:
+            user_conds = _filter_user_conditions(cond_stack, dynamic_cf)
+            return ' && '.join(user_conds) if user_conds else ''
+
         for raw in sec.lines:
-            st = raw.strip()
-            if not st or st.startswith(';'):
+            st = raw.partition(';')[0].strip()
+            if not st:
                 continue
-            if st.startswith('if '):
-                h_conds.append(st[3:].strip())
+            low = st.lower()
+            if low.startswith('if '):
+                cond = st[3:].strip()
+                branches.push_if(cond)
+                verdict = _verdict(cond)
+                eval_frames.append({
+                    'closed': verdict is True,
+                    'active': verdict is not False,
+                })
                 continue
-            if st.startswith('elif '):
-                if h_conds:
-                    h_conds[-1] = st[5:].strip()
+            if low.startswith('elif ') or low.startswith('else if '):
+                cond = st[5:].strip() if low.startswith('elif ') else st[8:].strip()
+                branches.next_elif(cond)
+                if eval_frames:
+                    fr = eval_frames[-1]
+                    if fr['closed']:
+                        fr['active'] = False
+                    else:
+                        verdict = _verdict(cond)
+                        fr['active'] = verdict is not False
+                        if verdict is True:
+                            fr['closed'] = True
                 continue
-            if st.startswith('else if '):
-                if h_conds:
-                    h_conds[-1] = st[8:].strip()
+            if low == 'else':
+                branches.next_else()
+                if eval_frames:
+                    fr = eval_frames[-1]
+                    fr['active'] = not fr['closed']
                 continue
-            if st == 'else':
-                if h_conds:
-                    h_conds[-1] = f'!({h_conds[-1]})'
+            if low.startswith('endif'):
+                branches.pop_endif()
+                if eval_frames:
+                    eval_frames.pop()
                 continue
-            if st.startswith('endif'):
-                if h_conds:
-                    h_conds.pop()
+            if not _frames_active():
                 continue
-            # Track resource alias indirections (e.g. ResourceSelectedC1Diffuse = ref Resource_Texture_xxx)
+            var_assign = _VAR_ASSIGN_RE.match(st)
+            if var_assign:
+                try:
+                    local_vars[var_assign.group(1)] = int(var_assign.group(2))
+                except (TypeError, ValueError):
+                    pass
+                continue
+            h_conds = branches.conditions
             am = alias_re.match(st)
             if am:
                 alias_name, target_res = am.group(1), am.group(2)
-                if not target_res.lower().startswith('ps-t') and 'backup' not in alias_name.lower() and 'saved' not in alias_name.lower():
-                    color_match = None
-                    for cond in reversed(h_conds):
-                        color_match = color_condition(cond, self.defaults)
-                        if color_match is not None:
-                            break
-                    default_val = self.defaults.get(color_match[0], 0) if color_match is not None else None
-                    if color_match is None or color_match[1] == default_val or alias_name not in aliases:
+                if (
+                    not target_res.lower().startswith('ps-t')
+                    and 'backup' not in alias_name.lower()
+                    and 'saved' not in alias_name.lower()
+                ):
+                    vis = default_condition_visible(h_conds, self.defaults)
+                    if vis or alias_name not in aliases:
                         aliases[alias_name] = target_res
-                    if color_match is not None:
-                        b = {'variable': color_match[0], 'value': color_match[1], 'resource': target_res}
-                        alias_colors.setdefault(alias_name, [])
-                        if b not in alias_colors[alias_name]:
-                            alias_colors[alias_name].append(b)
+                    cond_str = user_condition_key(h_conds)
+                    if cond_str:
+                        alias_colors.setdefault(alias_name, {})[cond_str] = target_res
                 continue
-            rm = re.fullmatch(r'run\s*=\s*(\S+)', st)
+            rm = re.fullmatch(r'run\s*=\s*(\S+)', st, re.IGNORECASE)
             if rm:
-                self._trace_texture_helper(rm.group(1), out_textures, out_color_bindings, visited)
+                self._trace_texture_helper(
+                    rm.group(1),
+                    out_textures,
+                    out_color_bindings,
+                    visited,
+                    direct_colors,
+                    var_env=dict(local_vars),
+                )
                 continue
             tx = self.texture_bind_re.search(st)
             if tx:
                 kind = self.texture_kind_names.get(tx.group(1).lower(), tx.group(1))
                 res_name = aliases.get(tx.group(2), tx.group(2))
-                if res_name in self.resources and self.resources[res_name].normalized_filename:
-                    out_textures.setdefault(kind, res_name)
+                if (
+                    res_name in self.resources
+                    and self.resources[res_name].normalized_filename
+                ):
+                    if default_condition_visible(h_conds, self.defaults) or kind not in out_textures:
+                        out_textures[kind] = res_name
                 continue
             pm = ps_assign_re.match(st)
             if pm:
                 slot_name = pm.group(1).lower()
                 raw_res = pm.group(2)
-                if slot_name.startswith('ps-t') and slot_name[4:].isdigit() and int(slot_name[4:]) >= 60:
-                    continue
                 resolved = aliases.get(raw_res, raw_res)
-                if resolved not in self.resources or not self.resources[resolved].normalized_filename:
+                if (
+                    resolved not in self.resources
+                    or not self.resources[resolved].normalized_filename
+                ):
                     continue
-                hints = self.extract_slot_format_hints(h_conds)
-                kind = self.infer_texture_kind(resolved, format_hint=hints.get(slot_name))
+                kind = _infer_ps_slot_kind(
+                    slot_name, resolved, h_conds, self.infer_texture_kind
+                )
                 if kind is None and raw_res != resolved:
-                    kind = self.infer_texture_kind(raw_res, format_hint=hints.get(slot_name))
-                if kind is None and '[' in slot_name:
-                    kind = self.infer_texture_kind(slot_name)
-                if kind in ('Diffuse', 'NormalMap', 'LightMap'):
-                    out_textures.setdefault(kind, resolved)
-                    if kind == 'Diffuse' and raw_res in alias_colors:
-                        for b in alias_colors[raw_res]:
-                            if b not in out_color_bindings:
-                                out_color_bindings.append(b)
+                    kind = _infer_ps_slot_kind(
+                        slot_name, raw_res, h_conds, self.infer_texture_kind
+                    )
+                if kind in ('Diffuse', 'NormalMap', 'LightMap', 'HighLightMap', 'Emissive'):
+                    if default_condition_visible(h_conds, self.defaults) or kind not in out_textures:
+                        out_textures[kind] = resolved
+                    cond_str = user_condition_key(h_conds)
+                    if cond_str:
+                        direct_colors.setdefault(cond_str, {})[kind] = resolved
+                    if isinstance(out_color_bindings, dict) and raw_res in alias_colors:
+                        for c_expr, c_res in alias_colors[raw_res].items():
+                            out_color_bindings.setdefault(
+                                ConditionExpr(c_expr), {}
+                            )[kind] = c_res
 
-
-
-_VAR_ASSIGN_RE = re.compile(r'^\$(\w+)\s*=\s*(-?\d+)\s*$')
-_VAR_TOKEN_RE = re.compile(r'\$(\w+)')
+        if root_trace and isinstance(out_color_bindings, dict):
+            for c_expr, slot_map in direct_colors.items():
+                for kind, res_name in slot_map.items():
+                    # The unconditional/base texture already represents the default
+                    # branch.  Emit only true variant arms; otherwise the exporter
+                    # would clone an extra object whose material is identical to the
+                    # default state.
+                    if out_textures.get(kind) != res_name:
+                        out_color_bindings.setdefault(
+                            ConditionExpr(c_expr), {}
+                        )[kind] = res_name
 
 
 def _substitute_draw_vars(line: str, variables: dict[str, int]) -> str:
-    """Replace `$name` tokens inside a drawindexed line with tracked int assignments.
-
-    Hand-authored mods (e.g. `drawindexedinstanced = $count,1,0,0,0` with a separate
-    `$count = 81654` line) hide the draw counts behind variables. Unknown variables
-    are left untouched so the draw regex simply fails to match them.
-    """
+    """Replace ``$name`` tokens inside a drawindexed line with tracked int assignments."""
     return _VAR_TOKEN_RE.sub(
-        lambda m: str(variables[m.group(1)]) if m.group(1) in variables else m.group(0),
+        lambda m: str(variables[m.group(1)])
+        if m.group(1) in variables
+        else m.group(0),
         line,
     )
+
+
+def _extract_ttl_alpha_expr(raw_rhs: str) -> str | None:
+    """Return cleaned expression when ``$\\EFMITTL\\alpha`` references a ``$var``."""
+    cleaned = raw_rhs.partition(';')[0].strip()
+    if '$' in cleaned:
+        return cleaned
+    return None
+
+
+@dataclass
+class _TexBranchFrame:
+    """State saved on entering an ``if`` block inside a draw command list."""
+
+    outer_conditions: list[str]
+    saved_tex: dict[str, str]
+    saved_ps_slots: dict[str, tuple[str, str]]
+    had_draw: bool = False
+    arms: list[tuple[str, dict[str, str]]] = field(default_factory=list)
+    current_delta: dict[str, str] = field(default_factory=dict)
+    saw_else: bool = False
+    saved_ttl: tuple[int | None, int | None, float | None, str | None, int | None] = (
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    default_ttl: tuple[int | None, int | None, float | None, str | None, int | None] | None = (
+        None
+    )
+    saved_res: dict[str, str] = field(default_factory=dict)
+    default_res: dict[str, str] | None = None
 
 
 def collect_component_draws(
@@ -202,193 +936,735 @@ def collect_component_draws(
     var_dispatch_textures,
     var_dispatch_all,
     material_sites=None,
+    *,
+    key_swaps=None,
+    section_map=None,
+    dynamic_variables=None,
+    dds_dims=None,
 ):
-    external_invocations: list[tuple[str, int, list[str], dict[str, str], dict[str, str]]] = []
+    """Collect DrawRange records across active component draw command lists."""
+    external_invocations: list[
+        tuple[str, int, list[str], dict[str, str], dict[str, str], list[tuple[tuple[str, ...], str]]]
+    ] = []
+    has_explicit_entrypoints = bool(draw_section_to_cids)
+    switch_domains_cf: dict[str, list[int]] = {}
+    for k, v in (key_swaps or {}).items():
+        vals = [int(x) for x in (v.get('values') or ()) if isinstance(x, (int, float))]
+        if vals:
+            switch_domains_cf[k.casefold()] = vals
+            if '\\' in k:
+                switch_domains_cf.setdefault(
+                    ('$' + k.rsplit('\\', 1)[-1]).casefold(), vals
+                )
+    dynamic_cf = {str(v).casefold() for v in (dynamic_variables or ())}
+    dynamic_set = set(dynamic_variables or ())
+
+    seen_section_keys: set[tuple[str, str]] = set()
+    backup_from_ps_re = re.compile(
+        rf'^(Resource[^\s=;]+)\s*=\s*{_REF_KW}(ps-t\d+)\s*$', re.IGNORECASE
+    )
+    ps_any_assign_re = re.compile(
+        rf'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*{_REF_KW}([^\s;]+)\s*$',
+        re.IGNORECASE,
+    )
+    rabbitfx_null_re = re.compile(
+        rf'^Resource\\(?:EFMITTL|RabbitFX)\\([A-Za-z0-9_]+)\s*=\s*{_REF_KW}null\s*$',
+        re.IGNORECASE,
+    )
+    cutout_alias_re = re.compile(
+        rf'^(Resource\w*Cutout\w*Selected\w*)\s*=\s*{_REF_KW}([^\s;]+)\s*$',
+        re.IGNORECASE,
+    )
+
+    def _resource_area(res_name: str) -> int:
+        if dds_dims is None:
+            return 0
+        rd = resources.get(res_name)
+        if rd is None or not rd.normalized_filename:
+            return 0
+        root_dir = getattr(sections[0], 'source_ini', None)
+        if root_dir is None:
+            return 0
+        # Infer root via TextureKindInference bound root if available.
+        bound_self = getattr(infer_texture_kind, '__self__', None)
+        base = getattr(bound_self, 'root', root_dir.parent)
+        w, h = dds_dims(base / rd.normalized_filename)
+        return w * h
+
+    resolve_pool_copy = make_pool_copy_resolver(sections, components)
 
     for section in sections:
+        sec_key = (section.namespace.casefold(), section.name.casefold())
         cids_for_section: list[int] = []
         if section.name in draw_section_to_cids:
             cids_for_section = list(draw_section_to_cids[section.name])
         else:
             m = re.fullmatch(r'CommandList_Draw_Component(\d+)', section.name)
-            if m:
+            if m and not has_explicit_entrypoints:
                 cids_for_section = [int(m.group(1))]
         if not cids_for_section:
             continue
-        # If multiple components share one pass-through draw section (e.g. CommandList_Draw_Native
-        # running `drawindexed = INDEX_COUNT, FIRST_INDEX, 0`), propagate cpu_posed to every caller.
+        if sec_key in seen_section_keys:
+            # Skip duplicate same-name CommandList_Draw_ComponentN sections
+            # (e.g. appended template residue in Mod 1 Component 16).
+            continue
+        seen_section_keys.add(sec_key)
+
         if any(
-            re.match(r'^(?:draw\s*=\s*from_caller|drawindexed(?:instanced)?\s*=\s*(?:INDEX_COUNT\b|auto\b))', raw.strip(), re.IGNORECASE)
+            re.match(
+                r'^(?:draw\s*=\s*from_caller|drawindexed(?:instanced)?\s*=\s*(?:INDEX_COUNT\b|auto\b))',
+                raw.strip(),
+                re.IGNORECASE,
+            )
             for raw in section.lines
         ):
             for pass_cid in cids_for_section:
                 components.setdefault(pass_cid, ComponentDef(pass_cid)).cpu_posed = True
+
         cid = cids_for_section[0]
         comp = components.setdefault(cid, ComponentDef(cid))
 
-        condition_stack: list[str] = []
-        tex_stack: list[tuple[dict[str, str], dict[str, str]]] = []
+        branches = BranchTracker()
+        tex_stack: list[_TexBranchFrame] = []
         pending_mesh_name = f'Component{cid}'
         pending_vertex_count: int | None = None
-        pending_color_bindings: list[dict] = []
+        pending_color_bindings: dict[str, dict[str, str]] = {}
         pending_ttl_first: int | None = None
         pending_ttl_count: int | None = None
         pending_ttl_alpha: float | None = None
+        pending_ttl_alpha_expr: str | None = None
         pending_ttl_mask_channel: int | None = None
         current_resources: dict[str, str] = {}
         current_texture_refs: dict[str, str] = {}
+        current_ps_slots: dict[str, tuple[str, str]] = {}
+        slot_backups: dict[str, tuple[str, str] | None] = {}
+        cutout_selected_res: str | None = None
+        active_cutouts: list[tuple[tuple[str, ...], str]] = []
         variables: dict[str, int] = {}
+        variable_branches = VariableStateTracker(variables, branches, defaults)
         seen_draws: set[tuple] = set()
+
+        def _recompute_from_ps_slots(
+            removed_kind: str | None,
+        ) -> None:
+            if removed_kind is None:
+                return
+            replacement = None
+            for _s, (k, r) in current_ps_slots.items():
+                if k == removed_kind:
+                    replacement = r
+            if replacement is not None:
+                current_texture_refs[removed_kind] = replacement
+            else:
+                current_texture_refs.pop(removed_kind, None)
+
+        def _set_cutout(cond_tuple: tuple[str, ...], res_name: str) -> None:
+            nonlocal active_cutouts
+            rd = resources.get(res_name)
+            if rd is None or not rd.normalized_filename:
+                return
+            norm_tuple = tuple(
+                simplify_else_over_domain(c, switch_domains_cf)
+                for c in cond_tuple
+            )
+            if not norm_tuple:
+                active_cutouts = [((), res_name)]
+                return
+            active_cutouts = [
+                (c, r) for c, r in active_cutouts if c != norm_tuple
+            ]
+            active_cutouts.append((norm_tuple, res_name))
+
+        def _clear_cutouts(cond_tuple: tuple[str, ...]) -> None:
+            nonlocal active_cutouts
+            if not cond_tuple:
+                active_cutouts = []
+
+        def _record_tex_binding(
+            kind: str,
+            resource_name: str,
+            from_ps_slot: str = '',
+        ) -> None:
+            if is_non_lod0_branch(branches.conditions):
+                return
+            if _is_secondary_filter_slot(from_ps_slot, current_texture_refs, kind):
+                return
+            if (
+                kind == 'Emissive'
+                and from_ps_slot
+                and 'Emissive' in current_texture_refs
+                and not tex_stack
+            ):
+                old_area = _resource_area(current_texture_refs['Emissive'])
+                new_area = _resource_area(resource_name)
+                if old_area > new_area > 0:
+                    return
+            current_texture_refs[kind] = resource_name
+            if from_ps_slot:
+                current_ps_slots[from_ps_slot] = (kind, resource_name)
+            if tex_stack:
+                tex_stack[-1].current_delta[kind] = resource_name
+            else:
+                # Top-level unconditional texture assignment supersedes any
+                # earlier conditional colour variant on the same texture kind.
+                for cond_key in list(pending_color_bindings):
+                    pending_color_bindings[cond_key].pop(kind, None)
+                    if not pending_color_bindings[cond_key]:
+                        del pending_color_bindings[cond_key]
+
+        def _run_inline_state_helper(
+            helper_sec: IniSection, depth: int = 0
+        ) -> None:
+            nonlocal cutout_selected_res, current_texture_refs
+            if depth > 6:
+                return
+            h_branches = BranchTracker()
+            for h_raw in helper_sec.lines:
+                hst = h_raw.partition(';')[0].strip()
+                if not hst:
+                    continue
+                hlow = hst.lower()
+                if hlow.startswith('if '):
+                    h_branches.push_if(hst[3:].strip())
+                    continue
+                if hlow.startswith('elif '):
+                    h_branches.next_elif(hst[5:].strip())
+                    continue
+                if hlow.startswith('else if '):
+                    h_branches.next_elif(hst[8:].strip())
+                    continue
+                if hlow == 'else':
+                    h_branches.next_else()
+                    continue
+                if hlow.startswith('endif'):
+                    h_branches.pop_endif()
+                    continue
+                full_conds = branches.conditions + h_branches.conditions
+                user_conds = _filter_user_conditions(full_conds, dynamic_cf)
+
+                bkp = backup_from_ps_re.match(hst)
+                if bkp:
+                    slot_backups[bkp.group(1).casefold()] = current_ps_slots.get(
+                        bkp.group(2).lower()
+                    )
+                    continue
+
+                ca = cutout_alias_re.match(hst)
+                if ca:
+                    rhs_tok = ca.group(2)
+                    if rhs_tok.lower() == 'null':
+                        cutout_selected_res = None
+                        _clear_cutouts(user_conds)
+                    elif rhs_tok in resources and resources[rhs_tok].normalized_filename:
+                        cutout_selected_res = rhs_tok
+                        _set_cutout(user_conds, rhs_tok)
+                    continue
+
+                sub_run = re.fullmatch(r'run\s*=\s*(\S+)', hst, re.IGNORECASE)
+                if sub_run and section_map is not None:
+                    sub_sec = resolve_section_name(section_map, sub_run.group(1))
+                    if sub_sec is not None and sub_sec is not helper_sec:
+                        has_sub_d = any(
+                            draw_re.search(x.strip()) or ttl_run_re.match(x.strip())
+                            for x in sub_sec.lines
+                        )
+                        if not has_sub_d:
+                            _run_inline_state_helper(sub_sec, depth + 1)
+                            continue
+
+                rnull = rabbitfx_null_re.match(hst)
+                if rnull:
+                    k = texture_kind_names.get(rnull.group(1).lower(), rnull.group(1))
+                    current_texture_refs.pop(k, None)
+                    continue
+
+                tx = texture_bind_re.search(hst)
+                if tx:
+                    k = texture_kind_names.get(tx.group(1).lower(), tx.group(1))
+                    rname = tx.group(2)
+                    if k == 'FXMap' and _is_cutout_resource(rname):
+                        _set_cutout(user_conds, rname)
+                    elif (
+                        not _is_backup_or_null_resource(rname)
+                        and default_condition_visible(full_conds, defaults, dynamic_set)
+                    ):
+                        _record_tex_binding(k, rname)
+                    continue
+
+                pm = ps_any_assign_re.match(hst)
+                if pm:
+                    slot_tok = pm.group(1).lower()
+                    rhs_tok = pm.group(2)
+                    rhs_cf = rhs_tok.casefold()
+                    if rhs_cf == 'null' or rhs_cf in slot_backups or (
+                        rhs_tok not in resources
+                        and ('backup' in rhs_cf or 'saved' in rhs_cf or 'save' in rhs_cf or 'slotentry' in rhs_cf)
+                    ) or (
+                        rhs_tok in resources
+                        and not resources[rhs_tok].normalized_filename
+                        and not rhs_cf.endswith('cutoutselected')
+                        and rhs_cf != (cutout_selected_res or '').casefold()
+                    ):
+                        if slot_tok in _CUTOUT_SLOTS:
+                            if rhs_cf != 'null':
+                                _clear_cutouts(user_conds)
+                            continue
+                        restored = slot_backups.get(rhs_cf)
+                        old = current_ps_slots.pop(slot_tok, None)
+                        if restored is not None:
+                            current_ps_slots[slot_tok] = restored
+                            current_texture_refs[restored[0]] = restored[1]
+                        elif old is not None:
+                            _recompute_from_ps_slots(old[0])
+                        continue
+                    if slot_tok in _CUTOUT_SLOTS:
+                        if rhs_cf.endswith('cutoutselected'):
+                            if not active_cutouts and cutout_selected_res:
+                                _set_cutout(user_conds, cutout_selected_res)
+                            continue
+                        if _is_cutout_resource(rhs_tok, slot_tok):
+                            _set_cutout(user_conds, rhs_tok)
+                        continue
+                    if (
+                        slot_tok.startswith('ps-t')
+                        and slot_tok[4:].isdigit()
+                        and int(slot_tok[4:]) >= 60
+                    ):
+                        # High ps-t70/71/72 mirror slots in ZfBunTexturesBegin:
+                        # allow Diffuse/LightMap/NormalMap when named explicitly.
+                        kind = infer_texture_kind(rhs_tok)
+                    else:
+                        kind = _infer_ps_slot_kind(
+                            slot_tok, rhs_tok, full_conds, infer_texture_kind
+                        )
+                    if (
+                        kind
+                        and rhs_tok in resources
+                        and resources[rhs_tok].normalized_filename
+                        and default_condition_visible(full_conds, defaults, dynamic_set)
+                    ):
+                        _record_tex_binding(kind, rhs_tok, from_ps_slot=slot_tok)
 
         for line_index, raw in enumerate(section.lines):
             stripped = raw.strip()
             if not stripped:
                 continue
 
-            var_assign = _VAR_ASSIGN_RE.match(stripped)
-            if var_assign:
-                variables[var_assign.group(1)] = int(var_assign.group(2))
-
             mm = mesh_comment_re.search(stripped)
             if mm:
                 pending_mesh_name = mm.group(1)
                 pending_vertex_count = int(mm.group(2))
-                pending_color_bindings = []
                 continue
             am = alpha_draw_comment_re.match(stripped)
             if am:
                 pending_mesh_name = am.group(1).strip()
                 pending_vertex_count = None
-                pending_color_bindings = []
                 continue
 
-            # Mesh resource bindings are stateful within a draw command list.  Keep
-            # the first binding as the component default for backwards compatibility,
-            # but also track the current state so a component can deliberately borrow
-            # another component's buffers for an individual draw.  Only non-LOD0
-            # branches (e.g. $lod_level == 1) are prevented from overwriting LOD0 state;
-            # $lod_level == 0 branches MUST update current_resources when switching
-            # buffers mid-section.
-            bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource[^\s,]+)', stripped)
+            is_ttl_comment = stripped.startswith(';') and 'EFMI TTL:' in stripped
+            if stripped.startswith(';') and not is_ttl_comment:
+                continue
+
+            code = stripped.partition(';')[0].strip() if not is_ttl_comment else stripped
+            if not code:
+                continue
+            low_code = code.lower()
+
+            # Detect local shader-probe flags like `local $is_maxpot = 0` vs `$is_maxpot = 1`
+            # inside HammingDistance / Format checks: keep the initial `0` default!
+            var_assign = _VAR_ASSIGN_RE.match(code)
+            if var_assign:
+                variables[var_assign.group(1)] = int(var_assign.group(2))
+
+            if low_code.startswith('if '):
+                outer_conds = branches.conditions
+                variable_branches.push_if()
+                branches.push_if(code[3:].strip())
+                tex_stack.append(
+                    _TexBranchFrame(
+                        outer_conditions=outer_conds,
+                        saved_tex=dict(current_texture_refs),
+                        saved_ps_slots=dict(current_ps_slots),
+                        saved_ttl=(
+                            pending_ttl_first,
+                            pending_ttl_count,
+                            pending_ttl_alpha,
+                            pending_ttl_alpha_expr,
+                            pending_ttl_mask_channel,
+                        ),
+                        saved_res=dict(current_resources),
+                    )
+                )
+                continue
+            if low_code.startswith('elif ') or low_code.startswith('else if '):
+                rhs_cond = code[5:].strip() if low_code.startswith('elif ') else code[8:].strip()
+                if tex_stack and branches:
+                    cur_cond = branches.conditions[-1]
+                    tex_stack[-1].arms.append((cur_cond, dict(tex_stack[-1].current_delta)))
+                    if (
+                        not _is_shadow_only_guard(cur_cond)
+                        and not is_non_lod0_branch(branches.conditions)
+                        and default_condition_visible(branches.conditions, defaults, dynamic_set)
+                    ):
+                        tex_stack[-1].default_ttl = (
+                            pending_ttl_first,
+                            pending_ttl_count,
+                            pending_ttl_alpha,
+                            pending_ttl_alpha_expr,
+                            pending_ttl_mask_channel,
+                        )
+                        tex_stack[-1].default_res = dict(current_resources)
+                    current_texture_refs = dict(tex_stack[-1].saved_tex)
+                    current_ps_slots = dict(tex_stack[-1].saved_ps_slots)
+                    current_resources = dict(tex_stack[-1].saved_res)
+                    tex_stack[-1].current_delta = {}
+                    (
+                        pending_ttl_first,
+                        pending_ttl_count,
+                        pending_ttl_alpha,
+                        pending_ttl_alpha_expr,
+                        pending_ttl_mask_channel,
+                    ) = tex_stack[-1].saved_ttl
+                variable_branches.switch_arm()
+                branches.next_elif(rhs_cond)
+                continue
+            if low_code == 'else':
+                if tex_stack and branches:
+                    cur_cond = branches.conditions[-1]
+                    tex_stack[-1].arms.append((cur_cond, dict(tex_stack[-1].current_delta)))
+                    if (
+                        not _is_shadow_only_guard(cur_cond)
+                        and not is_non_lod0_branch(branches.conditions)
+                        and default_condition_visible(branches.conditions, defaults, dynamic_set)
+                    ):
+                        tex_stack[-1].default_ttl = (
+                            pending_ttl_first,
+                            pending_ttl_count,
+                            pending_ttl_alpha,
+                            pending_ttl_alpha_expr,
+                            pending_ttl_mask_channel,
+                        )
+                        tex_stack[-1].default_res = dict(current_resources)
+                    current_texture_refs = dict(tex_stack[-1].saved_tex)
+                    current_ps_slots = dict(tex_stack[-1].saved_ps_slots)
+                    current_resources = dict(tex_stack[-1].saved_res)
+                    tex_stack[-1].current_delta = {}
+                    tex_stack[-1].saw_else = True
+                    (
+                        pending_ttl_first,
+                        pending_ttl_count,
+                        pending_ttl_alpha,
+                        pending_ttl_alpha_expr,
+                        pending_ttl_mask_channel,
+                    ) = tex_stack[-1].saved_ttl
+                variable_branches.switch_arm()
+                branches.next_else()
+                continue
+            if low_code.startswith('endif'):
+                variable_branches.pop_endif()
+                last_cond = branches.pop_endif()
+                if tex_stack:
+                    frame = tex_stack.pop()
+                    if last_cond:
+                        frame.arms.append((last_cond, dict(frame.current_delta)))
+                        full_last = [*frame.outer_conditions, last_cond]
+                        if (
+                            not _is_shadow_only_guard(last_cond)
+                            and not is_non_lod0_branch(full_last)
+                            and default_condition_visible(
+                                full_last,
+                                defaults,
+                                dynamic_set,
+                            )
+                        ):
+                            if frame.default_ttl is None:
+                                frame.default_ttl = (
+                                    pending_ttl_first,
+                                    pending_ttl_count,
+                                    pending_ttl_alpha,
+                                    pending_ttl_alpha_expr,
+                                    pending_ttl_mask_channel,
+                                )
+                            if frame.default_res is None:
+                                frame.default_res = dict(current_resources)
+                    if frame.default_ttl is not None and not frame.had_draw:
+                        (
+                            pending_ttl_first,
+                            pending_ttl_count,
+                            pending_ttl_alpha,
+                            pending_ttl_alpha_expr,
+                            pending_ttl_mask_channel,
+                        ) = frame.default_ttl
+                    if frame.had_draw:
+                        # Draws occurred inside the conditional block: restore
+                        # pre-block texture/resource state unless saved_res was empty.
+                        current_texture_refs = dict(frame.saved_tex)
+                        current_ps_slots = dict(frame.saved_ps_slots)
+                        if frame.saved_res:
+                            current_resources = dict(frame.saved_res)
+                        elif frame.default_res is not None:
+                            current_resources = dict(frame.default_res)
+                    else:
+                        if frame.default_res is not None:
+                            current_resources = dict(frame.default_res)
+                        else:
+                            current_resources = dict(frame.saved_res)
+                        # Draw-free block: apply ONLY the arm true at defaults, and
+                        # capture structural texture variants across switch arms.
+                        merged = dict(frame.saved_tex)
+                        non_empty_arms = [
+                            (c, d) for c, d in frame.arms if d
+                        ]
+                        applied_default = False
+                        for arm_cond, delta in frame.arms:
+                            full_arm = [*frame.outer_conditions, arm_cond]
+                            if is_non_lod0_branch(full_arm):
+                                continue
+                            if default_condition_visible(
+                                full_arm, defaults, dynamic_set
+                            ):
+                                for dk, dv in delta.items():
+                                    if dv:
+                                        merged[dk] = dv
+                                    else:
+                                        merged.pop(dk, None)
+                                applied_default = True
+                                break
+                        current_texture_refs = merged if applied_default else dict(frame.saved_tex)
+                        current_ps_slots = dict(frame.saved_ps_slots)
+
+                        if non_empty_arms and all(
+                            _is_user_switch_branch(c, switch_domains_cf, dynamic_cf)
+                            for c, _ in frame.arms
+                            if c
+                        ):
+                            all_arms = list(frame.arms)
+                            if not frame.saw_else and len(all_arms) >= 1:
+                                comp_cond = compose_branch_condition(
+                                    [c for c, _ in all_arms], None
+                                )
+                                comp_cond = simplify_else_over_domain(
+                                    comp_cond, switch_domains_cf
+                                )
+                                # Check whether `comp_cond` is satisfiable on the
+                                # finite Cartesian domain of referenced switches.
+                                comp_vars = sorted({
+                                    v
+                                    for c, _ in all_arms
+                                    for v in re.findall(r'\$[\\\w]+', c)
+                                })
+                                is_satisfiable = True
+                                if comp_vars and len(comp_vars) <= 4:
+                                    dom_lists: list[list[int]] = []
+                                    for cv in comp_vars:
+                                        dl = switch_domains_cf.get(cv.casefold())
+                                        if dl is None and '\\' in cv:
+                                            dl = switch_domains_cf.get(
+                                                ('$' + cv.rsplit('\\', 1)[-1]).casefold()
+                                            )
+                                        if not dl:
+                                            dom_lists = []
+                                            break
+                                        dom_lists.append(dl)
+                                    if dom_lists:
+                                        is_satisfiable = any(
+                                            eval_condition_default(
+                                                comp_cond,
+                                                dict(zip(comp_vars, combo)),
+                                            )
+                                            is True
+                                            for combo in product(*dom_lists)
+                                        )
+                                if is_satisfiable:
+                                    touched_kinds = {
+                                        k for _, d in non_empty_arms for k in d
+                                    }
+                                    fallback_delta = {
+                                        k: frame.saved_tex.get(k, '')
+                                        for k in touched_kinds
+                                    }
+                                    all_arms.append((comp_cond, fallback_delta))
+                            distinct_per_kind: dict[str, set[str]] = {}
+                            for _, delta in all_arms:
+                                for k, v in delta.items():
+                                    distinct_per_kind.setdefault(k, set()).add(v)
+                            varying_kinds = {
+                                k
+                                for k, vals in distinct_per_kind.items()
+                                if len(vals) >= 2
+                            }
+                            if varying_kinds:
+                                for arm_cond, delta in all_arms:
+                                    norm_cond = simplify_else_over_domain(
+                                        arm_cond, switch_domains_cf
+                                    )
+                                    arm_entry = {
+                                        k: v
+                                        for k, v in delta.items()
+                                        if k in varying_kinds
+                                    }
+                                    if arm_entry:
+                                        pending_color_bindings.setdefault(
+                                            ConditionExpr(norm_cond), {}
+                                        ).update(arm_entry)
+                continue
+
+            condition_stack = branches.conditions
+
+            bkp = backup_from_ps_re.match(code)
+            if bkp:
+                slot_backups[bkp.group(1).casefold()] = current_ps_slots.get(
+                    bkp.group(2).lower()
+                )
+                continue
+
+            ca = cutout_alias_re.match(code)
+            if ca:
+                user_conds = _filter_user_conditions(condition_stack, dynamic_cf)
+                rhs_tok = ca.group(2)
+                if rhs_tok.lower() == 'null':
+                    cutout_selected_res = None
+                    _clear_cutouts(user_conds)
+                elif rhs_tok in resources and resources[rhs_tok].normalized_filename:
+                    cutout_selected_res = rhs_tok
+                    _set_cutout(user_conds, rhs_tok)
+                continue
+
+            bind = re.match(
+                rf'^(ib|vb0|vb1|vb2|vb3)\s*=\s*{_REF_KW}(?:(Resource[^\s,;]+)|(Pool\w+)\s*\[[^\]]*\])',
+                code,
+                re.IGNORECASE,
+            )
             if bind:
-                key, resource_name = bind.group(1), bind.group(2)
-                if key not in comp.resources:
+                key = bind.group(1).lower()
+                resource_name = bind.group(2)
+                if resource_name is None:
+                    # `vb0 = ref Pool008[$v021]` — the RWBuffer pool element is
+                    # a GPU-side shape-key/deformer scratch copy; fall back to
+                    # the CPU-side resource it was initialised from.
+                    resource_name = resolve_pool_copy(bind.group(3), cid)
+            if bind and resource_name:
+                if not is_non_lod0_branch(condition_stack):
+                    current_resources[key] = resource_name
+                    if (
+                        not condition_stack
+                        or default_condition_visible(
+                            condition_stack, defaults, dynamic_set
+                        )
+                    ) and key not in comp.resources:
+                        comp.resources[key] = resource_name
+                elif key not in current_resources and key not in comp.resources:
                     comp.resources[key] = resource_name
-                if key not in current_resources or not is_non_lod0_branch(condition_stack):
                     current_resources[key] = resource_name
 
-            # `draw = from_caller` or `drawindexed = INDEX_COUNT, FIRST_INDEX, 0` marks a
-            # pass-through component (vanilla mesh redrawn unchanged, e.g. CPU-posed brow or
-            # native face). Never treat such components as hidden replacements.
-            if re.match(r'^(?:draw\s*=\s*from_caller|drawindexed(?:instanced)?\s*=\s*(?:INDEX_COUNT\b|auto\b))', stripped, re.IGNORECASE):
+            if re.match(
+                r'^(?:draw\s*=\s*from_caller|drawindexed(?:instanced)?\s*=\s*(?:INDEX_COUNT\b|auto\b))',
+                code,
+                re.IGNORECASE,
+            ):
                 comp.cpu_posed = True
                 pass_stack = tuple(condition_stack)
                 if pass_stack not in comp.pass_through_conditions:
                     comp.pass_through_conditions.append(pass_stack)
 
-            # Track dispatch variable assignments (e.g. `$outfit_draw = 1`, `$hair_draw = 1`)
-            # used to select per-draw textures in [TextureOverride_Texture*] sections.
-            disp_assign = re.fullmatch(r'(\$\w*draw\w*)\s*=\s*(\d+)', stripped, re.IGNORECASE)
+            disp_assign = re.fullmatch(
+                r'(\$\w*draw\w*)\s*=\s*(\d+)', code, re.IGNORECASE
+            )
             if disp_assign:
                 dvar, dval = disp_assign.group(1), int(disp_assign.group(2))
-                if dval == 0:
-                    pass
-                else:
+                if dval != 0:
                     matched_tex = dict(var_dispatch_all.get(dvar, {}))
-                    matched_tex.update(var_dispatch_textures.get((dvar, dval), {}))
-                    if matched_tex:
-                        for mk, mv in matched_tex.items():
-                            current_texture_refs[mk] = mv
-                            if mk not in comp.texture_refs:
-                                comp.texture_refs[mk] = mv
+                    matched_tex.update(
+                        var_dispatch_textures.get((dvar, dval), {})
+                    )
+                    for mk, mv in matched_tex.items():
+                        _record_tex_binding(mk, mv)
                 continue
 
-            if re.fullmatch(r'run\s*=\s*CommandList_RestoreNativeTextures', stripped, re.IGNORECASE):
+            if re.fullmatch(
+                r'run\s*=\s*CommandList_RestoreNativeTextures',
+                code,
+                re.IGNORECASE,
+            ) or re.fullmatch(
+                r'run\s*=\s*RestoreInitialTextures',
+                code,
+                re.IGNORECASE,
+            ):
                 current_texture_refs = {}
+                current_ps_slots = {}
+                active_cutouts = []
                 continue
 
-            tex = texture_bind_re.search(stripped)
-            ps_tex = ps_tex_bind_re.match(stripped) if not tex else None
-            if tex or ps_tex:
-                if tex:
-                    kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
-                    resource_name = tex.group(2)
-                else:
-                    resource_name = ps_tex.group(1)
-                    slot_m = re.match(r'^(ps-t(?:\d+|\[[^\]]+\]))', stripped, re.IGNORECASE)
-                    slot_tok = slot_m.group(1).lower() if slot_m else ''
-                    if slot_tok.startswith('ps-t') and slot_tok[4:].isdigit() and int(slot_tok[4:]) >= 60:
-                        kind = None
+            rnull = rabbitfx_null_re.match(code)
+            if rnull:
+                kind = texture_kind_names.get(
+                    rnull.group(1).lower(), rnull.group(1)
+                )
+                current_texture_refs.pop(kind, None)
+                if tex_stack:
+                    tex_stack[-1].current_delta[kind] = ''
+                continue
+
+            tex = texture_bind_re.search(code)
+            if tex:
+                kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
+                resource_name = tex.group(2)
+                if kind == 'FXMap' and _is_cutout_resource(resource_name):
+                    user_conds = _filter_user_conditions(condition_stack, dynamic_cf)
+                    _set_cutout(user_conds, resource_name)
+                elif not _is_backup_or_null_resource(resource_name):
+                    _record_tex_binding(kind, resource_name)
+                continue
+
+            pm = ps_any_assign_re.match(code)
+            if pm:
+                slot_tok = pm.group(1).lower()
+                rhs_tok = pm.group(2)
+                rhs_cf = rhs_tok.casefold()
+                user_conds = _filter_user_conditions(condition_stack, dynamic_cf)
+                if rhs_cf == 'null' or rhs_cf in slot_backups or (
+                    rhs_tok not in resources
+                    and ('backup' in rhs_cf or 'saved' in rhs_cf or 'save' in rhs_cf or 'slotentry' in rhs_cf)
+                ) or (
+                    rhs_tok in resources
+                    and not resources[rhs_tok].normalized_filename
+                    and not rhs_cf.endswith('cutoutselected')
+                    and rhs_cf != (cutout_selected_res or '').casefold()
+                ):
+                    if slot_tok in _CUTOUT_SLOTS:
+                        if rhs_cf != 'null':
+                            _clear_cutouts(user_conds)
                     else:
-                        hints = extract_slot_format_hints(condition_stack)
-                        kind = infer_texture_kind(resource_name, format_hint=hints.get(slot_tok))
-                        if kind is None and '[' in slot_tok:
-                            kind = infer_texture_kind(slot_tok)
-                if kind and resource_name in resources and resources[resource_name].normalized_filename:
-                    color_match = None
-                    for condition in reversed(condition_stack):
-                        color_match = color_condition(condition, defaults)
-                        if color_match is not None:
-                            break
-                    default_color_value = defaults.get(color_match[0], 0) if color_match is not None else None
-                    if color_match is None or color_match[1] == default_color_value:
-                        in_toggle_branch = any(
-                            ('$' in c) and not re.search(r'\$(?:lod_level|slot_pass|efmi_guard_\w+_pass|velo_\w+_pass|\w*color\w*)\b', c, re.IGNORECASE)
-                            for c in condition_stack
-                        )
-                        if kind not in comp.texture_refs and not in_toggle_branch:
-                            comp.texture_refs[kind] = resource_name
-                        current_texture_refs[kind] = resource_name
-                        if color_match is not None and tex_stack:
-                            tex_stack[-1][1][kind] = resource_name
-                    if kind == 'Diffuse' and color_match is not None:
-                        binding = {
-                            'variable': color_match[0],
-                            'value': color_match[1],
-                            'resource': resource_name,
-                        }
-                        if binding not in pending_color_bindings:
-                            pending_color_bindings.append(binding)
-
-            if stripped.startswith('if '):
-                condition_stack.append(stripped[3:].strip())
-                tex_stack.append((dict(current_texture_refs), {}))
-                continue
-            if stripped.startswith('elif '):
-                if condition_stack:
-                    condition_stack[-1] = stripped[5:].strip()
-                if tex_stack:
-                    current_texture_refs = dict(tex_stack[-1][0])
-                continue
-            if stripped.startswith('else if '):
-                if condition_stack:
-                    condition_stack[-1] = stripped[8:].strip()
-                if tex_stack:
-                    current_texture_refs = dict(tex_stack[-1][0])
-                continue
-            if stripped == 'else':
-                if condition_stack:
-                    condition_stack[-1] = f'!({condition_stack[-1]})'
-                if tex_stack:
-                    current_texture_refs = dict(tex_stack[-1][0])
-                continue
-            if stripped.startswith('endif'):
-                if condition_stack:
-                    condition_stack.pop()
-                if tex_stack:
-                    # Preserve texture bindings set inside shader-pass guards like `if ps != 1718.2`
-                    # or default branches of `if $color == 0 ... elif $color == 1 ... endif`, while
-                    # restoring branch-local state for unrelated branches.
-                    saved_tex, color_default_tex = tex_stack.pop()
-                    if color_default_tex:
-                        merged = dict(saved_tex)
-                        merged.update(color_default_tex)
-                        current_texture_refs = merged
-                    elif not current_texture_refs:
-                        current_texture_refs = saved_tex
+                        restored = slot_backups.get(rhs_cf)
+                        old = current_ps_slots.pop(slot_tok, None)
+                        if restored is not None:
+                            current_ps_slots[slot_tok] = restored
+                            current_texture_refs[restored[0]] = restored[1]
+                        elif old is not None:
+                            _recompute_from_ps_slots(old[0])
+                elif slot_tok in _CUTOUT_SLOTS:
+                    if rhs_cf.endswith('cutoutselected'):
+                        if not active_cutouts and cutout_selected_res:
+                            _set_cutout(user_conds, cutout_selected_res)
+                    elif _is_cutout_resource(rhs_tok, slot_tok):
+                        _set_cutout(user_conds, rhs_tok)
+                elif not (
+                    slot_tok.startswith('ps-t')
+                    and slot_tok[4:].isdigit()
+                    and int(slot_tok[4:]) >= 60
+                ):
+                    kind = _infer_ps_slot_kind(
+                        slot_tok, rhs_tok, condition_stack, infer_texture_kind
+                    )
+                    if (
+                        kind
+                        and rhs_tok in resources
+                        and resources[rhs_tok].normalized_filename
+                    ):
+                        _record_tex_binding(kind, rhs_tok, from_ps_slot=slot_tok)
                 continue
 
-            ttl_value = ttl_value_re.match(stripped)
+            ttl_value = ttl_value_re.match(code)
             if ttl_value:
                 if ttl_value.group(1).lower() == 'first':
                     pending_ttl_first = int(ttl_value.group(2))
@@ -396,74 +1672,154 @@ def collect_component_draws(
                     pending_ttl_count = int(ttl_value.group(2))
                 continue
 
-            if stripped.startswith(r'$\EFMITTL\alpha') and '=' in stripped:
-                pending_ttl_alpha = resolve_ttl_alpha(stripped.split('=', 1)[1])
+            if low_code.startswith(r'$\efmittl\alpha') and '=' in code:
+                rhs_alpha = code.split('=', 1)[1]
+                pending_ttl_alpha = resolve_ttl_alpha(rhs_alpha)
+                pending_ttl_alpha_expr = _extract_ttl_alpha_expr(rhs_alpha)
                 continue
-            if stripped.startswith(r'$\EFMITTL\mask_channel') and '=' in stripped:
+            if low_code.startswith(r'$\efmittl\mask_channel') and '=' in code:
                 try:
-                    pending_ttl_mask_channel = int(stripped.split('=', 1)[1].strip())
+                    pending_ttl_mask_channel = int(code.split('=', 1)[1].strip())
                 except ValueError:
                     pass
                 continue
 
-            is_ttl_draw = stripped.startswith(';') and 'EFMI TTL:' in stripped
-            if ttl_run_re.match(stripped):
+            is_ttl_draw = is_ttl_comment
+            if ttl_run_re.match(code):
                 if pending_ttl_first is None or pending_ttl_count is None:
                     continue
                 count, first = pending_ttl_count, pending_ttl_first
                 ttl_alpha = pending_ttl_alpha
+                ttl_alpha_expr = pending_ttl_alpha_expr
                 ttl_mask_channel = pending_ttl_mask_channel
                 pending_ttl_count = None
                 pending_ttl_first = None
                 pending_ttl_alpha = None
+                pending_ttl_alpha_expr = None
                 pending_ttl_mask_channel = None
                 is_ttl_draw = True
             else:
                 ttl_alpha = None
+                ttl_alpha_expr = None
                 ttl_mask_channel = None
-                run = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
+                run = re.fullmatch(r'run\s*=\s*(\S+)', code, re.IGNORECASE)
                 if run:
                     helper_name = run.group(1)
+                    target_sec = (
+                        resolve_section_name(section_map, helper_name)
+                        if section_map is not None
+                        else None
+                    )
+                    has_ext_draws = target_sec is not None and any(
+                        draw_re.search(r.strip())
+                        or 'drawindexed' in r.lower()
+                        or ttl_run_re.match(r.strip())
+                        or (
+                            re.match(r'^\s*run\s*=\s*(\S+)', r, re.IGNORECASE)
+                            and not any(
+                                k in r.lower()
+                                for k in (
+                                    'texturesbegin',
+                                    'texturesend',
+                                    'cutoutbegin',
+                                    'cutoutend',
+                                    'cutoutapply',
+                                    'nativebegin',
+                                    'nativeend',
+                                )
+                            )
+                        )
+                        for r in target_sec.lines
+                    )
+                    if (
+                        target_sec is not None
+                        and not has_ext_draws
+                        and any(
+                            tok in helper_name.lower()
+                            for tok in (
+                                'texturesbegin',
+                                'texturesend',
+                                'cutoutbegin',
+                                'cutoutend',
+                                'cutoutapply',
+                                'nativebegin',
+                                'nativeend',
+                                'restore',
+                            )
+                        )
+                    ):
+                        _run_inline_state_helper(target_sec)
+                        continue
                     helper_tex: dict[str, str] = {}
-                    helper_colors: list[dict] = []
-                    trace_texture_helper(helper_name, helper_tex, helper_colors)
+                    helper_colors: dict[str, dict[str, str]] = {}
+                    trace_texture_helper(
+                        helper_name,
+                        helper_tex,
+                        helper_colors,
+                        var_env=dict(variables),
+                    )
                     if helper_tex:
                         for hk, hv in helper_tex.items():
-                            current_texture_refs[hk] = hv
-                            comp.texture_refs.setdefault(hk, hv)
+                            _record_tex_binding(hk, hv)
                     if helper_colors:
-                        for hb in helper_colors:
-                            if hb not in pending_color_bindings:
-                                pending_color_bindings.append(hb)
+                        for ck, cv in helper_colors.items():
+                            pending_color_bindings.setdefault(
+                                ConditionExpr(ck), {}
+                            ).update(cv)
+                    if has_ext_draws:
+                        for tf in tex_stack:
+                            tf.had_draw = True
                     external_invocations.append((
                         helper_name,
                         cid,
                         list(condition_stack),
                         dict(current_resources),
                         dict(current_texture_refs),
+                        list(active_cutouts),
+                        dict(variables),
+                        {
+                            ConditionExpr(k): dict(v)
+                            for k, v in pending_color_bindings.items()
+                        },
+                        pending_ttl_first,
+                        pending_ttl_count,
+                        pending_ttl_alpha,
+                        pending_ttl_alpha_expr,
+                        pending_ttl_mask_channel,
                     ))
                     continue
-                if stripped.startswith(';') and not is_ttl_draw:
-                    continue
-                dm = draw_re.search(_substitute_draw_vars(stripped, variables))
+                dm = draw_re.search(_substitute_draw_vars(code, variables))
                 if not dm:
                     continue
                 count = int(dm.group(1) or dm.group(3))
                 first = int(dm.group(2) or dm.group(4))
+
+            for tf in tex_stack:
+                tf.had_draw = True
+            if is_non_lod0_branch(condition_stack):
+                continue
             if count <= 3:
+                comp.degenerate_draw_count += 1
                 continue
             conditions = list(condition_stack)
             draw_resources = dict(current_resources)
             draw_textures = dict(current_texture_refs)
+            draw_cutouts = list(active_cutouts)
+            draw_colors = {
+                ConditionExpr(k): dict(v)
+                for k, v in pending_color_bindings.items()
+            }
             key = (
                 count,
                 first,
                 tuple(conditions),
                 is_ttl_draw,
                 ttl_alpha,
+                ttl_alpha_expr,
                 ttl_mask_channel,
                 tuple(sorted(draw_resources.items())),
                 tuple(sorted(draw_textures.items())),
+                tuple(draw_cutouts),
             )
             if key in seen_draws:
                 continue
@@ -477,40 +1833,26 @@ def collect_component_draws(
                 commented_vertex_count=pending_vertex_count,
                 ttl=is_ttl_draw,
                 ttl_alpha=ttl_alpha,
+                ttl_alpha_expr=ttl_alpha_expr,
                 ttl_mask_channel=ttl_mask_channel,
-                color_bindings=list(pending_color_bindings),
+                color_bindings=draw_colors,
+                cutout_refs=draw_cutouts,
                 resources=draw_resources,
                 texture_refs=draw_textures,
             )
-            selection = material_sites.get((id(section), line_index)) if material_sites else None
+            selection = (
+                material_sites.get((id(section), line_index))
+                if material_sites
+                else None
+            )
             comp.draws.extend(selection.draws(draw) if selection else [draw])
 
+        if not comp.draws and not comp.cpu_posed and not comp.texture_only_passthrough:
+            # Component has an entry point that skips native drawing and emits
+            # no custom draws (e.g. hidden cloth/mask replacement).
+            comp.ib_skip_only = True
+
     return external_invocations
-
-
-def is_non_lod0_branch(stack: list[str]) -> bool:
-    """A branch is non-LOD0 when it can only execute at a reduced LOD.
-
-    Handles both `$lod_level` (XXMI) and `$lod_detected` (EFMI Coral-Coast-style)
-    guards, including the negated `!($lod_detected == 0)` form produced by `else`:
-    that branch only runs for reduced-LOD draws, so buffer bindings inside it (e.g.
-    `vb2 = Resource_ComponentN_VB2_LOD`) must not overwrite the LOD0 state.
-    """
-    for cond in stack:
-        text = cond.strip()
-        if 'lod_level' not in text.lower() and 'lod_detected' not in text.lower():
-            continue
-        negated = False
-        inner = text
-        wrap = re.fullmatch(r'!\((.+)\)', inner)
-        if wrap:
-            inner = wrap.group(1).strip()
-            negated = True
-        positive_zero = re.search(r'\$lod_(?:level|detected)\s*==\s*0\b', inner, re.IGNORECASE)
-        if positive_zero and not negated:
-            continue  # explicit LOD0 branch
-        return True
-    return False
 
 
 def replay_external_draws(
@@ -528,8 +1870,17 @@ def replay_external_draws(
     infer_texture_kind,
     resolve_ttl_alpha,
     material_sites=None,
+    *,
+    defaults=None,
+    key_swaps=None,
+    dynamic_variables=None,
 ) -> None:
+    """Replay external ``run = CommandList* / CustomShader*`` draw helpers."""
     external_draw_seen: set[tuple] = set()
+    defaults_map = dict(defaults or {})
+    dynamic_set = set(dynamic_variables or ())
+    deduped_sections = list({id(s): s for s in section_map.values()}.values())
+    resolve_pool_copy = make_pool_copy_resolver(deduped_sections, components)
 
     def append_external_draws(
         section_name: str,
@@ -540,24 +1891,42 @@ def replay_external_draws(
         depth: int = 0,
         inherited_variables: dict[str, int] | None = None,
         inherited_runtime_slots: dict[str, str] | None = None,
+        inherited_cutouts: list[tuple[tuple[str, ...], str]] | None = None,
+        inherited_colors: dict[str, dict[str, str]] | None = None,
+        inherited_ttl: tuple[
+            int | None, int | None, float | None, str | None, int | None
+        ] = (None, None, None, None, None),
     ) -> None:
         if depth >= 8:
             return
         target = resolve_section_name(section_map, section_name)
-        if target is None or re.fullmatch(r'CommandList_Draw_Component\d+', target.name):
+        if target is None or re.fullmatch(
+            r'CommandList_Draw_Component\d+', target.name
+        ):
             return
         has_draw = any(
             draw_re.search(raw.strip())
             or 'drawindexed' in raw.lower()
-            or re.match(r'\s*run\s*=', raw)
+            or re.match(r'\s*run\s*=', raw, re.IGNORECASE)
             or ttl_run_re.match(raw.strip())
             for raw in target.lines
         )
         if not has_draw:
             return
 
+        is_additive_overlay_shader = target.name.lower().startswith(
+            'customshader'
+        ) and any(
+            re.match(
+                r'^\s*blend(?:\[\d+\])?\s*=\s*add\s+\S+\s+one\b', r, re.I
+            )
+            for r in target.lines
+        )
+
         target_component = caller_component
-        target_comp = components.setdefault(target_component, ComponentDef(target_component))
+        target_comp = components.setdefault(
+            target_component, ComponentDef(target_component)
+        )
         target_resources = dict(inherited_resources)
         target_texture_refs = dict(inherited_textures)
         runtime_slots = dict(inherited_runtime_slots or {})
@@ -567,12 +1936,22 @@ def replay_external_draws(
 
         pending_name = target.name
         pending_vertex_count: int | None = None
-        local_conditions: list[str] = []
-        pending_ttl_first: int | None = None
-        pending_ttl_count: int | None = None
-        pending_ttl_alpha: float | None = None
-        pending_ttl_mask_channel: int | None = None
+        local_branches = BranchTracker()
+        (
+            pending_ttl_first,
+            pending_ttl_count,
+            pending_ttl_alpha,
+            pending_ttl_alpha_expr,
+            pending_ttl_mask_channel,
+        ) = inherited_ttl
         local_variables: dict[str, int] = dict(inherited_variables or {})
+        local_variable_branches = VariableStateTracker(
+            local_variables, local_branches, defaults_map
+        )
+        ps_any_re = re.compile(
+            rf'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*{_REF_KW}(Resource[^\s;]+)',
+            re.IGNORECASE,
+        )
 
         for line_index, raw in enumerate(target.lines):
             stripped = raw.strip()
@@ -581,7 +1960,10 @@ def replay_external_draws(
             statement = stripped.partition(';')[0].strip().lower()
             if statement.startswith('if '):
                 slot_branches.append((dict(runtime_slots), [], False))
-            elif slot_branches and (statement == 'else' or statement.startswith(('elif ', 'else if '))):
+            elif slot_branches and (
+                statement == 'else'
+                or statement.startswith(('elif ', 'else if '))
+            ):
                 before, exits, _ = slot_branches[-1]
                 exits.append(runtime_slots)
                 runtime_slots = dict(before)
@@ -590,75 +1972,124 @@ def replay_external_draws(
                 before, exits, has_else = slot_branches.pop()
                 if not has_else:
                     exits.append(before)
-                runtime_slots = {k: v for k, v in runtime_slots.items()
-                                 if all(path.get(k) == v for path in exits)}
+                runtime_slots = {
+                    k: v
+                    for k, v in runtime_slots.items()
+                    if all(path.get(k) == v for path in exits)
+                }
+
             slot_write = re.match(r'^(ps-t\d+)\s*=', statement)
             if slot_write:
                 slot = slot_write[1]
                 runtime_slots.pop(slot, None)
-                assignment = ps_tex_bind_re.match(stripped.partition(';')[0].strip())
+                assignment = ps_any_re.match(stripped.partition(';')[0].strip())
                 if assignment and int(slot[4:]) < 60:
-                    resource = resources.get(assignment[1])
-                    if resource and not resource.filename and (resource.type or '').casefold() == 'texture2d':
-                        runtime_slots[slot] = assignment[1]
-            var_assign = _VAR_ASSIGN_RE.match(stripped)
-            if var_assign:
-                local_variables[var_assign.group(1)] = int(var_assign.group(2))
+                    resource = resources.get(assignment.group(2))
+                    if (
+                        resource
+                        and not resource.filename
+                        and (resource.type or '').casefold() == 'texture2d'
+                    ):
+                        runtime_slots[slot] = assignment.group(2)
+
             mm = mesh_comment_re.search(stripped)
             if mm:
                 pending_name = mm.group(1)
                 pending_vertex_count = int(mm.group(2))
                 continue
-            bind = re.match(r'^(ib|vb0|vb1|vb2|vb3)\s*=\s*(?:ref\s+)?(Resource[^\s,]+)', stripped)
-            if bind:
-                key, resource_name = bind.group(1), bind.group(2)
-                target_comp.resources.setdefault(key, resource_name)
-                if key not in target_resources or not is_non_lod0_branch(local_conditions):
-                    target_resources[key] = resource_name
+
+            is_ttl_comment = stripped.startswith(';') and 'EFMI TTL:' in stripped
+            if stripped.startswith(';') and not is_ttl_comment:
                 continue
-            tex = texture_bind_re.search(stripped)
-            if tex:
-                kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
-                target_texture_refs[kind] = tex.group(2)
+            code = stripped.partition(';')[0].strip() if not is_ttl_comment else stripped
+            if not code:
                 continue
-            ps_tex = ps_tex_bind_re.match(stripped)
-            if ps_tex:
-                slot_m = re.match(r'^(ps-t(?:\d+|\[[^\]]+\]))', stripped, re.IGNORECASE)
-                slot_tok = slot_m.group(1).lower() if slot_m else ''
-                is_high_slot = slot_tok.startswith('ps-t') and slot_tok[4:].isdigit() and int(slot_tok[4:]) >= 60
-                if not is_high_slot:
-                    hints = extract_slot_format_hints(local_conditions)
-                    kind = infer_texture_kind(ps_tex.group(1), format_hint=hints.get(slot_tok))
-                    if kind is None and '[' in slot_tok:
-                        kind = infer_texture_kind(slot_tok)
-                    if kind and ps_tex.group(1) in resources and resources[ps_tex.group(1)].normalized_filename:
-                        target_texture_refs[kind] = ps_tex.group(1)
+            low_code = code.lower()
+
+            var_assign = _VAR_ASSIGN_RE.match(code)
+            if var_assign:
+                local_variables[var_assign.group(1)] = int(var_assign.group(2))
+
+            if low_code.startswith('if '):
+                local_variable_branches.push_if()
+                local_branches.push_if(code[3:].strip())
                 continue
-            if stripped.startswith('if '):
-                local_conditions.append(stripped[3:].strip())
+            if low_code.startswith('elif '):
+                local_variable_branches.switch_arm()
+                local_branches.next_elif(code[5:].strip())
                 continue
-            if stripped.startswith('elif '):
-                if local_conditions:
-                    local_conditions[-1] = stripped[5:].strip()
+            if low_code.startswith('else if '):
+                local_variable_branches.switch_arm()
+                local_branches.next_elif(code[8:].strip())
                 continue
-            if stripped.startswith('else if '):
-                if local_conditions:
-                    local_conditions[-1] = stripped[8:].strip()
+            if low_code == 'else':
+                local_variable_branches.switch_arm()
+                local_branches.next_else()
                 continue
-            if stripped == 'else':
-                if local_conditions:
-                    local_conditions[-1] = f'!({local_conditions[-1]})'
-                continue
-            if stripped.startswith('endif'):
-                if local_conditions:
-                    local_conditions.pop()
+            if low_code.startswith('endif'):
+                local_variable_branches.pop_endif()
+                local_branches.pop_endif()
                 continue
 
-            # Nested `run = <helper>` inside a replayed section (e.g. Pieces lists that
-            # delegate to ClothDraw/CutDraw with the previously-bound buffers). The
-            # caller's bind/condition state carries into the helper.
-            nested_run = re.fullmatch(r'run\s*=\s*(\S+)', stripped)
-            if nested_run and not ttl_run_re.match(stripped):
+            local_conditions = local_branches.conditions
+
+            bind = re.match(
+                rf'^(ib|vb0|vb1|vb2|vb3)\s*=\s*{_REF_KW}(?:(Resource[^\s,;]+)|(Pool\w+)\s*\[[^\]]*\])',
+                code,
+                re.IGNORECASE,
+            )
+            if bind:
+                key = bind.group(1).lower()
+                resource_name = bind.group(2)
+                if resource_name is None:
+                    resource_name = resolve_pool_copy(
+                        bind.group(3), target_component
+                    )
+            if bind and resource_name:
+                if not is_non_lod0_branch(prefix_conditions + local_conditions):
+                    target_comp.resources.setdefault(key, resource_name)
+                    target_resources[key] = resource_name
+                continue
+
+            tex = texture_bind_re.search(code)
+            if tex:
+                kind = texture_kind_names.get(tex.group(1).lower(), tex.group(1))
+                if not _is_backup_or_null_resource(tex.group(2)):
+                    target_texture_refs[kind] = tex.group(2)
+                continue
+
+            ps_tex = ps_any_re.match(code)
+            if ps_tex:
+                slot_tok = ps_tex.group(1).lower()
+                res_name = ps_tex.group(2)
+                is_high_slot = (
+                    slot_tok.startswith('ps-t')
+                    and slot_tok[4:].isdigit()
+                    and int(slot_tok[4:]) >= 60
+                )
+                if not is_high_slot or is_additive_overlay_shader or 'emissive' in res_name.lower():
+                    kind = _infer_ps_slot_kind(
+                        slot_tok,
+                        res_name,
+                        local_conditions,
+                        infer_texture_kind,
+                    )
+                    if is_additive_overlay_shader and kind in (
+                        None,
+                        'Diffuse',
+                        'Emissive',
+                    ):
+                        kind = 'Emissive'
+                    if (
+                        kind
+                        and res_name in resources
+                        and resources[res_name].normalized_filename
+                    ):
+                        target_texture_refs[kind] = res_name
+                continue
+
+            nested_run = re.fullmatch(r'run\s*=\s*(\S+)', code, re.IGNORECASE)
+            if nested_run and not ttl_run_re.match(code):
                 nested_name = nested_run.group(1)
                 if resolve_section_name(section_map, nested_name) is not None:
                     append_external_draws(
@@ -670,10 +2101,19 @@ def replay_external_draws(
                         depth + 1,
                         local_variables,
                         runtime_slots,
+                        inherited_cutouts,
+                        inherited_colors,
+                        (
+                            pending_ttl_first,
+                            pending_ttl_count,
+                            pending_ttl_alpha,
+                            pending_ttl_alpha_expr,
+                            pending_ttl_mask_channel,
+                        ),
                     )
                 continue
 
-            ttl_value = ttl_value_re.match(stripped)
+            ttl_value = ttl_value_re.match(code)
             if ttl_value:
                 if ttl_value.group(1).lower() == 'first':
                     pending_ttl_first = int(ttl_value.group(2))
@@ -681,45 +2121,95 @@ def replay_external_draws(
                     pending_ttl_count = int(ttl_value.group(2))
                 continue
 
-            if stripped.startswith(r'$\EFMITTL\alpha') and '=' in stripped:
-                pending_ttl_alpha = resolve_ttl_alpha(stripped.split('=', 1)[1])
+            if low_code.startswith(r'$\efmittl\alpha') and '=' in code:
+                rhs_alpha = code.split('=', 1)[1]
+                pending_ttl_alpha = resolve_ttl_alpha(rhs_alpha)
+                pending_ttl_alpha_expr = _extract_ttl_alpha_expr(rhs_alpha)
                 continue
-            if stripped.startswith(r'$\EFMITTL\mask_channel') and '=' in stripped:
+            if low_code.startswith(r'$\efmittl\mask_channel') and '=' in code:
                 try:
-                    pending_ttl_mask_channel = int(stripped.split('=', 1)[1].strip())
+                    pending_ttl_mask_channel = int(code.split('=', 1)[1].strip())
                 except ValueError:
                     pass
                 continue
 
-            is_ttl_draw = stripped.startswith(';') and 'EFMI TTL:' in stripped
-            if ttl_run_re.match(stripped):
+            is_ttl_draw = is_ttl_comment
+            if ttl_run_re.match(code):
                 if pending_ttl_first is None or pending_ttl_count is None:
                     continue
                 count, first = pending_ttl_count, pending_ttl_first
                 ttl_alpha = pending_ttl_alpha
+                ttl_alpha_expr = pending_ttl_alpha_expr
                 ttl_mask_channel = pending_ttl_mask_channel
                 pending_ttl_count = None
                 pending_ttl_first = None
                 pending_ttl_alpha = None
+                pending_ttl_alpha_expr = None
                 pending_ttl_mask_channel = None
                 is_ttl_draw = True
             else:
-                if stripped.startswith(';') and not is_ttl_draw:
-                    continue
-                dm = draw_re.search(_substitute_draw_vars(stripped, local_variables))
+                dm = draw_re.search(_substitute_draw_vars(code, local_variables))
                 if not dm:
                     continue
                 count = int(dm.group(1) or dm.group(3))
                 first = int(dm.group(2) or dm.group(4))
-            if count <= 3:
-                continue
+                ttl_alpha = None
+                ttl_alpha_expr = None
+                ttl_mask_channel = None
 
             conditions = prefix_conditions + local_conditions
-            if not is_ttl_draw or not ttl_run_re.match(stripped):
-                ttl_alpha = None
-                ttl_mask_channel = None
+            if is_non_lod0_branch(conditions):
+                continue
+            if count <= 3:
+                target_comp.degenerate_draw_count += 1
+                continue
+
+            if is_additive_overlay_shader:
+                # Fold additive CustomShader overlays onto the matching base
+                # draw (if they supply an Emissive texture) or drop them when
+                # procedural (e.g. `blend = ADD SRC_ALPHA ONE` + custom HLSL PS)
+                # instead of duplicating opaque actor/weapon geometry!
+                matched_base = [
+                    d
+                    for d in target_comp.draws
+                    if d.first == first
+                    and d.count == count
+                    and d.resources.get('ib') == target_resources.get('ib')
+                ]
+                if matched_base:
+                    emissive_res = target_texture_refs.get('Emissive')
+                    if emissive_res and emissive_res != inherited_textures.get(
+                        'Emissive'
+                    ):
+                        local_var_cf = {
+                            f'${k.casefold()}' for k in local_variables
+                        }
+                        eval_env = {
+                            **defaults_map,
+                            **{f'${k}': v for k, v in local_variables.items()},
+                        }
+                        effective_dyn = {
+                            d
+                            for d in dynamic_set
+                            if d.casefold() not in local_var_cf
+                        }
+                        is_default_overlay = default_condition_visible(
+                            conditions, eval_env, effective_dyn
+                        )
+                        if is_default_overlay:
+                            for base_d in matched_base:
+                                base_d.texture_refs.setdefault(
+                                    'Emissive', emissive_res
+                                )
+                    continue
+
             draw_resources = dict(target_resources)
             draw_textures = dict(target_texture_refs)
+            draw_cutouts = list(inherited_cutouts or ())
+            draw_colors = {
+                ConditionExpr(k): dict(v)
+                for k, v in (inherited_colors or {}).items()
+            }
             key = (
                 target_component,
                 count,
@@ -727,10 +2217,12 @@ def replay_external_draws(
                 tuple(conditions),
                 is_ttl_draw,
                 ttl_alpha,
+                ttl_alpha_expr,
                 ttl_mask_channel,
                 tuple(sorted(draw_resources.items())),
                 tuple(sorted(draw_textures.items())),
                 tuple(sorted(runtime_slots.items())),
+                tuple(draw_cutouts),
             )
             if key in external_draw_seen:
                 continue
@@ -744,52 +2236,91 @@ def replay_external_draws(
                 commented_vertex_count=pending_vertex_count,
                 ttl=is_ttl_draw,
                 ttl_alpha=ttl_alpha,
+                ttl_alpha_expr=ttl_alpha_expr,
                 ttl_mask_channel=ttl_mask_channel,
+                color_bindings=draw_colors,
+                cutout_refs=draw_cutouts,
                 resources=draw_resources,
                 texture_refs=draw_textures,
                 runtime_texture_slots=dict(runtime_slots),
             )
-            selection = material_sites.get((id(target), line_index)) if material_sites else None
+            selection = (
+                material_sites.get((id(target), line_index))
+                if material_sites
+                else None
+            )
             target_comp.draws.extend(selection.draws(draw) if selection else [draw])
 
-    for section_name, cid, conditions, inherited_resources, inherited_textures in external_invocations:
-        append_external_draws(section_name, conditions, cid, inherited_resources, inherited_textures)
+        if target_comp.draws:
+            target_comp.ib_skip_only = False
+
+    for item in external_invocations:
+        (
+            section_name,
+            cid,
+            conditions,
+            inherited_resources,
+            inherited_textures,
+            *rest,
+        ) = item
+        inherited_cutouts = rest[0] if len(rest) > 0 else []
+        inherited_vars = rest[1] if len(rest) > 1 else None
+        inherited_colors = rest[2] if len(rest) > 2 else None
+        inherited_ttl = (
+            tuple(rest[3:8])
+            if len(rest) >= 8
+            else (None, None, None, None, None)
+        )
+        append_external_draws(
+            section_name,
+            conditions,
+            cid,
+            inherited_resources,
+            inherited_textures,
+            0,
+            inherited_vars,
+            None,
+            inherited_cutouts,
+            inherited_colors,
+            inherited_ttl,
+        )
 
 
-
-def harvest_variable_dispatch_textures(sections: list[IniSection], resources: dict, defaults: dict[str, int], infer_texture_kind) -> tuple[dict, dict]:
-    # Harvest variable-dispatched [TextureOverride_Texture*] sections (e.g. 48EDE2 where
-    # CommandList_Draw_C9 sets `$outfit_draw = 1..8` and [TextureOverride_Texture_*] maps
-    # `if $outfit_draw == N` -> `this = Resource_*`).
+def harvest_variable_dispatch_textures(
+    sections: list[IniSection],
+    resources: dict,
+    defaults: dict[str, int | float],
+    infer_texture_kind,
+) -> tuple[dict, dict]:
+    """Harvest variable-dispatched ``[TextureOverride_Texture*]`` sections."""
     var_dispatch_textures: dict[tuple[str, int], dict[str, str]] = {}
     var_dispatch_all: dict[str, dict[str, str]] = {}
-    _this_re_early = re.compile(r'^this\s*=\s*(?:ref\s+)?(Resource[^\s]+)', re.IGNORECASE)
+    _this_re_early = re.compile(
+        rf'^this\s*=\s*{_REF_KW}(Resource[^\s;]+)', re.IGNORECASE
+    )
     for sec in sections:
         if not sec.name.lower().startswith('textureoverride_texture'):
             continue
-        t_conds: list[str] = []
+        branches = BranchTracker()
         for raw in sec.lines:
-            st = raw.strip()
-            if not st or st.startswith(';'):
+            st = raw.partition(';')[0].strip()
+            if not st:
                 continue
-            if st.startswith('if '):
-                t_conds.append(st[3:].strip())
+            low = st.lower()
+            if low.startswith('if '):
+                branches.push_if(st[3:].strip())
                 continue
-            if st.startswith('elif '):
-                if t_conds:
-                    t_conds[-1] = st[5:].strip()
+            if low.startswith('elif '):
+                branches.next_elif(st[5:].strip())
                 continue
-            if st.startswith('else if '):
-                if t_conds:
-                    t_conds[-1] = st[8:].strip()
+            if low.startswith('else if '):
+                branches.next_elif(st[8:].strip())
                 continue
-            if st == 'else':
-                if t_conds:
-                    t_conds[-1] = f'!({t_conds[-1]})'
+            if low == 'else':
+                branches.next_else()
                 continue
-            if st.startswith('endif'):
-                if t_conds:
-                    t_conds.pop()
+            if low.startswith('endif'):
+                branches.pop_endif()
                 continue
             tm = _this_re_early.match(st)
             if not tm:
@@ -799,15 +2330,15 @@ def harvest_variable_dispatch_textures(sections: list[IniSection], resources: di
             if not res_obj or not res_obj.normalized_filename:
                 continue
             kind = infer_texture_kind(res_name)
-            if kind not in ('Diffuse', 'NormalMap', 'LightMap', 'Emissive'):
+            if kind not in ('Diffuse', 'NormalMap', 'LightMap', 'HighLightMap', 'Emissive'):
                 continue
-            # Look for dispatch variable tests (e.g. `$outfit_draw == 1`, `$outfit_draw == 8 || ...`,
-            # or bare `$outfit_draw` / `$hair_draw` with `$mod_enabled`).
             dispatch_targets: list[tuple[str, int]] = []
             dispatch_bare_vars: list[str] = []
             other_conds: list[str] = []
-            for cond in t_conds:
-                eq_matches = re.findall(r'(\$\w*draw\w*)\s*==\s*(\d+)', cond, re.IGNORECASE)
+            for cond in branches.conditions:
+                eq_matches = re.findall(
+                    r'(\$\w*draw\w*)\s*==\s*(\d+)', cond, re.IGNORECASE
+                )
                 if eq_matches:
                     for vname, vval in eq_matches:
                         dispatch_targets.append((vname, int(vval)))
@@ -820,90 +2351,263 @@ def harvest_variable_dispatch_textures(sections: list[IniSection], resources: di
                 other_conds.append(cond)
             if not dispatch_targets and not dispatch_bare_vars:
                 continue
-            # Evaluate any nested toggle conditions (like `$hosiery_mode == 1` / `else`) against defaults.
             nested_ok = True
             for oc in other_conds:
-                if oc.startswith('!(') and oc.endswith(')'):
-                    inner = oc[2:-1].strip()
-                    val = eval_default_expression(inner, defaults)
-                    if val is True:
-                        nested_ok = False
-                        break
-                else:
-                    val = eval_default_expression(oc, defaults)
-                    if val is False:
-                        nested_ok = False
-                        break
+                val = eval_condition_default(oc, defaults)
+                if val is False:
+                    nested_ok = False
+                    break
             if not nested_ok:
                 continue
             if dispatch_targets:
                 for key_disp in dispatch_targets:
-                    var_dispatch_textures.setdefault(key_disp, {}).setdefault(kind, res_name)
+                    var_dispatch_textures.setdefault(key_disp, {}).setdefault(
+                        kind, res_name
+                    )
             elif dispatch_bare_vars:
                 for vname in dispatch_bare_vars:
-                    var_dispatch_all.setdefault(vname, {}).setdefault(kind, res_name)
+                    var_dispatch_all.setdefault(vname, {}).setdefault(
+                        kind, res_name
+                    )
     return var_dispatch_textures, var_dispatch_all
 
 
-_SHADER_PREDICATE_RE = re.compile(r'^\s*(?:ps|vs)\s*==\s*\S+\s*$', re.IGNORECASE)
-_SHADER_PREDICATE_NEGATED_RE = re.compile(
-    r'^\s*!\s*\(\s*(?:ps|vs)\s*==\s*\S+\s*\)\s*$', re.IGNORECASE)
+_SHADER_EQ_TOKEN_RE = re.compile(
+    r'\b(?:ps|vs)(?:\s*==\s*\S+|->cb_size\(\d+\)\s*==\s*\d+)',
+    re.IGNORECASE,
+)
 
 
-def _shader_terms(conditions: list[str]) -> tuple[list[str], tuple[str, ...]]:
-    """Split draw conditions into shader-predicate terms and the rest."""
-    shader: list[str] = []
+def _classify_shader_term(term: str) -> tuple[bool, str] | None:
+    """Return ``(is_positive, normalized_predicate)`` for a shader guard, or ``None``."""
+    s = str(term or '').strip()
+    if not s:
+        return None
+    if s.startswith('!'):
+        inner = _strip_parens(s[1:])
+        if _SHADER_EQ_TOKEN_RE.search(inner):
+            return False, inner
+        return None
+    inner = _strip_parens(s)
+    if _SHADER_EQ_TOKEN_RE.search(inner):
+        return True, inner
+    return None
+
+
+def _shader_terms(
+    conditions: list[str],
+) -> tuple[dict[str, str], dict[str, str], tuple[str, ...]]:
+    """Split draw conditions into positive shader map, negated shader map, and the rest."""
+    pos_shader: dict[str, str] = {}
+    neg_shader: dict[str, str] = {}
     rest: list[str] = []
     for condition in conditions or ():
-        text = str(condition).strip()
-        if _SHADER_PREDICATE_RE.match(text) or _SHADER_PREDICATE_NEGATED_RE.match(text):
-            shader.append(text)
+        condition_text = str(condition).strip()
+        split_parts = _split_top_and(condition_text)
+        if len(split_parts) > 1 and all(
+            _classify_shader_term(part) is not None for part in split_parts
+        ):
+            terms_to_classify = split_parts
         else:
-            rest.append(text)
-    return shader, tuple(sorted(rest))
+            terms_to_classify = [condition_text]
+        for text in terms_to_classify:
+            classified = _classify_shader_term(text)
+            if classified is None:
+                rest.append(text)
+            elif classified[0]:
+                pos_shader.setdefault(classified[1], text)
+            else:
+                neg_shader.setdefault(classified[1], text)
+    return pos_shader, neg_shader, tuple(sorted(rest))
+
+
+def _remove_condition_term(condition: str, term: str) -> str:
+    """Remove one atomic term from a possibly compounded ``&&`` condition."""
+    wanted = str(term).strip()
+    if not wanted:
+        return str(condition).strip()
+    parts = _split_top_and(str(condition).strip())
+    if len(parts) <= 1:
+        return '' if str(condition).strip() == wanted else str(condition).strip()
+    kept = [part for part in parts if part.strip() != wanted]
+    return ' && '.join(kept)
 
 
 def drop_shader_variant_draws(components: dict) -> int:
-    """Drop custom-shader draws when their plain fallback draws the same range.
-
-    EFMI mods commonly write::
-
-        if ps == 1718.1
-            run = CustomShaderC5Part6      ; depth prepass + blended overlay
-        else
-            drawindexed = 7764, 17559, 0
-        endif
-
-    Only one branch runs in 3dmigoto, but the converter exports both geometry
-    copies; in EFF they overlap and z-fight.  EFF has no shader-hash predicate,
-    so keep the plain fallback draw and drop the custom-shader copy.  The
-    remaining conditions must match exactly (apart from the shader term).
-    """
+    """Drop custom-shader draws when their plain fallback draws the same range."""
     dropped = 0
+
+    def _is_negated_pass_chain(cond: str, pass_vars: set[str]) -> bool:
+        parts = [part.strip() for part in str(cond).split('&&')]
+        if not parts:
+            return False
+        matched_vars = set()
+        for part in parts:
+            m = re.fullmatch(r'!\((\$v\d+)\s*==\s*\d+\)', part, re.IGNORECASE)
+            if not m:
+                return False
+            matched_vars.add(m.group(1))
+        return bool(matched_vars) and matched_vars.issubset(pass_vars)
+
+    pass_index_re = re.compile(r'^(\$v\d+)\s*==\s*\d+$', re.IGNORECASE)
+    object_guard_re = re.compile(
+        r'^\$v\d+\s*&&\s*\(?x\d+\s*==\s*\d+', re.IGNORECASE
+    )
     for component in components.values():
-        groups: dict[tuple[int, int], list] = {}
+        # EFMI object-system shaders may fan one visual draw out into P1..Pn
+        # implementation passes, with a plain fallback in the final else arm.
+        # Those passes are alternate render implementations of the same
+        # geometry, not independent visual states.  Keep the fallback and
+        # collapse the pass selector before the generic shader-variant pass.
+        pre_groups: dict[tuple[int, int, bool, str], list] = {}
         for draw in component.draws:
-            groups.setdefault((int(draw.first), int(draw.count)), []).append(draw)
+            ib_name = str((getattr(draw, 'resources', None) or {}).get('ib', ''))
+            pre_groups.setdefault(
+                (int(draw.first), int(draw.count), bool(draw.ttl), ib_name), []
+            ).append(draw)
+        pre_drop_ids: set[int] = set()
+        for draws in pre_groups.values():
+            pass_draws = []
+            pass_vars: set[str] = set()
+            for draw in draws:
+                if not re.fullmatch(
+                    r'CustomShaderP\d+', str(getattr(draw, 'mesh_name', '')), re.IGNORECASE
+                ):
+                    continue
+                vars_for_draw = {
+                    m.group(1)
+                    for cond in (draw.conditions or ())
+                    if (m := pass_index_re.fullmatch(str(cond).strip()))
+                }
+                if vars_for_draw:
+                    pass_draws.append(draw)
+                    pass_vars.update(vars_for_draw)
+            fallbacks = [draw for draw in draws if id(draw) not in {
+                id(pass_draw) for pass_draw in pass_draws
+            }]
+            if not pass_draws or not fallbacks:
+                continue
+            pre_drop_ids.update(id(draw) for draw in pass_draws)
+            for fallback in fallbacks:
+                fallback.conditions = [
+                    cond
+                    for cond in (fallback.conditions or ())
+                    if not _is_negated_pass_chain(cond, pass_vars)
+                ]
+            for positive in list(fallbacks):
+                if id(positive) in pre_drop_ids:
+                    continue
+                for guard in list(positive.conditions or ()):
+                    guard_text = str(guard).strip()
+                    if not object_guard_re.match(guard_text):
+                        continue
+                    negated_guard = '!(' + guard_text + ')'
+                    positive_rest = [
+                        str(c).strip()
+                        for c in (positive.conditions or ())
+                        if str(c).strip() != guard_text
+                    ]
+                    for fallback in fallbacks:
+                        if fallback is positive or id(fallback) in pre_drop_ids:
+                            continue
+                        fallback_conditions = [
+                            str(c).strip() for c in (fallback.conditions or ())
+                        ]
+                        if negated_guard not in fallback_conditions:
+                            continue
+                        fallback_rest = [
+                            c for c in fallback_conditions if c != negated_guard
+                        ]
+                        if (
+                            fallback_rest == positive_rest
+                            and dict(fallback.texture_refs) == dict(positive.texture_refs)
+                        ):
+                            pre_drop_ids.add(id(positive))
+                            fallback.conditions = [
+                                cond
+                                for cond in (fallback.conditions or ())
+                                if str(cond).strip() != negated_guard
+                            ]
+                            break
+                    if id(positive) in pre_drop_ids:
+                        break
+        if pre_drop_ids:
+            component.draws = [
+                draw for draw in component.draws if id(draw) not in pre_drop_ids
+            ]
+            dropped += len(pre_drop_ids)
+
+        groups: dict[tuple[int, int, bool, str], list] = {}
+        for draw in component.draws:
+            ib_name = str((getattr(draw, 'resources', None) or {}).get('ib', ''))
+            groups.setdefault(
+                (int(draw.first), int(draw.count), bool(draw.ttl), ib_name), []
+            ).append(draw)
         drop_ids: set[int] = set()
+        drop_target_by_id: dict[int, int] = {}
+        strip_terms_by_id: dict[int, set[str]] = {}
+        draw_by_id: dict[int, Any] = {}
         for draws in groups.values():
             if len(draws) < 2:
                 continue
             variants = []
             for draw in draws:
-                shader, rest = _shader_terms(draw.conditions)
-                variants.append((draw, shader, rest))
-            for draw, shader, rest in variants:
-                positive = [term for term in shader
-                            if not _SHADER_PREDICATE_NEGATED_RE.match(term)]
-                if not positive:
+                draw_by_id[id(draw)] = draw
+                pos_s, neg_s, rest = _shader_terms(draw.conditions)
+                variants.append((draw, pos_s, neg_s, rest))
+            for draw, pos_s, _neg_s, rest in variants:
+                if not pos_s:
                     continue
-                if any(_SHADER_PREDICATE_NEGATED_RE.match(term)
-                       and other_rest == rest
-                       for other, other_shader, other_rest in variants
-                       if other is not draw
-                       for term in other_shader):
-                    drop_ids.add(id(draw))
+                rest_set = set(rest)
+                for other, _other_pos, other_neg, other_rest in variants:
+                    if other is draw or id(other) in drop_ids:
+                        continue
+                    shared_preds = [
+                        pred for pred in pos_s if pred in other_neg
+                    ]
+                    if not shared_preds:
+                        continue
+                    exact_match = other_rest == rest
+                    subset_match = (
+                        set(other_rest).issubset(rest_set)
+                        and dict(other.texture_refs) == dict(draw.texture_refs)
+                    )
+                    if exact_match or subset_match:
+                        drop_ids.add(id(draw))
+                        drop_target_by_id[id(draw)] = id(other)
+                        for pred in shared_preds:
+                            strip_terms_by_id.setdefault(
+                                id(other), set()
+                            ).add(other_neg[pred])
+                        break
+        redirected_strip_terms: dict[int, set[str]] = {}
+        for other_id, raw_terms in strip_terms_by_id.items():
+            survivor_id = other_id
+            seen_targets: set[int] = set()
+            while survivor_id in drop_ids and survivor_id in drop_target_by_id:
+                if survivor_id in seen_targets:
+                    break
+                seen_targets.add(survivor_id)
+                survivor_id = drop_target_by_id[survivor_id]
+            if survivor_id in drop_ids:
+                continue
+            redirected_strip_terms.setdefault(survivor_id, set()).update(raw_terms)
+
+        for other_id, raw_terms in redirected_strip_terms.items():
+            if other_id in drop_ids:
+                continue
+            other_draw = draw_by_id[other_id]
+            rewritten_conditions = []
+            for condition in other_draw.conditions:
+                rewritten = str(condition)
+                for term in raw_terms:
+                    rewritten = _remove_condition_term(rewritten, term)
+                if rewritten.strip():
+                    rewritten_conditions.append(rewritten)
+            other_draw.conditions = rewritten_conditions
         if drop_ids:
-            component.draws = [draw for draw in component.draws if id(draw) not in drop_ids]
+            component.draws = [
+                draw for draw in component.draws if id(draw) not in drop_ids
+            ]
             dropped += len(drop_ids)
     return dropped

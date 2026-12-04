@@ -1,13 +1,18 @@
 import * as THREE from 'three';
 
 export interface MeshEffectProperties {
-    floats: Record<string, number>;
-    colors: Record<string, number[]>;
-    scales: Record<string, number[]>;
-    offsets: Record<string, number[]>;
+  floats: Record<string, number>;
+  colors: Record<string, number[]>;
+  scales: Record<string, number[]>;
+  offsets: Record<string, number[]>;
 }
 
-type Layer = { texture: THREE.Texture; srgb: boolean } | null;
+interface LayerTexture {
+  texture: THREE.Texture;
+  srgb: boolean;
+}
+
+type Layer = LayerTexture | null;
 
 // EFF UVs are already in Unity's convention. The loader flips PNGs on upload.
 const vertexShader = /* glsl */ `
@@ -125,63 +130,73 @@ const fragmentShader = /* glsl */ `
 `;
 
 export function createMeshEffectMaterial(props: MeshEffectProperties, layers: Layer[], gltfUv = false): THREE.ShaderMaterial {
-    const f = (name: string, fallback = 0) => props.floats[name] ?? fallback;
-    const color = (name: string) => {
-        const [r,g,b,a] = props.colors[name] ?? [1,1,1,1];
-        const linear = new THREE.Color(r,g,b).convertSRGBToLinear();
-        return new THREE.Vector4(linear.r, linear.g, linear.b, a);
-    };
-    const channels = [
-        ['_MainTex', '_MainTexUVSpeed', '_MainTexUVRotateMat'],
-        ['_MaskTex', '_MaskTexUVSpeed', '_MaskTexUVRotateMat'],
-        ['_BlendTex', '_BlendTexUVSpeed', '_BlendTexUVRotateMat'],
-        ['_DisturbTex1', '_DisturbUVSpeed1', '_DisturbUVRotateMat1'],
-    ];
-    const st = channels.map(([map]) => {
-        const [x,y] = props.scales[map] ?? [1,1];
-        const [u,v] = props.offsets[map] ?? [0,0];
-        return new THREE.Vector4(x,y,u,v);
-    });
-    const speed = channels.map(([,key]) => new THREE.Vector2().fromArray(props.colors[key] ?? [0,0]));
-    const rotation = channels.map(([,,key]) => new THREE.Vector4().fromArray(props.colors[key] ?? [1,0,0,1]));
-    const defines: Record<string, number> = {};
-    if (gltfUv) defines.GLTF_EFFECT_UV = 1;
-    if (f('_MaskScreenSpace')) defines.PROJECTED_MASK = 1;
-    for (const [flag,active] of Object.entries({
-        MAIN_RED_ALPHA: f('_UseMainTexAsAlpha'),
-        MASK_RED_ALPHA: f('_UseMaskTexAsAlpha'),
-        HAS_MASK: layers[1] && f('_UseMask'),
-        HAS_BLEND: layers[2] && f('_UseBlend'),
-        HAS_DISTORTION: layers[3] && f('_UseDisturb'),
-        DISTORTION_NORMAL: f('_DisturbTex1Normal'),
-        HAS_FRESNEL: f('_UseFresnel'),
-    })) if (active) defines[flag] = 1;
+  const f = (name: string, fallback = 0) => props.floats[name] ?? fallback;
+  const color = (name: string) => {
+    const [r, g, b, a] = props.colors[name] ?? [1, 1, 1, 1];
+    const linear = new THREE.Color(r, g, b).convertSRGBToLinear();
+    return new THREE.Vector4(linear.r, linear.g, linear.b, a);
+  };
+  const channels = [
+    ['_MainTex', '_MainTexUVSpeed', '_MainTexUVRotateMat'],
+    ['_MaskTex', '_MaskTexUVSpeed', '_MaskTexUVRotateMat'],
+    ['_BlendTex', '_BlendTexUVSpeed', '_BlendTexUVRotateMat'],
+    ['_DisturbTex1', '_DisturbUVSpeed1', '_DisturbUVRotateMat1'],
+  ];
+  const st = channels.map(([map]) => {
+    const [x, y] = props.scales[map] ?? [1, 1];
+    const [u, v] = props.offsets[map] ?? [0, 0];
+    return new THREE.Vector4(x, y, u, v);
+  });
+  const speed = channels.map(([, key]) => new THREE.Vector2().fromArray(props.colors[key] ?? [0, 0]));
+  const rotation = channels.map(([, , key]) => new THREE.Vector4().fromArray(props.colors[key] ?? [1, 0, 0, 1]));
+  const defines: Record<string, number> = {};
+  if (gltfUv) {
+    defines.GLTF_EFFECT_UV = 1;
+  }
+  if (f('_MaskScreenSpace')) {
+    defines.PROJECTED_MASK = 1;
+  }
+  for (const [flag, active] of Object.entries({
+    MAIN_RED_ALPHA: f('_UseMainTexAsAlpha'),
+    MASK_RED_ALPHA: f('_UseMaskTexAsAlpha'),
+    HAS_MASK: layers[1] && f('_UseMask'),
+    HAS_BLEND: layers[2] && f('_UseBlend'),
+    HAS_DISTORTION: layers[3] && f('_UseDisturb'),
+    DISTORTION_NORMAL: f('_DisturbTex1Normal'),
+    HAS_FRESNEL: f('_UseFresnel'),
+  })) {
+    if (active) {
+      defines[flag] = 1;
+    }
+  }
 
-    const clock = {value: 0};
-    const material = new THREE.ShaderMaterial({
-        defines, vertexShader, fragmentShader, transparent: true, toneMapped: false,
-        side: [THREE.DoubleSide, THREE.BackSide, THREE.FrontSide][f('_CullMode',2)],
-        colorWrite: f('_ColorMask',15) !== 0,
-        depthWrite: !!f('_ZWrite'),
-        blending: THREE.CustomBlending,
-        blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
-        blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
-        uniforms: {
-            clock, st:{value:st}, speed:{value:speed}, rotation:{value:rotation},
-            maskProjection:{value:new THREE.Vector4(f('_MaskWorldY'),f('_MaskDepthScale'),f('_MaskViewSpace'),0)},
-            mainMap:{value:layers[0]?.texture}, maskMap:{value:layers[1]?.texture},
-            layerMap:{value:layers[2]?.texture}, distortionMap:{value:layers[3]?.texture},
-            decodeSrgb:{value:new THREE.Vector4().fromArray(layers.map(layer => Number(!!layer?.srgb)))},
-            mainTint:{value:color('_TintColor')}, layerTint:{value:color('_BlendTint')}, fresnelTint:{value:color('_FresnelColor')},
-            opacityGain:{value:f('_TintColorAlpha',1)}, brightness:{value:f('_TintColorIntensity',1)},
-            blendMode:{value:f('_BlendMode')}, cameraOffset:{value:f('_VertCameraOffset')},
-            fresnel:{value:new THREE.Vector4(f('_FresnelBias'),f('_FresnelPower',1),f('_FresnelFlip'),f('_FresnelAffectOpacity'))},
-            distortionGain:{value:new THREE.Vector2(f('_DisturbUIntensity1'),f('_DisturbVIntensity1'))},
-            distortionWeight:{value:new THREE.Vector3(f('_MainTexUseDisturb'),f('_MaskTexUseDisturb'),f('_BlendTexUseDisturb'))},
-            cutoff:{value:f('_ZWriteWithAlphaTest') ? f('_ZWriteAlphaThreshold',0.5) : 0},
-        },
-    });
-    material.onBeforeRender = (_,scene) => {clock.value = (scene.userData.effectTime ?? performance.now() / 1000);};
-    material.userData.noCast = true;
-    return material;
+  const clock = { value: 0 };
+  const material = new THREE.ShaderMaterial({
+    defines, vertexShader, fragmentShader, transparent: true, toneMapped: false,
+    side: [THREE.DoubleSide, THREE.BackSide, THREE.FrontSide][f('_CullMode', 2)],
+    colorWrite: f('_ColorMask', 15) !== 0,
+    depthWrite: !!f('_ZWrite'),
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    uniforms: {
+      clock, st: { value: st }, speed: { value: speed }, rotation: { value: rotation },
+      maskProjection: { value: new THREE.Vector4(f('_MaskWorldY'), f('_MaskDepthScale'), f('_MaskViewSpace'), 0) },
+      mainMap: { value: layers[0]?.texture }, maskMap: { value: layers[1]?.texture },
+      layerMap: { value: layers[2]?.texture }, distortionMap: { value: layers[3]?.texture },
+      decodeSrgb: { value: new THREE.Vector4().fromArray(layers.map(layer => Number(!!layer?.srgb))) },
+      mainTint: { value: color('_TintColor') }, layerTint: { value: color('_BlendTint') }, fresnelTint: { value: color('_FresnelColor') },
+      opacityGain: { value: f('_TintColorAlpha', 1) }, brightness: { value: f('_TintColorIntensity', 1) },
+      blendMode: { value: f('_BlendMode') }, cameraOffset: { value: f('_VertCameraOffset') },
+      fresnel: { value: new THREE.Vector4(f('_FresnelBias'), f('_FresnelPower', 1), f('_FresnelFlip'), f('_FresnelAffectOpacity')) },
+      distortionGain: { value: new THREE.Vector2(f('_DisturbUIntensity1'), f('_DisturbVIntensity1')) },
+      distortionWeight: { value: new THREE.Vector3(f('_MainTexUseDisturb'), f('_MaskTexUseDisturb'), f('_BlendTexUseDisturb')) },
+      cutoff: { value: f('_ZWriteWithAlphaTest') ? f('_ZWriteAlphaThreshold', 0.5) : 0 },
+    },
+  });
+  material.onBeforeRender = (_renderer, scene) => {
+    clock.value = scene.userData.effectTime ?? performance.now() / 1000;
+  };
+  material.userData.noCast = true;
+  return material;
 }

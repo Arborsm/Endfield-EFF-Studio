@@ -14,12 +14,17 @@ layout, mesh encoding, texture pipeline, ...).
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
+import time
 
+from studio.core.source_versions import MIN_SOURCE_VERSION, read_source_info, version_tuple
+from studio.deps.constants import (
+    ANIMESTUDIO_VERSION,
+    BLENDER_VERSION,
+    EFF_ADDON_REVISION,
+    EFF_ADDON_VERSION,
+)
 from studio.version import APP_VERSION
-from studio.deps.constants import ANIMESTUDIO_VERSION, EFF_ADDON_VERSION, EFF_ADDON_REVISION, BLENDER_VERSION
-from studio.core.source_versions import read_source_info, _version_tuple, MIN_SOURCE_VERSION
 
 EXPORT_MANIFEST_NAME = '.eff-studio-export.json'
 EXPORT_FORMAT_VERSION = 1
@@ -65,7 +70,7 @@ def read_export_manifest(mod_dir: Path) -> dict | None:
     try:
         data = json.loads(marker.read_text(encoding='utf-8-sig'))
         return data if isinstance(data, dict) else None
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return None
 
 
@@ -91,7 +96,7 @@ def mod_export_status(mod_dir: Path) -> dict:
         }
     src_ver = str(manifest.get('source_animestudio_version') or '')
     if src_ver:
-        have, want = _version_tuple(src_ver), _version_tuple(MIN_SOURCE_VERSION)
+        have, want = version_tuple(src_ver), version_tuple(MIN_SOURCE_VERSION)
         n = max(len(have), len(want))
         if have + (0,) * (n - len(have)) < want + (0,) * (n - len(want)):
             return {

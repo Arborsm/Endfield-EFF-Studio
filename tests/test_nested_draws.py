@@ -1,6 +1,7 @@
+"""Unit tests for nested CommandList geometry draws and texture-only skip detection."""
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from scripts.audit import prescan_efmi_corpus as prescan
@@ -61,8 +62,12 @@ filename = title.dds
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / 'ui.zip'
             archive.touch()
-            with patch.object(prescan, '_list_archive_entries', return_value=(files, None)), \
-                 patch.object(prescan, '_extract_inis', side_effect=extract):
+            with (
+                patch.object(
+                    prescan, '_list_archive_entries', return_value=(files, None)
+                ),
+                patch.object(prescan, '_extract_inis', side_effect=extract),
+            ):
                 record = prescan._scan_one_archive(archive, '7z', {})
         self.assertEqual(record['cluster_key'], 'skip:texture_or_shader_only')
 

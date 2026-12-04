@@ -1,3 +1,4 @@
+"""Unit tests for EFF mod library management and archive extraction."""
 import tempfile
 import unittest
 import zipfile

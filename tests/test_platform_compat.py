@@ -35,9 +35,15 @@ class _FakePrefixCase(unittest.TestCase):
         (self.prefix / 'drive_c').mkdir(parents=True)
         dosdevices = self.prefix / 'dosdevices'
         dosdevices.mkdir()
-        os.symlink('../drive_c', dosdevices / 'c:')
-        os.symlink('/', dosdevices / 'z:')
-        os.symlink(str(self.tmp), dosdevices / 'x:')
+        try:
+            os.symlink('../drive_c', dosdevices / 'c:')
+            os.symlink('/', dosdevices / 'z:')
+            os.symlink(str(self.tmp), dosdevices / 'x:')
+        except OSError:
+            # Windows refuses symlinks without Developer Mode/elevation.  The
+            # drive-map code falls back to ``drive_c`` for C:, and the tests
+            # that need Z:/X: translation are POSIX-only anyway.
+            pass
         pc.clear_caches()
         self.addCleanup(pc.clear_caches)
 
@@ -60,6 +66,7 @@ class PeDetectionTests(unittest.TestCase):
 
 
 class PathTranslationTests(_FakePrefixCase):
+    @unittest.skipIf(pc.NATIVE_WINDOWS, 'host-to-Wine translation is a Linux/macOS concern')
     def test_drive_c_paths_map_to_c_drive(self) -> None:
         game = self.prefix / 'drive_c' / 'Program Files' / 'Hypergryph Launcher' / 'games' / 'Endfield Game'
         game.mkdir(parents=True)
@@ -68,6 +75,7 @@ class PathTranslationTests(_FakePrefixCase):
             'C:\\Program Files\\Hypergryph Launcher\\games\\Endfield Game',
         )
 
+    @unittest.skipIf(pc.NATIVE_WINDOWS, 'host-to-Wine translation is a Linux/macOS concern')
     def test_outside_paths_map_through_z_or_extra_drive(self) -> None:
         target = self.tmp / 'work' / 'job.json'
         target.parent.mkdir(parents=True)
@@ -85,11 +93,12 @@ class PathTranslationTests(_FakePrefixCase):
         self.assertEqual(pc.translate_arg('-b'), '-b')
         self.assertEqual(pc.translate_arg('0,1,2,3'), '0,1,2,3')
         self.assertEqual(pc.translate_arg('assets/beyond/actor.prefab'), 'assets/beyond/actor.prefab')
-        absolute = str(self.tmp / 'out dir')
-        self.assertEqual(
-            pc.to_host_path(pc.translate_arg(absolute, prefix=self.prefix), prefix=self.prefix).resolve(),
-            Path(absolute).resolve(),
-        )
+        if not pc.NATIVE_WINDOWS:
+            absolute = str(self.tmp / 'out dir')
+            self.assertEqual(
+                pc.to_host_path(pc.translate_arg(absolute, prefix=self.prefix), prefix=self.prefix).resolve(),
+                Path(absolute).resolve(),
+            )
 
 
 class ToolCommandTests(_FakePrefixCase):

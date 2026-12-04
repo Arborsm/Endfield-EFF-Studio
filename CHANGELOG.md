@@ -2,45 +2,67 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)；正式 GitHub Release 的发布说明从本文件对应版本章节提取。
 
-## [Unreleased]
+## [1.1.2] - 2026-12-04
 
-- **自定义头发 `_HairBrowMask` 阈值导致刘海/后脑勺二选一**：新导出的头发材质同时绑定 `_HairBrowMask` 与 `_LineMap`，官方默认阈值 `_HairBrowMaskThreshold=0.34` 会保留后脑勺覆盖却裁掉自定义前刘海；去掉 mask 则刘海正确但后脑勺缺片。导出后现在会自动保留 `_HairBrowMask`、删除 `_LineMap`，并把阈值改为 `0.0`（`repair_hair_materials()`，`tests/test_texture_variants.py` 回归）。两版 hair mesh 的三角面与蒙皮权重实际完全一致，问题不在顶点焊接。
+### 修复
+- **对象系统贴图按调用点变量环境分流（Si Ink Mist 全身材质错绑根因）**：Si 类对象系统 Mod 把贴图分发放在无绘制的纯贴图 helper（如 `CommandList019`）中按 `$v076/$v077` 分支选择 Diffuse/LightMap/NormalMap，旧静态 trace 不求值 `if/elif/else`，互斥分支按 first-seen 顺序污染全部绘制——所有对象部件错绑同一套贴图。`_trace_texture_helper` 现在维护局部变量环境并在 `run` 递归时传入调用点快照，分支用三值求值（`&&`/`||` 短路、括号、比较、真值），确定 false 的分支跳过、shader probe（`ps->cb_size`）与对象检测变量保持探索；未赋值变量不再按 0 处理而是不可求值，命名空间变量（`$\Persist\X\name`）按 leaf 名回退解析。修复后 Si 贴图从 21 张恢复为 41 张正确分流。
+- **RabbitFX 跨 IB 双骨骼复制层去重（Last Rite Gratia「胸骨架」双层壳根因）**：RabbitFX Mod 为同一套几何提供 body/chain 两套蒙皮拷贝（position/index 逐字节相同，仅 blend 骨骼索引重映射到 chain 布料骨骼 palette，由运行时 compute shader 驱动布料摆动）；静态转换无法复刻 GPU 骨骼重定向，两层塌缩为完全重合的双壳，渲染上表现为 z-fighting 条纹的骨架状乳胶壳。raw CrossIB 解析后处理现在跨组件按 `(count, first)` 检测重复 draw，丢弃 `_chain\d` 命名的 chain 复制层（保留 body 骨骼版），并按「`_res_copy` 命名 + 顶点数 ≤16 + count ≤12」双重条件过滤跨 IB 身份跳板占位 mesh（6-8 顶点的退化三角形）。Gratia meshes 22 → 18，皮肤镂空壳恢复单层。
+- **贴图语义推断鲁棒性**：`ps-tN->Format == <num>` 数字 DXGI 格式（83=BC5、98=BC7 linear、99=BC7 sRGB）归一化为规范名称参与推断；解析器扫描全 INI 统计每个 `ps-t` 槽位的多数票 format 作为无 hint 绑定点的兜底；`_classify_linear_dds` 法线判定增加物理约束——切空间法线 xy 通道均值必须接近编码零点 0.5，避免把单通道接近满强度的打包 LightMap 误判为法线。
+- **CommandList 间接链与分支变量归属（Si Component3/14 断链）**：`CommandList450 = ref CommandList010` → callback → nested `run` 的间接几何绑定正确归属组件；`$v954/$v955` 等绘制范围变量按分支局部求值不再串臂；对象系统 `CustomShaderP1..Pn` 同几何 shader 实现 pass fan-out 折叠为单一绘制（Si Component3 由数百条重复 draw 收敛到 26 条）；异长 vertex stream 按绘制实际引用范围校验而非要求全流等长（Component14 合法复用长 position/blend 与短 UV 流）。
+- **raw CrossIB 资源名大小写不敏感**：绑定写 `Resource-body01_a_d` 而资源实为 `Resource-Body01_A_D` 时不再静默丢失全部自定义贴图（Last Rite Gratia 贴图 0 → 20）。
+- **EFMI → EFF 打包细节**：只有 `texture_scale/offset` 元数据但无真实贴图绑定的材质不再误判为可写贴图槽（修复 Endministrator hairshadow 导出硬失败）；停止写入不被支持的 `linear.*` EFFMAT 编辑；viewer 专用 `.skeleton` sidecar 不再注册 `[Skeleton*]`（会导致整个 Mod 在 catalog 构建时被拒绝）。
+- **LOD0 entrypoint 优先与高槽位贴图追踪（Gilberta 礼服）**：主 INI 的 LOD0 entrypoint 优先于声明同一 Component 的兄弟 `LOD*.ini` entrypoint（修复 LOD0/LOD1 同几何重复导出）；无绘制 helper 中直写的 `ps-t70/71/72` 高槽位资源绑定参与 draw 材质追踪（RabbitFX save/bind/restore 包装不再丢材质）；自定义法线覆写自动激活 `_UseBumpMap=1` 并将贴图标记为 linear。Gilberta 材质 0 → 7 mesh、5 贴图全恢复。
 
-- **变体材质克隆未自动修复**：`repair_material_clone_files()` 之前只有手动调用；现在导出结束会自动执行，确保每个克隆 Material 段都有内嵌 id 匹配的独立 `.effres`，避免 `author Material edit metadata differs from mod.ini` 导致整包回退原版。修复函数现在也识别 `mod.ini.off`，可直接修复 `mod_library` 里的禁用包（Florite 的 111 个 Material 曾出现 80 个克隆 id 不匹配、25 个共享文件）；从库中启用旧包时也会先自动修复（`repair_package_materials()`）。
+## [1.1.1] - 2026-12-04
 
-- **贴图变体 section 缺少逻辑来源被 EFF 整包跳过**：纯贴图选择器生成的 `[Texture…]` 只有 `dds=`，而 EFF 清单要求每个 `dds=` 贴图带 `source.path`+`source.asset` 逻辑模板，否则报 `DDS Texture requires a logical source template` 并跳过整个 Mod（Ember 游戏内不注入）。现在从官方包对应 `[Texture…]` 读取来源路径/资产名与采样参数写入变体贴图 section，并补测试断言。
+### 修复
+- **EFMI v1 合并骨架布局泛化解析与蒙皮权重坍塌修复**：`bone_slots.py` 的合并骨架偏移表解析从仅识别标准 `CommandListInitializeMergedSkeleton` section 泛化到任意被 `run` 引用的初始化段（兼容 Tangtang 类 v1 INI 的 `$Pool003`/`$Pool002` 数字池间接写法），`resolve_skeleton_layout` 判定逻辑同步统一；修复 GPU 蒙皮组件（身体/服装大件）骨骼索引因布局表缺失被整体塌陷为单骨的问题——受影响 mod 表现为 T-pose 正常、播放动画即全身散架。
+- **物理骨 slot map 骨序与官方骨架 sidecar**：slot map 生成改用官方 lod0 调色板顺序（mod 作者按 lod0 蒙皮，lod0/lod1 骨序不同），并修复带 submesh 后缀的 mesh 文件名（`_lod0_20` 等）逃脱 lod 家族匹配的正则缺陷——修复耳/尾/发物理骨错绑导致的动画黑色长条碎片；导出收尾自动复制官方 `.skeleton` sidecar 进转换包（`copy_official_skeletons` 接入编排器），为无蒙皮权重的物理传递骨提供 rest 层级。
+- **EFMI texture-only 回调查空豁免**：空回调或仅含 `CommandListBackupTextures`/`RestoreTextures`/`SetTextures` 的组件正确判定为「原版几何直绘」，修复误隐藏官方部件的边界 case。
+- **UI/轮盘换装开关完整解析（Tangtang 11 个换装变量全部恢复）**：
+  - `panel_cycles.py` 新增方向嵌套循环状态机识别（`_directional_cycles`）：赋值嵌套在 `if $dir >= 0` 正反向判断内的双向循环变量（技能轮盘+鼠标键驱动）现在能正确提取值域，不再静默丢失；
+  - `toggles.py` 新增泛化翻译层提取：任意 `[CommandList*]`（不限于 `[CommandListProcessToggles]`）中无条件、同表达式、引用闭合的布尔派生赋值（如 `$v035 = $v039 == 3`）生成 `expr` 别名，导出端布尔求解器递归代入，支持链式派生（`$v025 = $v043 && $v073`）；
+  - 循环变量域直接并入 `key_swaps`（不再要求 draw 条件直接引用），多态换装变量导出为运行时多态 `visible` 表达式（如 `(($switch_5 == 0) || ($switch_5 == 1)) && ($switch_8 == 0)`），网格不按状态组合枚举复制。Tangtang 实测 11 个开关默认值与 `global persist` 初始值逐一吻合，viewer 验证 11/11 切换生效。
 
-- **`texopt` CLI 汇总 KeyError**：`efmi2eff-cli texopt` 在优化完成后打印结果时访问不存在的 `skipped` 字段而崩溃（纹理其实已经处理完）。改为 `.get()` 兜底。
+### 新增
+- **查看器调试桥蒙皮检查 API**：`EffScene` 暴露 `inspectSkinned`/`inspectBones`/`inspectWorstVerts`，支持按部件 dump 蒙皮后顶点世界坐标、骨骼矩阵与权重异常顶点——转换包骨骼问题可在线定位；`capture-contact-sheet.mjs` 适配侧栏导航壳并输出逐开关切换矩阵图（Switch Matrix）。
 
-- **变体 Part/材质重名导致整包注入失败**：纯贴图选择器生成的克隆名此前按固定长度截断，多个长 Part 名截断后可能重名（Ember 有 16 组重复 `[Part…]`），EFF 直接以 `invalid/duplicate section` 跳过整个 Mod——工具内预览正常、游戏内完全不注入。现在克隆名按 60 字符截断并自动追加 `__2` 等后缀去重，并补了长名回归测试。
+## [1.1.0] - 2026-12-03
 
-- **查看器保存的 `state.ini` 格式错误**：`viewer.saveState` 写出的是裸 `$var=value`，缺少 EFF 运行时的 `[Values]` 段；EFF 加载时报 `CONTROL-STATE-GAP … invalid state section/assignment usingDefaults=1`，开关状态不会恢复。现在写 `; EFF runtime preferences` 头 + `[Values]`，已安装的 JK/Ardelia 状态文件也已就地修复。
+### 新增
+- **三加载器多生态统一工作台（EFF / EFMI / BEM）**：品牌正式升级为 **Endfield Studio**（仓库迁移至 `Arborsm/Endfield-Studio`，完整保留旧版 `%APPDATA%/Endfield-EFF-Studio` 与便携版目录自动兼容迁移）；新增 `studio/ecosystems/` 统一后端适配层与 `ecosystem.*` RPC，支持 **EFF**、**EFMI（XXMI Launcher）** 与 **BEM（Better Endfield Next）** 三套模组生态共存、状态矩阵实时监测、运行时独立启停与同界面管理。
+- **BEM 1.0 / 1.1 / 1.3 纯 Python 快速转换管线与选项预设编辑**：新增免 Blender 的 `EFMI/XXMI → BEM` 纯 Python 转换引擎（`studio/ecosystems/bem/`、`studio/cli/convert_bem.py`），数秒内完成合并骨架 16-bit `vb2` 重编码、跨组件供体骨骼推断、BEM 1.1 `option_groups` 组合选项与 BEM 1.3 `sparse-position-f32` 连续形态滑条打包（含 `BemConverter.exe` 校验与纯 Python Zstd 写入双路径）；模组库内置 BEM 1.0 外观、1.1 选项组与 1.5 动态驱动热键预设编辑器，EFMI / EFF 卡片菜单均提供跳转 BEM 转换快捷入口。
+- **全目录武器目标（`wpn_*`）自动识别与无骨骼静态网格转换管线**：`config/characters.json` 与 `config/character_fingerprints.json` 收录全部 **87 把官方武器目标**（中英双语本地化名称、R16/R32 CRC32C IB 哈希与 LOD0 索引计数指纹），支持离线自动识别武器 EFMI Mod（如 `楔子替换艺术暴君` → `wpn_pistol_0008`）、自动探测游戏目录按需解包官方武器/角色 `.eff` 源、纯静态无骨骼（`bones_count == 0` / 0-Armature `MeshS_*`）重建导出、`$mesh_lod` 层级过滤、同范围 `CustomShader_*Emissive*` 发光叠加折叠，以及副件 `ib_skip_only` 隐藏替换。
+- **UV 遮罩动态裁切（`cutout_refs`）、开关联动形变绑定与多后端 `.rar` / 共享命名空间入库**：新增 `studio/pipeline/blender/export/cutouts.py`（在 DirectX UV 空间按像素采样 `ps-t61`/`ps-t116` `FXMap`/`Cutout` 遮罩，按末次写入优先分区、合并等价三角面掩码并紧缩导出无穿模子网格，完整保留法线/切线/UV2/Blender 5.2 顶点组权重与形态键）与 `shape_bindings.py`（将 `[Present]` 中由服装开关驱动的防穿模形变自动编译为 Format 3 `[Parameter*]`/`[Binding*]` 表达式并保留 `max > 1.0` 滑条上限）；`safe_extract_archive` 新增 `py7zr` / `7z.exe` / Windows 内置 `System32\tar.exe`（bsdtar RAR5）/ `UnRAR.exe` 多后端安全解压，多 Mod 压缩包拆分时自动保留祖先/兄弟共享 `namespace` 控制器与跨命名空间形变（`$\Ns\var`）。
+- **3D 查看器全离线动作、面部表情、伴生实体与多生态直览**：
+  - 支持在查看器中直接加载预览 **EFF**、**EFMI** 与 **BEM** 模组包，以及从本地 `endfield_assets.eidx` 动态发现的全部官方干员（补齐 **米米诺** `chr_0039_mimino` 头像与动作，官方干员目录达 37 位）、官方武器、NPC 与基建设施，完整支持骨骼动画、部件开关/选项切换与形变滑条实时预览；
+  - 新增 `studio/viewer/` 全离线解码管线（`local_anim_index.py`、`local_anim_glb.py`、`local_face_rig.py`、`local_companions.py`、`local_animations.py`），直接从本地游戏包（`endfield_assets.eidx` + `.ab` + `Json/SkeletalMorph` + `USPC` StringPool）直解 ACL v10 骨骼动画为标准 GLB（与参考误差 `< 1e-5`）、解析本地 UI `AnimatorController` 菜单切页串联状态机与 94 组骨骼面部表情（零误差还原战斗表情曲线与自动眨眼），默认离线优先并在缺少本地资产时自动回退 Warfarin 在线源（附来源徽章与日志告警）；
+  - 查看 Mod 时新增一键「**设为封面**」（`viewer.savePreview`，将当前 3D 镜头居中裁切为 4:3 高清 `preview.jpg` 写入模组包并刷新库缩略图）与顶部栏一键「**对比原版 / 返回模组**」切换。
+- **模组冲突检测、同角色互斥与方案预设（Profiles）**：新增 `studio/core/mod_profiles.py`、`library.profiles.{list,save,apply,delete}` RPC 与共享工具栏 `LibraryProfileBar`——EFF / EFMI / BEM 三套模组库均支持同角色多启用冲突提醒、持久化「同角色互斥」开关，以及一键保存/应用整套启用方案（EFF 同步保存/恢复 `state.ini` 开关与滑条状态）。
+- **多生态加载器一键安装、GameBanana 智能分流与缓存存储管理**：依赖页接入 XXMI Launcher（EFMI）、Better Endfield Next 与 BEM-Tools（BEM）自动探测、版本更新检测与一键安装/卸载；新增 `studio/core/cache_manager.py` 与依赖页「缓存与存储管理」卡片，按暂存解压、导出副本、AnimeStudio `.ab` 缓存、查看器贴图缓存分类展示占用并支持单项或一键安全清理；GameBanana 下载中心根据源格式与目标生态（EFF / EFMI / BEM）自动导入或送入转换，失败时保留源文件并支持免重下一键改部署。
+- **Linux 桌面端与 Wine 跨平台转换支持**：Tauri 2 桌面端支持在 Linux 原生构建运行（WebKitGTK、`tauri-plugin-dialog` 文件选择器、`studiofs://localhost` 协议与多目标三元组 sidecar）；新增 `studio/platform_compat.py` 统一管理宿主机与 Wine 边界（PE 自动识别、Wine 前缀探测与 `.NET 10` 桌面运行时校验、路径双向映射与 Blender 作业翻译），配套 `packaging/build_tauri_release.sh` 与 `Endfield-Studio.sh` 便携发布脚本（详见 `docs/linux.md`）。
+- **转换健康摘要、全栈类型契约与基准工具**：`convert.py` 导出完成输出结构化 `HEALTH` 摘要胶囊（网格/贴图/开关/滑条/物理/退化三角修复计数）；新增 `scripts/build_character_fingerprints.py`、`scripts/bench_cold_pipeline.py` 与 `scripts/smoke_frozen_backend.py`；桌面前端新增集中式 JSON-RPC 类型契约表 `src/rpc/schema.ts`（完整覆盖 83 个后端方法）与类型安全路由；仓库新增 `pyproject.toml`、`.editorconfig`、`.clang-format` 并扩展 `check.yml` 覆盖 Python、双语 i18n（桌面端 848 键占位符同步）、TypeScript/Vitest/Vite、Rust `fmt`/`clippy` 与 C++ 单元测试全栈门禁。
 
-- **纯贴图切换开关（`this = ResourceX` 选择器）**：Ember/Nude 这类 Mod 用 `[TextureOverride_<hash>]` + `if $acc == N / this = Resource_*` 按开关整体换贴图，开关既不门控 draw 也不在 `CommandListProcessToggles` 里，转换后 `$acc/$nails/$face/$hair` 四个 KeySwitch 直接消失，只能看到一张贴图。现在 `texture_hash.resolve_texture_sections()` 会解析这类选择器并在导出后按值克隆材质与 Part、用 `[KeySwitch]` 门控（默认值留在原 Part，其余值生成 `__<变量><值>` 变体并登记到同一 `[Replace]`），默认值也使用对应的贴图分支而不是固定第一张。
+### 变更
+- **首页总览、三生态分组侧栏与统一模组库架构**：首页重构为面向三加载器的统一状态矩阵与快捷操作总览；侧栏升级为按加载器分组（EFF / EFMI / BEM）+ 通用工具区（3D 查看器、模组站、依赖管理、日志、设置）的导航布局；依赖页拆分为 EFF / EFMI / BEM 三分区并持久化记忆分页；三套模组库统一至 `src/pages/library/` 模块化架构（角色筛选侧栏、4:3 HiDPI 虚拟化卡片网格/列表双视图、启停控制与方案栏）；3D 查看器模组选择器记忆上次分页，右侧「模型」面板统一为单色摄影棚玻璃风格。
+- **官方角色解包资产统一收口与转换暂存去重**：新增 `studio/core/official_sources.py` 作为唯一权威路径解析器——3D 查看器与转换器共用 `inputs/eff-character-sources/<stem>.eff` 并自动迁移旧版散落目录，消除重复解包与 Mod 预览缺失原版头/发/贴图问题；`convert.py --install` 未显式指定 `--out` 时直接移入目标模组库免留双份副本；拖入压缩包解压后原子重命名免二次全盘拷贝，队列完成/清空自动回收 `work/dropped-efmi/` 暂存目录，`work/viewer-tex-v2` 设 512 MiB LRU 上限并清理旧版缓存。
+- **EFF Mod Switcher 默认热键统一为 `END`**：将 `eff_mod_switcher.ini` 配置模板及桌面端全部提示文案从 `F9` 统一为 `END`（与插件默认实现一致），并支持自动读取已有 `eff_mod_switcher.ini` 中的实际 `toggle_key`。
+- **全栈分层解耦、前端路由懒加载分包与 Google 代码规范对齐**：抽离 `studio/viewer/`（收拢 15 个查看器与本地动画模块）、`studio/core/mod_library/service.py` 与 `studio/ecosystems/eff/{orchestrator,source_gen,blender_runner,post_export,convert_cmd}.py`，彻底消除 `ecosystems → server` 与 `server → cli` 反向依赖并保留旧路径兼容垫片；收敛 EFMI 开关状态计算至 `studio/pipeline/efmi/switch_states.py` 并为全部 Blender 脚本补齐 `main()` 守卫；前端启用路由级 `React.lazy` 与 `vendor-three`/`vendor-fluent`/`vendor-react` 分包，拆解大型页面组件；PyInstaller 冻结配置统一至 `packaging/{studio-backend,efmi2eff-cli}.spec`（补齐 `pythonnet`/`clr_loader` 与子包自动收集），清理 `locales/studio/` 494 个废弃 PySide6 翻译键，全仓 Python、TypeScript/CSS、Rust、C++ 与 Shell 代码对齐 Google Style Guides。
 
-- **`this = null` 形式的 IBSkip**：NeonQos 等新 Mod 用 `TextureOverride_IB_<hash>` + `this = null`（而不是 `handling = skip`）隐藏官方网格——例如陈的官方尾巴 `S_actor_chen_cloth_02`。此前只认 `handling = skip`，官方尾巴一直残留，`$swapkey7` 关掉 Mod 尾巴后仍有一撮毛。现在两种写法都识别，重新转换会生成 `[ReplaceS_actor_chen_cloth_02_lod0] handling=skip`（含 LOD1–3）。
-
-- **Blend 步长 32 的蒙皮解码**：较新的 EFMI 导出（如 ChenQianyu/NeonQos）把 `vb2` 写成「4 个 float32 权重 + 4 个 u32 局部骨骼索引」，`decode_blend` 抛 `unsupported Blend stride 32` 后整个 component 被跳过——NeonQos 的裙子（`Replace S_actor_chen_cloth_03`）因此完全没有导出，游戏里残留的官方裙子看起来位置偏下。现已支持该布局（`float32x4+u32index4`）并补回归测试。
-
-## [1.0.11-LinuxV1] - 2026-12-01
-
-合并上游 **v1.0.10 / v1.0.11** 的 Linux 移植版：桌面端（Tauri + WebKitGTK）与转换 CLI 仍可在 Linux 运行，Blender / AnimeStudio / `texconv.exe` 通过 Wine 调用。
-
-### 新增（随上游 v1.0.10 / v1.0.11）
-- **体型/形态滑条**：EFMI 形态变量导出为 Format 3 `[Control*]` 控件声明与 Part 的 `shape.<通道>` 绑定，compute pass 的稀疏 shape 增量按频率图解包为 dense 形变，多帧通道经 `[Parameter*]`/`[Binding*]` 程序绑定；查看器滑条按部件实时驱动 morph。
-- **compute 换色/肤色预烘焙**：身体 UV 叠层、投影贴花、染色等 compute 叠层在 Blender 启动前按面板取值组合预烘焙漫反射 DDS。
-- **纯贴图替换 Mod**：`TextureOverride`（`this = ref Resource*` / 单层 `$object_detected` 守卫）按 CRC32C 匹配官方 BC7/BC5 纹理并反查材质槽，只换贴图的部件连同原版网格导出。
-- **新转换目标**：庄方宜大招形态（`zhuangfangyi_ult`）与祀首领形态（`si_boss`，首个敌人目标，支持 mapped-bone compute pass）。
-- **EFMI 面板开关解析重写**：整数加一上限回绕、`if/elif/else` 逐态闭环、复位标志 + 双选择器笛卡尔积、同段显隐覆盖与有效空态；`$pass`/`$lod_level`/`vs` 等内部变量不再泄漏为用户开关；面板材质 setter 全链路追踪（直接采样、自包含采样器、命名空间贴图别名、清空/组件 id 分发）。
-- **几何与贴图细节**：法线/切线无损保留（bit 30 八面体打包 + baseline CRC）、嵌套/委托 draw 追踪、EFMITTL alpha 烘焙免 Pillow、直通与条件跳过部件保留原版网格。
-- **查看器与桌面端**：目录式模组包选择器、HiDPI 缩略图与 Mod 库卡片重构、全局拖放进度卡片与失败原因、更多 EFMI Mod 识别。
-- **上游 v1.0.11**：冻结发行版优先加载磁盘 `studio/` 源码树，修复 `No module named 'studio.pipeline.efmi.boss_palettes'`。
-
-### 修复（Linux 移植保留）
-- 此前 Linux 分支的转换修复全部保留并继续通过回归测试：RabbitFX 命名槽贴图、`VK_*` 键位翻译、颜色默认/替代分支、透传 `handling=skip`、复合条件 DNF 解析、CrossIB 提供方骨骼调色板、多值派发别名、draw 条件拼接优先级。
-- 条件解析适配上游新增的 3 元组开关别名（`[变量, 可见值, 值域]`）、`joint`/`draw_type`/`shader_pass` 守卫与面板循环域；DNF 入口改为 `switch_condition_alternatives()`，同时保留上游 `simple_swapkey_condition()` / `draw_switch_conditions()` 接口供工作台与查看器复用。
-- RabbitFX / EFMITTL 命名槽统一走 `_record_texture()`，同时写入组件级与逐 draw 贴图引用（上游新增的同名分支与本修复合并）。
-- 合并冲突处理：`bone_slots` 同时输出 Linux 分支的 `pass_through_conditions`/`switch_variables` 与上游的 `texture_only_passthrough`/`vanilla_fallback_conditions`；`parser` 同时执行 shader 变体去重与面板循环域补全；`switches` 采用上游 `effkeys`/`switch_states` 实现。
+### 修复
+- **EFMI/3DMigoto 通用语义引擎与 Blender Format-3 导出系统性根因修复（15 个复杂社区样本全量通过三件套审计）**：
+  - **有限域布尔可见性求解、材质分支剪枝与零叠模保证**：`command_parser.py` / `raw_crossib.py` 严格累积 `if/elif/else` 前序分支取反（`!(A) && B`），排除 `persist` 常量与面板开关误入 `dynamic_variables`，过滤 `$\EFMIv1\merged_skeleton_*` 等内部框架守卫与零值裸变量默认态，并在 `material_setters.py` 剪枝 `G && !G` 矛盾分支（`xiaoyang-campus-jk` 由 118,780 条 draw 降至 102 条）；`export/conditions.py` 升级为完整 3DMigoto 布尔/关系/算术 AST 与四值不相交笛卡尔盒覆盖求解器（支持括号取反 `!(A || B)`、`< <= > >=`、浮点循环开关 `float_key_swaps` 与未映射 `persist` 默认值求值），彻底消除 `CONDITION_OR_OVERLAP` 退化 `visible=1` 导致的多套身体/丝袜 Z-fighting 叠模与导出条件括号优先级缺失。
+  - **结构化多槽位/复合条件材质变体、作用域 `ps-t*` 备份恢复与自发光激活**：对无绘制开关分支结构化提取全槽位 `color_bindings`（支持 `$a == X && $b == Y` 复合条件、`else` 补集、空字符串槽位重置以关闭自发光、以及 `; Draw Component` 注释后保留），严格在 `endif` 与 `Resource*Backup*`/`null` 处还原槽位且禁止绘制局部贴图污染 `comp.texture_refs`（消除原版头发/尾巴被身体贴图覆盖与跨分支串色）；`raw_crossib.py` 补齐分支独立贴图栈、`EFMITTL\Draw`（保留预饱和 `opacity > 1.0` 乘数）、单臂条件 `ib` 切分与 `LOD[1-9]` 过滤；全面支持 `res`/`reference` 语法、`GlowMap -> _EmissionMap`（自动开启 `float._UseEmission=1`、`_EMISSION` 与非零 `_EmissionColor`，忽略原版全黑占位图）、`HighLightMap` 优先于 `LightMap`、仅在不透明纹素（`alpha > 16`）统计 sRGB 亮度及官方哈希槽位优先保护（防止稀疏 UV 漫反射被误判为自发光或被 `_ParallaxTex` 覆盖）、`$slot_active == 1` 运行时守卫与按开关切换的官方哈希贴图替换（`conditional_texture_overrides`）。
+  - **CrossIB 骨骼调色板、INI 大小写无关、占位键抑制、OEM 标点热键与健康度统计**：修复 CrossIB 跨组件借用绘制从自身 `vb2` 解析骨骼调色板；非 `$` 键名统一大小写折叠（如 `Key = 9`）、忽略被注释的 `global` 默认值、保留多值切换别名在真实 `$swapvar` 上的映射、抑制 `condition = 0` 占位 `[Key*]` 抢占实体键 `1`/`2`、补齐 `-`/`=`/`.`/`` ` ``/`/` 等 Win32 OEM 热键校验与映射、跳过无入口孤立 `CommandList_Draw_ComponentN`（保留 `donor_only_components` 供体槽段）与识别 `_LOD1` 组件别名、`exported_bone_sources.py` 忽略 `__ctex_*` 透传克隆，并修复 `summarize_export_health()` 准确统计 Format 3 `meshes/*.effres` 与 `[ParameterEfmiShape_*]` 滑条数。
+- **角色自动识别漏判与 `CrossIBClassifier` 误判为洛茜**：内置 37 个角色（含 `zhuangfangyi_ult`）与 87 把武器的静态 EFMI IB 哈希与 LOD0 网格索引指纹表（`config/character_fingerprints.json`），无需预先解包即可精准识别无名/外文 Mod；别名匹配改为词边界 + 去空格规范化并跳过 `CrossIBClassifier.ini` 等辅助脚本，彻底修复 `CrossIBClassifier` 子串误命中 `rossi` 导致莱万汀 Mod 被错当洛茜转换的问题，并为莱万汀补充 `史尔特尔` / `surtr` 别名。
+- **3D 查看器本地离线模式无声、缺失艾尔黛拉粉羊伴生实体与透发眼部渲染**：
+  - **离线动作音效与解锁**：`resolve_local_motion_audio()` 按动作 `m_Name` 桥接本地缓存/按需拉取的 `sounds`/`tracks`/`moves` 音轨与多语种语音事件，对齐 `_build_local_moves()` 行键并在 403/404 时自动刷新版本重试；前端 `MotionAudio` 补齐即时 `AudioContext` 解锁、音频预取与切动作及时 `stop()`；Tauri `studiofs.rs` 补齐 `.m4a`/`.ogg`/`.opus`/`.mp3`/`.wav` `audio/*` MIME 映射。
+  - **离线伴生实体与挂件**：`local_companions.py` 扩展本地动画索引（`abilityEntities`、`decoPrefabs`、`propClips`）与伴生独立骨架解码缓存，按菜单 `decoControllers` 与动作后缀自动配对伴生 `.glb` 动作（过滤隐藏态，离线直解 `viewer.decoClip`）并桥接菜单武器挂件、镜头与潜能特效；`viewer.describe` 按需解包挂载常驻伴生 `.eff` 包，前端 `EffScene` 按活跃道具轨道门控伴生显隐并在停止时恢复 `effRest`。
+  - **透发眼部模板测试与双通道 `hairt`**：对齐终末地/Warfarin 模板缓冲与双通道半透明刘海渲染，修复眼睛与眉毛透过发片时的层级与混合异常。
+- **3D 查看器 JSON-RPC 通道污染、切包假死、干员头像缺失与 EFMI 缓存膨胀**：`studio.server` 启动时通过 `os.dup`/`os.dup2` 物理隔离 JSON-RPC 协议 `stdout`（一切 `print`/原生库/`.NET` 输出重定向至 `stderr`），并为 `EndfieldExporter` 加可重入锁、对已解包资产无锁快返、惰性初始化本地 VFS 动画索引；修复 `prefab_catalog` 漏查 `operator` roster 导致官方干员缺头像与中文名的问题（列表缓存至 `work/cache/prefab-catalog.json`，冷启动由 ~3.3s 降至 ~0.47s）；通过 `compact_indexed_mesh` 顶点紧缩、相同几何 `.mesh` 去重与 512 MB LRU 清理，将大型多绘制 EFMI Mod 查看器缓存由 40.2 GB 降至 ~17.7 MB。
+- **后端冷启动探测风暴、冷转换耗时与动作烘焙卡顿**：`find_eff_native_tools()` 本地命中即返、Windows 下短路跳过 Linux `.so` glob，服务端为轻量握手分配独立快车道并以 4s 单飞缓存合并并发 `probe_all()`；`generate_eff_source()` 按 `Endfield.exe` + `eidx` 指纹复用 24h 索引校验跳过 ~25s 重复扫描，`texture_hash.py` 改用 4096 路 NumPy GF(2) 并行 CRC32C（快 ~8×）并缓存 `.texture-hashes.json`，`bone_slots.py` 跳读 `.mesh` 头，导出前材质/重建/退化三角修复全面 NumPy/`foreach_set` 向量化（导出前开销由 4.73s 降至 0.69s）；`warfarin_clips.py` 启用 HTTPS Keep-Alive 连接池并发拉取（提速 3.8×），前端 `ClipCache` 启用双 Worker 常驻烘焙池与预分配类型化数组。
+- **依赖并发安装竞态、禁用态误报、诊断日志与跨平台/DLL 退出安全**：`deps.install` 增加按资源锁组的 single-flight 互斥锁、`.part` SHA-256 校验原子替换与 `.extracting` 隔离解压；游戏目录存在 `eff.dll.disabled` 时准确识别为「已安装（已禁用）」；`write_diagnostic_zip` 在未手填 `game_dir` 时回退收录自动探测路径下的游戏侧日志；`.gitattributes` 与 `packaging/*.sh` 强制 LF 换行修复 Linux 脚本执行报错；移除 `switcher_ui.h` 头文件级 `using namespace Gdiplus;` 并将 `eff_mod_switcher.dll` 静态对象改为 `NoDestructor<T>`，规避游戏退出 `DLL_PROCESS_DETACH` Loader Lock 死锁。
+- **英文（`en-US`）界面文案补全、日期本地化与切换器 GDI+ 标签自适应布局**：补齐桌面端 `en.json` / `zh-CN.json` 35 个缺失翻译键（消除英文模式下的内联中文回退），修复模组站评论与卡片日期格式化跟随界面语言（`i18n.language`）而非系统区域设置、首页更新状态胶囊与跳转按钮重叠，以及游戏内切换器 `eff_mod_switcher` GDI+ 动态测量英文状态胶囊、开关计数与底部提示宽度导致的文本截断问题。
 
 ## [1.0.11] - 2026-12-01
 
@@ -73,33 +95,6 @@
 - **开关默认热键扩容**：源热键缺失或冲突时的回退序列从裸 F4–F24 扩为修饰键组合优先（CTRL+SHIFT/CTRL+ALT/SHIFT+ALT + 数字/字母、CTRL/SHIFT+F 键），裸 F 键殿后；F9–F12、Insert、Home、End、Esc、PrintScreen、Alt+F4 列为系统保留键不再自动分配，热键耗尽时明确报错而非重复占用 F4。
 - **开关标签自动清理**：`ui_show_`/`zfgui_show_`/`draw_component*`/`swapvar_` 等机器前缀自动剥离，标签按 58 UTF-8 字节截断并去重；工作台检视面板同时显示清理后标签与原始变量名。
 
-## [1.0.9-LinuxV1] - 2026-12-01
-
-首个 Linux 移植发布：便携目录 + `.zip`，桌面端与 CLI 均可在 Linux 运行，转换工具链通过 Wine 调用。相比上游 v1.0.9 的完整变更见下。
-
-### 变更
-- **合并 upstream v1.0.9**：引入查看器 DDS 贴图/分阶段加载、pythonnet 进程内资产导出、NPC/设施导出与骨骼修复。Linux 侧保留 Wine 边界：`viewer_index` 在 Windows 使用 pythonnet 进程内导出，非 Windows 仍走 Wine 的 AnimeStudio CLI；`viewer_facilities`/`viewer_npcs` 在非 Windows 给出明确「需要 Windows」提示；前端 vitest 仅收集 `src/**/*.test.ts`（上游 `e2e/pathshape.check.test.ts` 依赖本机绝对路径）。
-
-### 新增
-- **Linux 导出流程**：EFMI→EFF 转换不再要求 Windows 宿主——CLI 编排、`bone_slots` 与非 Blender 阶段在 Linux 原生运行，Blender 5.2 Windows 便携版、AnimeStudio 与 `texconv.exe` 通过 Wine 执行。新增 `studio/platform_compat.py` 统一宿主/Wine 边界（PE 探测、按前缀解析盘符与 `Z:\` 路径互转、JSON job 文件的路径转换、子进程环境变量转换、无显示器时的 `xvfb-run` 包装）。可用 `EFMI2EFF_DEPS_DIR` 直接复用 Windows 工具链，详情见 `docs/linux.md`。
-
-- **Linux 桌面端**：Tauri 2 桌面应用在 Linux 上可构建运行——新增 GTK3 原生文件/目录选择器（`tauri-plugin-dialog`，替换后端 PowerShell 选择器）、`xdg-open`/`FileManager1` 文件管理器定位、WebKitGTK 的 `studiofs://localhost` 协议 URL、Linux 目标三元组 sidecar 发现与 `.venv/bin/python` 开发启动；新增 `packaging/build_tauri_release.sh` 与跨平台 `studio-backend.spec`，可冻结 `studio_backend`/`efmi2eff-cli` 并打包便携目录或 `.deb`。
-
-### 修复
-- **Wine 前缀可配置（按 .NET 10 判定）**：依赖页新增「Wine 运行环境」卡片，可浏览/手填/一键改回自动探测，并显示前缀是否有效、检测到的 .NET 运行时。AnimeStudio 是 `net10.0-windows`，只认 **.NET 10 桌面运行时**，因此卡片以 `.NET 10` 为就绪条件（单独列出 `Microsoft.NETCore.App`/`Microsoft.WindowsDesktop.App` 的 10.x 版本），只有 .NET Framework 4.x / Wine Mono / .NET 6、8 会标为「缺少 .NET 10」并给出安装提示。设为 `wine_prefix`（另支持 `wine_binary`）后立即导出 `EFMI_WINE_PREFIX`/`EFMI_WINE`，后续转换与依赖安装任务直接继承，进程内 Wine 调用（依赖探测、texconv 预览）也即时生效，无需重启。
-- **共享工具改为宿主侧安装**：不再依赖 Blender 里插件的单次 `urlopen` 下载——Studio 先在宿主下载 `EFF_Shared_Native_Tools_*.zip`，支持 **HTTP Range 断点续传**、失败退避重试（默认 6 次）、下载期间输出百分比、大小 + SHA256 校验，按插件布局解压并写 `tools/current.json` 收据；插件随后直接认定已安装，不会再下载。插件内下载保留为兜底。另支持离线/CI 安装：`EFMI2EFF_NATIVE_TOOLS_ARCHIVE` + `EFMI2EFF_NATIVE_TOOLS_SHA256`，或用 `EFMI2EFF_NATIVE_TOOLS_MANIFEST` 指向本地/镜像清单；`packaging/build_tauri_release.sh --seed-native-tools <zip>` 可把工具包随发布分发，启动器会自动导出这两个变量，首次安装无需联网。离线且已有可用安装时直接跳过。
-- **共享工具安装可观测/可取消/可复用**：`install-shared-tools` 期间轮询插件的 staging 压缩包并输出 `[PROGRESS]` 百分比（此前 92 MB 下载全程无进度，界面像卡死）；启动下载前清理超过 1 小时的 `.eff-native-tools-*` 残留；下载 90 秒无进展时提示改用 `EFMI2EFF_DEPS_DIR`；重复点击安装会复用同一个运行中的 job（不再排队多个 Blender 撞 `install.lock`）；取消/关闭时按进程组结束 Wine/Blender 子进程（此前只杀 CLI，下载继续跑）；若其他 Studio 数据根已有可用的 nativepack，则直接复用并跳过下载（`deps.list` 显示 `reused` 与来源路径）。
-- **Linux 便携目录**：新增 `Endfield-EFF-Studio.sh` 启动器（自动填充 `EFMI2EFF_DEPS_DIR`/`WINEPREFIX`）；`packaging/build_tauri_release.sh` 重建到已有目录时保留 `dependencies/`、`inputs/`、`outputs/`、`work/` 等用户数据（`--clean-data` 才清空），此前会连同已下载的工具链一起删除。
-- **Linux 桌面端细节**：`viewer_index` 的官方源导出改走 Wine 桥；查看器 texconv 预览改走 Wine；XXMI/EFMI 模组目录会扫描 Wine 前缀里的 `AppData`（含 `importer_folder` 路径换算）；设施（建筑）预览在 Linux 上给出明确不支持提示而不是崩溃。
-- **RabbitFX/EFMITTL 贴图丢失**：较新 EFMI/XXMI 包用 `Resource\RabbitFx\Diffuse = ref …` 这类命名槽绑定服装贴图（而非 `ps-t*`），raw XXMI 解析路径此前完全忽略它们，导致此类 mod 转换出 0 材质 0 贴图。现在命名槽与 `ps-t*` 一并采集。
-- **EFMI 开关键位、颜色变体与透传部件**：`VK_UP`/`VK_DOWN`/`VK_LEFT` 等虚拟键名此前未翻译成 EFF 键名，校验失败后回退成 `SHIFT+3/4/5`；颜色切换只记录了 `$color == 0` 分支，默认分支（`ResourceDiffuse`）缺失使整组变体被跳过，既没有 KeySwitch 也少导出 `DiffuseB.dds`；`if $mask == 1` 包裹的透传原版 draw 被一律当作无条件重绘，默认本应隐藏的原版部件残留叠模。现在新增 `studio/pipeline/efmi/keymap.py` 统一键名（含 `VK_*` 别名与组合键拆分），颜色解析同时记录默认/替代分支，透传 draw 按默认值输出 `handling=skip`，并新增 `switches_unmapped` 报告字段列出 EFF 无法表达的开关（如只能切换原生 renderer 的 `$mask`）。同时 `[Constants]` 的默认值扫描会跳过 `;` 注释行，作者禁用的 `global persist`（JK 的 `; global persist $UP = 1`）不再把初始状态从 0 改成 1。
-- **菜单型多值开关别名**：`$draw_a = ($var == 0) || ($var == 1) || ($var == 2)` 这类按取值分组的派发别名此前被拆成凭空发明的 `*_alt` 开关，真实按键只能切换子变体，主体部件会在多个不兼容变体间混用（Arcane/Bunny 的胸部组出现裸胸+束腰残块）。现在单变量的 `==` 值组保留在真实开关变量上并按值拆分 Part，多变量 `&&`/`!=` 组合仍走合成开关。
-- **开关部件可见性（叠模/穿模）**：EFMI 条件里的 `&&` 链、多重括号和 `||` 此前只要不是单个简单比较就整条丢弃，部件于是在所有开关状态都可见——JK 的两份右脚鞋一直叠加在默认鞋上，角色运动时互相穿插。现在条件按布尔表达式解析（含括号、NOT、DNF 拆分），作者从不写入的常量变量（如 `$hb`）按默认值折叠，永远为假的分支不再导出；互斥的 `$a == 0 || $a == 2` 会拆成多个 Part 以保持每个开关状态与原版一致。同时，`if ps == <shader>` 的自定义着色器分支与普通 draw 使用同一段 IB 且其余条件相同时只保留普通分支（EFF 无 shader hash 判定），JK 因此少了 3 份重复几何的 z-fighting。默认可见性判断也改为三值逻辑：运行时变量/未声明变量视为未知，只有确定不成立时才隐藏。
-- **多条件拼接的运算优先级（靴腿穿模）**：单个 draw 带多条条件时，`efmi_conditions` 此前用 `' && '.join(...)` 直接拼接，`vs == 202 || vs == 203 && $dispatch` 会被 EFF 解析成 `vs == 202 || (vs == 203 && $dispatch)`，而 `vs`（着色器判定）在 EFF 里并不存在、恒为未知，整条表达式因此对 `$dispatch` 不再有约束——鞋子的两组变体在所有开关状态下一起可见，正常走路时靴子与小腿互相穿插（Arcane/Bunny）。现在导出前用 `combine_conditions()` 给每个条件加括号并统一用 `&&` 连接，别名开关的取值要求不会再被 OR 分支吞掉。
-- **CrossIB 骨骼调色板**：raw XXMI/CrossIB mod（如 Ardelia）会在其它组件的 `TextureOverride` 段里借用 IB/VB 绘制（`if vs == 202 || vs == 203`），其 Blend 权重索引属于**提供方**组件的骨骼调色板。此前按消费方的 `bone_index_offset` 处理，导致腿部/衣摆几何被绑到头部/手臂骨——Studio 预览（不做蒙皮）正常，游戏内一摆姿势就崩坏。新增 `studio/pipeline/efmi/bone_offsets.py::resolve_draw_bone_offset()`，按 VB2 资源名（`Component<N>_VB2`、`LOD0.<hash>_`、raw `Resource_<hash>_<count>_Blend`）解析提供方调色板；合并骨架 mod 不受影响。
-- **跨平台路径**：data root / launcher 配置 / EFF 资源目录改用 XDG 位置（Windows 仍优先 `%APPDATA%`/`%LOCALAPPDATA%`），插件目录与 AnimStudio/Blender 探测在 Linux 下可用。
-- **依赖探测**：Blender 校验改用跨平台执行器，Wine 下自动放宽超时；原生 Linux Blender 会被明确拒绝并给出原因，而不是在导出阶段崩溃。
-- **测试基线**：新增根 `conftest.py` 与 `tests/__init__.py`，修复 `tests._bootstrap` 收集失败，`scripts/research` 下的 bpy 专用脚本不再被收集。
 ## [1.0.9] - 2026-12-01
 
 ### 新增
