@@ -477,6 +477,21 @@ def scan_shape_controls(
                     max_val=(limit_default if exag else 1.0),
                 )
 
+    # 0. EFMIv1 GPU shape keys: `$shapekey_value = $Var` before Shapes are applied.
+    for section in sections:
+        pending: str = ''
+        for raw in getattr(section, 'lines', ()) or ():
+            code = raw.partition(';')[0].strip()
+            if not code:
+                continue
+            assign = re.match(r'^\$shapekey_value\s*=\s*(\$[\\\w]+)\s*$', code, re.I)
+            if assign:
+                pending = assign.group(1)
+                continue
+            if pending and re.search(r'(?:^run\s*=.*setshapekey|^run\s*=\s*CustomShader\\EFMIv1\\ShapeKeySetter)', code, re.I):
+                _ensure_spec(pending)
+                pending = ''
+
     if not specs:
         return specs
 

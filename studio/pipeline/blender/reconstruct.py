@@ -1052,6 +1052,11 @@ def load_draw_shape_keys(mod_root: Path, parsed: Any) -> dict[Path, list[Any]]:
         mod_root, sections, parsed.resources
     ):
         by_buffer.setdefault(base, []).append(shape)
+
+    from studio.pipeline.efmi.efmi_v1_shapes import efmi_v1_draw_shapes
+
+    for base, shape in efmi_v1_draw_shapes(mod_root, parsed):
+        by_buffer.setdefault(base, []).append(shape)
     return by_buffer
 
 

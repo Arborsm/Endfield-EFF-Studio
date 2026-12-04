@@ -47,6 +47,7 @@ from studio.pipeline.efmi.panel_cycles import panel_float_domains
 from studio.pipeline.efmi.panel_cycles import panel_row_labels_and_couplings
 from studio.pipeline.efmi.postprocess import apply_ib_skip_components
 from studio.pipeline.efmi.postprocess import filter_non_color_pass_draws
+from studio.pipeline.efmi.postprocess import harvest_command_list_default_textures
 from studio.pipeline.efmi.postprocess import harvest_fallback_component_textures
 from studio.pipeline.efmi.postprocess import resolve_skeleton_layout
 from studio.pipeline.efmi.raw_crossib import parse_raw_crossib_components
@@ -750,6 +751,12 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         _sample_dds_rgb_stats,
         defaults=defaults,
     )
+
+    filled_textures = harvest_command_list_default_textures(
+        all_sections, resources, components, defaults
+    )
+    if filled_textures:
+        print('CONDITIONAL_TEXTURE_DEFAULTS', filled_textures)
 
     apply_ib_skip_components(root, ini_path, sections, components)
 

@@ -300,6 +300,103 @@ def harvest_fallback_component_textures(
                 d.texture_refs[kind] = best_res
 
 
+
+_RABBIT_BIND_RE = re.compile(
+    r'Resource\\(?:EFMITTL|RabbitFX)\\([A-Za-z0-9_]+)\s*=\s*'
+    r'(?:(?:ref|res|reference)\s+)?(Resource[\w.]+)',
+    re.IGNORECASE,
+)
+_KIND_NAMES = {
+    'diffuse': 'Diffuse', 'lightmap': 'LightMap', 'highlightmap': 'HighLightMap',
+    'normalmap': 'NormalMap', 'glowmap': 'Emissive', 'emissive': 'Emissive',
+    'rainmap': 'Rainmap', 'mask': 'Mask', 'fxmap': 'FXMap',
+}
+_MODULE_POOL_SPLIT = re.compile(r'\\')
+
+
+def _draw_component_sections(sections, cid: int):
+    """Yield the draw command list of one component (``CommandList_Draw_ComponentN``)."""
+    pattern = re.compile(rf'component{cid}\b', re.IGNORECASE)
+    for section in sections:
+        name = getattr(section, 'name', '') or ''
+        low = name.casefold()
+        if 'commandlist' not in low or 'draw' not in low:
+            continue
+        if pattern.search(name):
+            yield section
+
+
+def harvest_command_list_default_textures(
+    sections,
+    resources: dict[str, ResourceDef],
+    components: dict[int, ComponentDef],
+    defaults: dict[str, int | float] | None = None,
+) -> int:
+    """Resolve RabbitFX/EFMITTL textures bound only inside switch branches.
+
+    Such mods never bind a texture unconditionally, so the converter kept variant
+    arms but no base texture and exported no author material (vanilla hair).  The
+    draw command list is replayed at the persisted default switch values and the
+    resulting bindings fill the component's missing base kinds.
+    """
+    from studio.pipeline.efmi.command_parser import BranchTracker
+    from studio.pipeline.efmi.expressions import eval_condition_default
+
+    defaults_map = defaults or {}
+    filled = 0
+    for cid, component in sorted(components.items()):
+        if not component.draws:
+            continue
+        for section in _draw_component_sections(sections, cid):
+            tracker = BranchTracker()
+            current: dict[str, str] = {}
+            for raw in getattr(section, 'lines', ()):
+                line = raw.partition(';')[0].strip()
+                if not line:
+                    continue
+                low = line.casefold()
+                if low.startswith('if '):
+                    tracker.push_if(line[3:].strip())
+                    continue
+                if low.startswith('elif '):
+                    tracker.next_elif(line[5:].strip())
+                    continue
+                if low.startswith('else if '):
+                    tracker.next_elif(line[8:].strip())
+                    continue
+                if low == 'else':
+                    tracker.next_else()
+                    continue
+                if low == 'endif':
+                    tracker.pop_endif()
+                    continue
+                match = _RABBIT_BIND_RE.search(line)
+                if not match:
+                    continue
+                bindings = [c for c in tracker.conditions if c.strip()]
+                verdict = True
+                if bindings:
+                    verdict = eval_condition_default(
+                        ' && '.join(f'({cond})' for cond in bindings), defaults_map
+                    )
+                if verdict is False:
+                    continue
+                kind = _KIND_NAMES.get(match.group(1).casefold(), match.group(1))
+                resource_name = match.group(2)
+                resource = resources.get(resource_name)
+                if resource is None or not resource.normalized_filename:
+                    continue
+                current[kind] = resource_name
+            for kind, resource_name in current.items():
+                if kind in component.texture_refs:
+                    continue
+                component.texture_refs[kind] = resource_name
+                filled += 1
+            if current:
+                break
+    return filled
+
+
 def apply_ib_skip_components(
     root: Path,
     ini_path: Path,
