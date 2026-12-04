@@ -2786,6 +2786,14 @@ def main(argv: list[str] | None = None) -> int:
             print('BODY_BASE_FAILED', exc)
 
     try:
+        from studio.pipeline.efmi.resource_dedupe import dedupe_resource_package
+        dedupe_reports = dedupe_resource_package(Path(out))
+        if dedupe_reports.get('meshes') or dedupe_reports.get('materials'):
+            print('RESOURCE_DEDUPE', dedupe_reports)
+    except Exception as exc:
+        print('MESH_DEDUPE_FAILED', exc)
+
+    try:
         from studio.pipeline.efmi.package_ini import normalize_package_ini
         print('INI_NORMALIZED', normalize_package_ini(Path(out)))
     except Exception as exc:

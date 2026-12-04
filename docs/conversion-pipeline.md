@@ -310,6 +310,10 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 两者都通过 Mod profile 启用：`body_writing.json` 使用 `{"shape_probe": true, "body_base": false, "bake_shapes": false}`；需要静态版时改成 `{"bake_shapes": true}`。
 
+### 资源去重（导出收尾）
+
+带几十档贴图选择器和颜色变体的 Mod 会为每个 Part 各写一份 Mesh/Material，即使几何或有效材质完全相同（Rossi_Bunny：2567 Mesh = 94 份几何、2558 Material = 57 份有效材质）。`studio/pipeline/efmi/resource_dedupe.py` 在导出收尾按 Mesh 的 EFFMESH author 快照（加 `skeleton`）与 Material 的 payload + 段内 `texture.*`/属性分组，把多个 Part 重写到同一 `[Mesh*]`/`[Material*]` 段并删除重复 `.effres`；不改变 Part 数量、可见性和材质外观，只减少流式加载与运行时资源准备量。Bunny 包 2.3 GB → 729 MB，首载明显加快；仍保留 4K 贴图，需要进一步压缩可用 `--max-texture-size`（有损）。
+
 ### 官方骨架 sidecar 复制
 
 `studio/ecosystems/eff/post_export.py` 的 `copy_official_skeletons()` 在导出收尾阶段把官方源包的 `skeletons/*.skeleton`（AnimeStudio EFFSKEL rest 层级 sidecar）复制进输出包。**这些文件是 viewer 专用 sidecar，绝不能注册为 `mod.ini` 的 `[Skeleton*]` 区块**（2026-12-04 实机定位）：EFF 运行时的 Format-3 清单解析要求 skeleton 区块携带 `type=skeleton`，且文件本体必须是 kind-8 Format-3 封套（内嵌 id/path/sha256 元数据）——我们复制的是裸 EFFSKEL 负载，任何不符都会在 catalog 构建期让整个 Mod 被 `DEMAND-AUTHOR-MOD-SKIP` 拒载（查看器和切换器 GUI 都不经过该校验，所以表现为"查看器正常、游戏拒绝加载"）。运行时只在 `[Mesh*]` 通过 `skeleton=<id>` 引用且骨架含非 source 新骨时才消费 author skeleton，EFMI 转换两者皆不涉及，注册对游戏毫无收益。viewer 端由 `studio/viewer/package_descriptor.py` 直接扫描 `skeletons/` 目录发现文件，不依赖 INI 注册。
