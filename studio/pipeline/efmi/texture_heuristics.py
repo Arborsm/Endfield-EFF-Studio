@@ -109,6 +109,10 @@ class TextureKindInference:
             str, tuple[float, float, float, float] | None
         ] = {}
         self._pixels_cache: dict[str, tuple[int, int, np.ndarray] | None] = {}
+        # Mod-wide dominant ``ps-tN`` DXGI format hints, filled by the parser
+        # after construction; used as a fallback when a binding site carries
+        # no explicit ``->Format`` guard of its own.
+        self.slot_format_hints: dict[str, str] = {}
 
     def dds_dims(self, path: Path) -> tuple[int, int]:
         """Read ``(width, height)`` from DDS, PNG, or JPEG headers without PIL."""
@@ -329,8 +333,19 @@ class TextureKindInference:
             radius = np.hypot(nx, ny)
             in_disk = radius <= 1.02
             n_in = int(np.sum(in_disk))
+            # Tangent-space normals cluster around encoded xy zero, so the
+            # used texels' red/green means must sit near 0.5.  Packed
+            # lightmaps in linear BC7 containers (Endfield object-system
+            # mods) instead pin one or both channels near full intensity,
+            # which otherwise fakes an in-disk normal distribution.
+            red_mean = float(np.mean(red[~filler])) / 255.0
+            green_mean = float(np.mean(green[~filler])) / 255.0
+            means_plausible = (
+                abs(red_mean - 0.5) <= 0.2 and abs(green_mean - 0.5) <= 0.2
+            )
             if (
-                n_in > 0
+                means_plausible
+                and n_in > 0
                 and n_in >= NORMAL_DISK_FRACTION * used
                 and float(radius[in_disk].mean()) <= NORMAL_MAX_RADIUS
                 and gray < GRAY_FRACTION * samples

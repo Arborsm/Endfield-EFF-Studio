@@ -279,10 +279,6 @@ def load_mesh_buffers(
             resource_path(root, vb2), vb2.stride or 16
         )
 
-    vertex_counts = {len(pos), len(uv), len(weights), len(blend_indices)}
-    if len(vertex_counts) != 1:
-        raise ValueError(f'vertex stream length mismatch: {vertex_counts}')
-
     return {
         'ib': ib,
         'positions': pos,
@@ -324,6 +320,13 @@ def compact_range(
     if len(range_indices) == 0:
         raise ValueError('empty draw range')
     src_ids, inverse = np.unique(range_indices, return_inverse=True)
+    stream_lengths = [len(positions), len(uv), len(normals), len(weights), len(blend_indices)]
+    if extra_uvs:
+        stream_lengths.extend(len(values) for values in extra_uvs.values())
+    if src_ids.size and int(src_ids[-1]) >= min(stream_lengths):
+        raise ValueError(
+            f'draw range uses vertex {int(src_ids[-1])} outside shortest vertex stream {min(stream_lengths)}'
+        )
     faces = inverse.reshape((-1, 3)).astype(np.uint32)
     result: dict[str, np.ndarray | dict[int, np.ndarray]] = {
         'src_ids': src_ids.astype(np.uint32),

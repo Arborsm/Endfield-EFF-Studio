@@ -607,6 +607,31 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     _sample_dds_rgb_stats = texture_inference.sample_dds_rgb_stats
     infer_texture_kind = texture_inference.infer_texture_kind
 
+    # Object-system mods often bind textures in pure helper sections that
+    # carry no ``ps-tN->Format`` guard of their own.  Learn the dominant
+    # format per pixel-shader slot across every section so those helpers
+    # still classify Diffuse/LightMap/NormalMap correctly.
+    from studio.pipeline.efmi.command_parser import normalize_dxgi_format_token
+
+    _slot_format_votes: dict[str, dict[str, int]] = {}
+    for _sec in all_sections:
+        for _line in getattr(_sec, 'lines', ()):
+            for _fm in re.finditer(
+                r'(ps-t\d+)->Format\s*==\s*(DXGI_FORMAT_[A-Z0-9_]+|\d+)',
+                _line,
+                re.IGNORECASE,
+            ):
+                _slot = _fm.group(1).lower()
+                _fmt = normalize_dxgi_format_token(_fm.group(2))
+                if _fmt.startswith('DXGI_FORMAT_UNKNOWN'):
+                    continue
+                votes = _slot_format_votes.setdefault(_slot, {})
+                votes[_fmt] = votes.get(_fmt, 0) + 1
+    texture_inference.slot_format_hints = {
+        slot: max(votes.items(), key=lambda kv: kv[1])[0]
+        for slot, votes in _slot_format_votes.items()
+    }
+
     section_map = build_section_map(all_sections)
 
     var_dispatch_textures, var_dispatch_all = harvest_variable_dispatch_textures(
@@ -723,7 +748,12 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
 
     filter_non_color_pass_draws(components)
 
-    dropped_shader_variants = drop_shader_variant_draws(components)
+    dropped_shader_variants = 0
+    for _ in range(8):
+        dropped_now = drop_shader_variant_draws(components)
+        dropped_shader_variants += dropped_now
+        if not dropped_now:
+            break
     if dropped_shader_variants:
         print(
             'SHADER_VARIANT_DRAWS_DROPPED',

@@ -81,6 +81,18 @@ plugin\mods\zhuangfangyi-efmi-static-test
 - 新衣服布料链的碰撞体和复杂布料 authoring 仍是高级手工调优项；默认 `physics` 关闭。
 - full-feature 包的实机按键/颜色/LOD/物理表现尚未由用户逐项确认。
 
+## 2026-12-04 Telegram 三包转换修复（Si / Last Rite / Endministrator）
+
+以下三个包目前只在 `outputs/exports/` 生成离线验证版，尚未覆盖安装到 `plugin\mods`；实机目视确认前不要把它们当作最终无问题状态。
+
+| Mod | 离线验证包 | 修复前症状/基线 | 修复后离线结果 |
+|---|---|---|---|
+| Si Ink Mist full ver 4.2（`jsspsi`） | `outputs/exports/si-ink-mist-fix3` | Component3/14 CommandList 间接链断裂；Component14 因异长 vertex stream 被整段拒绝；对象系统 P1–P11 与 shader 分支把同一几何展开成数百份（首次修复中间态 71 mesh、Blender 内存约 7GB） | 56 meshes / 21 textures / 11 switches；`bones_checked=1075`、`bone_mismatches=0`、importer `FINISHED`、geometry audit `0 errors / 0 warnings` |
+| Last Rite Gratia（`lastrite`） | `outputs/exports/lastrite-gratia-fix2` | raw CrossIB 资源引用大小写不一致导致全部材质贴图丢失（22 meshes / 0 textures） | 22 meshes / 20 textures / 5 switches；`bones_checked=317`、`bone_mismatches=0`、importer `FINISHED`、geometry audit `0 errors / 0 warnings` |
+| Endministrator：Chromium v1.7fix（`endminf`） | `outputs/exports/endmin-chromium-fix2` | hairshadow 材质只有 scale/offset 元数据、没有任何真实 texture binding，被误认为可写贴图槽后导致整个导出硬失败 | 26 meshes / 24 textures / 7 switches / 1 control；`bones_checked=242`、`bone_mismatches=0`、importer `FINISHED`、geometry audit `0 errors / 0 warnings` |
+
+Si 的离线包现在包含此前缺失的 Component3/5/14，且重复 shader/pass 几何已折叠；但 `CustomShader*` 的加算/深度 pass、对象系统多 pass 调色和 GPU/交互变形不会完整复刻到 EFF。`repairedTriangles=20529` 主要来自源 Component5 输入中本来就存在的零面积/零 UV 三角形，离线审计不视为转换错误，仍需实机确认是否有细碎 artifact。
+
 ## Last Rite Curtain Bikini v2
 
 ### 当前离线验证包
@@ -278,3 +290,29 @@ outputs/exports/gilberta-formal-fixed2
 
 
 
+
+## 2026-12-04 skeleton 注册拒载事件（已修复）
+
+### 现象
+
+用户实机反馈：转换包在 Studio viewer 与游戏内切换器 GUI 中一切正常（预览、部件开关齐全），但游戏内角色完全不应用 Mod。`plugin\eff_log.txt` 每个 generation 都出现：
+
+```text
+[DEMAND-AUTHOR-MOD-SKIP] mod=si-ink-mist-fix3 reason=missing Skeletonchr_0036_jsspsi_postmodel_0.type otherModsContinue=1
+```
+
+### 根因
+
+`copy_official_skeletons()` 自 2026-05 起把官方 `.skeleton` 复制进包并在 `mod.ini` 头部注册 `[Skeleton*]` 区块（只有 `path=`）。EFF 运行时 Format-3 清单解析要求 skeleton 区块必须带 `type=skeleton`，且文件本体须为 kind-8 Format-3 封套（id/path/sha256 元数据 + 负载校验）；缺 `type` 键直接抛 `missing <section>.type`，**整个 Mod 在 catalog 构建期被永久跳过**——查看器/切换器不经此校验，故表现正常。运行时只会在 `[Mesh*]` 以 `skeleton=<id>` 引用且骨架含非 source 新骨时才消费 author skeleton，EFMI 转换两者皆不涉及，注册本就零收益。受影响范围为全部携带 skeleton 注册的转换包（游戏目录 12 个 + outputs/exports 12 个），包括 si-ink-mist、lastrite-gratia、tangtang、kay、estella、gilberta、endmin 等系列；无 skeleton 注册的包（梨诺、庄方宜等）不受影响、一直正常。
+
+### 修复
+
+- `copy_official_skeletons()` 不再写 INI 注册，文件仍复制（viewer 专用）；
+- `studio/viewer/package_descriptor.py` 改为扫描 `skeletons/` 目录发现 sidecar，不再依赖 INI；
+- `scripts/audit/batch_audit_packages.py` 静态扫描新增 `SKELETON_REGISTRATION_REJECTS_MOD` 错误项；
+- 游戏目录与 `outputs/exports` 全部现存包已就地剥离世袭 `[Skeleton*]` 区块；
+- 离线 Format-3 清单校验器（`work/format3-validate/validate_format3.py`，移植自上游 `eiem_resource_directory.h` / `eiem_runtime_author_manifest.h` 的 Require 规则）确认 33 个游戏目录包除该问题外无其他违规。
+
+### 附带发现（非根因）
+
+切换器触发热重载的瞬间恰逢其在 `mods`/`mod_library` 间搬移目录，EFF prepare 阶段目录迭代偶发 `recursive_directory_iterator::operator++: 系统找不到指定的路径` 整代拒载；属竞态，EFF 自动重试 2 秒后均自愈，无需处理。

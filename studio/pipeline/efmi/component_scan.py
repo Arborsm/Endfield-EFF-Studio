@@ -247,7 +247,11 @@ def discover_component_entrypoints(
     def register_draw_sections_inlined(
         sec: IniSection, name: str, cid: int, depth: int
     ) -> None:
-        if has_draw_lines(sec):
+        binds_geometry = any(
+            re.match(r'^\s*(?:ib|vb\d+)\s*=', line, re.I)
+            for line in sec.lines
+        )
+        if has_draw_lines(sec) or binds_geometry:
             lst = draw_section_to_cids.setdefault(name, [])
             if cid not in lst:
                 lst.append(cid)

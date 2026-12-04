@@ -391,7 +391,9 @@ class DynamicUvCutoutTests(unittest.TestCase):
 
             activate_material_alpha_cutout(cloth_mat, baked_opaque)
             self.assertEqual(cloth_mat['eiem_texture._BaseMap'], str(baked_opaque))
-            self.assertEqual(cloth_mat['eiem_linear._BaseMap'], 'false')
+            # linear.* is not a runtime-supported EFFMAT edit kind; writing it
+            # onto the material poisons the whole prefab group at runtime.
+            self.assertNotIn('eiem_linear._BaseMap', cloth_mat)
             self.assertEqual(cloth_mat['eiem_float._EnableAlphaTest'], '1')
             self.assertEqual(cloth_mat['eiem_keyword._ALPHATEST_ON'], '1')
             self.assertEqual(cloth_mat['eiem_float._AlphaClipThreshold'], '0.5')
@@ -496,6 +498,7 @@ class MultiSlotMaterialAndEmissionTests(unittest.TestCase):
             self.assertTrue(emissive_texture_is_nonblack(glow_dds))
 
             donor = {
+                'eiem_texture._BaseMap': 'textures/base.png',
                 'eiem_texture_scale._EmissionMap': '1,1',
                 'eiem_float._UseEmission': '0',
             }
@@ -652,6 +655,15 @@ class MultiSlotMaterialAndEmissionTests(unittest.TestCase):
             self.assertEqual(variant_off_b['eiem_float._UseEmission'], '0')
             self.assertEqual(variant_off_b['eiem_keyword._EMISSION'], '0')
             self.assertNotIn('eiem_value4._EmissionColor', variant_off_b)
+
+    def test_texture_scale_without_any_texture_binding_is_not_a_slot(self) -> None:
+        mat = {
+            'eiem_texture_scale._BaseMap': '1,1',
+            'eiem_texture_offset._BaseMap': '0,0',
+        }
+        prop, warn = resolve_material_slot_for_kind('Diffuse', mat, Path('custom.dds'))
+        self.assertIsNone(prop)
+        self.assertIn('no _BaseMap', warn)
 
     def test_normal_override_enables_bump_mapping(self) -> None:
         mat = {

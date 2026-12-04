@@ -350,6 +350,15 @@ def parse_raw_crossib_components(
                 return 'FXMap'
         return PS_SLOT_TO_KIND.get(slot_tok.lower())
 
+    resources_by_cf = {}
+    for resource_key in resources:
+        resources_by_cf.setdefault(resource_key.casefold(), resource_key)
+
+    def canonical_resource_name(resource_name: str) -> str:
+        if resource_name in resources:
+            return resource_name
+        return resources_by_cf.get(resource_name.casefold(), resource_name)
+
     def _is_raw_skip_helper(name: str) -> bool:
         low = name.lower()
         return any(
@@ -448,6 +457,7 @@ def parse_raw_crossib_components(
             def _record_texture(
                 kind: str | None, resource_name: str, slot_tok: str = ''
             ) -> None:
+                resource_name = canonical_resource_name(resource_name)
                 if (
                     not kind
                     or resource_name not in resources
@@ -991,12 +1001,15 @@ def parse_raw_crossib_components(
                                 and int(slot_low[4:]) >= 60
                             ):
                                 continue
+                            resource_name = canonical_resource_name(resource_name)
                             if (
                                 resource_name not in resources
                                 or not resources[resource_name].normalized_filename
                             ):
-                                resource_name = default_resource_aliases.get(
-                                    resource_name, resource_name
+                                resource_name = canonical_resource_name(
+                                    default_resource_aliases.get(
+                                        resource_name, resource_name
+                                    )
                                 )
                             kind = raw_texture_kind(resource_name, slot_tok)
                             if (
@@ -1132,3 +1145,43 @@ def parse_raw_crossib_components(
             )
         ):
             del components[cid]
+
+    # RabbitFX chain-skeleton copies re-render the exact same geometry range
+    # with blend weights remapped onto the cloth/chain bone palette (the mesh
+    # comments are suffixed ``_chain1``/``_chain2``/...).  The GPU bone
+    # redirection that animates those copies cannot be reproduced statically,
+    # so the duplicate collapses onto the primary copy and the two z-fight as
+    # a doubled shell.  Drop the chain copy whenever a non-chain draw covers
+    # the same (count, first) range, and drop the tiny identity-marker draws
+    # (a handful of filler triangles used as cross-IB jump targets).
+    range_has_plain: dict[tuple[int, int], bool] = {}
+    for comp in components.values():
+        for draw in comp.draws:
+            if not re.search(r'_chain\d', (draw.mesh_name or '').casefold()):
+                range_has_plain[(draw.count, draw.first)] = True
+    dropped_chain = 0
+    dropped_identity = 0
+    for comp in components.values():
+        kept = []
+        for draw in comp.draws:
+            mesh_cf = (draw.mesh_name or '').casefold()
+            if re.search(r'_chain\d', mesh_cf) and range_has_plain.get(
+                (draw.count, draw.first)
+            ):
+                dropped_chain += 1
+                continue
+            if (
+                draw.commented_vertex_count is not None
+                and draw.commented_vertex_count <= 16
+                and draw.count <= 12
+                and '_res_copy' in mesh_cf
+            ):
+                dropped_identity += 1
+                continue
+            kept.append(draw)
+        comp.draws = kept
+    if dropped_chain or dropped_identity:
+        print(
+            f'CROSSIB_CHAIN_DUPLICATES_DROPPED {dropped_chain} '
+            f'IDENTITY_MARKERS_DROPPED {dropped_identity}'
+        )

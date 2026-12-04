@@ -315,8 +315,17 @@ def copy_official_skeletons(eff_source: Path, out_dir: Path, dry: bool = False) 
     sidecar is the authoritative rest hierarchy for those nodes; without it the
     parent-chain inheritance breaks during clip retargeting and hair/physics
     geometry trails behind in rest position (visible as stretched "curtain"
-    artifacts in animated poses). Replacement packages must ship the official
-    skeletons, registered as ``[Skeleton*]`` sections in ``mod.ini``.
+    artifacts in animated poses).
+
+    The files are viewer-only sidecars and must NOT be registered as
+    ``[Skeleton*]`` sections in ``mod.ini``: the EFF runtime parses every
+    declared skeleton as a Format-3 kind-8 resource (``type=skeleton`` plus a
+    sha256-enveloped payload), and any deviation rejects the *entire* Mod at
+    catalog build time (``DEMAND-AUTHOR-MOD-SKIP``). The runtime only consumes
+    an author skeleton when a ``[Mesh*]`` section references it through
+    ``skeleton=<id>`` and the rig adds non-source bones, neither of which
+    applies to EFMI conversions, so registration never benefits the game.
+    The viewer discovers the sidecars by scanning ``skeletons/`` directly.
     """
     src_dir = Path(eff_source) / 'skeletons'
     if not src_dir.is_dir():
@@ -330,16 +339,6 @@ def copy_official_skeletons(eff_source: Path, out_dir: Path, dry: bool = False) 
             if not target.exists() or target.stat().st_size != skl.stat().st_size:
                 shutil.copy2(skl, target)
             copied.append(skl.name)
-        if copied:
-            ini_path = Path(out_dir) / 'mod.ini'
-            existing = ini_path.read_text(encoding='utf-8', errors='replace') if ini_path.is_file() else ''
-            blocks = []
-            for name in copied:
-                section = f'Skeleton{Path(name).stem}_0'
-                if f'[{section}]' not in existing:
-                    blocks.append(f'[{section}]\npath=skeletons/{name}\n')
-            if blocks:
-                ini_path.write_text('\n'.join(blocks) + '\n' + existing, encoding='utf-8')
     else:
         copied = [skl.name for skl in sorted(src_dir.glob('*.skeleton'))]
     return copied

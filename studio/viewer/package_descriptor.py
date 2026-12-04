@@ -695,6 +695,20 @@ def describe_package(pkg_dir: Path) -> dict[str, Any]:
 
     key_switches.sort(key=lambda ks: natural_key(ks.get('label') or ks.get('section') or ''))
 
+    # Converted packages intentionally do not register `[Skeleton*]` INI
+    # sections: the game runtime parses them as Format-3 kind-8 resources and
+    # rejects the whole Mod when the declaration is not a sha256-enveloped
+    # payload. The `.skeleton` sidecars are viewer-only rest hierarchies, so
+    # discover them straight from the `skeletons/` directory instead.
+    declared_skel_paths = {entry.get('path', '') for entry in skeletons.values()}
+    skel_dir = pkg_dir / 'skeletons'
+    if skel_dir.is_dir():
+        for skl in sorted(skel_dir.glob('*.skeleton')):
+            rel = f'skeletons/{skl.name}'
+            if rel in declared_skel_paths:
+                continue
+            skeletons.setdefault(f'Skeleton{skl.stem}_0', {'path': rel})
+
     mesh_meta = {}
     for mesh_key, mesh_info in meshes.items():
         rel = mesh_info.get('path') or ''

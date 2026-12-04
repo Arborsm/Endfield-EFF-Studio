@@ -29,6 +29,8 @@
 - vb0/vb3 绑定到无 filename 的运行时 RW 缓冲（`Pool_*` shape key 池、KatTheDev `*_Morphed` compute 输出，含跨 namespace 引用形式）时回退组件基础 VB0——RW 缓冲由 compute 初始化为基础拷贝，bind pose 正确；
 - 3dmigoto 会加载 mod 目录树里全部 `*.ini`，主 INI 的 `run =` 目标、`Resource` 定义、`[Key*]`/`Constants` 可能在兄弟 ini（如 `Main/Main.ini`、`Resources.ini`、`UI_*.ini`）；解析器合并全部 ini 的 section（主 INI 同名优先，组件入口发现在全量 section 上进行），兄弟 ini 里的 `filename =` 相对其自身目录解析；
 - 同一 Component 内可以在两条 draw 之间重新绑定 buffer/texture，解析和重建必须按 draw 使用 snapshot；材质分支合并（`studio/pipeline/efmi/material_setters.py`）会对合取式去重并剪枝 `G && !G` 矛盾分支，防止多段 `CommandListSuperSet`/`SuperRestore` 引发指数级 draw 爆炸；
+- 对象系统 EFMI 常用 `CommandList450 = ref CommandListNNN` + callback 间接分发。绑定 `ib/vb*` 的中间 CommandList 即使自身没有 `drawindexed`，也必须作为 draw root 回放，并把 buffer、贴图和整数变量状态传入最终 `CustomShader`/绘制 helper；否则会出现 Component 有 draw 但完全没有几何资源的断链；
+- 分支内的整数 draw range 变量（如 `$v954/$v955`）按分支作用域捕获，不能跨 sibling arm 泄漏；对象系统 `CustomShaderP1..Pn` 只是同一视觉 draw 的 pass 实现 fan-out，若普通 fallback 绘制同一 IB range/材质，转换时折叠为一个 mesh。`ps ==`、`vs ==`、`ps/vs->cb_size` 这类纯 shader 变体在几何与材质相同的时候也会迭代折叠并剥离开工写出的 shader guard，避免同一三角形在 EFF 中并行重复导出；
 - `drawindexed=0` 是空绘制，`count<=3` 在角色样例中是隐藏原组件的退化占位；
 - 被 EFMI 拦截但没有重绘的 Component 应输出 `handling=skip`，不能凭空保留官方 mesh；
 - `[Key*]` section 中 simple `$var == N` 替代变体可通过 `--efmi-switches` 导出为 EFF key switch；不再只支持变量名 `$swapkey*`，三状态 key 的空状态表示隐藏部件。
@@ -38,6 +40,7 @@
 已验证：
 
 - IB 可为 `R32_UINT` 或 `R16_UINT`，必须按 resource format 解码；
+- `vb0/vb1/vb2` stream 长度可以不同；重建按每条 draw 实际引用的最大 index 校验最短 stream，不能简单要求所有 stream 等长（Si_Ink_Mist Component14 的短袖 UV stream 是合法输入）；
 - 每条 draw 从 `ib[first:first+count]` 提取 compact vertex set；
 - EFMI buffer 的 position/normal 已是游戏 Unity 左手系；导入 Blender 时必须做 X 镜像，导出后才会和官方 `.mesh` 对齐；
 - UV 需要按 Blender/EFF 方向翻转 `v = 1 - v`；
@@ -68,7 +71,7 @@
 - 加叠 `CustomShader*` 重复绘制去重（`studio/pipeline/efmi/command_parser.py`）：任意 `blend = ADD <src> ONE`（如 `ADD ONE ONE`、`ADD SRC_ALPHA ONE`）的 `CustomShader*` 若与已有 base draw 共享完全相同的 `(ib, first, count)`，有新增 `Emissive` 贴图则折叠到 base draw，纯程序化加叠 pass（无新贴图）直接丢弃，防止导出双层共面实体网格引发 z-fighting；
 - 兄弟 `LOD*.ini` 提供的是官方 LOD 的独立简化替换路径；若其与主 INI 声明同一 Component，转换器优先主 INI 的 LOD0 draw，避免把 LOD1/LOD2 同一几何作为并行 mesh 重复导出；
 - 每个 draw 的 polygon `material_index` 使用命中的官方 submesh/material slot，不能统一写 0；
-- `Diffuse → _BaseMap`；
+- `Diffuse → _BaseMap`；仅有 `texture_scale/offset` 元数据不足以证明可导出贴图槽——若材质完全没有任何真实 `eiem_texture.*` 绑定，上游 authoring 没有可复用的贴图模板，应跳过该 override 而不是让整次导出硬失败（Endministrator Chromium 的 hairshadow 即为此类）；
 - 非绘制 helper 中直接绑定最终资源的高槽位 `ps-t70/71/72` 会按资源语义进入同一材质链路，save/restore 包装只恢复状态、不会在 draw 前错误清空绑定；
 - `NormalMap → _BumpMap`；donor 无 `_BumpMap` 但有 `_SplitNormalMap` 时使用后者；两者都没有则跳过 normal override 并写 warning；
 - `LightMap → _MetallicGlossMap`，这是当前近似；
@@ -197,6 +200,28 @@ targets=ReplaceS_actor_zhuangfy_cloth_01_lod0,ReplaceS_actor_zhuangfy_hair_01_lo
 
 限制：physics 只会驱动已经绑到对应物理骨链的顶点。当前泳装上衣/纱裙主要绑在躯干、骨盆、大腿和胸部骨骼上，没有绑 `clothes_base_*` 布料链；因此显式导出 physics 不等于纱裙会自动飘动。要让新衣服有真正布料物理，还需要把服装顶点重新绑到已有物理链，或用 EFF physics authoring 新建/移植布料链。
 
+## 8.9 对象系统贴图 helper 的调用点变量环境求值（Si Ink Mist 类）
+
+对象系统 Mod（如 Si Ink Mist）把贴图分发放在**没有 draw 的纯贴图 helper**（如 `CommandList019`）中，按 `$v076/$v077` 等内部分支变量选择 Diffuse/LightMap/NormalMap 三件套；这些变量在调用点（对象臂）逐个赋值。旧的 `_trace_texture_helper` 静态扫描不求值 `if/elif/else` 分支，导致互斥贴图按 first-seen 顺序污染所有 draw——不同对象部件错绑同一套贴图。现在：
+
+- `_trace_texture_helper` 在扫描期间维护局部变量环境，`run` 递归时把调用点变量快照传入；`if/elif/else` 用三值求值（`_eval_sc`，支持 `&&`/`||`/括号/比较/真值，`false && x` 短路 false、`true || x` 短路 true），确定 false 的分支跳过、不确定的（含 `ps->cb_size` 等运行时 shader probe 或未赋值的对象检测变量 `$v1xx`）仍然探索；
+- 未在环境中出现的变量视为不可求值（None），缺失命名空间变量按 leaf 名回退解析（`$\Persist\X
+ame` → `$name`）；
+- `ps-tN->Format == <num>` 数字 DXGI 格式（83=BC5、98=BC7 linear、99=BC7 sRGB 等）归一化为规范名称参与推断；解析器还会扫描全 INI 统计每个 `ps-t` 槽位的多数票 format，作为无 hint 绑定点的兜底（`TextureKindInference.slot_format_hints`）；
+- `_classify_linear_dds` 的法线判定增加物理约束：切空间法线 xy 通道均值必须接近编码零点 0.5，避免把单通道接近满强度的打包 LightMap 误判为法线。
+
+## 8.10 RabbitFX 跨 IB 双骨骼复制与身份跳板过滤（Last Rite Gratia 类）
+
+RabbitFX 框架 Mod 会把同一套视觉几何提供**两套蒙皮拷贝**：body 骨骼版（主 IB，如 65007）与 chain 骨骼版（如 23694，mesh 注释名带 `_chain1`/`_chain2` 后缀）——后者把 blend 权重重映射到布料/链条骨骼 palette，由运行时 compute shader（`CustomShader_RecordBones/RedirectCB1`）驱动布料摆动。两个 buffer 的 position/index 逐字节相同，仅 blend 的骨骼索引不同；在静态转换中 chain 骨骼不存在，两层塌缩为完全重合的重复 shell，渲染上表现为 z-fighting 条纹的「胸骨架」双层壳。此外，跨 IB 机制依赖只有 6–8 个顶点的「身份跳板」占位 mesh（`*_res_copy`，12/6 根 index 的退化三角形）触发重定向，它们不是可见几何。
+
+raw CrossIB 解析后处理（`parse_raw_crossib_components` 尾部）：
+
+- 跨组件按 `(count, first)` 检测重复 draw；mesh 名匹配 `_chain\d` 且存在同范围非 chain draw 时，丢弃 chain 复制层（保留 body 骨骼版——静态正确近似，布料摆动本就超出静态转换能力）；
+- mesh 名含 `_res_copy` 且 `commented_vertex_count <= 16`、`count <= 12` 的 draw 视为身份跳板直接丢弃（尺寸+命名双重条件，避免误伤合法小 mesh）；
+- 日志打印 `CROSSIB_CHAIN_DUPLICATES_DROPPED n IDENTITY_MARKERS_DROPPED m`。
+
+对 Last Rite Gratia 的效果：meshes 22 → 18（去掉 1 层 chain 皮肤壳 + 3 个身份跳板），皮肤镂空壳恢复单层。
+
 ## 9. 一键转换、三层配置、依赖和 source 生成
 
 当前推荐入口是：
@@ -273,7 +298,9 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 ### 官方骨架 sidecar 复制
 
-`studio/ecosystems/eff/post_export.py` 的 `copy_official_skeletons()` 在导出收尾阶段把官方源包的 `skeletons/*.skeleton`（AnimeStudio EFFSKEL rest 层级 sidecar）复制进输出包，并在 `mod.ini` 头部注册 `[Skeleton*]` 条目（幂等）。**这对动画正确性是必需的**：viewer/运行时骨架 rest 依赖该 sidecar 提供无蒙皮权重骨骼（头发/布料物理骨的中间传递环节，如 `hair_L_d_01_jnt`——顶点只绑末端骨，中间骨无逆绑定条目）的 rest 变换；缺失时父链继承断裂，物理骨在动画中滞留 rest 位置，表现为上身/头发大面积"幕布"状拉伸（rest 姿势下不可见）。2026-05-31 Kay Sugar Rush 样本定位并修复，详见 `work/kay-verify/VERIFICATION-RESULTS.md`。
+`studio/ecosystems/eff/post_export.py` 的 `copy_official_skeletons()` 在导出收尾阶段把官方源包的 `skeletons/*.skeleton`（AnimeStudio EFFSKEL rest 层级 sidecar）复制进输出包。**这些文件是 viewer 专用 sidecar，绝不能注册为 `mod.ini` 的 `[Skeleton*]` 区块**（2026-12-04 实机定位）：EFF 运行时的 Format-3 清单解析要求 skeleton 区块携带 `type=skeleton`，且文件本体必须是 kind-8 Format-3 封套（内嵌 id/path/sha256 元数据）——我们复制的是裸 EFFSKEL 负载，任何不符都会在 catalog 构建期让整个 Mod 被 `DEMAND-AUTHOR-MOD-SKIP` 拒载（查看器和切换器 GUI 都不经过该校验，所以表现为"查看器正常、游戏拒绝加载"）。运行时只在 `[Mesh*]` 通过 `skeleton=<id>` 引用且骨架含非 source 新骨时才消费 author skeleton，EFMI 转换两者皆不涉及，注册对游戏毫无收益。viewer 端由 `studio/viewer/package_descriptor.py` 直接扫描 `skeletons/` 目录发现文件，不依赖 INI 注册。
+
+viewer 侧需求不变：重建骨架 rest 依赖该 sidecar 提供无蒙皮权重骨骼（头发/布料物理骨的中间传递环节，如 `hair_L_d_01_jnt`——顶点只绑末端骨，中间骨无逆绑定条目）的 rest 变换；缺失时父链继承断裂，物理骨在动画中滞留 rest 位置，表现为上身/头发大面积"幕布"状拉伸（rest 姿势下不可见，且纯属 viewer 重建路径的问题——游戏内 prefab 自带完整骨架层级）。2026-05-31 Kay Sugar Rush 样本定位并修复，详见 `work/kay-verify/VERIFICATION-RESULTS.md`。`scripts/audit/batch_audit_packages.py` 的静态扫描会对任何缺 `type=skeleton` 的 `[Skeleton*]` 区块报 `SKELETON_REGISTRATION_REJECTS_MOD` 错误。
 
 ### 纯 Python BEM 转换
 
@@ -337,6 +364,8 @@ Select `zhuangfangyi_ult` for the Zhuang Fangyi combat prefab. Its LOD0 componen
 2. **静态零骨骼（`0`-Armature / `MeshS_*`）武器与道具导出（`bone_slots.py`、`reconstruct.py`、`official_attach.py`、`fast_pipeline.py`、`export/entry.py`）**：当官方包无骨架（`bone_paths == []`）或 Mod 绑定 `vb2 == vb0` / `$bones_count == 0` 时，按静态无权重网格重建并跳过 `EFF Armature` 约束与骨骼源上下文；自动收集 `ib_skip_only` 附属网格（如武器瞄具 `60`/`36` 索引）生成 `[Replace]` `handling=skip`，对包外全局特效 `TextureOverride` 仅告警跳过；对于角色包中未引用但仍在 merged-skeleton 占据槽位段的原生组件（`donor_only_components`），按未认领 LOD0 调色板宽度补齐跨组件蒙皮 donor，不额外导出或隐藏原版网格。
 3. **多槽位复合材质变体、条件哈希替换与自发光激活（`export/textures.py`、`export/entry.py`）**：组件级 `comp.texture_refs` 仅对真正的组件级 `[TextureOverride_Texture*]` 生效，防止单绘制贴图跨分支串色。`color_bindings` 支持复合 `&&` 条件与全槽位覆盖（`Diffuse → _BaseMap`、`NormalMap → _BumpMap`/`_SplitNormalMap`、`LightMap → _MetallicGlossMap`、`HighLightMap → _HighlightMap`/`_LineMap` 且保护 1D `_SpecRampMap` LUT 不被 2D 高光图误覆盖、`Emissive/GlowMap → _EmissionMap`），并在部分状态覆盖时自动保留原材质补集分支；未改动几何的原版部件若命中条件全局哈希替换（`conditional_texture_sections`），自动按互斥开关状态克隆原版 LOD0 网格与材质。绑定非全黑自定义自发光贴图（含同几何范围 `CustomShader_*Emissive*` 叠加 pass 折叠）时自动开启 `eiem_float._UseEmission=1`、`keyword._EMISSION=1` 与非黑 `_EmissionColor`（忽略未修改的全黑原版占位贴图）。
 4. **统一原生 UV 坐标系、像素级 Alpha 裁切与开关驱动形态键绑定（`efmi/buffers.py`、`reconstruct.py`、`export/cutouts.py`、`export/textures.py`、`export/shape_bindings.py`）**：Endfield EFMI `VB1`、`EFFMESH`（`eiem_coordinate_space='unity-y-up-left-handed'`）、`EFF_Blender` `UV0` 与 RabbitFX D3D11 HLSL（`int2(size * uv)`）共用同一原生 Unity/D3D11 UV 空间（`v = 0` 对应 DDS 第 `0` 行），解码与重建链路不再做互相抵消的双重 V 翻转（仅当网格显式声明 `eiem_coordinate_space == 'Blender'` 时才翻转 V）。针对 `ps-t61`/`ps-t116`/`RabbitFX\FXMap`/`Cutout` 遮罩，裁切阶段运行在颜色变体之后，先通过 2D 积分图（SAT）+ 10 点重心与三角形内部像素检验精确判断遮罩是否触及网格（未触及区域零开销跳过，100% 遮蔽状态直接剔除）；对支持原生 GPU 像素级 Alpha 测试的 `HGRP/CharacterNPR` 非皮肤/非丝袜材质，保持网格几何 100% 完整，将遮罩烘焙进内容寻址的 `Cutout_*.dds` `_BaseMap` Alpha 通道（`texconv` BC7 压缩；非 DDS 底图先按 D3D11 行序垂直翻转对齐）并激活 `eiem_float._EnableAlphaTest=1`、`eiem_keyword._ALPHATEST_ON=1` 与对应裁剪阈值/队列（不透明 `2450`，透明保持原队列）；仅对 `_BaseMap.a` 承担皮肤/丝袜着色掩码或非支持 Shader 的材质回退至按原生 UV 采样的无损几何三角形裁切。形态键支持 `max_value > 1.0` 超范围滑条与 `-9999` 哨兵默认值回退；由服装开关自动驱动的防穿模形态键通过 Format-3 计算型 `[ParameterEfmiDriven_*]` 与 `[BindingEfmiDriven_*]` 直接绑定到目标 `Part` 的 `shape.weight`。
+
+**材质自定义属性直通警告（2026-12-04 实机定位）**：`EFF_Blender` 导出器把材质 datablock 上所有 `eiem_*` 自定义属性去前缀后**原样**写入 EFFMAT 编辑文本，不做任何白名单校验；而运行时 EFFMAT 解析器（`eiem_author_material_edits.h`）只接受 `float/int/value4/color/texture_scale/texture_offset/keyword/remove/tag/texture/render_queue` 这些 kind，遇到任何其他键（例如曾用于标注色彩空间的 `linear._BaseMap`）直接抛 `unsupported EFFMAT edit`。该异常在 `PrepareDependencyGroup` 阶段中止整个 prefab 依赖组，游戏回退加载原生资产——表现为 Mod 在日志里正常加载（`DEMAND-TARGET-DISCOVERED` 齐全）但实机完全无效，比 skeleton 注册中毒更隐蔽。材质色彩空间无需也无法在 EFFMAT 标注：DDS 像素格式（`*_SRGB`）和 INI `[Texture*]` 的 `linear=` 键已经承担该语义，且 `linear=false`（sRGB）本就是默认值。`scripts/audit/batch_audit_packages.py` 静态扫描会对材质 effres 内的非法 EFFMAT 键报 `UNSUPPORTED_EFFMAT_EDIT` 错误。
 
 ### LOD0 palette order rule (merged skeleton)
 

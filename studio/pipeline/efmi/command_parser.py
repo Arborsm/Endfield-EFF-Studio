@@ -145,6 +145,81 @@ def _split_top_and(expr: str) -> list[str]:
     return parts
 
 
+def _split_top_or(expr: str) -> list[str]:
+    """Split top-level ``||`` disjunctions outside parentheses."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    idx = 0
+    while idx < len(expr):
+        ch = expr[idx]
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth = max(0, depth - 1)
+        elif depth == 0 and expr.startswith('||', idx):
+            part = expr[start:idx].strip()
+            if part:
+                parts.append(part)
+            idx += 2
+            start = idx
+            continue
+        idx += 1
+    tail = expr[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _eval_sc(expr: str, values: dict) -> bool | None:
+    """Three-valued evaluation with ``&&``/``||`` short-circuiting.
+
+    Unlike :func:`eval_condition_default`, a conjunction with one definitely
+    false term is false even when sibling terms are unknowable (runtime probes
+    such as ``ps->cb_size``).  Variables resolve only from ``values`` — callers
+    pass just the command-list-tracked assignments so user switch defaults
+    never collapse runtime variant branches.
+    """
+    text = str(expr or '').strip()
+    if not text:
+        return None
+    stripped = _strip_parens(text)
+    if stripped != text and stripped:
+        return _eval_sc(stripped, values)
+    or_parts = _split_top_or(text)
+    if len(or_parts) > 1:
+        verdicts = [_eval_sc(part, values) for part in or_parts]
+        if any(v is True for v in verdicts):
+            return True
+        if all(v is False for v in verdicts):
+            return False
+        return None
+    and_parts = _split_top_and(text)
+    if len(and_parts) > 1:
+        verdicts = [_eval_sc(part, values) for part in and_parts]
+        if any(v is False for v in verdicts):
+            return False
+        if all(v is True for v in verdicts):
+            return True
+        return None
+    vars_in = re.findall(r'\$[\\\w]+', text)
+    if vars_in:
+        values_cf = {str(k).casefold() for k in values}
+
+        def _resolvable(name: str) -> bool:
+            if name in values or name.casefold() in values_cf:
+                return True
+            if '\\' in name:
+                leaf = '$' + name.rsplit('\\', 1)[-1]
+                if leaf in values or leaf.casefold() in values_cf:
+                    return True
+            return False
+
+        if any(not _resolvable(v) for v in vars_in):
+            return None
+    return eval_condition_default(text, values)
+
+
 def _conjunction_equalities(expr: str) -> dict[str, int] | None:
     """Return ``{var_cf: int_val}`` if ``expr`` is a pure conjunction of ``$v == N``."""
     stripped = _strip_parens(expr)
@@ -279,6 +354,53 @@ class BranchTracker:
         return bool(self.frames)
 
 
+class VariableStateTracker:
+    """Branch-aware integer variable state for linear CommandList tracing.
+
+    Integer assignments inside one ``if`` arm must be visible to draws in that
+    same arm, but must not leak into sibling arms.  When an arm is the path
+    taken at default state, its final assignments remain visible after
+    ``endif`` (matching the previous default-state approximation); otherwise
+    the pre-branch state is restored.
+    """
+
+    def __init__(self, variables: dict[str, int], branches: BranchTracker, defaults: dict | None):
+        self.variables = variables
+        self.branches = branches
+        self.defaults = dict(defaults or {})
+        self.frames: list[dict[str, Any]] = []
+
+    def _replace(self, values: dict[str, int]) -> None:
+        self.variables.clear()
+        self.variables.update(values)
+
+    def push_if(self) -> None:
+        self.frames.append({
+            'saved': dict(self.variables),
+            'default_vars': None,
+        })
+
+    def _finish_arm(self) -> None:
+        if not self.frames:
+            return
+        frame = self.frames[-1]
+        if _branch_arms_active_at_defaults(
+            self.branches, _merged_var_values(self.defaults, self.variables)
+        ):
+            frame['default_vars'] = dict(self.variables)
+        self._replace(frame['saved'])
+
+    def switch_arm(self) -> None:
+        self._finish_arm()
+
+    def pop_endif(self) -> None:
+        if not self.frames:
+            return
+        self._finish_arm()
+        frame = self.frames.pop()
+        self._replace(frame['default_vars'] or frame['saved'])
+
+
 def _merged_var_values(
     defaults: dict | None, variables: dict[str, int] | None
 ) -> dict:
@@ -327,16 +449,50 @@ def color_condition(
     return None
 
 
+# DXGI numeric format ids observed in object-system mods (e.g. Si Ink Mist
+# writes ``ps-t17->Format == 99`` instead of the textual DXGI_FORMAT_* name).
+# Only entries that influence semantic kind inference need canonical names.
+DXGI_NUMERIC_FORMAT_NAMES = {
+    28: 'DXGI_FORMAT_R8G8B8A8_UNORM',
+    29: 'DXGI_FORMAT_R8G8B8A8_UNORM_SRGB',
+    71: 'DXGI_FORMAT_BC1_UNORM',
+    72: 'DXGI_FORMAT_BC1_UNORM_SRGB',
+    74: 'DXGI_FORMAT_BC2_UNORM',
+    75: 'DXGI_FORMAT_BC2_UNORM_SRGB',
+    77: 'DXGI_FORMAT_BC3_UNORM',
+    78: 'DXGI_FORMAT_BC3_UNORM_SRGB',
+    83: 'DXGI_FORMAT_BC5_UNORM',
+    84: 'DXGI_FORMAT_BC5_SNORM',
+    87: 'DXGI_FORMAT_B8G8R8A8_UNORM',
+    91: 'DXGI_FORMAT_B8G8R8A8_UNORM_SRGB',
+    95: 'DXGI_FORMAT_BC6H_UF16',
+    96: 'DXGI_FORMAT_BC6H_SF16',
+    98: 'DXGI_FORMAT_BC7_UNORM',
+    99: 'DXGI_FORMAT_BC7_UNORM_SRGB',
+}
+
+
+def normalize_dxgi_format_token(token: str) -> str:
+    """Normalize a DXGI format token (textual or numeric) to canonical name."""
+    tok = token.strip()
+    if tok.isdigit():
+        mapped = DXGI_NUMERIC_FORMAT_NAMES.get(int(tok))
+        if mapped:
+            return mapped
+        return f'DXGI_FORMAT_UNKNOWN_{tok}'
+    return tok.upper()
+
+
 def extract_slot_format_hints(cond_stack: list[str]) -> dict[str, str]:
     """Extract ``ps-tN->Format == DXGI_FORMAT_*`` hints from active guards."""
     hints: dict[str, str] = {}
     for cond in cond_stack:
         for fm in re.finditer(
-            r'(ps-t\d+)->Format\s*==\s*(DXGI_FORMAT_[A-Z0-9_]+)',
+            r'(ps-t\d+)->Format\s*==\s*(DXGI_FORMAT_[A-Z0-9_]+|\d+)',
             cond,
             re.IGNORECASE,
         ):
-            hints[fm.group(1).lower()] = fm.group(2).upper()
+            hints[fm.group(1).lower()] = normalize_dxgi_format_token(fm.group(2))
     return hints
 
 
@@ -358,7 +514,13 @@ def _infer_ps_slot_kind(
 ) -> str | None:
     """Infer texture role for ``ps-t*`` via ``infer_texture_kind`` before ``PS_SLOT_TO_KIND``."""
     hints = extract_slot_format_hints(condition_stack)
-    kind = infer_texture_kind(resource_name, format_hint=hints.get(slot_tok))
+    hint = hints.get(slot_tok)
+    if hint is None:
+        owner = getattr(infer_texture_kind, '__self__', None)
+        slot_hints = getattr(owner, 'slot_format_hints', None)
+        if isinstance(slot_hints, dict):
+            hint = slot_hints.get(slot_tok)
+    kind = infer_texture_kind(resource_name, format_hint=hint)
     if kind is None and '[' in slot_tok:
         kind = infer_texture_kind(slot_tok)
     if kind is None:
@@ -514,6 +676,7 @@ class TextureHelperTracer:
         out_color_bindings: dict[str, dict[str, str]] | list[dict],
         visited: set[str] | None = None,
         direct_colors: dict[str, dict[str, str]] | None = None,
+        var_env: dict[str, int] | None = None,
     ) -> None:
         root_trace = direct_colors is None
         if direct_colors is None:
@@ -561,6 +724,24 @@ class TextureHelperTracer:
         )
         dynamic_cf = {str(v).casefold() for v in self.dynamic_variables}
 
+        # Object-system texture dispatch (Si Ink Mist CommandList019 style):
+        # helpers branch on plain integer variables such as ``$v076`` that the
+        # *caller* assigned immediately before ``run =``.  Those values are
+        # deterministic runtime state for this invocation, so arms that cannot
+        # execute must be skipped instead of first/last-seen merged.  Variables
+        # absent from the tracked environment (user switches, object-detection
+        # flags, shader probes) keep the verdict unknown and the arm is still
+        # explored, preserving colour-variant harvesting.
+        local_vars: dict[str, int] = dict(var_env or {})
+        eval_frames: list[dict[str, bool]] = []
+
+        def _verdict(cond: str) -> bool | None:
+            env = {'$' + str(k).lstrip('$'): v for k, v in local_vars.items()}
+            return _eval_sc(cond, env)
+
+        def _frames_active() -> bool:
+            return all(fr['active'] for fr in eval_frames)
+
         def user_condition_key(cond_stack: list[str]) -> str:
             user_conds = _filter_user_conditions(cond_stack, dynamic_cf)
             return ' && '.join(user_conds) if user_conds else ''
@@ -571,19 +752,46 @@ class TextureHelperTracer:
                 continue
             low = st.lower()
             if low.startswith('if '):
-                branches.push_if(st[3:].strip())
+                cond = st[3:].strip()
+                branches.push_if(cond)
+                verdict = _verdict(cond)
+                eval_frames.append({
+                    'closed': verdict is True,
+                    'active': verdict is not False,
+                })
                 continue
-            if low.startswith('elif '):
-                branches.next_elif(st[5:].strip())
-                continue
-            if low.startswith('else if '):
-                branches.next_elif(st[8:].strip())
+            if low.startswith('elif ') or low.startswith('else if '):
+                cond = st[5:].strip() if low.startswith('elif ') else st[8:].strip()
+                branches.next_elif(cond)
+                if eval_frames:
+                    fr = eval_frames[-1]
+                    if fr['closed']:
+                        fr['active'] = False
+                    else:
+                        verdict = _verdict(cond)
+                        fr['active'] = verdict is not False
+                        if verdict is True:
+                            fr['closed'] = True
                 continue
             if low == 'else':
                 branches.next_else()
+                if eval_frames:
+                    fr = eval_frames[-1]
+                    fr['active'] = not fr['closed']
                 continue
             if low.startswith('endif'):
                 branches.pop_endif()
+                if eval_frames:
+                    eval_frames.pop()
+                continue
+            if not _frames_active():
+                continue
+            var_assign = _VAR_ASSIGN_RE.match(st)
+            if var_assign:
+                try:
+                    local_vars[var_assign.group(1)] = int(var_assign.group(2))
+                except (TypeError, ValueError):
+                    pass
                 continue
             h_conds = branches.conditions
             am = alias_re.match(st)
@@ -609,6 +817,7 @@ class TextureHelperTracer:
                     out_color_bindings,
                     visited,
                     direct_colors,
+                    var_env=dict(local_vars),
                 )
                 continue
             tx = self.texture_bind_re.search(st)
@@ -832,6 +1041,7 @@ def collect_component_draws(
         cutout_selected_res: str | None = None
         active_cutouts: list[tuple[tuple[str, ...], str]] = []
         variables: dict[str, int] = {}
+        variable_branches = VariableStateTracker(variables, branches, defaults)
         seen_draws: set[tuple] = set()
 
         def _recompute_from_ps_slots(
@@ -1063,16 +1273,12 @@ def collect_component_draws(
             # Detect local shader-probe flags like `local $is_maxpot = 0` vs `$is_maxpot = 1`
             # inside HammingDistance / Format checks: keep the initial `0` default!
             var_assign = _VAR_ASSIGN_RE.match(code)
-            if var_assign and (
-                not branches
-                or _branch_arms_active_at_defaults(
-                    branches, _merged_var_values(defaults, variables)
-                )
-            ):
+            if var_assign:
                 variables[var_assign.group(1)] = int(var_assign.group(2))
 
             if low_code.startswith('if '):
                 outer_conds = branches.conditions
+                variable_branches.push_if()
                 branches.push_if(code[3:].strip())
                 tex_stack.append(
                     _TexBranchFrame(
@@ -1119,6 +1325,7 @@ def collect_component_draws(
                         pending_ttl_alpha_expr,
                         pending_ttl_mask_channel,
                     ) = tex_stack[-1].saved_ttl
+                variable_branches.switch_arm()
                 branches.next_elif(rhs_cond)
                 continue
             if low_code == 'else':
@@ -1150,9 +1357,11 @@ def collect_component_draws(
                         pending_ttl_alpha_expr,
                         pending_ttl_mask_channel,
                     ) = tex_stack[-1].saved_ttl
+                variable_branches.switch_arm()
                 branches.next_else()
                 continue
             if low_code.startswith('endif'):
+                variable_branches.pop_endif()
                 last_cond = branches.pop_endif()
                 if tex_stack:
                     frame = tex_stack.pop()
@@ -1543,7 +1752,12 @@ def collect_component_draws(
                         continue
                     helper_tex: dict[str, str] = {}
                     helper_colors: dict[str, dict[str, str]] = {}
-                    trace_texture_helper(helper_name, helper_tex, helper_colors)
+                    trace_texture_helper(
+                        helper_name,
+                        helper_tex,
+                        helper_colors,
+                        var_env=dict(variables),
+                    )
                     if helper_tex:
                         for hk, hv in helper_tex.items():
                             _record_tex_binding(hk, hv)
@@ -1731,6 +1945,9 @@ def replay_external_draws(
             pending_ttl_mask_channel,
         ) = inherited_ttl
         local_variables: dict[str, int] = dict(inherited_variables or {})
+        local_variable_branches = VariableStateTracker(
+            local_variables, local_branches, defaults_map
+        )
         ps_any_re = re.compile(
             rf'^(ps-t(?:\d+|\[[^\]]+\]))\s*=\s*{_REF_KW}(Resource[^\s;]+)',
             re.IGNORECASE,
@@ -1790,28 +2007,27 @@ def replay_external_draws(
             low_code = code.lower()
 
             var_assign = _VAR_ASSIGN_RE.match(code)
-            if var_assign and (
-                not local_branches
-                or _branch_arms_active_at_defaults(
-                    local_branches,
-                    _merged_var_values(defaults_map, local_variables),
-                )
-            ):
+            if var_assign:
                 local_variables[var_assign.group(1)] = int(var_assign.group(2))
 
             if low_code.startswith('if '):
+                local_variable_branches.push_if()
                 local_branches.push_if(code[3:].strip())
                 continue
             if low_code.startswith('elif '):
+                local_variable_branches.switch_arm()
                 local_branches.next_elif(code[5:].strip())
                 continue
             if low_code.startswith('else if '):
+                local_variable_branches.switch_arm()
                 local_branches.next_elif(code[8:].strip())
                 continue
             if low_code == 'else':
+                local_variable_branches.switch_arm()
                 local_branches.next_else()
                 continue
             if low_code.startswith('endif'):
+                local_variable_branches.pop_endif()
                 local_branches.pop_endif()
                 continue
 
@@ -2156,7 +2372,10 @@ def harvest_variable_dispatch_textures(
     return var_dispatch_textures, var_dispatch_all
 
 
-_SHADER_EQ_TOKEN_RE = re.compile(r'\b(?:ps|vs)\s*==\s*\S+', re.IGNORECASE)
+_SHADER_EQ_TOKEN_RE = re.compile(
+    r'\b(?:ps|vs)(?:\s*==\s*\S+|->cb_size\(\d+\)\s*==\s*\d+)',
+    re.IGNORECASE,
+)
 
 
 def _classify_shader_term(term: str) -> tuple[bool, str] | None:
@@ -2183,21 +2402,141 @@ def _shader_terms(
     neg_shader: dict[str, str] = {}
     rest: list[str] = []
     for condition in conditions or ():
-        text = str(condition).strip()
-        classified = _classify_shader_term(text)
-        if classified is None:
-            rest.append(text)
-        elif classified[0]:
-            pos_shader.setdefault(classified[1], text)
+        condition_text = str(condition).strip()
+        split_parts = _split_top_and(condition_text)
+        if len(split_parts) > 1 and all(
+            _classify_shader_term(part) is not None for part in split_parts
+        ):
+            terms_to_classify = split_parts
         else:
-            neg_shader.setdefault(classified[1], text)
+            terms_to_classify = [condition_text]
+        for text in terms_to_classify:
+            classified = _classify_shader_term(text)
+            if classified is None:
+                rest.append(text)
+            elif classified[0]:
+                pos_shader.setdefault(classified[1], text)
+            else:
+                neg_shader.setdefault(classified[1], text)
     return pos_shader, neg_shader, tuple(sorted(rest))
+
+
+def _remove_condition_term(condition: str, term: str) -> str:
+    """Remove one atomic term from a possibly compounded ``&&`` condition."""
+    wanted = str(term).strip()
+    if not wanted:
+        return str(condition).strip()
+    parts = _split_top_and(str(condition).strip())
+    if len(parts) <= 1:
+        return '' if str(condition).strip() == wanted else str(condition).strip()
+    kept = [part for part in parts if part.strip() != wanted]
+    return ' && '.join(kept)
 
 
 def drop_shader_variant_draws(components: dict) -> int:
     """Drop custom-shader draws when their plain fallback draws the same range."""
     dropped = 0
+
+    def _is_negated_pass_chain(cond: str, pass_vars: set[str]) -> bool:
+        parts = [part.strip() for part in str(cond).split('&&')]
+        if not parts:
+            return False
+        matched_vars = set()
+        for part in parts:
+            m = re.fullmatch(r'!\((\$v\d+)\s*==\s*\d+\)', part, re.IGNORECASE)
+            if not m:
+                return False
+            matched_vars.add(m.group(1))
+        return bool(matched_vars) and matched_vars.issubset(pass_vars)
+
+    pass_index_re = re.compile(r'^(\$v\d+)\s*==\s*\d+$', re.IGNORECASE)
+    object_guard_re = re.compile(
+        r'^\$v\d+\s*&&\s*\(?x\d+\s*==\s*\d+', re.IGNORECASE
+    )
     for component in components.values():
+        # EFMI object-system shaders may fan one visual draw out into P1..Pn
+        # implementation passes, with a plain fallback in the final else arm.
+        # Those passes are alternate render implementations of the same
+        # geometry, not independent visual states.  Keep the fallback and
+        # collapse the pass selector before the generic shader-variant pass.
+        pre_groups: dict[tuple[int, int, bool, str], list] = {}
+        for draw in component.draws:
+            ib_name = str((getattr(draw, 'resources', None) or {}).get('ib', ''))
+            pre_groups.setdefault(
+                (int(draw.first), int(draw.count), bool(draw.ttl), ib_name), []
+            ).append(draw)
+        pre_drop_ids: set[int] = set()
+        for draws in pre_groups.values():
+            pass_draws = []
+            pass_vars: set[str] = set()
+            for draw in draws:
+                if not re.fullmatch(
+                    r'CustomShaderP\d+', str(getattr(draw, 'mesh_name', '')), re.IGNORECASE
+                ):
+                    continue
+                vars_for_draw = {
+                    m.group(1)
+                    for cond in (draw.conditions or ())
+                    if (m := pass_index_re.fullmatch(str(cond).strip()))
+                }
+                if vars_for_draw:
+                    pass_draws.append(draw)
+                    pass_vars.update(vars_for_draw)
+            fallbacks = [draw for draw in draws if id(draw) not in {
+                id(pass_draw) for pass_draw in pass_draws
+            }]
+            if not pass_draws or not fallbacks:
+                continue
+            pre_drop_ids.update(id(draw) for draw in pass_draws)
+            for fallback in fallbacks:
+                fallback.conditions = [
+                    cond
+                    for cond in (fallback.conditions or ())
+                    if not _is_negated_pass_chain(cond, pass_vars)
+                ]
+            for positive in list(fallbacks):
+                if id(positive) in pre_drop_ids:
+                    continue
+                for guard in list(positive.conditions or ()):
+                    guard_text = str(guard).strip()
+                    if not object_guard_re.match(guard_text):
+                        continue
+                    negated_guard = '!(' + guard_text + ')'
+                    positive_rest = [
+                        str(c).strip()
+                        for c in (positive.conditions or ())
+                        if str(c).strip() != guard_text
+                    ]
+                    for fallback in fallbacks:
+                        if fallback is positive or id(fallback) in pre_drop_ids:
+                            continue
+                        fallback_conditions = [
+                            str(c).strip() for c in (fallback.conditions or ())
+                        ]
+                        if negated_guard not in fallback_conditions:
+                            continue
+                        fallback_rest = [
+                            c for c in fallback_conditions if c != negated_guard
+                        ]
+                        if (
+                            fallback_rest == positive_rest
+                            and dict(fallback.texture_refs) == dict(positive.texture_refs)
+                        ):
+                            pre_drop_ids.add(id(positive))
+                            fallback.conditions = [
+                                cond
+                                for cond in (fallback.conditions or ())
+                                if str(cond).strip() != negated_guard
+                            ]
+                            break
+                    if id(positive) in pre_drop_ids:
+                        break
+        if pre_drop_ids:
+            component.draws = [
+                draw for draw in component.draws if id(draw) not in pre_drop_ids
+            ]
+            dropped += len(pre_drop_ids)
+
         groups: dict[tuple[int, int, bool, str], list] = {}
         for draw in component.draws:
             ib_name = str((getattr(draw, 'resources', None) or {}).get('ib', ''))
@@ -2205,6 +2544,7 @@ def drop_shader_variant_draws(components: dict) -> int:
                 (int(draw.first), int(draw.count), bool(draw.ttl), ib_name), []
             ).append(draw)
         drop_ids: set[int] = set()
+        drop_target_by_id: dict[int, int] = {}
         strip_terms_by_id: dict[int, set[str]] = {}
         draw_by_id: dict[int, Any] = {}
         for draws in groups.values():
@@ -2234,18 +2574,37 @@ def drop_shader_variant_draws(components: dict) -> int:
                     )
                     if exact_match or subset_match:
                         drop_ids.add(id(draw))
+                        drop_target_by_id[id(draw)] = id(other)
                         for pred in shared_preds:
                             strip_terms_by_id.setdefault(
                                 id(other), set()
                             ).add(other_neg[pred])
                         break
+        redirected_strip_terms: dict[int, set[str]] = {}
         for other_id, raw_terms in strip_terms_by_id.items():
+            survivor_id = other_id
+            seen_targets: set[int] = set()
+            while survivor_id in drop_ids and survivor_id in drop_target_by_id:
+                if survivor_id in seen_targets:
+                    break
+                seen_targets.add(survivor_id)
+                survivor_id = drop_target_by_id[survivor_id]
+            if survivor_id in drop_ids:
+                continue
+            redirected_strip_terms.setdefault(survivor_id, set()).update(raw_terms)
+
+        for other_id, raw_terms in redirected_strip_terms.items():
             if other_id in drop_ids:
                 continue
             other_draw = draw_by_id[other_id]
-            other_draw.conditions = [
-                c for c in other_draw.conditions if c.strip() not in raw_terms
-            ]
+            rewritten_conditions = []
+            for condition in other_draw.conditions:
+                rewritten = str(condition)
+                for term in raw_terms:
+                    rewritten = _remove_condition_term(rewritten, term)
+                if rewritten.strip():
+                    rewritten_conditions.append(rewritten)
+            other_draw.conditions = rewritten_conditions
         if drop_ids:
             component.draws = [
                 draw for draw in component.draws if id(draw) not in drop_ids

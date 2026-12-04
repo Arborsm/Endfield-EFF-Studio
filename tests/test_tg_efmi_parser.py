@@ -964,6 +964,300 @@ class TgEfmiParserTests(unittest.TestCase):
             parsed.key_swaps['$op_step'].get('label'), 'Stocking opacity cycle'
         )
 
+    def test_branch_local_draw_variables_and_shader_passes_collapse(self) -> None:
+        """Si-style branch-local draw ranges must not leak stale values or fan out passes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ini = r"""[Constants]
+global $v128 = 1
+
+[TextureOverride_EntryPoint_Component0]
+hash = 11112222
+match_index_count = 300
+CommandList\EFMIv1\Callback_Component_DrawCustom = ref CommandListDraw
+
+[CommandListDraw]
+ib = ref Resource001
+vb0 = ref Resource002
+vb1 = ref Resource003
+vb2 = ref Resource004
+$v954 = 5976
+$v955 = 4902
+if $v128
+    if ps->cb_size(6) == 15 || vs->cb_size(3) == 14
+        $v954 = 5112
+        $v955 = 227859
+        run = CommandList452
+    else
+        run = CustomShader076
+    endif
+endif
+
+[CustomShader076]
+$v954 = 5112
+$v955 = 227859
+run = CommandList452
+
+[CommandList452]
+if $v953 && (x245 == 100262)
+    if $v941 == 1
+        run = CustomShaderP1
+    else
+        drawindexed = $v954, $v955, 0
+    endif
+else
+    drawindexed = $v954, $v955, 0
+endif
+
+[CustomShaderP1]
+drawindexed = $v954, $v955, 0
+
+[Resource001]
+filename = ib.buf
+[Resource002]
+filename = vb0.buf
+[Resource003]
+filename = vb1.buf
+[Resource004]
+filename = vb2.buf
+"""
+            (root / 'mod.ini').write_text(ini, encoding='utf-8')
+            comp = parse_mod(root).components[0]
+        self.assertEqual(len(comp.draws), 1)
+        draw = comp.draws[0]
+        self.assertEqual((draw.count, draw.first), (5112, 227859))
+        self.assertNotIn('ps->cb_size', ' && '.join(draw.conditions))
+        self.assertNotIn('$v941', ' && '.join(draw.conditions))
+        self.assertNotIn('x245', ' && '.join(draw.conditions))
+
+
+
+    def test_texture_helper_branch_env_routes_per_caller_variables(self) -> None:
+        """Pure texture helpers must evaluate if-arms with the caller-point variable env."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for fn in ('alt_d.dds','alt_l.dds','alt_n.dds','base_d.dds','base_l.dds','base_n.dds'):
+                _write_dummy_dds(root / 'Textures' / fn)
+            ini_text = (
+                '[TextureOverride_EntryPoint_Component0]\n'
+                'hash = 12345678\n'
+                'match_index_count = 30\n'
+                'CommandList\\\\EFMIv1\\\\Callback_Component_DrawCustom = ref CommandList_Draw_Component0\n'
+                '\n'
+                '[CommandList_Draw_Component0]\n'
+                'ib = ref Resource_IB\n'
+                'vb0 = ref Resource_VB0\n'
+                'vb1 = ref Resource_VB1\n'
+                'vb2 = ref Resource_VB2\n'
+                '$v076 = 2\n'
+                'run = CommandList_TexHelper\n'
+                'drawindexed = 300, 0, 0\n'
+                '$v076 = 0\n'
+                'run = CommandList_TexHelper\n'
+                'drawindexed = 300, 300, 0\n'
+                '\n'
+                '[CommandList_TexHelper]\n'
+                'if $v076 == 0\n'
+                '    ps-t17 = ResourceBaseD\n'
+                '    ps-t18 = ResourceBaseL\n'
+                '    ps-t19 = ResourceBaseN\n'
+                'else\n'
+                '    ps-t17 = ResourceAltD\n'
+                '    ps-t18 = ResourceAltL\n'
+                '    ps-t19 = ResourceAltN\n'
+                'endif\n'
+                '\n'
+                '[ResourceBaseD]\n'
+                'filename = Textures/base_d.dds\n'
+                '[ResourceBaseL]\n'
+                'filename = Textures/base_l.dds\n'
+                '[ResourceBaseN]\n'
+                'filename = Textures/base_n.dds\n'
+                '[ResourceAltD]\n'
+                'filename = Textures/alt_d.dds\n'
+                '[ResourceAltL]\n'
+                'filename = Textures/alt_l.dds\n'
+                '[ResourceAltN]\n'
+                'filename = Textures/alt_n.dds\n'
+                '[Resource_IB]\n'
+                'filename = ib.buf\n'
+                '[Resource_VB0]\n'
+                'filename = vb0.buf\n'
+                '[Resource_VB1]\n'
+                'filename = vb1.buf\n'
+                '[Resource_VB2]\n'
+                'filename = vb2.buf\n'
+            )
+            (root / 'mod.ini').write_text(ini_text, encoding='utf-8')
+            parsed = parse_mod(root)
+
+        comp = parsed.components[0]
+        self.assertEqual(len(comp.draws), 2)
+        first, second = comp.draws
+        self.assertEqual(first.first, 0)
+        self.assertEqual(first.texture_refs.get('Diffuse'), 'ResourceAltD')
+        self.assertEqual(first.texture_refs.get('LightMap'), 'ResourceAltL')
+        self.assertEqual(first.texture_refs.get('NormalMap'), 'ResourceAltN')
+        self.assertEqual(second.first, 300)
+        self.assertEqual(second.texture_refs.get('Diffuse'), 'ResourceBaseD')
+        self.assertEqual(second.texture_refs.get('LightMap'), 'ResourceBaseL')
+        self.assertEqual(second.texture_refs.get('NormalMap'), 'ResourceBaseN')
+
+    def test_sparse_draw_indices_may_use_shorter_secondary_vertex_stream(self) -> None:
+        positions = np.arange(30, dtype=np.float32).reshape(10, 3)
+        uv = np.arange(12, dtype=np.float32).reshape(6, 2)
+        normals = np.tile(np.array([[0.0, 0.0, 1.0]], dtype=np.float32), (10, 1))
+        weights = np.tile(np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32), (10, 1))
+        blend_indices = np.zeros((10, 4), dtype=np.uint16)
+        ib = np.array([0, 1, 2, 3, 4, 5], dtype=np.uint32)
+        compact = compact_range(
+            positions, uv, normals, weights, blend_indices, ib, 0, 6
+        )
+        self.assertEqual(len(compact['positions']), 6)
+        with self.assertRaisesRegex(ValueError, 'outside shortest vertex stream'):
+            compact_range(
+                positions,
+                uv,
+                normals,
+                weights,
+                blend_indices,
+                np.array([0, 1, 6], dtype=np.uint32),
+                0,
+                3,
+            )
+
+    def test_raw_crossib_resource_references_are_case_insensitive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ini = r"""[TextureOverride_12345678_12_0]
+hash = 12345678
+match_index_count = 12
+handling = skip
+ib = Resource_Index
+vb0 = Resource_Position
+vb1 = Resource_Texcoord
+vb2 = Resource_Blend
+ps-t16 = Resource-body_d
+; [mesh:body] [vertex_count:4]
+drawindexed = 12, 0, 0
+
+[Resource_Index]
+filename = ib.buf
+[Resource_Position]
+filename = vb0.buf
+[Resource_Texcoord]
+filename = vb1.buf
+[Resource_Blend]
+filename = vb2.buf
+[Resource-Body_D]
+filename = texture/body_d.dds
+"""
+            (root / 'mod.ini').write_text(ini, encoding='utf-8')
+            draw = parse_mod(root).components[0].draws[0]
+        self.assertEqual(draw.texture_refs.get('Diffuse'), 'Resource-Body_D')
+
+    def test_raw_crossib_chain_duplicates_and_identity_markers_dropped(self) -> None:
+        """RabbitFX chain-skeleton copies of the same range are dropped statically."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ini = r"""[TextureOverride_aaaaaaaa_100_0]
+hash = aaaaaaaa
+match_index_count = 100
+handling = skip
+ib = Resource_IndexA
+vb0 = Resource_PositionA
+vb1 = Resource_TexcoordA
+vb2 = Resource_BlendA
+ps-t14 = Resource-skin_d
+; [mesh:aaaaaaaa-100-0.skin_copy] [vertex_count:1974]
+drawindexedinstanced = 9462,1,576459,0,0
+
+[TextureOverride_bbbbbbbb_100_0]
+hash = bbbbbbbb
+match_index_count = 100
+handling = skip
+ib = Resource_IndexB
+vb0 = Resource_PositionB
+vb1 = Resource_TexcoordB
+vb2 = Resource_BlendB
+; [mesh:bbbbbbbb-100-0.SKIN_LOD1_RES_copy] [vertex_count:6]
+drawindexedinstanced = 6,1,0,0,0
+ps-t14 = Resource-skin_d
+; [mesh:bbbbbbbb-100-0.skin_chain1_copy] [vertex_count:1974]
+drawindexedinstanced = 9462,1,576459,0,0
+
+[Resource_IndexA]
+filename = iba.buf
+[Resource_PositionA]
+filename = vb0a.buf
+[Resource_TexcoordA]
+filename = vb1a.buf
+[Resource_BlendA]
+filename = vb2a.buf
+[Resource_IndexB]
+filename = ibb.buf
+[Resource_PositionB]
+filename = vb0b.buf
+[Resource_TexcoordB]
+filename = vb1b.buf
+[Resource_BlendB]
+filename = vb2b.buf
+[Resource-skin_d]
+filename = Textures/skin.dds
+"""
+            (root / 'mod.ini').write_text(ini, encoding='utf-8')
+            parsed = parse_mod(root)
+
+        body = parsed.components[0]
+        chain = parsed.components[1]
+        self.assertEqual(len(body.draws), 1)
+        self.assertEqual(body.draws[0].mesh_name, 'aaaaaaaa-100-0.skin_copy')
+        self.assertEqual(chain.draws, [])
+
+    def test_geometry_binding_alias_commandlist_is_component_draw_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ini = r"""[TextureOverride388]
+hash = 6dc25c11
+match_index_count = 12
+post run = CommandListD388
+
+[CommandListD388]
+if $v940 == 388
+    $\EFMIv1\component_id = 3
+    CommandList450 = ref CommandList010
+    CommandList\EFMIv1\Callback_Component_DrawCustom = ref CommandList451
+    run = CommandList001
+endif
+
+[CommandList451]
+run = CommandList450
+
+[CommandList010]
+ib = ref Resource143
+vb0 = ref Resource144
+vb1 = ref Resource145
+vb2 = ref Resource147
+run = CommandList452
+
+[CommandList452]
+drawindexed = 12, 0, 0
+
+[Resource143]
+filename = Component3_IB.buf
+[Resource144]
+filename = Component3_VB0.buf
+[Resource145]
+filename = Component3_VB1.buf
+[Resource147]
+filename = Component3_VB2.buf
+"""
+            (root / 'mod.ini').write_text(ini, encoding='utf-8')
+            comp = parse_mod(root).components[3]
+        self.assertEqual(comp.resources.get('ib'), 'Resource143')
+        self.assertEqual(len(comp.draws), 1)
+        self.assertEqual(comp.draws[0].resources.get('ib'), 'Resource143')
+
     def test_raw_crossib_mesh_name_preserves_explicit_tag_over_prose(
         self,
     ) -> None:

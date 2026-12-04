@@ -590,8 +590,6 @@ def activate_material_alpha_cutout(
     """Bind ``baked_base_path`` to ``_BaseMap`` and activate GPU alpha-test."""
     base_str = str(baked_base_path)
     material['eiem_texture._BaseMap'] = base_str
-    if _dds_is_srgb(Path(base_str)):
-        material['eiem_linear._BaseMap'] = 'false'
 
     is_transparent = _safe_float_prop(material, 'eiem_float._SurfaceType', 0.0) != 0.0
     already_cutout = (
@@ -695,15 +693,16 @@ def ensure_eff_supported_texture(
 
 
 def _has_tex_slot(source_mat: Any, slot: str) -> bool:
-    """Return True when ``source_mat`` declares ``slot`` on its shader."""
-    return any(
-        prefix + slot in source_mat
-        for prefix in (
-            'eiem_texture.',
-            'eiem_texture_scale.',
-            'eiem_texture_offset.',
-        )
+    """Return True when ``source_mat`` can supply ``slot`` texture metadata."""
+    if 'eiem_texture.' + slot in source_mat:
+        return True
+    declares_shape = (
+        'eiem_texture_scale.' + slot in source_mat
+        or 'eiem_texture_offset.' + slot in source_mat
     )
+    if not declares_shape:
+        return False
+    return any(str(key).startswith('eiem_texture.') for key in source_mat.keys())
 
 
 def emissive_texture_is_nonblack(path: str | Path) -> bool:

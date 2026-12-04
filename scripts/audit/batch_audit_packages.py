@@ -9,6 +9,7 @@ python scripts/audit/batch_audit_packages.py <packages_root_or_list_json> <out_d
 """
 import json
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -18,6 +19,13 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BLENDER = Path('C:/Program Files/Blender Foundation/Blender 5.2/blender.exe')
 
 RESERVED_HOTKEYS = {'F9', 'F10'}
+
+# Edit kinds accepted by the runtime EFFMAT parser plus its header keys.
+EFFMAT_SUPPORTED_KINDS = {
+    'float', 'int', 'value4', 'color', 'texture_scale', 'texture_offset',
+    'keyword', 'remove', 'tag', 'texture', 'render_queue',
+    'format', 'version', 'overrides', 'source', 'name', 'shader',
+}
 
 
 def find_packages(root: Path) -> list:
@@ -82,6 +90,58 @@ def static_ini_scan(pkg: Path) -> dict:
         info['hotkeys'] = sorted({k.upper() for k in keys})
         info['reserved_hotkeys'] = sorted(k for k in info['hotkeys'] if k in RESERVED_HOTKEYS)
         info['keyswitch_count'] = len(re.findall(r'^\s*\[KeySwitch', text, re.M | re.I))
+        # The EFF runtime parses `[Skeleton*]` declarations as Format-3 kind-8
+        # enveloped resources. A viewer-sidecar registration without
+        # `type=skeleton` rejects the entire Mod at catalog build time
+        # (`DEMAND-AUTHOR-MOD-SKIP ... missing Skeleton*.type`), while raw
+        # EFFSKEL payloads fail the envelope validation even when the key is
+        # present. EFMI conversions must ship skeletons unregistered.
+        info['bad_skeleton_sections'] = 0
+        for match in re.finditer(r'^\[(Skeleton[^\]]+)\]\s*\n((?:[^\[]*?))(?=\[|\Z)', text, re.M):
+            body = match.group(2)
+            if not re.search(r'^type\s*=\s*skeleton\s*$', body, re.M):
+                info['bad_skeleton_sections'] += 1
+    # The runtime EFFMAT parser (eiem_author_material_edits.h) only accepts a
+    # fixed set of edit kinds; anything else throws `unsupported EFFMAT edit`
+    # and the exception aborts the whole prefab dependency group, so the Mod
+    # silently falls back to the vanilla asset in-game.
+    info['bad_effmat_edits'] = {}
+    for f in pkg.rglob('*'):
+        if not f.is_file():
+            continue
+        ext = f.suffix.lower()
+        directory = f.relative_to(ini.parent).parts[0].casefold() if f.is_relative_to(ini.parent) else ''
+        is_mat = ext == '.mat' or (ext == '.effres' and directory == 'materials')
+        if not is_mat:
+            continue
+        try:
+            raw = f.read_bytes()
+        except OSError:
+            continue
+        if raw.startswith(b'format=EFFMAT'):
+            payload = raw
+        elif raw.startswith(b'EFF_AUTHOR_FILE3') and len(raw) >= 72:
+            try:
+                _magic, _version, _kind, metadata_bytes, payload_bytes = struct.unpack('<16sIIQQ', raw[:40])
+                payload = raw[72 + metadata_bytes:72 + metadata_bytes + payload_bytes]
+            except (struct.error, IndexError):
+                continue
+        else:
+            continue
+        try:
+            text_payload = payload.decode('utf-8-sig', 'strict')
+        except UnicodeDecodeError:
+            continue
+        bad_keys = set()
+        for line in text_payload.splitlines():
+            line = line.strip()
+            if not line or line.startswith((';', '#')) or '=' not in line:
+                continue
+            kind = line.split('=', 1)[0].strip().split('.', 1)[0]
+            if kind not in EFFMAT_SUPPORTED_KINDS:
+                bad_keys.add(line.split('=', 1)[0].strip())
+        if bad_keys:
+            info['bad_effmat_edits'][f.name] = sorted(bad_keys)
     return info
 
 
@@ -130,6 +190,16 @@ def classify(rep: dict, static: dict) -> list:
         issues.append(('warning', 'ZERO_TRIANGLE_MESHES', '; '.join(zero_tri[:6])))
     if static.get('reserved_hotkeys'):
         issues.append(('error', 'RESERVED_HOTKEY', f"keys {static['reserved_hotkeys']} conflict with EFF global reload"))
+    if static.get('bad_skeleton_sections'):
+        issues.append(('error', 'SKELETON_REGISTRATION_REJECTS_MOD',
+                       f"{static['bad_skeleton_sections']} [Skeleton*] section(s) without type=skeleton; "
+                       'the game rejects the whole Mod at load time (viewer sidecars must stay unregistered)'))
+    if static.get('bad_effmat_edits'):
+        sample = list(static['bad_effmat_edits'].items())[:3]
+        detail = '; '.join(f"{name}: {', '.join(keys[:4])}" for name, keys in sample)
+        issues.append(('error', 'UNSUPPORTED_EFFMAT_EDIT',
+                       f"{len(static['bad_effmat_edits'])} material(s) carry edit kinds the runtime rejects "
+                       f'(unsupported EFFMAT edit aborts the whole prefab group): {detail}'))
     return issues
 
 
