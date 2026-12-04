@@ -138,6 +138,7 @@ PIPELINE_DEFAULTS: dict[str, Any] = {
     'color_switches': True,
     'lods': '0,1,2,3',
     'physics': 'off',
+    'bake_shapes': False,
 }
 
 

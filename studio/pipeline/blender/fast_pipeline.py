@@ -726,6 +726,8 @@ def main() -> int:
             '--switch-overrides',
             str(cfg['switch_overrides_path']),
         ])
+    if cfg.get('bake_shapes'):
+        export_args.append('--bake-shapes')
 
     _run_script_in_process(SCRIPT_DIR / 'export' / 'entry.py', export_args)
     t = _stage_timer('export', t)

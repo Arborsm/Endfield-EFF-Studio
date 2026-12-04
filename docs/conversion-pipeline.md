@@ -296,6 +296,16 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 旧包应移到 `plugin\disabled_mods\`；不要放 `plugin\mods\_disabled`，EFF 仍会扫描。
 
+### 形态滑条烘焙（`--bake-shapes`）
+
+当 EFMI Mod 的身体网格与官方网格几何完全一致、只额外带形态键时（body_writing 类：顶点/索引/UV/蒙皮逐字节相同，差异只有 `$Boobsize`/`$Pregnant` 形态），导出的 Part 仍会注册通道，但运行时对这种网格直接复用原生几何，日志里是
+
+```text
+[SHAPE-RUNTIME-BIND] part=PartC6_Component6 vertices=0 channels=0 shapeCompatible=1 nativeShapesRetained=1
+```
+
+通道数 0 意味着所有滑条永远停在权重 0，游戏和查看器都不会有形变。这类 Mod 用 `--bake-shapes` 转换：导出前把每个通道按 EFMI 默认权重（`[Constants]` / `shape_specs` 里的 `default_value`）累加进顶点坐标，然后删除形态键与 `[Control*]`/`shape.*` 绑定，得到静态的默认体型。默认权重为 0 的通道不烘焙（保留可用的滑条），插值形态通道（`efmi_interpolated_channels`，多帧作者权重）也整体跳过。GUI 侧可通过 Mod profile 的 `"bake_shapes": true` 启用，或调用 CLI `--bake-shapes`。
+
 ### 官方骨架 sidecar 复制
 
 `studio/ecosystems/eff/post_export.py` 的 `copy_official_skeletons()` 在导出收尾阶段把官方源包的 `skeletons/*.skeleton`（AnimeStudio EFFSKEL rest 层级 sidecar）复制进输出包。**这些文件是 viewer 专用 sidecar，绝不能注册为 `mod.ini` 的 `[Skeleton*]` 区块**（2026-12-04 实机定位）：EFF 运行时的 Format-3 清单解析要求 skeleton 区块携带 `type=skeleton`，且文件本体必须是 kind-8 Format-3 封套（内嵌 id/path/sha256 元数据）——我们复制的是裸 EFFSKEL 负载，任何不符都会在 catalog 构建期让整个 Mod 被 `DEMAND-AUTHOR-MOD-SKIP` 拒载（查看器和切换器 GUI 都不经过该校验，所以表现为"查看器正常、游戏拒绝加载"）。运行时只在 `[Mesh*]` 通过 `skeleton=<id>` 引用且骨架含非 source 新骨时才消费 author skeleton，EFMI 转换两者皆不涉及，注册对游戏毫无收益。viewer 端由 `studio/viewer/package_descriptor.py` 直接扫描 `skeletons/` 目录发现文件，不依赖 INI 注册。

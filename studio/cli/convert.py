@@ -277,6 +277,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument('--no-switches', action='store_true')
     ap.add_argument(
+        '--bake-shapes',
+        action='store_true',
+        help=(
+            'apply each EFMI shape channel at its default weight to the mesh and '
+            'drop the slider; use when the body mesh is unchanged from the game '
+            'mesh so the runtime never registers the morph channels'
+        ),
+    )
+    ap.add_argument(
         '--no-colors',
         action='store_true',
         help='disable automatic colour-variant switches detected from EFMI bindings',

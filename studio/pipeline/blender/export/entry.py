@@ -51,6 +51,8 @@ from studio.pipeline.blender.export.materials import material_slot_for_object  #
 from studio.pipeline.blender.export.materials import should_neutralize_inherited_hair_brow_mask  # noqa: E402
 from studio.pipeline.blender.export.materials import transfer_author_channels  # noqa: E402
 from studio.pipeline.blender.export.shape_bindings import bind_switch_driven_shapes_in_ini  # noqa: E402
+from studio.pipeline.blender.export.shape_bake import bake_shape_positions  # noqa: E402
+from studio.pipeline.blender.export.shape_bake import resolve_shape_default  # noqa: E402
 from studio.pipeline.blender.export.switches import create_efmi_switch_collections  # noqa: E402
 from studio.pipeline.blender.export.switches import object_switch_membership  # noqa: E402
 from studio.pipeline.blender.export.textures import _TRANSCODED_REPORT  # noqa: E402
@@ -326,6 +328,92 @@ def _refine_state_partition(
     ]
 
 
+def bake_shape_defaults_into_geometry(
+    objects: list[Any],
+    shape_specs: Mapping[str, Mapping[str, Any]],
+    efmi_defaults: Mapping[str, Any],
+) -> list[str]:
+    """Flatten each object's shape keys at their EFMI defaults into its mesh.
+
+    ``--bake-shapes`` uses this for mods whose body mesh is identical to the
+    game's: the runtime reuses native geometry for such Parts, never registers
+    the authored channels, and therefore ignores every slider.  Baking the
+    default weight into the vertices reproduces the author's default look with
+    plain geometry and removes the dead controls from the export.
+
+    Channels listed in ``efmi_interpolated_channels`` carry authored frame
+    weights; they are left alone because a single default weight cannot
+    reproduce the interpolation.
+    """
+    baked: list[str] = []
+    seen_meshes: set[int] = set()
+    for obj in objects:
+        if getattr(obj, 'type', '') != 'MESH':
+            continue
+        data = getattr(obj, 'data', None)
+        if data is None or getattr(data, 'shape_keys', None) is None:
+            continue
+        identity = data.as_pointer()
+        if identity in seen_meshes:
+            continue
+        seen_meshes.add(identity)
+        key_blocks = data.shape_keys.key_blocks
+        if len(key_blocks) < 2:
+            continue
+        try:
+            interpolated = set(
+                json.loads(obj.get('efmi_interpolated_channels', '[]') or '[]')
+            )
+        except (TypeError, ValueError):
+            interpolated = set()
+        vertex_count = len(data.vertices)
+        base = np.empty(vertex_count * 3, dtype=np.float32)
+        key_blocks[0].data.foreach_get('co', base)
+        base = base.reshape((-1, 3))
+        channels: list[tuple[np.ndarray, float]] = []
+        skipped = False
+        for key_block in list(key_blocks)[1:]:
+            name = str(getattr(key_block, 'name', ''))
+            variable = str(obj.get(f'efmi_shapekey_{name}_variable', '') or '')
+            short_var = variable.lstrip('$').rsplit('\\', 1)[-1]
+            if not short_var or short_var in interpolated:
+                # Interpolated channels need their authored frames; leave the
+                # whole mesh untouched so the export keeps its shape controls.
+                skipped = True
+                break
+            default = resolve_shape_default(
+                short_var, shape_specs, efmi_defaults
+            )
+            if default is None:
+                skipped = True
+                break
+            coords = np.empty(vertex_count * 3, dtype=np.float32)
+            key_block.data.foreach_get('co', coords)
+            channels.append(
+                (coords.reshape((-1, 3)) - base, float(default))
+            )
+        if skipped or not channels:
+            continue
+        if not any(weight for _, weight in channels):
+            # Every default is zero: the slider's default looks correct without
+            # baking, so keep the working control instead of removing it.
+            continue
+        positions = bake_shape_positions(base, channels)
+        obj.shape_key_clear()
+        data.vertices.foreach_set('co', positions.reshape(-1))
+        data.update()
+        for prop in list(obj.keys()):
+            if prop.startswith('efmi_shapekey_') or prop in (
+                'efmi_shape_keys',
+                'efmi_interpolated_channels',
+            ):
+                del obj[prop]
+        if 'eiem_blend_shapes_json' in data.keys():
+            del data['eiem_blend_shapes_json']
+        baked.append(obj.name)
+    return baked
+
+
 def main(argv: list[str] | None = None) -> int:
     """Export the attached EFMI conversion scene to an EFF Format 3 package."""
     import bpy
@@ -349,6 +437,7 @@ def main(argv: list[str] | None = None) -> int:
     use_efmi_materials = '--efmi-materials' in args
     use_ttl_transparent = '--ttl-transparent' in args
     use_efmi_switches = '--efmi-switches' in args
+    bake_shapes = '--bake-shapes' in args
     use_efmi_color_switches = (
         use_efmi_switches and '--no-color-switches' not in args
     )
@@ -2311,6 +2400,15 @@ def main(argv: list[str] | None = None) -> int:
             })
 
     export_objects = bound + hidden_targets + passthrough_objects
+    if bake_shapes:
+        baked_shape_objects = bake_shape_defaults_into_geometry(
+            bound + passthrough_objects, shape_specs, efmi_defaults
+        )
+        if baked_shape_objects:
+            print(
+                f'SHAPE_BAKED objects={len(baked_shape_objects)} '
+                f'names={baked_shape_objects[:5]}'
+            )
     driven_shape_channels: dict[str, dict[str, Any]] = {}
     for obj in bound:
         if not obj.data.shape_keys:

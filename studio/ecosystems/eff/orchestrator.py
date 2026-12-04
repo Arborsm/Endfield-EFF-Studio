@@ -85,6 +85,7 @@ def run_conversion(
         'physics',
         'ttl_material_token',
         'cloth_weight_transfer',
+        'bake_shapes',
     ):
         if k in char_info:
             opts[k] = char_info[k]
@@ -428,6 +429,9 @@ def run_conversion(
             ),
             'audit': bool(args.audit),
             'keep_blends': bool(args.keep_blends),
+            'bake_shapes': bool(
+                getattr(args, 'bake_shapes', False) or opts.get('bake_shapes')
+            ),
             'bone_audit_report': str(bone_rep),
             'import_audit_report': str(import_rep),
             'geom_audit_report': str(geom_rep),
@@ -572,6 +576,8 @@ def run_conversion(
             export_args.append('--no-color-switches')
         if switch_overrides_path is not None:
             export_args.extend(['--switch-overrides', switch_overrides_path])
+        if bool(getattr(args, 'bake_shapes', False) or opts.get('bake_shapes')):
+            export_args.append('--bake-shapes')
 
         emit_progress(
             stage='pipeline',
