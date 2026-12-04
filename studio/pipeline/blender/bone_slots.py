@@ -36,7 +36,7 @@ from studio.pipeline.efmi.texture_hash import resolve_texture_sections  # noqa: 
 from studio.pipeline.shared.bone_slots import parse_merged_skeleton_ranges  # noqa: E402
 
 _LOD_TOKEN_RE = re.compile(r'_lod(\d+)', re.IGNORECASE)
-_FAMILY_RE = re.compile(r'_lod\d+$', re.IGNORECASE)
+_FAMILY_RE = re.compile(r'_lod\d+(?:_\d+)?$', re.IGNORECASE)
 
 
 def _deps_dir(fallback: Path) -> Path:
@@ -414,6 +414,23 @@ def build_bone_slot_map(
             material_slot = 0
         claimed_mesh_files.add(mesh['file'])
         paths = mesh['bone_paths'] or mesh['bone_index_paths'] or []
+        # EFMI mod authors skin replacement meshes against the LOD0 palette
+        # order (the framework remaps other LODs through LodRemaps), but hash
+        # matching can pick a higher-LOD official mesh whose palette carries
+        # the same bones in a different order.  When the matched mesh is not
+        # LOD0 and its family LOD0 has the identical bone set, the LOD0 order
+        # is the authoritative merged-skeleton order for weight resolution.
+        if mesh['lod'] != 0 and paths:
+            family = _FAMILY_RE.sub('', mesh['name'])
+            for candidate in meshes:
+                if (
+                    candidate['lod'] == 0
+                    and _FAMILY_RE.sub('', candidate['name']) == family
+                ):
+                    lod0_paths = candidate['bone_paths'] or candidate['bone_index_paths'] or []
+                    if len(lod0_paths) == len(paths) and set(lod0_paths) == set(paths):
+                        paths = lod0_paths
+                    break
         if count is None:
             count = len(paths)
         if len(paths) < count:

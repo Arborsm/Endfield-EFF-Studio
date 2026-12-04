@@ -14,36 +14,111 @@ _OFF_RE = re.compile(r'^\$Pool_MergedSkeleton_Component_VertexGroupOffsets\[\$?(
 _CNT_RE = re.compile(r'^\$Pool_MergedSkeleton_Component_VertexGroupCounts\[\$?(\w+)\]\s*=\s*(\d+)')
 
 
-def parse_merged_skeleton_ranges(parsed: Any) -> dict[int, tuple[int, int]]:
-    """Extract ``{efmi_component_id: (global_offset, slot_count)}`` from INI."""
-    sec = parsed.section('CommandListInitializeMergedSkeleton')
-    if not sec:
-        return {}
-    cid: int | None = None
+def _scan_pool_assignments(
+    lines, off_pool: str, cnt_pool: str
+) -> dict[int, dict[str, int]]:
+    """Scan straight-line pool writes ``$<pool>[$var] = N`` tracking int vars.
+
+    EFMI merged-skeleton initialization is linear initialization code: a scalar
+    variable holds the component id and the offsets/counts pools are written
+    back to back.  Pool *names* differ per mod (``Pool003``/``Pool002`` in
+    Tangtang's v1 INIs, semantic names in newer ones), so the caller resolves
+    them from the ``Input_MergedSkeleton_*`` bindings first.
+    """
+    off_re = re.compile(
+        r'^\$?' + re.escape(off_pool) + r'\[\$?(\w+)\]\s*=\s*(\d+)\s*$'
+    )
+    cnt_re = re.compile(
+        r'^\$?' + re.escape(cnt_pool) + r'\[\$?(\w+)\]\s*=\s*(\d+)\s*$'
+    )
+    variables: dict[str, int] = {}
     out: dict[int, dict[str, int]] = {}
-    for raw in sec.lines:
+
+    def resolve_index(token: str) -> int | None:
+        if token.isdigit():
+            return int(token)
+        return variables.get(token)
+
+    for raw in lines:
         s = raw.strip()
         m = _ASSIGN_RE.match(s)
-        if m and m.group(1) in ('component_id', 'cmp_id'):
-            cid = int(m.group(2))
-            continue
-        m = _OFF_RE.match(s)
         if m:
-            idx = int(m.group(1)) if m.group(1).isdigit() else cid
+            variables[m.group(1)] = int(m.group(2))
+            continue
+        m = off_re.match(s)
+        if m:
+            idx = resolve_index(m.group(1))
             if idx is not None:
                 out.setdefault(idx, {})['offset'] = int(m.group(2))
             continue
-        m = _CNT_RE.match(s)
+        m = cnt_re.match(s)
         if m:
-            idx = int(m.group(1)) if m.group(1).isdigit() else cid
+            idx = resolve_index(m.group(1))
             if idx is not None:
                 out.setdefault(idx, {})['count'] = int(m.group(2))
             continue
-    return {
-        comp_id: (vals['offset'], vals['count'])
-        for comp_id, vals in out.items()
-        if 'offset' in vals and 'count' in vals
-    }
+    return out
+
+
+_INPUT_OFF_RE = re.compile(
+    r'^Pool\\EFMIv1\\Input_MergedSkeleton_Component_VertexGroupOffsets\s*=\s*ref\s+(\S+)'
+)
+_INPUT_CNT_RE = re.compile(
+    r'^Pool\\EFMIv1\\Input_MergedSkeleton_Component_VertexGroupCounts\s*=\s*ref\s+(\S+)'
+)
+
+
+def scan_merged_skeleton_ranges(sections) -> dict[int, tuple[int, int]]:
+    """Sections-level merged-skeleton range scan shared by parser/postprocess."""
+    def finalize(out: dict[int, dict[str, int]]) -> dict[int, tuple[int, int]]:
+        return {
+            comp_id: (vals['offset'], vals['count'])
+            for comp_id, vals in out.items()
+            if 'offset' in vals and 'count' in vals
+        }
+
+    by_name = {}
+    for section in sections:
+        by_name.setdefault(section.name, section)
+
+    sec = by_name.get('CommandListInitializeMergedSkeleton')
+    if sec:
+        classic = _scan_pool_assignments(
+            sec.lines,
+            'Pool_MergedSkeleton_Component_VertexGroupOffsets',
+            'Pool_MergedSkeleton_Component_VertexGroupCounts',
+        )
+        if classic:
+            return finalize(classic)
+
+    off_pool = cnt_pool = None
+    for section in sections:
+        for raw in section.lines:
+            s = raw.strip()
+            if off_pool is None:
+                m = _INPUT_OFF_RE.match(s)
+                if m:
+                    off_pool = m.group(1).lstrip('$')
+            if cnt_pool is None:
+                m = _INPUT_CNT_RE.match(s)
+                if m:
+                    cnt_pool = m.group(1).lstrip('$')
+        if off_pool and cnt_pool:
+            break
+    if not off_pool or not cnt_pool:
+        return {}
+    out: dict[int, dict[str, int]] = {}
+    for section in sections:
+        found = _scan_pool_assignments(section.lines, off_pool, cnt_pool)
+        for idx, vals in found.items():
+            out.setdefault(idx, {}).update(vals)
+    return finalize(out)
+
+
+def parse_merged_skeleton_ranges(parsed: Any) -> dict[int, tuple[int, int]]:
+    """Extract ``{efmi_component_id: (global_offset, slot_count)}`` from INI."""
+    sections = list(getattr(parsed, 'all_sections', None) or getattr(parsed, 'sections', []))
+    return scan_merged_skeleton_ranges(sections)
 
 
 def infer_split_bone_donor_components(

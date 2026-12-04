@@ -82,7 +82,6 @@ def _callback_is_texture_only(section, section_map) -> bool:
     cb_sec = resolve_section_name(section_map, target)
     if cb_sec is None:
         return False
-    saw_anything = False
     for raw in cb_sec.lines:
         line = raw.partition(';')[0].strip().casefold()
         if not line:
@@ -91,7 +90,6 @@ def _callback_is_texture_only(section, section_map) -> bool:
             return False
         dm = re.match(r'^drawindexed\w*\s*=\s*(\S+)', line)
         if dm:
-            saw_anything = True
             first_tok = dm.group(1).rstrip(',')
             if first_tok not in ('index_count', 'auto'):
                 return False
@@ -102,12 +100,16 @@ def _callback_is_texture_only(section, section_map) -> bool:
             if (
                 target_run == r'commandlist\efmiv1\overridetextures'
                 or target_run.startswith('commandlist' + chr(92) + 'rabbitfx' + chr(92))
+                or target_run.startswith('commandlistbackuptextures')
+                or target_run.startswith('commandlistrestoretextures')
+                or target_run.startswith('commandlistsettextures')
             ):
-                saw_anything = True
                 continue
             # Any other nested run is opaque — treat as potential geometry.
             return False
-    return saw_anything
+    # An entirely empty callback also means vanilla geometry: the component is
+    # redrawn by the object system with its original buffers and nothing else.
+    return True
 
 
 def discover_component_entrypoints(

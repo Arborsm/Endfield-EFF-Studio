@@ -323,9 +323,9 @@ def resolve_skeleton_layout(
     sections: list[IniSection], components: dict[int, ComponentDef]
 ) -> bool:
     """Assign deterministic disjoint bone offsets when no merged skeleton exists."""
-    has_merged_skeleton = any(
-        s.name == 'CommandListInitializeMergedSkeleton' for s in sections
-    )
+    from studio.pipeline.shared.bone_slots import scan_merged_skeleton_ranges
+
+    has_merged_skeleton = bool(scan_merged_skeleton_ranges(sections))
     if not has_merged_skeleton:
         for cid, comp in components.items():
             comp.bone_index_offset = cid * 4096

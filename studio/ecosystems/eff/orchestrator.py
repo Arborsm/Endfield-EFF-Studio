@@ -32,6 +32,7 @@ from studio.ecosystems.eff.blender_runner import parse_switch_assignments
 from studio.ecosystems.eff.blender_runner import rel_or_abs
 from studio.ecosystems.eff.post_export import bake_diffuse_variants
 from studio.ecosystems.eff.post_export import copy_mod_preview
+from studio.ecosystems.eff.post_export import copy_official_skeletons
 from studio.ecosystems.eff.post_export import install_exported_package
 from studio.ecosystems.eff.post_export import summarize_export_health
 from studio.ecosystems.eff.post_export import validate_export_audits
@@ -627,6 +628,10 @@ def run_conversion(
 
     if not args.dry_run:
         copy_mod_preview(mod, out, dry=False)
+        if eff is not None:
+            copied_skeletons = copy_official_skeletons(eff, out, dry=False)
+            if copied_skeletons:
+                print(f'[EXPORT] copied official skeletons: {copied_skeletons}', flush=True)
         tex_cap = int(getattr(args, 'max_texture_size', 0) or 0)
         if tex_cap != 0:
             half_step = tex_cap < 0

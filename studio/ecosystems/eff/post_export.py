@@ -306,6 +306,45 @@ def find_mod_preview_image(mod_root: Path) -> Path | None:
     return candidates[0][1]
 
 
+def copy_official_skeletons(eff_source: Path, out_dir: Path, dry: bool = False) -> list[str]:
+    """Copy the official package's EFFSKEL rest-hierarchy sidecars into the export.
+
+    The viewer rebuilds skeleton rest poses from mesh inverse-bind matrices, but
+    physics-chain intermediate bones (e.g. ``hair_L_d_01_jnt``) carry no skin
+    weights and therefore have no inverse-bind entry. AnimeStudio's ``.skeleton``
+    sidecar is the authoritative rest hierarchy for those nodes; without it the
+    parent-chain inheritance breaks during clip retargeting and hair/physics
+    geometry trails behind in rest position (visible as stretched "curtain"
+    artifacts in animated poses). Replacement packages must ship the official
+    skeletons, registered as ``[Skeleton*]`` sections in ``mod.ini``.
+    """
+    src_dir = Path(eff_source) / 'skeletons'
+    if not src_dir.is_dir():
+        return []
+    copied: list[str] = []
+    if not dry:
+        dst_dir = Path(out_dir) / 'skeletons'
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for skl in sorted(src_dir.glob('*.skeleton')):
+            target = dst_dir / skl.name
+            if not target.exists() or target.stat().st_size != skl.stat().st_size:
+                shutil.copy2(skl, target)
+            copied.append(skl.name)
+        if copied:
+            ini_path = Path(out_dir) / 'mod.ini'
+            existing = ini_path.read_text(encoding='utf-8', errors='replace') if ini_path.is_file() else ''
+            blocks = []
+            for name in copied:
+                section = f'Skeleton{Path(name).stem}_0'
+                if f'[{section}]' not in existing:
+                    blocks.append(f'[{section}]\npath=skeletons/{name}\n')
+            if blocks:
+                ini_path.write_text('\n'.join(blocks) + '\n' + existing, encoding='utf-8')
+    else:
+        copied = [skl.name for skl in sorted(src_dir.glob('*.skeleton'))]
+    return copied
+
+
 def copy_mod_preview(mod_root: Path, out_dir: Path, dry: bool = False) -> Path | None:
     """Copy or convert the best source mod preview image into ``<out_dir>/preview.jpg``."""
     src = find_mod_preview_image(mod_root)
