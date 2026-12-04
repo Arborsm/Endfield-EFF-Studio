@@ -1,0 +1,5 @@
+{
+    "mod": "body_writing",
+    "notes": "This EFMI body mesh is byte-identical to the official body mesh; the runtime reuses native geometry for it and never registers the authored shape channels (SHAPE-RUNTIME-BIND vertices=0 channels=0). Bake the $Boobsize/$Pregnant defaults into the vertices instead of exporting sliders that can never move.",
+    "bake_shapes": true
+}
