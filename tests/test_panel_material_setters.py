@@ -641,6 +641,68 @@ endif
         self.assertEqual(by_hash['33333333'].vanilla_fallback_conditions, ['!($swapkey3 == 0)'])
         self.assertEqual(by_hash['33333333'].texture_refs.get('Diffuse'), 'Resource-pifeng')
 
+    def test_direct_high_slot_texture_helper_supplies_draw_materials(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(r"""
+[TextureOverride_EntryPoint_Component0]
+hash = abcdef12
+match_index_count = 12
+$\EFMIv1\component_id = 0
+CommandList\EFMIv1\Callback_Component_DrawCustom = ref CommandList_Draw_Component0
+[CommandList_Draw_Component0]
+run = CommandListSaveRabbitSlots
+run = CommandListBindRabbitBody
+drawindexed = 12, 0, 0
+run = CommandListRestoreRabbitSlots
+[CommandListSaveRabbitSlots]
+ResourceSavedRabbitT70 = ref ps-t70
+ResourceSavedRabbitT72 = ref ps-t72
+[CommandListRestoreRabbitSlots]
+ps-t70 = ref ResourceSavedRabbitT70
+ps-t72 = ref ResourceSavedRabbitT72
+[CommandListBindRabbitBody]
+ps-t70 = ref ResourceTexture_ps-t13_Body_D
+ps-t71 = null
+ps-t72 = ref ResourceBodyNormal
+[ResourceTexture_ps-t13_Body_D]
+filename = Body_D.dds
+[ResourceBodyNormal]
+filename = Body_N.dds
+""")
+            draws = parse_mod(root).components[0].draws
+        self.assertEqual(len(draws), 1)
+        self.assertEqual(draws[0].texture_refs, {
+            'Diffuse': 'ResourceTexture_ps-t13_Body_D',
+            'NormalMap': 'ResourceBodyNormal',
+        })
+
+    def test_primary_lod0_entrypoint_wins_over_sibling_lod1_ini(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mod.ini').write_text(r"""
+[TextureOverride_EntryPoint_LOD0.aaaaaaaa_12_0]
+hash = aaaaaaaa
+match_index_count = 12
+$\EFMIv1\component_id = 0
+CommandList\EFMIv1\Callback_Component_DrawCustom = ref CommandList_Draw_LOD0.aaaaaaaa_12_0
+[CommandList_Draw_LOD0.aaaaaaaa_12_0]
+drawindexed = 12, 0, 0
+""")
+            (root / 'LOD1.ini').write_text(r"""
+[TextureOverride_EntryPoint_LOD1.bbbbbbbb_12_0]
+hash = bbbbbbbb
+match_index_count = 12
+$\EFMIv1\component_id = 0
+CommandList\EFMIv1\Callback_Component_DrawCustom = ref CommandList_Draw_LOD1.bbbbbbbb_12_0
+[CommandList_Draw_LOD1.bbbbbbbb_12_0]
+drawindexed = 12, 0, 0
+""")
+            comp = parse_mod(root).components[0]
+        self.assertEqual(comp.hash, 'aaaaaaaa')
+        self.assertEqual(len(comp.draws), 1)
+        self.assertEqual(comp.draws[0].mesh_name, 'Component0')
+
     def test_viewer_hides_replaced_skill_and_vfx_parts_by_default(self):
         from studio.server.methods.viewer import describe_package
         with TemporaryDirectory() as tmp:

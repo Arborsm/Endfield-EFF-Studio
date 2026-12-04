@@ -626,12 +626,6 @@ class TextureHelperTracer:
             if pm:
                 slot_name = pm.group(1).lower()
                 raw_res = pm.group(2)
-                if (
-                    slot_name.startswith('ps-t')
-                    and slot_name[4:].isdigit()
-                    and int(slot_name[4:]) >= 60
-                ):
-                    continue
                 resolved = aliases.get(raw_res, raw_res)
                 if (
                     resolved not in self.resources

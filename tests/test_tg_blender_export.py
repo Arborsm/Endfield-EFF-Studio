@@ -653,6 +653,16 @@ class MultiSlotMaterialAndEmissionTests(unittest.TestCase):
             self.assertEqual(variant_off_b['eiem_keyword._EMISSION'], '0')
             self.assertNotIn('eiem_value4._EmissionColor', variant_off_b)
 
+    def test_normal_override_enables_bump_mapping(self) -> None:
+        mat = {
+            'eiem_texture._BaseMap': 'body_d.dds',
+            'eiem_texture_scale._BumpMap': '1,1',
+            'eiem_float._UseBumpMap': '0',
+        }
+        apply_material_slot_overrides(mat, {'_BumpMap': 'custom_body_n.dds'})
+        self.assertEqual(mat['eiem_texture._BumpMap'], 'custom_body_n.dds')
+        self.assertEqual(mat['eiem_float._UseBumpMap'], '1')
+
     def test_texture_dimensions_reads_dds_png_and_jpeg_sof(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

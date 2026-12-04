@@ -168,6 +168,17 @@ def apply_material_slot_overrides(
             continue
 
         clone[tex_key] = path
+        if prop in ('_BumpMap', '_SplitNormalMap', '_NormalMap'):
+            clone['eiem_float._UseBumpMap'] = '1'
+            try:
+                import bpy
+
+                image = bpy.data.images.load(str(path), check_existing=True)
+                if addon is not None and not image.get('eiem_section'):
+                    image['eiem_section'] = addon.texture_section_base(str(path))
+                image['eiem_linear'] = 'true'
+            except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+                pass
         if prop in _EMISSIVE_PROPS and emissive_texture_is_nonblack(path):
             activate_material_emission(clone, addon)
 

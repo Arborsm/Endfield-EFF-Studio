@@ -565,7 +565,7 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
             return None
 
     components, draw_section_to_cids = discover_component_entrypoints(
-        all_sections
+        sections + secondary_sections
     )
 
     mesh_comment_re = re.compile(

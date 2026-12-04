@@ -155,6 +155,29 @@ outputs/exports/ardelia-campus-jk-test
 - `$swapkey1` 带 `ps == 1718.1` 复合条件，未作为 key switch 导出；`$swapkey16/17` 属于颜色/ shader 状态，不是当前 mesh-part switch；
 - 未做实机目视确认；physics 关闭。
 
+## Gilberta Formal Dress Menu
+
+### 当前离线验证包
+
+```text
+outputs/exports/gilberta-formal-fixed2
+```
+
+### 已验证
+
+- 角色：`chr_0013_aglina_postmodel`；官方 source 已存在并可由 AnimeStudio 生成；
+- 修复兄弟 `LOD1.ini` entrypoint 抢占后，EFF 导出从错误的 14 个并行 LOD0/LOD1 mesh 降为 7 个 LOD0 替换 mesh；
+- RabbitFX 高槽位贴图链路恢复后导出 5 张 DDS：body Diffuse/Normal，outfit Diffuse/LightMap/Normal；
+- body custom NormalMap 已激活 `_UseBumpMap=1`，法线 texture section 标记 `linear=true`；
+- `--audit` 离线三件套通过：`bones_checked=117`、`bone_mismatches=0`、official importer `FINISHED`、几何/权重审计 `errors=0 warnings=0`；
+- 导出 3 组 key switch；完整 unittest/i18n 门禁通过。
+
+### 限制
+
+- 未做实机目视确认；`clothes_piaodai_*` 条带是否仍有姿势态拉伸需要用户进游戏复核；
+- `CustomShaderSurface`、`Chest/HipDrag` 等 EFMI GPU/交互状态面未复刻；当前是静态材质与骨骼替换，physics 关闭；
+- custom NormalMap 没有对应官方游戏 normal 资源，Texture section 只能借用 donor 模板身份但已覆盖自定义 DDS 数据。
+
 ## 当前维护原则（v1.1.0+）
 
 1. Endfield Studio `v1.1.0`（`https://github.com/Arborsm/Endfield-Studio`）已完成三生态统一架构（EFF / EFMI / BEM）、全目录 46 个角色/形态条目 + 87 把官方武器（`wpn_*`）自动指纹识别、以及离线优先 3D 查看器交付；
