@@ -144,6 +144,18 @@ def sanitize_authored_tangents(
 def decode_blend(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray, str]:
     """Decode an EFMI skinning blend buffer (weights + bone indices)."""
     rows = read_structured(path, stride)
+    if stride == 32:
+        # Native ``BLENDWEIGHTS`` float32x4 + ``BLENDINDICES`` uint32x4 layout
+        # used by component LOD0 streams that keep full-width bone indices
+        # (verified against Chen Qianyu merged-skeleton Component6_VB2.buf:
+        # weights sum to 1, indices are merged-skeleton global slots < 2^16).
+        weights = rows[:, :16].copy().view('<f4').reshape(-1, 4)
+        indices = rows[:, 16:32].copy().view('<u4').reshape(-1, 4)
+        if not np.isfinite(weights).all() or np.any(weights < 0):
+            raise ValueError(f'{path}: invalid float32 skin weights')
+        if indices.size and int(indices.max()) > 0xFFFF:
+            raise ValueError(f'{path}: bone index outside uint16 range')
+        return weights, indices.astype(np.uint16), 'float32x4+u32index4'
     if stride == 24:
         weights = rows[:, :16].copy().view('<f4').reshape(-1, 4)
         indices = rows[:, 16:24].copy().view('<u2').reshape(-1, 4)
@@ -266,7 +278,7 @@ def load_mesh_buffers(
         or vb2_res.normalized_filename == vb0.normalized_filename
         or (
             bones_count == 0
-            and (vb2_res.stride or 0) not in (4, 8, 12, 16, 24)
+            and (vb2_res.stride or 0) not in (4, 8, 12, 16, 24, 32)
         )
     )
     if is_static_mesh:

@@ -82,10 +82,12 @@ def _callback_is_texture_only(section, section_map) -> bool:
     cb_sec = resolve_section_name(section_map, target)
     if cb_sec is None:
         return False
+    saw_active = False
     for raw in cb_sec.lines:
         line = raw.partition(';')[0].strip().casefold()
         if not line:
             continue
+        saw_active = True
         if re.match(r'^(?:handling|ib|vb\d+)\s*=', line):
             return False
         dm = re.match(r'^drawindexed\w*\s*=\s*(\S+)', line)
@@ -107,9 +109,46 @@ def _callback_is_texture_only(section, section_map) -> bool:
                 continue
             # Any other nested run is opaque — treat as potential geometry.
             return False
-    # An entirely empty callback also means vanilla geometry: the component is
-    # redrawn by the object system with its original buffers and nothing else.
-    return True
+    if saw_active:
+        # The callback emits a vanilla pass-through draw or texture overrides
+        # only: the component keeps vanilla geometry at runtime.
+        return True
+    # An entirely empty callback draws nothing on its own.  Vanilla geometry
+    # only survives when the original draw still executes — i.e. no
+    # ``handling = skip`` anywhere in the entry point's run chain (e.g. the
+    # shared ``CommandList_Component_DrawInstances`` initialiser).  With the
+    # original suppressed the component renders nothing and must be hidden.
+    return not _entry_suppresses_original(section, section_map)
+
+
+def _entry_suppresses_original(section, section_map) -> bool:
+    """Return True when ``handling = skip`` suppresses the original draw.
+
+    The skip may live in the entry-point section itself or inside any
+    ``run =`` helper it invokes (object-system initialisers like
+    ``CommandList_Component_DrawInstances`` open with ``handling = skip``).
+    """
+    skip_re = re.compile(r'^handling\s*=\s*skip\b', re.IGNORECASE)
+    run_re = re.compile(r'^(?:pre\s+|post\s+)?run\s*=\s*(\S+)', re.IGNORECASE)
+    seen = {id(section)}
+    frontier = [section]
+    for _depth in range(4):
+        nxt = []
+        for sec in frontier:
+            for raw in sec.lines:
+                line = raw.partition(';')[0].strip()
+                if skip_re.match(line):
+                    return True
+                rm = run_re.match(line)
+                if rm:
+                    resolved = resolve_section_name(section_map, rm.group(1))
+                    if resolved is not None and id(resolved) not in seen:
+                        seen.add(id(resolved))
+                        nxt.append(resolved)
+        if not nxt:
+            break
+        frontier = nxt
+    return False
 
 
 def discover_component_entrypoints(
