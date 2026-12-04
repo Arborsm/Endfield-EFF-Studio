@@ -90,12 +90,8 @@
     "resourceRoot": "资源根",
     "checkUpdates": "立即检查",
     "checkingUpdates": "检查中…",
-    "migrationAdopt": "接管",
-    "migrationDoneBody": "重启应用后将使用 {{path}}",
-    "migrationDoneTitle": "数据目录已保存",
-    "migrationPlaceholder": "旧便携版目录路径",
-    "migrationTitle": "正在使用全新的数据目录",
-    "migrationBody": "未发现现有数据目录。如果你此前使用过旧版便携包，可填写其目录路径以接管依赖、设置与输出产物。",
+    "migrationTitle": "检测到旧便携版数据",
+    "migrationBody": "Studio 现在固定使用用户数据目录 {{path}}。检测到旧便携版数据目录 {{legacyPath}}，但它不能再次整体作为数据目录。若需复用大型工具，请打开“依赖”页分别设置各依赖路径；这些选择会保存在当前数据目录中。",
     "noUpdateData": "尚无更新数据",
     "updates": "版本雷达",
     "updatesAvailable": "有 {{count}} 个可用更新",
@@ -177,7 +173,7 @@
       "checkUpdate": "检查更新",
       "downloadLaunchSetup": "下载并运行安装程序"
     },
-    "depsDir": "依赖目录 (dependencies)",
+
     "xxmiLauncherCard": "XXMI Launcher (EFMI 启动器)",
     "beRuntimeCard": "Better Endfield Next (BEM 运行时 / 启动器)",
     "allUpToDate": "组件均为最新",

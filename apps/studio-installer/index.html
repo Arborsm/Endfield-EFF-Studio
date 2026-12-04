@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-ef-variant="standard">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Endfield Studio Installer</title>
+    <script>
+      try {
+        const saved = localStorage.getItem('endfield.studio.installer.theme')
+        if (saved === 'dark' || saved === 'light') document.documentElement.dataset.theme = saved
+      } catch {}
+    </script>
+  </head>
+  <body class="ef ef-contours">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

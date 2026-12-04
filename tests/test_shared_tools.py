@@ -103,6 +103,20 @@ class NativePackTests(unittest.TestCase):
             self.assertEqual([label for label, _ in found], [str(new), str(old)])
             self.assertEqual(found[0][1].name, 'e' * 64)
 
+    def test_data_roots_include_nested_appdata_studio_data(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            appdata = base / 'appdata'
+            local = base / 'localappdata'
+            root = appdata / 'Endfield-Studio' / 'data'
+            _make_eff_resources(root / 'dependencies', digest='f' * 64)
+            env = mock.patch.dict(os.environ, {'APPDATA': str(appdata), 'LOCALAPPDATA': str(local)}, clear=False)
+            with env, mock.patch.object(Path, 'home', return_value=base / 'home'):
+                roots = native_tools._data_roots()
+            self.assertIn(root, roots)
+            found = native_tools.legacy_toolchains(roots)
+            self.assertIn((str(root), (root / 'dependencies' / 'eff-resources' / 'tools' / ('f' * 64)).resolve()), found)
+
 
 class ManifestTests(unittest.TestCase):
     RELEASE = {

@@ -2,13 +2,28 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
 
 from studio.deps.progress import emit_progress
 from studio.i18n import tr
 
 
+_SWITCHER_VERSION_RE = re.compile(rb'EFF_MOD_SWITCHER_VERSION=([0-9]+(?:\.[0-9]+){2,3})')
+
+
 class SwitcherMixin:
+    @staticmethod
+    def read_switcher_version(path: Path | None) -> str:
+        """Read the version marker embedded in ``eff_mod_switcher.dll``."""
+        if not path:
+            return ''
+        try:
+            data = Path(path).read_bytes()
+        except OSError:
+            return ''
+        match = _SWITCHER_VERSION_RE.search(data)
+        return match.group(1).decode('ascii') if match else ''
     def find_bundled_switcher_dll(self) -> Path | None:
         for cand in (
             self.root / 'plugins' / 'eff-mod-switcher' / 'bin' / 'eff_mod_switcher.dll',

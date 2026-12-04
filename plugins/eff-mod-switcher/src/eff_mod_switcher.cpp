@@ -12,6 +12,7 @@
 #include "applepie_mgr.h"
 #include "switcher_core.h"
 #include "switcher_ui.h"
+#include "switcher_version.h"
 
 namespace fs = std::filesystem;
 
@@ -21,6 +22,7 @@ HMODULE g_module = nullptr;
 std::atomic<bool> g_enabled{true};
 std::atomic<bool> g_stopping{false};
 std::atomic<int> g_toggleVK{VK_END};
+constexpr char kVersionTag[] = "EFF_MOD_SWITCHER_VERSION=" EFF_MOD_SWITCHER_VERSION;
 
 SwitcherCore::Manager& GetManager() {
   static SwitcherCore::NoDestructor<SwitcherCore::Manager> manager;
@@ -121,7 +123,8 @@ DWORD WINAPI UiThreadProc(LPVOID) {
   auto& ui = GetOverlayUi();
   manager.Init(dir);
   bool hookOk = EffHotkeyBridge::Install(dir);
-  manager.Log("Plugin started (toggleVK=" + std::to_string(g_toggleVK.load()) +
+  manager.Log("Plugin started (version=" + std::string(EFF_MOD_SWITCHER_VERSION) +
+              ", toggleVK=" + std::to_string(g_toggleVK.load()) +
               ", effKeyHook=" + std::string(hookOk ? "1" : "0") +
               ", effControlApi=" + std::string(EffControlApi::Available() ? "1" : "0") +
               ", blockHotkeys=" + std::string(manager.blockModHotkeys ? "1" : "0") + ")");
@@ -196,6 +199,12 @@ AP_PluginInfo g_info = {
 }  // namespace
 
 APPLEPIE_PLUGIN_EXPORT AP_PluginInfo* AP_GetPluginInfo() { return &g_info; }
+
+APPLEPIE_PLUGIN_EXPORT const char* EFFModSwitcher_GetVersion() {
+  return EFF_MOD_SWITCHER_VERSION;
+}
+
+APPLEPIE_PLUGIN_EXPORT const char* EFFModSwitcher_GetVersionTag() { return kVersionTag; }
 
 APPLEPIE_PLUGIN_EXPORT bool AP_PluginEnable() {
   g_enabled.store(true);

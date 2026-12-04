@@ -16,9 +16,9 @@ param(
 #   efmi2eff-cli.exe                               conversion CLI
 # plus the resource tree (studio/, tools/, locales/, config/, assets/,
 # plugins/, reference/, docs). User data (dependencies/, inputs/, outputs/,
-# work/) is NOT part of the package: the frozen backend resolves the exe
-# directory as data_root at first launch, so upgrading in place or pointing
-# the backend at an older portable root inherits everything.
+# work/) is NOT part of the package: fresh frozen backends store it under
+# %APPDATA%/Endfield-Studio/data. Older portable directories are not adopted
+# as whole data roots; large tools can be reused through per-dependency paths.
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot/.."
 Push-Location $root
@@ -138,8 +138,12 @@ try {
 
   if (-not $SkipSmokeTest) {
     Write-Host "=== Running frozen backend smoke test ==="
-    & $py scripts/smoke_frozen_backend.py --exe "$Output/studio_backend-x86_64-pc-windows-msvc.exe" --resource-root "$Output" --data-root "$Output"
-    if ($LASTEXITCODE -ne 0) { throw "Frozen backend smoke test failed ($LASTEXITCODE)" }
+    $smokeData = Join-Path ([System.IO.Path]::GetTempPath()) ("endfield-studio-smoke-" + [System.IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Force $smokeData | Out-Null
+    & $py scripts/smoke_frozen_backend.py --exe "$Output/studio_backend-x86_64-pc-windows-msvc.exe" --resource-root "$Output" --data-root "$smokeData"
+    $smokeRc = $LASTEXITCODE
+    Remove-Item -Recurse -Force $smokeData -ErrorAction SilentlyContinue
+    if ($smokeRc -ne 0) { throw "Frozen backend smoke test failed ($smokeRc)" }
   }
 
   if ($Zip) {

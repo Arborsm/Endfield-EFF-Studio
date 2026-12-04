@@ -12,9 +12,11 @@ from studio.server import rpc
 
 
 class ServerContext:
-    def __init__(self, resource_root: Path, data_root: Path, stdout: BinaryIO) -> None:
+    def __init__(self, resource_root: Path, data_root: Path, stdout: BinaryIO,
+                 data_root_explicit: bool = False) -> None:
         self.resource_root = Path(resource_root)
         self.data_root = Path(data_root)
+        self.data_root_explicit = data_root_explicit
         self._stdout = stdout
         self._write_lock = threading.Lock()
         self.roots = FsRootRegistry()

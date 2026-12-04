@@ -640,6 +640,17 @@ def addon_parent_candidates(deps_dir: os.PathLike | str | None = None,
     return candidates
 
 
+def roaming_app_data_dir() -> Path:
+    """Roaming application data directory (``%APPDATA%`` / XDG config)."""
+    raw = (os.environ.get('APPDATA') or '').strip()
+    if raw:
+        return Path(raw)
+    if NATIVE_WINDOWS:
+        return Path.home() / 'AppData' / 'Roaming'
+    raw = (os.environ.get('XDG_CONFIG_HOME') or '').strip()
+    return Path(raw) if raw else (Path.home() / '.config')
+
+
 def local_app_data_dir() -> Path:
     """Host-local application data directory (``%LOCALAPPDATA%`` / XDG data)."""
     raw = (os.environ.get('LOCALAPPDATA') or '').strip()

@@ -5,7 +5,7 @@ Checks GitHub Releases for:
   2. EFF Runtime framework (ssice-a/EFF)
   3. EFF_Blender addon (ssice-a/EFF-blender)
   4. AnimeStudio (ssice-a/AnimeStudio)
-  5. Bundled EFF Mod Switcher DLL (local SHA-256 comparison against installed plugin)
+  5. Bundled EFF Mod Switcher DLL (embedded version comparison against installed plugin)
   6. BEM-Tools & Better Endfield Next runtime (Dr-hydra/Better-Endfield)
   7. XXMI Launcher (SpectrumQT/XXMI-Launcher)
 
@@ -25,24 +25,9 @@ from typing import Any
 from studio.deps.resolver import ANIMESTUDIO_VERSION, EFF_ADDON_VERSION
 from studio.i18n import tr
 from studio.version import APP_NAME, APP_VERSION, GITHUB_REPO, SWITCHER_VERSION
+from studio.versioning import is_newer_version, parse_version_tuple  # noqa: F401 - compatibility re-export
 
 CACHE_TTL_SECONDS = 900  # 15 minutes disk cache for automatic checks
-
-
-def parse_version_tuple(raw: str) -> tuple[int, ...]:
-    nums = [int(x) for x in re.findall(r'\d+', str(raw or ''))]
-    return tuple(nums) if nums else (0,)
-
-
-def is_newer_version(local_ver: str, remote_ver: str) -> bool:
-    if not remote_ver or not local_ver:
-        return False
-    lt = parse_version_tuple(local_ver)
-    rt = parse_version_tuple(remote_ver)
-    n = max(len(lt), len(rt))
-    lt_pad = lt + (0,) * (n - len(lt))
-    rt_pad = rt + (0,) * (n - len(rt))
-    return rt_pad > lt_pad
 
 
 def _fetch_latest_github_release(repo: str, timeout: float = 10.0) -> dict[str, Any]:
@@ -243,15 +228,21 @@ def check_all_updates(
         'error': rt_rem.get('error') or '',
     })
 
-    # 3. Bundled EFF Mod Switcher DLL (local SHA-256 compare)
+    # 3. Bundled EFF Mod Switcher DLL (embedded version comparison)
     sw_info = env.get('eff_switcher') or {}
-    sw_needs = bool(sw_info.get('needs_update'))
     sw_installed = bool(sw_info.get('installed'))
+    sw_local = str(sw_info.get('version') or '').lstrip('v')
+    sw_bundled = str(sw_info.get('bundled_version') or SWITCHER_VERSION).lstrip('v')
+    sw_needs = bool(
+        sw_installed
+        and sw_bundled
+        and (not sw_local or is_newer_version(sw_local, sw_bundled))
+    )
     modules.append({
         'key': 'eff_switcher',
         'name': tr('updates.name.eff_switcher'),
-        'local_version': f'v{SWITCHER_VERSION}' if (sw_installed and not sw_needs) else (tr('updates.status.old_version') if sw_installed else tr('updates.status.not_installed')),
-        'remote_version': tr('updates.version.bundled', version=SWITCHER_VERSION),
+        'local_version': f'v{sw_local}' if sw_local else (tr('updates.status.unknown_version') if sw_installed else tr('updates.status.not_installed')),
+        'remote_version': tr('updates.version.bundled', version=sw_bundled),
         'has_update': sw_needs,
         'can_in_app_update': bool(sw_info.get('installable')),
         'action': 'install-switcher',

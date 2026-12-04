@@ -1,0 +1,31 @@
+[package]
+name = "endfield-studio-installer"
+version = "1.1.2"
+description = "Endfield Studio custom installer"
+edition = "2024"
+rust-version = "1.96.0"
+license = "AGPL-3.0-only"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+log = "0.4"
+dirs = "7"
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+mslnk = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

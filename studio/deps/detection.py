@@ -16,6 +16,7 @@ from studio.deps.constants import (
     EFF_ADDON_VERSION,
 )
 from studio.i18n import tr
+from studio.versioning import is_newer_version
 
 
 #: ``Player.log`` lines contain paths like ``C:\Games\...\Endfield_Data``.
@@ -343,8 +344,8 @@ class DetectionMixin:
         installed = native_tools.installed_tools(root)
         if installed is not None and native_tools.is_nativepack_dir(installed):
             return Path(installed).resolve()
-        # Only scan legacy Studio data roots (~Games / %LOCALAPPDATA%) when the
-        # active root has no usable nativepack yet.
+        # Only scan legacy Studio data roots (~Games / %APPDATA% / %LOCALAPPDATA%)
+        # when the active root has no usable nativepack yet.
         for _label, tools_dir in native_tools.legacy_toolchains():
             if tools_dir and native_tools.is_nativepack_dir(tools_dir):
                 return Path(tools_dir).resolve()
@@ -770,23 +771,6 @@ class DetectionMixin:
             'installable': True,
         }
 
-        # Dependencies directory itself (user-selectable; some users already
-        # have the multi-GB toolchain elsewhere and only need to point at it)
-        try:
-            from studio.paths import resolve_deps_dir
-            deps_dir = resolve_deps_dir(self.root)
-        except (OSError, ValueError):
-            deps_dir = (self.root / 'dependencies').resolve()
-        from studio.core.settings import load_settings as _ls
-        custom_deps = bool(str((_ls().get('dependencies_dir') or '')).strip())
-        out['dependencies_dir'] = {
-            'name': tr('deps.name.dependencies_dir') if tr('deps.name.dependencies_dir') != 'deps.name.dependencies_dir' else 'Dependencies directory',
-            'ok': deps_dir.is_dir(),
-            'version': '',
-            'path': str(deps_dir),
-            'hint': ('custom location' if custom_deps else 'default location') + ' — pick a folder containing or to receive blender/animestudio/addon-scripts/animestudio-workspace',
-            'installable': False,
-        }
 
         # Official character .eff sources freshness (per-package AnimeStudio version markers)
         try:
@@ -900,6 +884,8 @@ class DetectionMixin:
         # Bundled in-game EFF Mod Switcher plugin
         bundled_dll = self.find_bundled_switcher_dll()
         bundled_icons = self.find_bundled_character_icons()
+        sw_bundled_version = self.read_switcher_version(bundled_dll) if bundled_dll else ''
+        sw_installed_version = ''
         sw_installed = False
         sw_up_to_date = False
         sw_path = ''
@@ -927,18 +913,36 @@ class DetectionMixin:
             if dst_dll.is_file():
                 sw_installed = True
                 sw_path = str(dst_dll.resolve())
-                if bundled_dll and self._file_sha256(dst_dll) == self._file_sha256(bundled_dll):
-                    sw_up_to_date = True
-                    sw_hint = tr('deps.hint.switcher_latest', count=icon_cnt, key=sw_key)
-                elif bundled_dll:
-                    sw_hint = tr('deps.hint.switcher_old', count=icon_cnt)
+                sw_installed_version = self.read_switcher_version(dst_dll)
+                if bundled_dll:
+                    if sw_installed_version and sw_bundled_version:
+                        sw_up_to_date = not is_newer_version(sw_installed_version, sw_bundled_version)
+                    if sw_up_to_date:
+                        sw_hint = tr(
+                            'deps.hint.switcher_latest',
+                            count=icon_cnt,
+                            key=sw_key,
+                            version=sw_installed_version,
+                            bundled_version=sw_bundled_version,
+                        )
+                    elif sw_installed_version and sw_bundled_version:
+                        sw_hint = tr(
+                            'deps.hint.switcher_old',
+                            count=icon_cnt,
+                            version=sw_installed_version,
+                            bundled_version=sw_bundled_version,
+                        )
+                    else:
+                        sw_hint = tr('deps.hint.switcher_unknown_version', count=icon_cnt, key=sw_key)
+                elif sw_installed_version:
+                    sw_hint = tr('deps.hint.switcher_installed_version', count=icon_cnt, key=sw_key, version=sw_installed_version)
                 else:
                     sw_hint = tr('deps.hint.switcher_installed', count=icon_cnt, key=sw_key)
             else:
                 sw_path = str(plugin_dir.resolve())
                 if bundled_dll:
                     bundled_cnt = len(list(bundled_icons.glob('*.png'))) if bundled_icons else 0
-                    sw_hint = tr('deps.hint.switcher_missing', count=bundled_cnt)
+                    sw_hint = tr('deps.hint.switcher_missing', count=bundled_cnt, version=sw_bundled_version)
                 else:
                     sw_hint = tr('deps.hint.switcher_bundled_missing')
         else:
@@ -949,7 +953,8 @@ class DetectionMixin:
             'installed': sw_installed,
             'needs_update': sw_installed and bool(bundled_dll) and not sw_up_to_date,
             'toggle_key': sw_key,
-            'version': '1.0.0' if sw_up_to_date else (tr('updates.status.old_version') if sw_installed else ''),
+            'version': sw_installed_version if sw_installed else '',
+            'bundled_version': sw_bundled_version,
             'path': sw_path,
             'bundled_dll': str(bundled_dll) if bundled_dll else '',
             'hint': sw_hint,

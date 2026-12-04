@@ -121,6 +121,12 @@ def _data_roots() -> list[Path]:
         for child in children:
             if child.is_dir():
                 roots.append(child)
+    # APPDATA/XDG data roots are nested one level below the application config
+    # directory (<base>/<app>/data), so the generic child scan above cannot see
+    # them as data roots.
+    for base in (pc.roaming_app_data_dir(), pc.local_app_data_dir()):
+        for app_dir in ('Endfield-Studio', 'Endfield-EFF-Studio'):
+            roots.append(base / app_dir / 'data')
     deduped: list[Path] = []
     seen: set[str] = set()
     for root in roots:

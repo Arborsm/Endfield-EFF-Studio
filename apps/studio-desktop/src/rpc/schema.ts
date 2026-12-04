@@ -25,9 +25,9 @@ import type { DeployTarget, DownloadRecord } from '../stores/downloadStore';
 export interface LauncherState {
   dataRoot: string;
   source: string;
-  firstRunDone: boolean;
   inherited: Record<string, boolean>;
   frozen: boolean;
+  suggestedDataRoot?: string;
 }
 
 export interface ModuleUpdateInfo {
@@ -391,10 +391,6 @@ export interface RpcMethodMap {
   'app.setLanguage': RpcEndpoint<{ language: string }, { language?: string; ok?: boolean }>;
   'app.checkUpdates': RpcEndpoint<{ force?: boolean } | void, UpdateCheckReport>;
   'app.launcherState': RpcEndpoint<void, LauncherState>;
-  'app.setLauncherDataRoot': RpcEndpoint<
-    { dataRoot: string },
-    { dataRoot: string; requiresRestart: boolean }
-  >;
   'app.pickDirectory': RpcEndpoint<PickerOptions | void, { path: string }>;
   'app.pickFile': RpcEndpoint<PickerOptions | void, PickedFiles>;
   'app.pickSaveFile': RpcEndpoint<PickerOptions | void, { path: string }>;

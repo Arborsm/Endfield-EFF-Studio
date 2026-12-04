@@ -46,7 +46,9 @@ jobs:
         with:
           node-version: '22'
           cache: 'pnpm'
-          cache-dependency-path: apps/studio-desktop/pnpm-lock.yaml
+          cache-dependency-path: |
+            apps/studio-desktop/pnpm-lock.yaml
+            apps/studio-installer/pnpm-lock.yaml
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -54,7 +56,9 @@ jobs:
       - name: Cache Tauri Rust artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/studio-desktop/src-tauri
+          workspaces: |
+            apps/studio-desktop/src-tauri
+            apps/studio-installer/src-tauri
           shared-key: studio-desktop-windows-x64
 
       - name: Install frontend dependencies
@@ -88,7 +92,18 @@ jobs:
           echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
           echo "STUDIO_ZIP=release/$pkg-v$ver-win64-tauri.zip" >> $env:GITHUB_ENV
           echo "SWITCHER_ZIP=release/eff-mod-switcher-v$ver-win64.zip" >> $env:GITHUB_ENV
+          echo "INSTALLER_EXE=release/Endfield-Studio-Installer-v$ver-win64.exe" >> $env:GITHUB_ENV
           python -m studio.core.changelog $tag --output release/RELEASE_NOTES.md
+
+      - name: Install custom installer dependencies
+        shell: pwsh
+        working-directory: apps/studio-installer
+        run: pnpm install --frozen-lockfile
+
+      - name: Build custom installer
+        shell: pwsh
+        working-directory: apps/studio-installer
+        run: pnpm run installer:build:only
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
@@ -97,6 +112,7 @@ jobs:
           path: |
             ${{ env.STUDIO_ZIP }}
             ${{ env.SWITCHER_ZIP }}
+            ${{ env.INSTALLER_EXE }}
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -106,3 +122,4 @@ jobs:
           files: |
             ${{ env.STUDIO_ZIP }}
             ${{ env.SWITCHER_ZIP }}
+            ${{ env.INSTALLER_EXE }}

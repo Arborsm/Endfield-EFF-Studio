@@ -40,7 +40,9 @@ jobs:
         with:
           node-version: '22'
           cache: 'pnpm'
-          cache-dependency-path: apps/studio-desktop/pnpm-lock.yaml
+          cache-dependency-path: |
+            apps/studio-desktop/pnpm-lock.yaml
+            apps/studio-installer/pnpm-lock.yaml
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -50,7 +52,9 @@ jobs:
       - name: Cache Tauri Rust artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/studio-desktop/src-tauri
+          workspaces: |
+            apps/studio-desktop/src-tauri
+            apps/studio-installer/src-tauri
           shared-key: studio-desktop-windows-x64
 
       - name: Compile eff_mod_switcher & run C++ unit tests
@@ -78,6 +82,22 @@ jobs:
       - name: Verify Tauri Rust shell (rustfmt & clippy)
         shell: pwsh
         working-directory: apps/studio-desktop/src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy -- -D warnings
+
+      - name: Verify custom installer frontend
+        shell: pwsh
+        working-directory: apps/studio-installer
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm test
+          pnpm run build
+
+      - name: Verify custom installer Rust shell (rustfmt & clippy)
+        shell: pwsh
+        working-directory: apps/studio-installer/src-tauri
         run: |
           cargo fmt --check
           cargo clippy -- -D warnings

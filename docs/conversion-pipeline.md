@@ -239,7 +239,7 @@ python -m studio.cli.convert `
 
 编排层（`studio/ecosystems/eff/{orchestrator,source_gen,blender_runner,post_export,convert_cmd}.py`）按顺序执行 slot map、几何重建、骨骼命名、官方包挂接、可选 physics 和导出，并输出结构化 `[PROGRESS]` JSON 事件供前端（`apps/studio-desktop/` Tauri 桌面端，JSON-RPC sidecar 转发 `job.log`/`job.progress` 通知）实时展示下载速率/解压进度、索引构建进度与阶段进度。后端 JobManager 会把这些机器格式进度行同步镜像为人类可读的 `[progress] ...` 日志行，避免长时间任务在日志页看似完全无输出。
 
-依赖目录（`dependencies/`，含 Blender portable、AnimeStudio、EFF_Blender 副本、资产索引 workspace，体积可达数 GB）默认在数据根目录下，可通过桌面端依赖页的「依赖目录」卡片、`dependencies_dir` 设置项或 `EFMI2EFF_DEPS_DIR` 环境变量改到任意位置；已有全套依赖的用户直接指向现有目录即可，探测/安装/转换全链路统一走 `studio.paths.resolve_deps_dir()`。
+冻结版数据根固定为 `%APPDATA%/Endfield-Studio/data`（Linux 为 XDG data），不再支持整体自定义或接管旧便携目录。受管依赖（Blender portable、AnimeStudio、EFF_Blender 副本、资产索引 workspace，体积可达数 GB）默认放在数据根下的 `dependencies/`，不提供可持久化的整目录自定义；已有外部安装的用户应在依赖页逐项设置 Blender、EFF_Blender、AnimeStudio、XXMI/BEM 等依赖路径。各个依赖级路径设置持久化在 `<数据根>/work/gui-settings.json`。
 
 CLI 依赖解析规则：
 

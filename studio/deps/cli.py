@@ -12,6 +12,7 @@ from studio.deps import native_tools
 from studio.deps.index import run_index_update_streamed
 from studio.deps.progress import emit_progress, ensure_utf8_stdio
 from studio.deps.resolver import DependencyResolver
+from studio.core.settings import apply_wine_environment, load_settings
 from studio.i18n import tr
 from studio.paths import DATA_ROOT_ENV, app_root, export_data_root_env, resolve_deps_dir
 
@@ -37,19 +38,42 @@ def cli_main(argv: list[str] | None = None) -> int:
     ap.add_argument('--animestudio', help='Explicit AnimeStudio path')
     ap.add_argument('--index-file', help='Local .effindex.gz archive path for import-index')
     ap.add_argument('--yes', action='store_true')
-    ap.add_argument('--data-root', help='writable data root for dependencies (default: portable root or launcher config)')
+    ap.add_argument('--data-root', help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
     if getattr(args, "data_root", None):
         os.environ[DATA_ROOT_ENV] = str(Path(args.data_root).expanduser().resolve())
     root = export_data_root_env()
-    from studio.core.settings import apply_wine_environment
     apply_wine_environment()
     res_root = app_root()
     resolver = DependencyResolver(root, interactive=not args.yes, assume_yes=args.yes, allow_download=True)
+    saved_settings = load_settings()
+
+    def saved_path(key: str) -> str | None:
+        value = str(saved_settings.get(key) or '').strip()
+        return value or None
+
+    # Command-line arguments win; per-dependency custom paths persisted by the
+    # Studio GUI are the fallback. This keeps frozen CLI probing/installation
+    # consistent with the dependency page instead of reinstalling custom tools.
+    game_arg = args.game or saved_path('game_dir')
+    blender_arg = args.blender or saved_path('blender_path')
+    eff_addon_arg = args.eff_addon or saved_path('eff_addon_path')
+    animestudio_arg = args.animestudio or saved_path('animestudio_path')
+    xxmi_arg = saved_path('xxmi_launcher_path')
+    bem_dir_arg = saved_path('bem_dir')
+    be_launcher_arg = saved_path('be_launcher_path')
 
     if args.action == 'probe':
-        print(json.dumps(resolver.probe_all(args.game, args.blender, args.eff_addon, args.animestudio), ensure_ascii=False, indent=2))
+        print(json.dumps(resolver.probe_all(
+            explicit_game=game_arg,
+            explicit_blender=blender_arg,
+            explicit_addon=eff_addon_arg,
+            explicit_animestudio=animestudio_arg,
+            explicit_xxmi=xxmi_arg,
+            explicit_bem_dir=bem_dir_arg,
+            explicit_be_launcher=be_launcher_arg,
+        ), ensure_ascii=False, indent=2))
         return 0
     if args.action == 'install-all':
         raw_steps = [s.strip() for s in str(args.components or '').split(',') if s.strip()]
@@ -66,14 +90,14 @@ def cli_main(argv: list[str] | None = None) -> int:
             step_argv = ['--action', step_action]
             if args.yes:
                 step_argv.append('--yes')
-            if args.game:
-                step_argv += ['--game', args.game]
-            if args.blender:
-                step_argv += ['--blender', args.blender]
-            if args.eff_addon:
-                step_argv += ['--eff-addon', args.eff_addon]
-            if args.animestudio:
-                step_argv += ['--animestudio', args.animestudio]
+            if game_arg:
+                step_argv += ['--game', game_arg]
+            if blender_arg:
+                step_argv += ['--blender', blender_arg]
+            if eff_addon_arg:
+                step_argv += ['--eff-addon', eff_addon_arg]
+            if animestudio_arg:
+                step_argv += ['--animestudio', animestudio_arg]
             if args.index_file:
                 step_argv += ['--index-file', args.index_file]
             if getattr(args, 'data_root', None):
@@ -84,11 +108,11 @@ def cli_main(argv: list[str] | None = None) -> int:
         emit_progress(stage='install_all', name='All requested dependencies ready', percent=100)
         return 0
     if args.action == 'install-blender':
-        path = resolver.resolve_blender(args.blender)
+        path = resolver.resolve_blender(blender_arg)
         print('READY blender', path, flush=True)
         return 0
     if args.action == 'install-addon':
-        path = resolver.resolve_eff_addon(args.eff_addon)
+        path = resolver.resolve_eff_addon(eff_addon_arg)
         print('READY eff_addon', path, flush=True)
         return 0
     if args.action == 'update-addon':
@@ -96,7 +120,7 @@ def cli_main(argv: list[str] | None = None) -> int:
         print('READY eff_addon', tag, path, flush=True)
         return 0
     if args.action == 'install-animestudio':
-        path = resolver.resolve_animestudio(args.animestudio)
+        path = resolver.resolve_animestudio(animestudio_arg)
         print('READY animestudio', path, flush=True)
         return 0
     if args.action == 'update-animestudio':
@@ -104,8 +128,8 @@ def cli_main(argv: list[str] | None = None) -> int:
         print('READY animestudio', tag, path, flush=True)
         return 0
     if args.action == 'install-shared-tools':
-        blender = resolver.resolve_blender(args.blender)
-        addon_parent = resolver.resolve_eff_addon(args.eff_addon)
+        blender = resolver.resolve_blender(blender_arg)
+        addon_parent = resolver.resolve_eff_addon(eff_addon_arg)
         os.environ['BLENDER_USER_SCRIPTS'] = str(addon_parent.parent if addon_parent.name.lower() == 'addons' else addon_parent)
         eff_root = resolver.eff_resource_root()
         os.environ['EFF_RESOURCE_ROOT'] = str(eff_root)
@@ -165,8 +189,8 @@ def cli_main(argv: list[str] | None = None) -> int:
         print('READY shared_tools', resolver.find_eff_native_tools(), flush=True)
         return 0
     if args.action == 'download-index':
-        animestudio = resolver.resolve_animestudio(args.animestudio)
-        game = resolver.resolve_game_dir(args.game)
+        animestudio = resolver.resolve_animestudio(animestudio_arg)
+        game = resolver.resolve_game_dir(game_arg)
         ws = (resolve_deps_dir(root) / 'animestudio-workspace').resolve()
         ws.mkdir(parents=True, exist_ok=True)
         emit_progress(stage='index', name=tr('deps.progress.query_prebuilt_index'), percent=-1)
@@ -199,8 +223,8 @@ def cli_main(argv: list[str] | None = None) -> int:
     if args.action == 'import-index':
         if not args.index_file or not Path(args.index_file).is_file():
             raise SystemExit(tr('deps.errors.invalid_index_package'))
-        animestudio = resolver.resolve_animestudio(args.animestudio)
-        game = resolver.resolve_game_dir(args.game)
+        animestudio = resolver.resolve_animestudio(animestudio_arg)
+        game = resolver.resolve_game_dir(game_arg)
         ws = (resolve_deps_dir(root) / 'animestudio-workspace').resolve()
         ws.mkdir(parents=True, exist_ok=True)
         emit_progress(stage='index', name=tr('deps.progress.importing_local_index', name=Path(args.index_file).name), percent=-1)
@@ -220,8 +244,8 @@ def cli_main(argv: list[str] | None = None) -> int:
         print('READY eff_index', ws / 'index' / 'endfield_assets.eidx', flush=True)
         return 0
     if args.action == 'update-index':
-        animestudio = resolver.resolve_animestudio(args.animestudio)
-        game = resolver.resolve_game_dir(args.game)
+        animestudio = resolver.resolve_animestudio(animestudio_arg)
+        game = resolver.resolve_game_dir(game_arg)
         ws = (resolve_deps_dir(root) / 'animestudio-workspace').resolve()
         ws.mkdir(parents=True, exist_ok=True)
         idx_file = ws / 'index' / 'endfield_assets.eidx'
@@ -232,19 +256,19 @@ def cli_main(argv: list[str] | None = None) -> int:
         print('READY eff_index', idx_file, flush=True)
         return 0
     if args.action == 'install-eff-runtime':
-        dst, tag = resolver.install_eff_runtime(args.game)
+        dst, tag = resolver.install_eff_runtime(game_arg)
         print('READY eff_runtime', tag, dst, flush=True)
         return 0
     if args.action == 'uninstall-eff-runtime':
-        resolver.uninstall_eff_runtime(args.game)
+        resolver.uninstall_eff_runtime(game_arg)
         print('UNINSTALLED eff_runtime', flush=True)
         return 0
     if args.action == 'install-switcher':
-        dst = resolver.install_eff_switcher(args.game)
+        dst = resolver.install_eff_switcher(game_arg)
         print('READY eff_switcher', dst, flush=True)
         return 0
     if args.action == 'uninstall-switcher':
-        resolver.uninstall_eff_switcher(args.game)
+        resolver.uninstall_eff_switcher(game_arg)
         print('UNINSTALLED eff_switcher', flush=True)
         return 0
     if args.action in ('install-bem-tools', 'update-bem-tools'):

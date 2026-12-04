@@ -1,0 +1,999 @@
+@font-face {
+  font-family: 'Saira Variable';
+  src: url('../assets/fonts/Saira.ttf') format('truetype');
+  font-weight: 100 900;
+  font-stretch: 50% 125%;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Saira';
+  src: url('../assets/fonts/Saira.ttf') format('truetype');
+  font-weight: 100 900;
+  font-stretch: 50% 125%;
+  font-display: swap;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  min-width: 760px;
+  margin: 0;
+  overflow: hidden;
+}
+
+body.ef {
+  min-height: 100%;
+  overflow: hidden;
+}
+
+body.ef-contours::before {
+  opacity: 0.38;
+}
+
+::selection {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ef-trace);
+  outline-offset: 2px;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--ef-paper);
+}
+
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ef-ink) 38%, transparent);
+  border: 2px solid var(--ef-paper);
+}
+
+/* ---------- fixed wizard shell ---------- */
+
+.installer-shell {
+  display: grid;
+  grid-template-rows: 38px minmax(0, 1fr);
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--ef-paper);
+  color: var(--ef-ink);
+}
+
+.installer-chrome {
+  position: relative;
+  z-index: 4;
+  border-bottom: 1px solid var(--ef-ink);
+  background: var(--ef-paper);
+}
+
+.installer-chrome .ef-tri {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 74px;
+  height: 4px;
+}
+
+.installer-chrome .chrome-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 38px;
+  padding-left: 16px;
+  user-select: none;
+}
+
+.installer-chrome .ef-eyebrow {
+  margin: 0;
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+}
+
+.chrome-actions {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+}
+
+.chrome-actions button {
+  width: 46px;
+  border: 0;
+  border-left: 1px solid var(--ef-rule);
+  background: transparent;
+  color: var(--ef-ink);
+  font: 700 15px/1 var(--ef-font-ui);
+  cursor: pointer;
+}
+
+.chrome-actions button:hover {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.wizard-body {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* ---------- installer rail ---------- */
+
+.wizard-rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 20px 16px 14px;
+  border-right: 1px solid var(--ef-ink);
+  background:
+    linear-gradient(color-mix(in srgb, var(--ef-panel) 78%, transparent), color-mix(in srgb, var(--ef-panel) 78%, transparent)),
+    var(--ef-paper);
+}
+
+.rail-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--ef-ink);
+}
+
+.rail-brand-solid,
+.rail-brand-hollow {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wider);
+  font-weight: 900;
+  line-height: 0.96;
+  letter-spacing: 0.015em;
+}
+
+.rail-brand-solid {
+  font-size: 1.5rem;
+}
+
+.rail-brand-hollow {
+  color: transparent;
+  -webkit-text-stroke: 1.15px var(--ef-ink);
+  text-stroke: 1.15px var(--ef-ink);
+  font-size: 1.48rem;
+}
+
+.rail-brand-meta {
+  margin-top: 8px;
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-ui);
+  font-size: 0.65rem;
+  font-stretch: var(--ef-wide);
+  letter-spacing: 0.08em;
+}
+
+.rail-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rail-steps li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  align-items: center;
+  min-height: 43px;
+  padding: 0 9px 0 10px;
+  border-left: 1px solid transparent;
+  color: var(--ef-ink-2);
+}
+
+.rail-steps li::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 36px;
+  height: 1px;
+  background: var(--ef-rule);
+}
+
+.rail-steps li:last-child::after {
+  display: none;
+}
+
+.rail-no {
+  display: grid;
+  width: 23px;
+  height: 21px;
+  place-items: center;
+  border: 1px solid var(--ef-rule);
+  background: transparent;
+  color: var(--ef-ink-2);
+  font-size: 0.66rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.rail-label {
+  overflow: hidden;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-steps li.done {
+  color: var(--ef-ink);
+}
+
+.rail-steps li.done .rail-no {
+  border-color: var(--ef-ink);
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+}
+
+.rail-steps li.current {
+  border-left-color: var(--ef-signal);
+  background: color-mix(in srgb, var(--ef-panel) 88%, var(--ef-paper));
+  color: var(--ef-ink);
+}
+
+.rail-steps li.current::before {
+  content: '';
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  left: 0;
+  width: 3px;
+  background: var(--ef-signal);
+}
+
+.rail-steps li.current .rail-no {
+  border-color: var(--ef-signal);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.rail-steps li.current .rail-label {
+  font-weight: 900;
+}
+
+.rail-uninstall {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 22px;
+  padding: 12px 0;
+  border-top: 1px solid var(--ef-ink);
+  border-bottom: 1px solid var(--ef-ink);
+  font-weight: 800;
+}
+
+.rail-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--ef-rule);
+  color: var(--ef-ink-2);
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+}
+
+/* ---------- content pages ---------- */
+
+.wizard-content {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ef-paper);
+}
+
+.installer-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+  padding: 18px 24px 15px;
+  overflow: hidden;
+}
+
+.page-head {
+  flex: none;
+}
+
+.page-head.compact {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.page-head .ef-eyebrow {
+  margin: 0;
+  color: var(--ef-ink-2);
+  font-size: 0.64rem;
+  letter-spacing: 0.09em;
+}
+
+.page-head h1 {
+  margin: 0;
+  font-size: clamp(1.42rem, 2.4vw, 1.72rem);
+  font-weight: 850;
+  letter-spacing: -0.015em;
+  line-height: 1.14;
+}
+
+.page-head p:not(.ef-eyebrow) {
+  max-width: 58ch;
+  margin: 0;
+  color: var(--ef-ink-2);
+  font-size: 0.84rem;
+  line-height: 1.52;
+}
+
+.page-head.with-state {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.page-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 11px;
+  border-top: 1px solid var(--ef-ink);
+}
+
+.page-actions .ef-btn {
+  min-width: 118px;
+  justify-content: center;
+  padding-top: 0.47rem;
+  padding-bottom: 0.47rem;
+}
+
+.inline-actions {
+  margin-top: 12px;
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* ---------- language ---------- */
+
+.language-page {
+  justify-content: flex-start;
+}
+
+.language-list {
+  display: grid;
+  gap: 8px;
+  width: min(430px, 100%);
+  margin-top: 8px;
+}
+
+.language-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 13px;
+  min-height: 52px;
+  padding: 0 13px 0 0;
+  border: 1px solid var(--ef-ink);
+  background: var(--ef-panel);
+  color: var(--ef-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.language-row .ef-tag {
+  align-self: stretch;
+  align-items: center;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.language-row:hover,
+.language-row.selected {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.language-name {
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.page-note {
+  display: flex;
+  gap: 8px;
+  margin-top: 3px;
+  color: var(--ef-ink-2);
+}
+
+/* ---------- folder fields and options ---------- */
+
+.ef-form {
+  min-height: 0;
+}
+
+.options-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field.installer-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.field.installer-folder > span:first-child {
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.folder-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.folder-line input {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--ef-ink);
+  border-radius: 0;
+  background: var(--ef-panel);
+  color: var(--ef-ink);
+  font: 500 0.78rem/1.3 var(--ef-font-mono);
+}
+
+.folder-line input:focus {
+  outline: 2px solid var(--ef-trace);
+  outline-offset: 1px;
+}
+
+.field.installer-folder small {
+  color: var(--ef-ink-2);
+  font-size: 0.72rem;
+  line-height: 1.35;
+}
+
+.status-line {
+  margin: -3px 0 0;
+  color: var(--ef-ink-2);
+  font-size: 0.7rem;
+}
+
+.disk-strip {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-top: 1px solid var(--ef-rule);
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.disk-strip .ef-eyebrow {
+  margin: 0;
+  font-size: 0.62rem;
+}
+
+.disk-strip .ef-field {
+  font-size: 0.72rem;
+}
+
+.install-switches {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.compact-setting.ef-setting,
+.ef-setting.compact-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--ef-rule);
+  background: color-mix(in srgb, var(--ef-panel) 72%, transparent);
+}
+
+.compact-setting span,
+.ef-setting.compact-setting span {
+  min-width: 0;
+}
+
+.compact-setting b,
+.ef-setting.compact-setting b {
+  display: block;
+  overflow: hidden;
+  font-size: 0.76rem;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+}
+
+.upgrade-copy {
+  color: var(--ef-ink) !important;
+  font-weight: 650;
+}
+
+.ef-notice.slim {
+  padding: 0.42rem 0.6rem;
+  font-size: 0.76rem;
+  line-height: 1.42;
+}
+
+/* ---------- core install progress ---------- */
+
+.install-console {
+  display: grid;
+  grid-template-columns: 138px minmax(0, 1fr);
+  align-items: center;
+  gap: 22px;
+  margin-top: 10px;
+  padding: 18px 0;
+  border-top: 1px solid var(--ef-ink);
+  border-bottom: 1px solid var(--ef-ink);
+}
+
+.console-percent {
+  font-size: clamp(3.5rem, 8vw, 4.9rem);
+  font-stretch: var(--ef-wider);
+  font-weight: 900;
+  line-height: 0.9;
+  letter-spacing: -0.045em;
+}
+
+.console-log {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 10px;
+  margin-top: 11px;
+  align-items: baseline;
+}
+
+.console-log .ef-eyebrow {
+  margin: 0;
+  font-size: 0.62rem;
+}
+
+.console-log code {
+  color: var(--ef-ink-2);
+  font: 600 0.68rem/1.2 var(--ef-font-mono);
+}
+
+.console-log p {
+  grid-column: 2;
+  margin: 0;
+  color: var(--ef-ink-2);
+  font-size: 0.78rem;
+}
+
+.failure-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.failure-copy {
+  margin: 0;
+  color: var(--ef-ink-2);
+  font-size: 0.78rem;
+}
+
+/* ---------- post-install modules ---------- */
+
+.modules-page {
+  gap: 9px;
+}
+
+.modules-lede {
+  flex: none;
+  max-width: 72ch;
+  margin: -3px 0 0;
+  color: var(--ef-ink-2);
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
+.module-list {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.module-row {
+  border: 1px solid var(--ef-ink);
+  background: var(--ef-panel);
+}
+
+.module-row.selected {
+  border-color: var(--ef-ink);
+  box-shadow: inset 3px 0 0 var(--ef-signal);
+}
+
+.module-select {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 8px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--ef-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.module-select .ef-tag {
+  align-self: stretch;
+  align-items: center;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.module-copy {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.module-copy b {
+  flex: none;
+  font-size: 0.83rem;
+}
+
+.module-copy small {
+  overflow: hidden;
+  color: var(--ef-ink-2);
+  font-size: 0.68rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.module-check {
+  font-size: 0.9rem;
+  font-weight: 800;
+  text-align: center;
+}
+
+.module-row.selected .module-check {
+  color: var(--ef-ink);
+}
+
+.dependency-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 8px 7px 46px;
+}
+
+.dep-token {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-paper);
+  color: var(--ef-ink-2);
+  font-size: 0.62rem;
+  font-weight: 650;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.dep-token.auto {
+  border-color: color-mix(in srgb, var(--ef-ink) 34%, transparent);
+  color: var(--ef-ink);
+}
+
+.dep-token.game {
+  border-color: var(--ef-ink);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.dep-token.interactive {
+  border-color: var(--ef-ink);
+  border-style: dashed;
+  color: var(--ef-ink);
+}
+
+.module-config {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 188px;
+  align-items: end;
+  gap: 10px;
+  flex: none;
+  padding-top: 2px;
+}
+
+.module-config .field.installer-folder {
+  gap: 3px;
+}
+
+.module-config .folder-line input {
+  min-height: 32px;
+}
+
+.runtime-switch {
+  min-height: 32px !important;
+}
+
+.dependency-progress {
+  flex: none;
+  padding: 6px 0 0;
+}
+
+/* ---------- finish / uninstall ---------- */
+
+.finish-panel,
+.uninstall-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 14px;
+  border: 1px solid var(--ef-ink);
+  background: var(--ef-panel);
+}
+
+.finish-panel {
+  position: relative;
+  max-height: 100%;
+}
+
+.ef-hollow-no {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  color: transparent;
+  -webkit-text-stroke: 1px color-mix(in srgb, var(--ef-ink) 46%, transparent);
+  font-family: var(--ef-font-ui);
+  font-size: 3.2rem;
+  font-stretch: var(--ef-wider);
+  font-weight: 900;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.finish-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-right: 82px;
+}
+
+.warning-list {
+  min-height: 0;
+  overflow: auto;
+  padding-right: 5px;
+}
+
+.warning-list ol {
+  margin: 7px 0 0;
+  padding-left: 1.5rem;
+  color: var(--ef-ink-2);
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+
+.finish-panel .ef-setting,
+.uninstall-panel .ef-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--ef-rule);
+}
+
+.finish-panel .ef-setting small,
+.uninstall-panel .ef-setting small {
+  display: block;
+  color: var(--ef-ink-2);
+  font-size: 0.72rem;
+  font-weight: 400;
+}
+
+.uninstall-panel .ef-kv {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.uninstall-panel .ef-kv .ef-field {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* progress bars supplied by endfield.css get compact installer treatment */
+.ef-progress {
+  min-width: 0;
+}
+
+.ef-progress > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Smaller minimum-size fallback: keep controls compact instead of page scrolling. */
+@media (max-height: 590px) {
+  .installer-page {
+    gap: 8px;
+    padding-top: 13px;
+  }
+
+  .page-head h1 {
+    font-size: 1.35rem;
+  }
+
+  .module-copy small {
+    display: none;
+  }
+
+  .module-select {
+    min-height: 38px;
+  }
+
+  .install-console {
+    padding: 12px 0;
+  }
+}
+
+/* ---------- dependency probing states ---------- */
+
+.module-config.game-first {
+  grid-template-columns: minmax(0, 1fr) 220px;
+  align-items: start;
+  padding-top: 0;
+}
+
+.module-config.game-first .field.installer-folder {
+  gap: 3px;
+}
+
+.module-config.game-first .folder-line input {
+  min-height: 30px;
+  font-size: 0.72rem;
+}
+
+.module-side-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 6px;
+  padding-top: 20px;
+}
+
+.module-side-controls .runtime-switch {
+  min-height: 30px !important;
+  padding: 4px 7px;
+}
+
+.module-side-controls .runtime-switch b {
+  font-size: 0.66rem;
+  line-height: 1.15;
+}
+
+.probe-button {
+  align-self: stretch;
+  min-width: 68px;
+  padding-right: 0.75rem;
+  font-size: 0.68rem;
+}
+
+.module-list.is-probing {
+  opacity: 0.62;
+}
+
+.module-ready-count {
+  min-width: 34px;
+  color: var(--ef-ink-2);
+  font-size: 0.68rem;
+  text-align: right;
+}
+
+.module-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+
+.module-check i {
+  width: 11px;
+  height: 11px;
+  border: 1px solid var(--ef-ink);
+  background: transparent;
+}
+
+.module-row.selected .module-check i {
+  background: var(--ef-ink);
+  box-shadow: inset 0 0 0 2px var(--ef-panel);
+}
+
+.dep-token {
+  gap: 5px;
+}
+
+.dep-token em {
+  padding-left: 5px;
+  border-left: 1px solid currentColor;
+  font-size: 0.54rem;
+  font-style: normal;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  opacity: 0.78;
+}
+
+.dep-token.ready {
+  border-color: var(--ef-ink);
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+}
+
+.dep-token.ready em {
+  opacity: 1;
+}
+
+.dep-token.ready.game {
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+}
+
+/* compact alignment corrections for the post-install dependency sheet */
+.page-head.compact.with-state {
+  flex-direction: row;
+}
+
+.page-head.compact.with-state > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.module-select {
+  grid-template-columns: auto minmax(0, 1fr) auto 20px;
+}
+
+.dep-token.disabled {
+  opacity: 0.42;
+  border-style: dashed;
+}

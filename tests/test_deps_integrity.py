@@ -10,6 +10,7 @@ from unittest import mock
 
 import _bootstrap  # noqa: F401
 from studio.deps.resolver import DependencyResolver
+from studio.version import SWITCHER_VERSION
 
 
 def _write_zip(path: Path, files: dict[str, bytes]) -> None:
@@ -127,6 +128,46 @@ class BlenderIntegrityTests(unittest.TestCase):
                 self.assertTrue(resolver.usable_blender(exe))
                 (install / '5.2' / 'python' / 'DLLs' / 'unicodedata.pyd').unlink()
                 self.assertFalse(resolver.usable_blender(exe))
+
+    def test_switcher_probe_compares_embedded_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            bundled = base / 'plugins' / 'eff-mod-switcher' / 'bin' / 'eff_mod_switcher.dll'
+            bundled.parent.mkdir(parents=True)
+            bundled.write_bytes(b'bundled\0EFF_MOD_SWITCHER_VERSION=1.1.2\0')
+            game = base / 'game'
+            plugin = game / 'plugin'
+            plugin.mkdir(parents=True)
+            (game / 'Endfield.exe').write_bytes(b'MZ')
+            (game / 'Endfield_Data').mkdir()
+            installed = plugin / 'eff_mod_switcher.dll'
+            installed.write_bytes(b'installed\0EFF_MOD_SWITCHER_VERSION=1.1.1\0')
+
+            resolver = DependencyResolver(base, interactive=False, assume_yes=True, allow_download=False)
+            sw = resolver.probe_all(explicit_game=str(game))['eff_switcher']
+            self.assertEqual(sw['version'], '1.1.1')
+            self.assertEqual(sw['bundled_version'], '1.1.2')
+            self.assertTrue(sw['needs_update'])
+            self.assertFalse(sw['ok'])
+
+            installed.write_bytes(b'installed\0EFF_MOD_SWITCHER_VERSION=1.1.3\0')
+            sw = resolver.probe_all(explicit_game=str(game))['eff_switcher']
+            self.assertEqual(sw['version'], '1.1.3')
+            self.assertFalse(sw['needs_update'])
+            self.assertTrue(sw['ok'])
+
+    def test_read_switcher_version_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dll = Path(tmp) / 'eff_mod_switcher.dll'
+            dll.write_bytes(b'abc\0EFF_MOD_SWITCHER_VERSION=1.2.3\0def')
+            self.assertEqual(DependencyResolver.read_switcher_version(dll), '1.2.3')
+            dll.write_bytes(b'no marker')
+            self.assertEqual(DependencyResolver.read_switcher_version(dll), '')
+
+    def test_tracked_bundled_switcher_version_matches_studio_constant(self):
+        repo = Path(__file__).resolve().parents[1]
+        dll = repo / 'plugins' / 'eff-mod-switcher' / 'bin' / 'eff_mod_switcher.dll'
+        self.assertEqual(DependencyResolver.read_switcher_version(dll), SWITCHER_VERSION)
 
     def test_install_archive_replaces_atomically_without_copying_staging_tree(self):
         with tempfile.TemporaryDirectory() as tmp:

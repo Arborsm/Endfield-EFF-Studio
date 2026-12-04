@@ -1,4 +1,4 @@
-# EFF Mod Switcher (`eff_mod_switcher.dll` v1.1.0)
+# EFF Mod Switcher (`eff_mod_switcher.dll` v1.1.2)
 
 《明日方舟：终末地》EFF 框架配套的游戏内角色换装与部件切换插件（ApplePie Plugin API）。按下 **`END`** 即可在游戏内呼出悬浮面板，支持 3 列大图卡片预览、同角色互斥换皮热重载、卡片内联部件开关与体型滑条，以及默认开启的防冲突键盘热键屏蔽。
 
@@ -84,6 +84,8 @@ cmd /c plugins\eff-mod-switcher\build.bat
 - `bin\eff_mod_switcher.dll` — 游戏内插件 DLL
 - `bin\eff_mod_switcher_preview.exe` — 桌面离线预览器（可传游戏 `plugin` 目录直接预览界面，加 `--self-test` 可执行自动化扫描与放大浮层自检，加 `--screenshot <png>` / `--lightbox` 可导出宣传截图，加 `--lang zh-CN|en-US` 可验证指定语言界面）
 - `bin\test_core.exe` — 离线核心回归测试套件（64 项断言，覆盖互斥冲突、文件锁停用、状态持久化、`[KeySwitchN]`/`[ShapeControlN]` 解析、`state.ini` 同步、预览图检测、默认热键屏蔽、语言优先级与角色显示名）
+
+构建版本号由 `studio/version.py` 的 `SWITCHER_VERSION` 统一生成：DLL 会带 Windows 文件版本资源、嵌入式 ASCII 版本标记以及 `EFFModSwitcher_GetVersion()` 导出，Studio 依赖管理据此按语义版本判断是否升级，不再比较文件哈希。
 
 ### 源码结构
 

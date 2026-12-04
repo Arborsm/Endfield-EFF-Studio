@@ -40,6 +40,18 @@ plugins/eff-mod-switcher/bin/*.exp
 plugins/eff-mod-switcher/bin/*.lib
 plugins/eff-mod-switcher/bin/*.pdb
 plugins/eff-mod-switcher/bin/*.exe
+plugins/eff-mod-switcher/bin/*.res
+plugins/eff-mod-switcher/bin/version.rc
+plugins/eff-mod-switcher/bin/switcher_version.h
 plugins/eff-mod-switcher/build_out.log
 cache/
 reference/upstream/BEM-Tools/*.zip
+
+# JavaScript / Tauri build artifacts
+node_modules/
+apps/*/dist/
+apps/*/src-tauri/target/
+apps/studio-installer/src-tauri/payload/
+
+# Tauri generated schemas
+apps/*/src-tauri/gen/
