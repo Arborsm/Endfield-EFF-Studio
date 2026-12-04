@@ -259,6 +259,112 @@ def _normalize_color_binding_arms(raw: Any) -> list[tuple[str, dict[str, str]]]:
     return []
 
 
+_COLOR_EQUALITY_RE = re.compile(
+    r'^\(?\s*\$?([A-Za-z_]\w*)\s*==\s*(-?\d+)\s*\)?$'
+)
+_COLOR_NEGATED_EQUALITY_RE = re.compile(
+    r'^!\s*\(?\s*\$?([A-Za-z_]\w*)\s*==\s*(-?\d+)\s*\)?$'
+)
+_COLOR_INEQUALITY_RE = re.compile(
+    r'^\(?\s*\$?([A-Za-z_]\w*)\s*!=\s*(-?\d+)\s*\)?$'
+)
+
+
+def _prune_redundant_color_complements(
+    arms: list[tuple[str, dict[str, str]]],
+    switch_domains: Mapping[str, list[int]],
+) -> list[tuple[str, dict[str, str]]]:
+    """Drop synthesized ``!($var == N)`` arms once every value has an arm.
+
+    EFMI authors often write a chain of independent ``if $var == N`` texture
+    assignments.  The parser records the inactive branches as complementary
+    ``!($var == N)`` arms (with an empty slot map), and the leftover texture of
+    the last branch leaks into those complements.  Refining the state partition
+    with both kinds of arms collapses all but the last value onto one material
+    (Rossi_Bunny's ``$F`` face selector shipped F=0..6 with the F3 texture).
+    When the positive equality arms cover the whole declared domain, the
+    complements are redundant: each value already matches exactly one arm.
+    """
+    positives: dict[str, set[int]] = {}
+    for condition, _ in arms:
+        match = _COLOR_EQUALITY_RE.match(str(condition).strip())
+        if match:
+            positives.setdefault('$' + match.group(1), set()).add(int(match.group(2)))
+    if not positives:
+        return arms
+    covered = {
+        variable
+        for variable, values in positives.items()
+        if switch_domains.get(variable)
+        and {int(v) for v in switch_domains[variable]} <= values
+    }
+    kept: list[tuple[str, dict[str, str]]] = []
+    for condition, slot_map in arms:
+        text = str(condition).strip()
+        negated = _COLOR_NEGATED_EQUALITY_RE.match(text) or _COLOR_INEQUALITY_RE.match(
+            text
+        )
+        if negated:
+            variable = '$' + negated.group(1)
+            if variable in covered:
+                continue
+            # A complement with an empty slot map only restates "no override"
+            # for the values that have no arm; the reset cell below covers them
+            # with the correct vanilla fallback.
+            if variable in positives and not any(
+                str(value).strip() for value in slot_map.values()
+            ):
+                continue
+        kept.append((condition, slot_map))
+    return kept
+
+
+def _reset_uncovered_color_cells(
+    cells: list[tuple[Box, dict[Any, Any]]],
+    arms: list[tuple[str, dict[Any, Any]]],
+    defaults: Mapping[str, Any],
+) -> list[tuple[Box, dict[Any, Any]]]:
+    """Make states without a colour arm fall back to the vanilla material.
+
+    An independent ``if $var == N`` chain leaves the slot untouched for every
+    other value.  When the value taken at defaults is itself one of those arms,
+    the base material already carries that conditional texture, so a cell with
+    no overrides must be emitted as an explicit reset; otherwise it silently
+    reuses the default arm's texture (Rossi_Bunny's iris F=7).
+    """
+    positives: dict[str, set[int]] = {}
+    touched: dict[str, set[str]] = {}
+    for condition, slot_map in arms:
+        match = _COLOR_EQUALITY_RE.match(str(condition).strip())
+        if not match:
+            continue
+        variable = '$' + match.group(1)
+        positives.setdefault(variable, set()).add(int(match.group(2)))
+        touched.setdefault(variable, set()).update(
+            str(kind) for kind, value in slot_map.items() if str(value).strip()
+        )
+    if not positives:
+        return cells
+    out: list[tuple[Box, dict[Any, Any]]] = []
+    for box, slot_map in cells:
+        if slot_map:
+            out.append((box, slot_map))
+            continue
+        kinds: set[str] = set()
+        for variable in box:
+            key = '$' + str(variable).lstrip('$')
+            if key not in positives:
+                continue
+            try:
+                default_value = int(float(defaults.get(key, -9999)))
+            except (TypeError, ValueError):
+                continue
+            if default_value in positives[key]:
+                kinds.update(touched.get(key, ()))
+        out.append((box, {kind: '' for kind in sorted(kinds)} if kinds else slot_map))
+    return out
+
+
 def _refine_state_partition(
     initial_boxes: list[Box],
     arms: list[tuple[str, dict[Any, Any]]],
@@ -1468,6 +1574,7 @@ def main(argv: list[str] | None = None) -> int:
 
             raw_color_bindings = json_prop(obj, 'efmi_color_bindings_json', None)
             arms = _normalize_color_binding_arms(raw_color_bindings)
+            arms = _prune_redundant_color_complements(arms, switch_domains)
             if not arms:
                 continue
 
@@ -1504,6 +1611,9 @@ def main(argv: list[str] | None = None) -> int:
                 for p_boxes, slot_map_cell in partition
                 for box in p_boxes
             ]
+            flat_cells = _reset_uncovered_color_cells(
+                flat_cells, arms, efmi_defaults
+            )
             if not flat_cells:
                 continue
 
