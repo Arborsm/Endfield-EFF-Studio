@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 
 import _bootstrap  # noqa: F401
+
 import studio.core.mod_library.manager as mlm
 from studio.pipeline.efmi.texture_variants import _build_material_envelope
 
@@ -70,7 +71,9 @@ class ModLibraryManagerTests(unittest.TestCase):
             activated = mlm.activate_mod_in_library(root, pdir, 'demo_mod')
             self.assertEqual(activated['activated'], 'demo_mod')
             self.assertTrue(
-                (pdir / 'mods' / 'demo_mod' / 'materials' / 'MaterialM_test__tint1.effres').is_file(),
+                (
+                    pdir / 'mods' / 'demo_mod' / 'materials' / 'MaterialM_test__tint1.effres'
+                ).is_file(),
                 'activation should repair clone Material resources',
             )
             scan_active = mlm.scan_eff_library(root, pdir)
@@ -95,7 +98,8 @@ class SevenZipExtractTests(unittest.TestCase):
         """GameBanana mods commonly ship as .7z; extraction must work without
         an installed 7-Zip (bundled py7zr) and still reject traversal."""
         import py7zr
-        from studio.core.mod_library.importer import _safe_extract_archive, _assert_safe_member
+
+        from studio.core.mod_library.importer import _assert_safe_member, _safe_extract_archive
 
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
@@ -109,7 +113,10 @@ class SevenZipExtractTests(unittest.TestCase):
             out = td / 'out'
             out.mkdir()
             _safe_extract_archive(arc, out)
-            self.assertEqual((out / 'inner' / 'mod.ini').read_text(encoding='utf-8'), '[Mod]' + chr(10) + 'name=x')
+            self.assertEqual(
+                (out / 'inner' / 'mod.ini').read_text(encoding='utf-8'),
+                '[Mod]' + chr(10) + 'name=x',
+            )
             self.assertEqual((out / 'inner' / 'tex.dds').stat().st_size, 67)
             with self.assertRaises(RuntimeError):
                 _assert_safe_member(out, '../escape.txt')
@@ -117,3 +124,46 @@ class SevenZipExtractTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class UltimateCharacterGroupingTests(unittest.TestCase):
+    def test_manifest_character_keeps_ultimate_separate(self):
+        """Ultimate prefabs reuse base asset names; the export manifest must win."""
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as td:
+            pdir = Path(td) / 'plugin'
+            normal = pdir / 'mods' / 'Fangyi_Base'
+            ultimate = pdir / 'mod_library' / 'Fangyi_Ult'
+            normal.mkdir(parents=True)
+            ultimate.mkdir(parents=True)
+            ini = (
+                '[Mod]\n'
+                'id={id}\n'
+                '[TextureOverride_0]\n'
+                'target.path=assets/beyond/arts/entity/actor/lady/zhuangfy/'
+                'models/s_actor_zhuangfy_body_02_lod0.asset\n'
+            )
+            (normal / 'mod.ini').write_text(ini.format(id='Base-eff'), encoding='utf-8')
+            (normal / '.eff-studio-export.json').write_text(
+                '{"character": "zhuangfangyi"}', encoding='utf-8'
+            )
+            (ultimate / 'mod.ini.off').write_text(
+                ini.format(id='Ult-eff'), encoding='utf-8'
+            )
+            (ultimate / '.eff-studio-export.json').write_text(
+                '{"character": "zhuangfangyi_ult"}', encoding='utf-8'
+            )
+
+            scan = mlm.scan_eff_library(root, pdir)
+            by_name = {e['folder_name']: e for e in scan['entries']}
+            self.assertEqual(by_name['Fangyi_Base']['char_id'], 'zhuangfangyi')
+            self.assertEqual(by_name['Fangyi_Ult']['char_id'], 'zhuangfangyi_ult')
+            self.assertNotEqual(
+                by_name['Fangyi_Base']['char_display'],
+                by_name['Fangyi_Ult']['char_display'],
+            )
+
+            activated = mlm.activate_mod_in_library(root, pdir, 'Fangyi_Ult')
+            self.assertEqual(activated['disabled'], [])
+            self.assertTrue((pdir / 'mods' / 'Fangyi_Ult' / 'mod.ini').is_file())
+            self.assertTrue((pdir / 'mods' / 'Fangyi_Base' / 'mod.ini').is_file())
