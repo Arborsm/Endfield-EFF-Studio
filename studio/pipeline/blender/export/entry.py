@@ -2504,17 +2504,15 @@ def main(argv: list[str] | None = None) -> int:
     vanilla_base_reports = []
     try:
         from EFF_Blender import eiem_format as _mesh_format
-        from studio.pipeline.efmi.vanilla_base import add_vanilla_base
-        from studio.pipeline.efmi.vanilla_base import fill_body_gap_with_variant
-        vanilla_base_reports = add_vanilla_base(
-            Path(out), Path(slot_map.get('source_package') or '')
+        from studio.pipeline.efmi.vanilla_base import add_body_base_part
+        vanilla_base_reports = add_body_base_part(
+            Path(out),
+            Path(slot_map.get('source_package') or ''),
+            mesh_reader=_mesh_format.read_format3_mesh_resource,
         )
-        vanilla_base_reports += fill_body_gap_with_variant(
-            Path(out), mesh_reader=_mesh_format.read_format3_mesh_resource
-        )
-        print('VANILLA_BASE', vanilla_base_reports)
+        print('BODY_BASE', vanilla_base_reports)
     except Exception as exc:
-        print('VANILLA_BASE_FAILED', exc)
+        print('BODY_BASE_FAILED', exc)
 
     from EFF_Blender import eiem_format
     from studio.pipeline.efmi.packed_shapes import bind_interpolated_channels

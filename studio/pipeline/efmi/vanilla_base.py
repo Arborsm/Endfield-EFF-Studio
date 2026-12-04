@@ -1,29 +1,36 @@
-"""Re-add the official body renderer as a base Part.
+"""Restore the body skin a transplant mod leaves un-drawn.
 
-EFMI replaces the *draw calls* a mod issues and leaves everything else to the
-official renderer, so a transplant mod that only draws its own pieces (leotard,
-stockings, arms) still shows the official bare skin underneath.  EFF replaces the
-whole target renderer instead: once a ``[Replace]`` lists author Parts, the
-official submeshes are gone and any region the mod never draws (typically the
-thighs of a leotard outfit) becomes a hole.
+EFMI keeps the official renderer for every draw the mod never issues, so a mod
+that only draws its own leotard/stockings still shows official bare skin
+underneath.  EFF replaces the whole target renderer instead: any region the mod
+never draws becomes a hole (for Gilberta the band between the stockings and the
+official thigh).
 
-This stage restores the official mesh as an always-visible base Part drawn
-*before* the author Parts, using the author's default material so the skin
-texture still matches.  It is limited to body renderers (``*_body_0N_lod0``);
-face/hair/eyebrow renderers are re-drawn by the author with the official
-geometry, so a base there would only z-fight.
+The official body mesh itself cannot be shipped as-is: the runtime only loads
+authored ``.effres`` resources and rejects a raw native ``.mesh`` with
+``author resource signature differs``, which fails the whole prefab group.  So the
+base Part reuses the mod's *own* skin geometry instead: the largest authored Part
+that spans the official body mesh's lower edge, added as a complement-gated copy
+(``visible=!(<source visible>)``) so it can never draw together with its source.
 """
 from __future__ import annotations
 
+import hashlib
 import re
-import shutil
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
 _SECTION_RE = re.compile(r'^\[([^\]]+)\]$')
 _DEFAULT_ASSET_MARKERS = ('_body_01_lod0',)
+_EFFMESH_MAGIC = b'EFFMESH\x00'
+_ENVELOPE = struct.Struct('<16sIIQQ32s')
+_ENVELOPE_MAGIC = b'EFF_AUTHOR_FILE3'
+_ENVELOPE_VERSION = 3
+_KIND_MESH = 1
+_MESH_MARKER = 'EFF_AUTHOR_RESOURCE_METADATA/3'
 
-__all__ = ['add_vanilla_base', 'fill_body_gap_with_variant']
+__all__ = ['add_body_base_part']
 
 
 @dataclass
@@ -79,64 +86,214 @@ def _set_kv(section: _Section, key: str, value: str) -> None:
     section.lines.append(f'{key}={value}')
 
 
-def _official_mesh_section(sections: list[_Section], mesh_name: str) -> _Section | None:
+
+_TERM_RE = re.compile(r'\$(\w+)\s*==\s*(-?\d+)')
+
+
+def _switch_domains(sections) -> dict[str, list[int]]:
+    """Read ``$switch_N=a,b,c`` value lists out of the ``[KeySwitch*]`` sections."""
+    domains: dict[str, list[int]] = {}
     for section in sections:
-        if Path(_kv(section, 'path')).name == mesh_name:
-            return section
-    return None
-
-
-def _default_material(
-    sections: dict[str, _Section], part_names: list[str]
-) -> str:
-    """Material of an always-visible author Part, else of any authored Part."""
-    fallback = ''
-    for name in part_names:
-        part = sections.get(name)
-        if part is None:
+        if not section.name.startswith('KeySwitch'):
             continue
-        material = _kv(part, 'material')
-        if not material:
-            continue
-        if (_kv(part, 'visible') or '1').strip() == '1':
-            return material
-        fallback = fallback or material
-    return fallback
+        for line in section.lines:
+            match = re.fullmatch(r'(\$\w+)\s*=\s*(-?\d+(?:\s*,\s*-?\d+)*)', line.strip())
+            if not match:
+                continue
+            values = [int(item) for item in match.group(2).split(',') if item.strip()]
+            if values:
+                domains[match.group(1)] = values
+    return domains
 
 
+def _complement_visible(expr: str, domains: dict[str, list[int]]) -> str | None:
+    """Return the domain-based complement of a single-variable equality list.
 
-def _read_mesh_bounds(
-    path: Path, mesh_reader=None
-) -> tuple[float, float, int] | None:
-    """Return the ``z`` range of a raw EFFMESH or an author ``.effres`` mesh."""
-    if path.suffix.lower() == '.mesh':
-        try:
-            raw = path.read_bytes()
-        except OSError:
-            return None
-        if not raw.startswith(b'EFFMESH\x00'):
-            return None
-        import struct
+    The runtime packages never exercise ``!`` in ``visible=`` (every exported
+    condition is positive), so the complement is materialised as the remaining
+    switch values instead of a negated expression.
+    """
+    text = expr.strip()
+    terms = _TERM_RE.findall(text)
+    if not terms:
+        return None
+    variables = {name for name, _value in terms}
+    if len(variables) != 1:
+        return None
+    residue = _TERM_RE.sub('', text)
+    if re.search(r'[&!]', residue):
+        return None
+    if re.sub(r'[\s()|]', '', residue):
+        return None
+    variable = f'${terms[0][0]}'
+    chosen = {int(value) for _name, value in terms}
+    domain = domains.get(variable)
+    if not domain:
+        return None
+    remaining = [value for value in domain if value not in chosen]
+    if not remaining:
+        return None
+    return '(' + ' || '.join(f'{variable} == {value}' for value in remaining) + ')'
 
-        position = len(b'EFFMESH\x00') + 4
-        for _ in range(3):
-            size, position = _read_varint(raw, position)
-            position += size
-        position += 4  # vertex count
-        count = struct.unpack_from('<i', raw, position)[0]
-        position += 4
-        if count <= 0 or position + count * 4 > len(raw):
-            return None
-        values = struct.unpack_from(f'<{count}f', raw, position)
-        heights = values[2::3]
-        if not heights:
-            return None
-        position += count * 4
-        for _ in range(11):  # normals, tangents, colors, eight UV slots
-            size = struct.unpack_from('<i', raw, position)[0]
-            position += 4 + max(0, size) * 4
-        indices = struct.unpack_from('<i', raw, position)[0] if position + 4 <= len(raw) else 0
-        return min(heights), max(heights), max(0, indices) // 3
+
+class _MetaReader:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.pos = 0
+
+    def integer(self) -> int:
+        value = struct.unpack_from('<Q', self.data, self.pos)[0]
+        self.pos += 8
+        return value
+
+    def string(self) -> str:
+        size = self.integer()
+        value = self.data[self.pos:self.pos + size].decode('utf-8')
+        self.pos += size
+        return value
+
+    def strings(self) -> list[str]:
+        return [self.string() for _ in range(self.integer())]
+
+
+def _pack_integer(value: int) -> bytes:
+    return struct.pack('<Q', int(value))
+
+
+def _pack_string(value: str) -> bytes:
+    raw = str(value).encode('utf-8')
+    return _pack_integer(len(raw)) + raw
+
+
+def _clone_mesh_for_part(package: Path, mesh_rel: str, part: str) -> str | None:
+    """Give a shared mesh its own ``.effres`` whose embedded Part matches ``part``.
+
+    EFF binds a Mesh resource to exactly one Part: the envelope's metadata carries
+    the Part id, and the runtime rejects a Part that references another Part's
+    resource with ``author resource signature differs`` (which fails the whole
+    prefab group).  Reusing a variant mesh therefore needs a per-Part copy whose
+    payload stays byte-identical while the Part/file metadata is rewritten.
+    """
+    source = package / mesh_rel
+    try:
+        data = source.read_bytes()
+    except OSError:
+        return None
+    if len(data) < _ENVELOPE.size:
+        return None
+    magic, version, kind, meta_len, payload_len, _digest = _ENVELOPE.unpack_from(data, 0)
+    if magic != _ENVELOPE_MAGIC or version != _ENVELOPE_VERSION or kind != _KIND_MESH:
+        return None
+    if _ENVELOPE.size + meta_len + payload_len != len(data):
+        return None
+    meta = data[_ENVELOPE.size:_ENVELOPE.size + meta_len]
+    payload = data[_ENVELOPE.size + meta_len:]
+    reader = _MetaReader(meta)
+    marker = reader.string()
+    if marker != _MESH_MARKER or reader.integer() != 1:
+        return None
+    old_part = reader.string()
+    old_file = reader.string()
+    if old_part == part:
+        return mesh_rel
+    fields = {
+        'part': part,
+        'file': '',
+        'logical': reader.string(),
+        'marker': reader.string(),
+        'native_hash': reader.string(),
+        'material': reader.string(),
+        'vertex_count': reader.integer(),
+        'index_count': reader.integer(),
+        'bone_paths': reader.strings(),
+        'shape_names': reader.strings(),
+    }
+    binding_count = reader.integer()
+    bindings = meta[reader.pos:reader.pos + binding_count * 8]
+    reader.pos += binding_count * 8
+    bounds_count = reader.integer()
+    bounds = meta[reader.pos:reader.pos + bounds_count * 48]
+    reader.pos += bounds_count * 48
+    selected = reader.strings()
+    native_bytes = reader.integer()
+    author_bytes = reader.integer()
+    author_hash = reader.string()
+    if native_bytes + author_bytes != payload_len:
+        return None
+
+    slug = re.sub(r'[^A-Za-z0-9_.-]+', '_', part)
+    clone_rel = f'meshes/{slug}.effres'
+    fields['file'] = clone_rel
+
+    out = bytearray()
+    out.extend(_pack_string(marker))
+    out.extend(_pack_integer(1))
+    for key in ('part', 'file', 'logical', 'marker', 'native_hash', 'material'):
+        out.extend(_pack_string(fields[key]))
+    out.extend(_pack_integer(fields['vertex_count']))
+    out.extend(_pack_integer(fields['index_count']))
+    for key in ('bone_paths', 'shape_names'):
+        out.extend(_pack_integer(len(fields[key])))
+        for item in fields[key]:
+            out.extend(_pack_string(item))
+    out.extend(_pack_integer(binding_count))
+    out.extend(bindings)
+    out.extend(_pack_integer(bounds_count))
+    out.extend(bounds)
+    out.extend(_pack_integer(len(selected)))
+    for item in selected:
+        out.extend(_pack_string(item))
+    out.extend(_pack_integer(native_bytes))
+    out.extend(_pack_integer(author_bytes))
+    out.extend(_pack_string(author_hash))
+    new_meta = bytes(out)
+    header = _ENVELOPE.pack(
+        _ENVELOPE_MAGIC, _ENVELOPE_VERSION, _KIND_MESH,
+        len(new_meta), len(payload), hashlib.sha256(new_meta).digest(),
+    )
+    target = package / clone_rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(header + new_meta + payload)
+    return clone_rel
+
+def _read_varint(buf: bytes, position: int) -> tuple[int, int]:
+    value = 0
+    shift = 0
+    while True:
+        byte = buf[position]
+        position += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, position
+        shift += 7
+
+
+def _native_mesh_bounds(path: Path) -> tuple[float, float] | None:
+    """Return the ``z`` range of a raw ``EFFMESH`` file (official source package)."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if not raw.startswith(_EFFMESH_MAGIC):
+        return None
+    position = len(_EFFMESH_MAGIC) + 4
+    for _ in range(3):
+        size, position = _read_varint(raw, position)
+        position += size
+    position += 4  # vertex count
+    count = struct.unpack_from('<i', raw, position)[0]
+    position += 4
+    if count <= 0 or position + count * 4 > len(raw):
+        return None
+    values = struct.unpack_from(f'<{count}f', raw, position)
+    heights = values[2::3]
+    if not heights:
+        return None
+    return min(heights), max(heights)
+
+
+def _authored_mesh_info(path: Path, mesh_reader) -> tuple[float, float, int] | None:
+    """Return ``(z_min, z_max, triangles)`` for an authored ``.effres`` mesh."""
     if mesh_reader is None:
         try:
             from EFF_Blender import eiem_format as _module
@@ -151,72 +308,43 @@ def _read_mesh_bounds(
     heights = (payload.get('vertices') or [])[2::3]
     if not heights:
         return None
-    triangles = len(payload.get('indices') or []) // 3
-    return min(heights), max(heights), triangles
+    return min(heights), max(heights), len(payload.get('indices') or []) // 3
 
 
-def _read_varint(buf: bytes, position: int) -> tuple[int, int]:
-    value = 0
-    shift = 0
-    while True:
-        byte = buf[position]
-        position += 1
-        value |= (byte & 0x7F) << shift
-        if not byte & 0x80:
-            return value, position
-        shift += 7
-
-def fill_body_gap_with_variant(
+def add_body_base_part(
     package: Path,
-    base_target_marker: str = _DEFAULT_ASSET_MARKERS[0],
+    official_package: Path,
+    asset_markers: tuple[str, ...] = _DEFAULT_ASSET_MARKERS,
     mesh_reader=None,
+    part_name: str = 'PartBodyBase_0',
 ) -> list[dict]:
-    """Reuse the mod's own variant geometry where the official body base is short.
-
-    The official body mesh usually stops mid-thigh, while a transplant mod only
-    draws its leg variant for some switch states; the band below the base edge is
-    then a hole at every other state.  The mod's own widest gated Part that spans
-    the base edge is a perfect filler: same skin material, same skeleton.  It is
-    added as a complement-gated copy, so it never draws together with its source.
-    """
+    """Add the mod's own skin Part where the official body mesh falls short."""
     package = Path(package)
+    official_package = Path(official_package)
     mod_ini = package / 'mod.ini'
     if not mod_ini.is_file():
+        mod_ini = package / 'mod.ini.off'
+    if not mod_ini.is_file() or not asset_markers:
         return []
+
     header, sections, crlf = _read_ini(mod_ini)
     by_name = {section.name: section for section in sections}
     used_names = set(by_name)
+    domains = _switch_domains(sections)
     reports: list[dict] = []
+
     for replace in [section for section in sections if section.name.startswith('Replace')]:
         asset = _kv(replace, 'target.asset')
-        if not asset or base_target_marker not in asset:
+        if not asset or not any(marker in asset for marker in asset_markers):
             continue
-        base_part = next(
-            (name for name in (_kv(replace, 'parts') or '').split(',')
-             if name.strip().startswith('PartVanilla')), None,
-        )
-        if not base_part:
+        bounds = _native_mesh_bounds(official_package / 'meshes' / f'{asset}.mesh')
+        if bounds is None:
             continue
-        base_section = by_name.get(base_part.strip())
-        if base_section is None:
-            continue
-        base_mesh = by_name.get(_kv(base_section, 'mesh'))
-        if base_mesh is None:
-            continue
-        base_bounds = _read_mesh_bounds(
-            package / _kv(base_mesh, 'path'), mesh_reader
-        )
-        if base_bounds is None:
-            continue
-        base_bottom = base_bounds[0]
-        base_material = _kv(base_section, 'material')
-        base_asset = ''
-        if base_material and base_material in by_name:
-            base_asset = _kv(by_name[base_material], 'source.asset')
-        best: tuple[int, str, str, str] | None = None
+        base_bottom = bounds[0]
+        best: tuple[tuple, str, str, str] | None = None
         for name in (_kv(replace, 'parts') or '').split(','):
             name = name.strip()
-            if not name or name == base_part.strip() or not name.startswith('Part'):
+            if not name or not name.startswith('Part'):
                 continue
             part = by_name.get(name)
             if part is None or not _kv(part, 'material'):
@@ -227,132 +355,56 @@ def fill_body_gap_with_variant(
             mesh = by_name.get(_kv(part, 'mesh'))
             if mesh is None:
                 continue
-            bounds = _read_mesh_bounds(package / _kv(mesh, 'path'), mesh_reader)
-            if bounds is None:
+            info = _authored_mesh_info(package / _kv(mesh, 'path'), mesh_reader)
+            if info is None:
                 continue
-            if bounds[0] >= base_bottom - 0.01 or bounds[1] <= base_bottom + 0.02:
+            if info[0] >= base_bottom - 0.01 or info[1] <= base_bottom + 0.02:
                 continue
-            material_name = _kv(part, 'material')
-            if base_asset and material_name in by_name:
-                if _kv(by_name[material_name], 'source.asset') != base_asset:
-                    continue
-            # The biggest skin piece spanning the base edge is the mod's own
-            # replacement for the uncovered band (masks/trims lose on triangles).
-            score = (bounds[2], base_bottom - bounds[0], bounds[1] - bounds[0])
+            score = (info[2], base_bottom - info[0], info[1] - info[0])
             if best is None or score > best[0]:
-                best = (score, name, _kv(part, 'mesh'), material_name)
+                best = (score, name, _kv(part, 'mesh'), _kv(part, 'material'))
         if best is None:
             continue
         _score, source_part, mesh_name, material = best
-        serial = len(reports)
-        name = f'PartGapFill_{serial}'
-        while name in used_names:
+        section_name = part_name
+        serial = 1
+        while section_name in used_names:
+            section_name = f'PartBodyBase_{serial}'
             serial += 1
-            name = f'PartGapFill_{serial}'
+        mesh_section = by_name.get(mesh_name)
+        if mesh_section is None:
+            continue
+        clone_rel = _clone_mesh_for_part(package, _kv(mesh_section, 'path'), section_name)
+        if clone_rel is None or clone_rel == _kv(mesh_section, 'path'):
+            continue
+        clone_mesh_name = f'Mesh{section_name}'
+        sections.append(_Section(clone_mesh_name, [f'path={clone_rel}']))
+        mesh_name = clone_mesh_name
         source_visible = _kv(by_name[source_part], 'visible')
-        sections.append(_Section(name, [
+        visible = _complement_visible(source_visible, domains)
+        if visible is None:
+            visible = f'!({source_visible})'
+        sections.append(_Section(section_name, [
             f'mesh={mesh_name}',
-            f'visible=!({source_visible})',
+            f'visible={visible}',
             'material_slot=0',
             f'material={material}',
         ]))
-        used_names.add(name)
+        used_names.add(section_name)
         parts = [
             item.strip()
             for item in (_kv(replace, 'parts') or '').split(',')
             if item.strip()
         ]
-        parts.append(name)
+        # Draw the skin base first so authored garments win any depth tie.
+        parts.insert(0, section_name)
         _set_kv(replace, 'parts', ','.join(parts))
         reports.append({
             'target': asset,
-            'part': name,
+            'part': section_name,
             'source_part': source_part,
             'material': material,
-        })
-    if reports:
-        _write_ini(mod_ini, header, sections, crlf)
-    return reports
-
-def add_vanilla_base(
-    package: Path,
-    official_package: Path,
-    asset_markers: tuple[str, ...] = _DEFAULT_ASSET_MARKERS,
-) -> list[dict]:
-    """Insert an official-mesh base Part into body ``[Replace]`` sections.
-
-    Args:
-        package: Exported EFF package (``mod.ini`` already written).
-        official_package: Official source package that holds ``meshes/*.mesh``.
-        asset_markers: Target-asset suffixes that should receive the base Part.
-
-    Returns:
-        One report dict per patched target; empty when nothing applies.
-    """
-    package = Path(package)
-    official_package = Path(official_package)
-    mod_ini = package / 'mod.ini'
-    if not mod_ini.is_file() or not (official_package / 'mod.ini').is_file():
-        return []
-    if not asset_markers:
-        return []
-
-    header, sections, crlf = _read_ini(mod_ini)
-    _off_header, official_sections, _off_crlf = _read_ini(official_package / 'mod.ini')
-    by_name = {section.name: section for section in sections}
-    used_names = set(by_name)
-    reports: list[dict] = []
-
-    for replace in [section for section in sections if section.name.startswith('Replace')]:
-        asset = _kv(replace, 'target.asset')
-        if not asset or not any(marker in asset for marker in asset_markers):
-            continue
-        official_mesh = official_package / 'meshes' / f'{asset}.mesh'
-        if not official_mesh.is_file():
-            continue
-        relative_mesh = f'meshes/{asset}.mesh'
-        destination = package / relative_mesh
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if not destination.is_file():
-            shutil.copyfile(official_mesh, destination)
-
-        serial = len(reports)
-        mesh_section_name = f'MeshVanillaBase_{serial}'
-        while mesh_section_name in used_names:
-            serial += 1
-            mesh_section_name = f'MeshVanillaBase_{serial}'
-        mesh_lines = [f'path={relative_mesh}']
-        source_section = _official_mesh_section(official_sections, f'{asset}.mesh')
-        if source_section is not None:
-            for key in ('source', 'asset'):
-                value = _kv(source_section, key)
-                if value:
-                    mesh_lines.append(f'{key}={value}')
-        sections.append(_Section(mesh_section_name, mesh_lines))
-        used_names.add(mesh_section_name)
-
-        part_names = [
-            item.strip()
-            for item in (_kv(replace, 'parts') or '').split(',')
-            if item.strip()
-        ]
-        part_section_name = f'PartVanillaBase_{serial}'
-        while part_section_name in used_names:
-            serial += 1
-            part_section_name = f'PartVanillaBase_{serial}'
-        part_lines = [f'mesh={mesh_section_name}', 'visible=1', 'material_slot=0']
-        material = _default_material(by_name, part_names)
-        if material:
-            part_lines.append(f'material={material}')
-        sections.append(_Section(part_section_name, part_lines))
-        used_names.add(part_section_name)
-
-        _set_kv(replace, 'parts', ','.join([part_section_name, *part_names]))
-        reports.append({
-            'target': asset,
-            'part': part_section_name,
-            'material': material,
-            'torn_off_material': not bool(material),
+            'official_body_bottom': round(base_bottom, 4),
         })
 
     if reports:
