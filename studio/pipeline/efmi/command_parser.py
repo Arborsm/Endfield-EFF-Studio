@@ -1495,8 +1495,23 @@ def collect_component_draws(
                             }
                             if varying_kinds:
                                 for arm_cond, delta in all_arms:
+                                    # Nested branches (`if $writing … if $haircolor`)
+                                    # must keep the outer condition; otherwise every
+                                    # outer arm overwrites the inner key and only the
+                                    # default texture survives.
+                                    if frame.outer_conditions:
+                                        full_arm_cond = ' && '.join(
+                                            f'({part})'
+                                            for part in [
+                                                *frame.outer_conditions,
+                                                *([arm_cond] if arm_cond else []),
+                                            ]
+                                            if part
+                                        )
+                                    else:
+                                        full_arm_cond = arm_cond
                                     norm_cond = simplify_else_over_domain(
-                                        arm_cond, switch_domains_cf
+                                        full_arm_cond, switch_domains_cf
                                     )
                                     arm_entry = {
                                         k: v
