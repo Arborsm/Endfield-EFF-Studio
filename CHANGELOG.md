@@ -5,7 +5,7 @@
 ## [未发布]
 
 ### 修复
-- **Fangyi_Bunny 的 T 选择器、腿部叠模与身体材质**：转换时 `ETest.dds` 被贴图分类器误判成 LightMap 而丢弃，默认 `T=100` 的身体回落到 `A1`；同时自动身体底板使用 `A3`/`xiaban1`，与默认 `switch_2=1` 的 `xiaban2` 两层重叠。实测 `ETest` 本身是偏暗的灰度/半透明测试贴图，补回后颜色仍不对，最终固定为正常肤色 `A1`；冻结 `T=0`、删除自动底板后 Part 876 → 75、贴图 48 → 9、包体 712 MB → 85 MB，腿部只剩当前下装模型。
+- **Fangyi_Bunny 的 T 选择器、腿部叠模与 ETest 偏暗**：转换时 `ETest.dds` 被贴图分类器误判成 LightMap 而丢弃，默认 `T=100` 的身体回落到 `A1`；同时自动身体底板使用 `A3`/`xiaban1`，与默认 `switch_2=1` 的 `xiaban2` 两层重叠。ETest 原始 DDS 为 `BC7_UNORM`（线性），先前补回时标成 `linear=false` 会被当成 sRGB 解码，导致颜色偏暗；最终保留原始 ETest 贴图并设置 `linear=true`，冻结 T、删除自动底板后 Part 876 → 75、贴图 48 → 9、包体 712 MB → 91 MB，腿部只剩当前下装模型。
 - **开关冻结支持禁用包（`mod.ini.off`）**：`collapse_switch_variable()` 与资源去重现在同时识别 `mod.ini` 和 `mod.ini.off`，可直接处理模组库中未启用的包，不再需要临时改名。
 - **开关冻结与资源裁剪（Rossi_Bunny 的 40 档身体贴图选择器）**：新增 `--collapse-switch LABEL=VALUE` / `--drop-part GLOB`。导出收尾把指定变量代入每个 Part 的 `visible` 表达式，删除不可达 Part、折叠 `[Replace] parts=`、移除 KeySwitch/Constants/state 条目，再裁剪无引用的 Mesh/Material/Texture 并重新去重；其余开关与形态滑条不受影响。Rossi_Bunny 冻结 `T=31`（D8）并移除仍指向另一张贴图的自动身体底板后，Part 2567 → 109、材质 57 → 18、贴图 50 → 11、包体 729 MB → 100 MB，`T` 开关消失且身体材质统一为 `TextureD8`；完整 40 档版本保留在 `backups/Rossi_Bunny.deduped-40T`，需要换色时直接替换 DDS 或改材质 `_BaseMap`。
 - **EFMIv1 仅骨架回调仍保留原模型（Kay_sportswear 多余原版布料）**：部分组件的 `CommandList_Draw_ComponentN` 只 `run = CommandList\EFMIv1\OverrideTextures` 并注明「supplies the merged skeleton only and binds or draws no mesh」。此前被判为 texture-only passthrough，原版 `cloth_03/04` 继续显示。现在 EFMIv1 的 `CommandList_Draw_Component*` 回调若没有任何 draw（包括只跑贴图/骨架的），一律隐藏原模型；真正绘制原版的 `drawindexed = INDEX_COUNT` 仍然保留。Kay 新增 cloth_03/04 两个 skip，135 个 Part 不变。

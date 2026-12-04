@@ -320,7 +320,7 @@ python3 -m studio.cli.convert ... \
   --drop-part 'PartBodyBase_*'
 ```
 
-`--collapse-switch LABEL=VALUE` 在 `studio/pipeline/efmi/switch_collapse.py` 中把变量代入每个 Part 的 `visible` 表达式，删除恒为假的 Part，折叠 `[Replace] parts=` 列表，移除该 `[KeySwitchN]`、`[Constants]` 持久值和 `state.ini` 条目，然后裁剪不再被引用的 Mesh/Material/Texture 段与文件，最后再跑一次资源去重；`mod.ini.off`（模组库禁用包）同样支持，直接就地改写。其余开关、形态滑条和材质绑定保持不变。`--drop-part GLOB` 可额外删除仍指向其他贴图的自动底板（例如 `PartBodyBase_*`）。
+`--collapse-switch LABEL=VALUE` 在 `studio/pipeline/efmi/switch_collapse.py` 中把变量代入每个 Part 的 `visible` 表达式，删除恒为假的 Part，折叠 `[Replace] parts=` 列表，移除该 `[KeySwitchN]`、`[Constants]` 持久值和 `state.ini` 条目，然后裁剪不再被引用的 Mesh/Material/Texture 段与文件，最后再跑一次资源去重；`mod.ini.off`（模组库禁用包）同样支持，直接就地改写。其余开关、形态滑条和材质绑定保持不变。`--drop-part GLOB` 可额外删除仍指向其他贴图的自动底板（例如 `PartBodyBase_*`）。手工补回贴图时，`[Texture*]` 的 `linear=` 必须与 DDS 像素格式一致：`BC7_UNORM` 用 `linear=true`，`BC7_UNORM_SRGB` 用 `linear=false`；标反会把身体颜色压暗。
 
 Rossi_Bunny 冻结 `T=31`（D8 身体贴图）并移除官方身体底板后：Part 2567 → 109、材质 57 → 18、贴图 50 → 11、包体 729 MB → 100 MB，`T` 开关从面板消失，身体材质固定为 `TextureD8`。需要切换身体贴图时，直接替换 `textures/` 下的 DDS 或在 `[Material*]` 中改 `texture._BaseMap` 即可；完整 40 档版本保留在备份目录。
 
