@@ -49,3 +49,28 @@ class TexturePassthroughTests(unittest.TestCase):
         callback = IniSection('CommandList001', lines=['; intentionally empty'])
         components, _ = discover_component_entrypoints([entry, callback])
         self.assertTrue(components[2].texture_only_passthrough)
+
+    def test_skeleton_only_efmiv1_callback_hides_the_original(self):
+        entry = IniSection('TextureOverride_EntryPoint_Component4', lines=[
+            'hash = f4a1e053',
+            r'CommandList\EFMIv1\Callback_Component_DrawCustom = ref CommandList_Draw_Component4',
+            'run = CommandList_Component_DrawInstances',
+        ])
+        callback = IniSection('CommandList_Draw_Component4', lines=[
+            r'run = CommandList\EFMIv1\OverrideTextures',
+            '; This GPU component was removed from the blueprint. It binds or draws no mesh.',
+        ])
+        components, _ = discover_component_entrypoints([entry, callback])
+        self.assertFalse(components[4].texture_only_passthrough)
+
+    def test_efmiv1_pass_through_draw_keeps_the_original(self):
+        entry = IniSection('TextureOverride_EntryPoint_Component2', lines=[
+            r'CommandList\EFMIv1\Callback_Component_DrawCustom = ref CommandList_Draw_Component2',
+            'run = CommandList_Component_DrawInstances',
+        ])
+        callback = IniSection('CommandList_Draw_Component2', lines=[
+            r'run = CommandList\EFMIv1\OverrideTextures',
+            'drawindexed = INDEX_COUNT, FIRST_INDEX, 0',
+        ])
+        components, _ = discover_component_entrypoints([entry, callback])
+        self.assertTrue(components[2].texture_only_passthrough)

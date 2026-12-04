@@ -5,6 +5,7 @@
 ## [未发布]
 
 ### 修复
+- **EFMIv1 仅骨架回调仍保留原模型（Kay_sportswear 多余原版布料）**：部分组件的 `CommandList_Draw_ComponentN` 只 `run = CommandList\EFMIv1\OverrideTextures` 并注明「supplies the merged skeleton only and binds or draws no mesh」。此前被判为 texture-only passthrough，原版 `cloth_03/04` 继续显示。现在 EFMIv1 的 `CommandList_Draw_Component*` 回调若没有任何 draw（包括只跑贴图/骨架的），一律隐藏原模型；真正绘制原版的 `drawindexed = INDEX_COUNT` 仍然保留。Kay 新增 cloth_03/04 两个 skip，135 个 Part 不变。
 - **Format 3 资源去重（Rossi_Bunny 首次加载慢/材质回退）**：带大量贴图/颜色变体的 Mod 会为每个变体各写一份网格和材质；Rossi_Bunny 的 2567 个 Mesh（1.59 GB）实际只有 94 份不同几何，2558 个 Material 只有 57 份不同有效材质（payload + ini 贴图/属性）。导出收尾新增 `dedupe_resource_package()`：按 author payload（网格附带 skeleton）分组，多个 Part 共享一个 `[Mesh*]`/`[Material*]` 段并删除重复 `.effres`。Bunny 包 2.3 GB → 729 MB，流式 author 数据 1.59 GB → 53 MB，材质 2558 → 57；预置转换（JK 16→14 Mesh、16→9 Material）同样生效。
 - **EFMIv1 组件注释掉绘制后仍保留原模型（Rossi_JK 多余原版布料）**：作者用 EFMI 生成的 `CommandList_Draw_ComponentN` 占位，绘制与贴图行全部被注释（“No matching objects found”）。`_callback_is_texture_only()` 把这种空回调当成“保留原版几何”，导出时没有生成 `[Replace] handling=skip`，原版 cloth_02/03/04/05/07 继续渲染。现在空回调且目标为 `CommandList_Draw_Component*` 时判为无绘制并隐藏原模型（object-system 的空回调仍按原版几何处理）；JK 新增 5 个 skip 目标，16 个 Part 不变。
 - **独立 `if $var == N` 贴图链被折叠（Rossi_Bunny 脸部/虹膜材质错配）**：作者用一串并列的 `if $F == 0..7` 分别给 `ps-t18`/`ps-t13` 赋贴图，且 F1/F2 重复出现。解析器把最后一条与默认状态相同的分支当成“无变化”丢掉，又把其余分支记成带回退值的 `!($F == N)` 复位臂；导出分区因此把脸部 F=0..6 全部套成 F3（F1/F2 从未导出）、虹膜只有 F=6 用 Y2。现在会保留与默认状态同值的正分支，丢弃空复位臂，并在默认值本身是分支时给没有分支的取值补一个显式 vanilla 复位单元。修复后脸部按 F={0,4}/{1,5}/{2,6}/{3,7} 输出 F1–F4 四套材质，虹膜 F=4..7 用 Y2、F=0..3 回退原版，包内贴图 48 → 50（补回 F1/F2）。
