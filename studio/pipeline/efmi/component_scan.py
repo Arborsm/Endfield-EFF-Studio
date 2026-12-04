@@ -82,10 +82,12 @@ def _callback_is_texture_only(section, section_map) -> bool:
     cb_sec = resolve_section_name(section_map, target)
     if cb_sec is None:
         return False
+    active_lines = 0
     for raw in cb_sec.lines:
         line = raw.partition(';')[0].strip().casefold()
         if not line:
             continue
+        active_lines += 1
         if re.match(r'^(?:handling|ib|vb\d+)\s*=', line):
             return False
         dm = re.match(r'^drawindexed\w*\s*=\s*(\S+)', line)
@@ -107,6 +109,17 @@ def _callback_is_texture_only(section, section_map) -> bool:
                 continue
             # Any other nested run is opaque — treat as potential geometry.
             return False
+    if not active_lines:
+        # A callback whose draw statements are all commented out draws nothing
+        # in the EFMIv1 component API; the official component has to be skipped
+        # instead of kept (Rossi_JK shipped several vanilla cloth pieces this
+        # way).  The object-system API instead redraws the original through its
+        # own instance draw, so an empty callback there still means vanilla
+        # geometry.
+        efmi_v1_component = re.fullmatch(
+            r'commandlist_draw_component\d+(?:_lod\d+)?', target.casefold()
+        ) is not None
+        return not efmi_v1_component
     # An entirely empty callback also means vanilla geometry: the component is
     # redrawn by the object system with its original buffers and nothing else.
     return True
