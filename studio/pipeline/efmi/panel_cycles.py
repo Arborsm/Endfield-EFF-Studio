@@ -76,6 +76,140 @@ def _explicit_cycles(body: str):
                 yield variable, (min(states), max(states))
 
 
+_DIR_HEAD = re.compile(rf'^if\s+({_VAR})\s*==\s*(-?\d+)$', re.IGNORECASE)
+_DIR_ARM = re.compile(rf'^elif\s+({_VAR})\s*==\s*(-?\d+)$', re.IGNORECASE)
+_DIR_GUARD = re.compile(rf'^if\s+{_VAR}\s*(?:>=|<=|>|<|==|!=)\s*-?\d+(?:\.\d+)?$', re.IGNORECASE)
+_DIR_ASSIGN = re.compile(rf'^({_VAR})\s*=\s*(-?\d+)$', re.IGNORECASE)
+
+
+def _directional_cycles(body: str):
+    """Detect bidirectional wrap cycles whose branches nest direction guards.
+
+    EFMI skill-wheel outfit cyclers write their state machine as::
+
+        if $x == 0
+        if $dir >= 0
+        $x = 1
+        else
+        $x = 4
+        endif
+        elif $x == 1
+        ...
+        else
+        $x = 0
+        endif
+
+    Every ``if/elif`` arm body is a ``if $dir >= 0 / $x = forward / else /
+    $x = backward / endif`` nest (left/right mouse buttons walk the cycle in
+    opposite directions), which the flat ``_explicit_cycles`` template cannot
+    match.  The chain is accepted when the forward edges form a single closed
+    loop covering every tested state exactly once and the states are contiguous.
+    """
+    lines = [line for line in body.split(chr(10)) if line]
+    idx = 0
+    while idx < len(lines):
+        head = _DIR_HEAD.fullmatch(lines[idx])
+        if not head:
+            idx += 1
+            continue
+        variable = head.group(1)
+        var_cf = variable.casefold()
+        pos = idx
+        forward: dict[int, int] = {}
+        backward: dict[int, int] = {}
+        direction_var = None
+        valid = True
+        saw_else = False
+        while pos < len(lines):
+            if pos == idx:
+                arm = head
+            else:
+                arm = _DIR_ARM.fullmatch(lines[pos])
+                if arm and arm.group(1).casefold() != var_cf:
+                    valid = False
+                    break
+            if lines[pos].casefold() == 'else':
+                saw_else = True
+                # flat reset arm: `else` `$x = R` `endif`
+                if (
+                    pos + 2 < len(lines)
+                    and _DIR_ASSIGN.fullmatch(lines[pos + 1])
+                    and _DIR_ASSIGN.fullmatch(lines[pos + 1]).group(1).casefold() == var_cf
+                    and lines[pos + 2].casefold() == 'endif'
+                ):
+                    pos += 3
+                    break
+                valid = False
+                break
+            if not arm:
+                valid = False
+                break
+            tested = int(arm.group(2))
+            if tested in forward:
+                valid = False
+                break
+            # arm body must be exactly the 5-line direction nest
+            if pos + 5 >= len(lines) + 1 and pos + 5 > len(lines):
+                valid = False
+                break
+            if pos + 5 > len(lines) - 0 and pos + 5 >= len(lines):
+                # not enough lines for guard/x=f/else/x=b/endif
+                valid = False
+                break
+            guard = lines[pos + 1] if pos + 1 < len(lines) else ''
+            if not _DIR_GUARD.fullmatch(guard):
+                valid = False
+                break
+            guard_var = guard.split()[1].casefold()
+            if direction_var is None:
+                direction_var = guard_var
+            elif direction_var != guard_var:
+                valid = False
+                break
+            f_assign = _DIR_ASSIGN.fullmatch(lines[pos + 2]) if pos + 2 < len(lines) else None
+            mid = lines[pos + 3].casefold() if pos + 3 < len(lines) else ''
+            b_assign = _DIR_ASSIGN.fullmatch(lines[pos + 4]) if pos + 4 < len(lines) else None
+            close = lines[pos + 5].casefold() if pos + 5 < len(lines) else ''
+            if (
+                not f_assign
+                or f_assign.group(1).casefold() != var_cf
+                or mid != 'else'
+                or not b_assign
+                or b_assign.group(1).casefold() != var_cf
+                or close != 'endif'
+            ):
+                valid = False
+                break
+            forward[tested] = int(f_assign.group(2))
+            backward[tested] = int(b_assign.group(2))
+            pos += 6
+        if not valid or not saw_else or len(forward) < 2:
+            idx += 1
+            continue
+        states = set(forward)
+        # forward edges must form one closed loop over exactly the tested states
+        if set(forward.values()) != states:
+            idx += 1
+            continue
+        start = next(iter(states))
+        visited: set[int] = set()
+        state = start
+        while state not in visited:
+            visited.add(state)
+            state = forward.get(state, -1)
+            if state not in states and state != start:
+                break
+        if state != start or visited != states:
+            idx += 1
+            continue
+        lo, hi = min(states), max(states)
+        if hi - lo + 1 != len(states):
+            idx += 1
+            continue
+        yield variable, (lo, hi)
+        idx = max(pos, idx + 1)
+
+
 def _coupled_pair_cycles(body: str):
     """Detect coupled multi-variable toggles like ``CommandListToggleOuterPair``.
 
@@ -320,6 +454,8 @@ def panel_cycle_domains(
         ):
             bounds.setdefault(match[1], set()).add((0, 1))
         for variable, domain in _explicit_cycles(body):
+            bounds.setdefault(variable, set()).add(domain)
+        for variable, domain in _directional_cycles(body):
             bounds.setdefault(variable, set()).add(domain)
         for group_vars, domain in _coupled_pair_cycles(body):
             for variable in group_vars:

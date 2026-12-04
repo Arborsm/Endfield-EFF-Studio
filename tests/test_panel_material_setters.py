@@ -456,9 +456,11 @@ filename = na.dds
 filename = nb.dds
 """)
             draws = parse_mod(root).components[0].draws
+        # Panel-cycle domains now surface as real namespaced switches, so the
+        # draw conditions keep the canonical `$\Menu\color` variable name.
         self.assertEqual([(d.first, d.conditions, d.texture_refs) for d in draws], [
-            (0, ['$color == 0'], {'Diffuse': 'ResourceA', 'NormalMap': 'ResourceNA'}),
-            (0, ['$color == 1'], {'Diffuse': 'ResourceB', 'NormalMap': 'ResourceNB'}),
+            (0, ['$\Menu\color == 0'], {'Diffuse': 'ResourceA', 'NormalMap': 'ResourceNA'}),
+            (0, ['$\Menu\color == 1'], {'Diffuse': 'ResourceB', 'NormalMap': 'ResourceNB'}),
             (12, [], {}),
         ])
 

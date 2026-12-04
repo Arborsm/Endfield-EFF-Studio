@@ -486,4 +486,81 @@ def collect_defaults_and_toggle_aliases(
                 re.IGNORECASE,
             ):
                 toggle_aliases.setdefault(assignment[1], ['shader_pass'])
+
+    # Generalized translation-layer extraction. EFMI v1 mods (e.g. Tangtang)
+    # compute derived boolean variables in an unconditional per-frame
+    # CommandList instead of the conventional CommandListProcessToggles
+    # section.  A variable qualifies as a pure derived flag when every write
+    # to it is unconditional (no ``if`` context), assigns the same boolean
+    # expression, and every referenced variable is either a finite-domain
+    # variable or an already-extracted alias.  These become ``expr`` aliases
+    # the export boolean solver substitutes recursively, so chained
+    # derivations (``$v025 = $v043 && $v073``) work.
+    assign_scan = re.compile(
+        r'^(?:post\s+|pre\s+)?(\$[\\\w]+)\s*=(?!=)\s*(.+)$', re.IGNORECASE
+    )
+    bool_op_re = re.compile(r'==|!=|&&|\|\||<=|>=|<|>|!')
+    writes_detail: dict[str, list[tuple[bool, str]]] = {}
+    for section in sections:
+        low = section.name.casefold()
+        if low != 'present' and not low.startswith('commandlist'):
+            continue
+        depth = 0
+        for raw in section.lines:
+            line = raw.partition(';')[0].strip()
+            if not line:
+                continue
+            llow = line.lower()
+            if llow.startswith('if '):
+                depth += 1
+                continue
+            if llow.startswith(('elif ', 'else if')) or llow == 'else':
+                continue
+            if llow == 'endif':
+                depth = max(0, depth - 1)
+                continue
+            m = assign_scan.match(line)
+            if m:
+                writes_detail.setdefault(m.group(1), []).append(
+                    (depth > 0, m.group(2).strip())
+                )
+
+    expr_token_re = re.compile(
+        r'^(?:[\s()!&|<>=+*/%\-]|\d+(?:\.\d+)?|\$[\\\w]+)+$'
+    )
+    alias_names = {k.casefold() for k in toggle_aliases}
+    domain_names = {k.casefold() for k in domains}
+    for _pass in range(6):
+        progress = False
+        for var, writes in sorted(writes_detail.items()):
+            vcf = var.casefold()
+            if vcf in alias_names or vcf in domain_names:
+                continue
+            if any(cond for cond, _ in writes):
+                continue
+            rhss = {rhs for _, rhs in writes}
+            if len(rhss) != 1:
+                continue
+            rhs_norm = re.sub(r'\s+', '', next(iter(rhss)))
+            if not bool_op_re.search(rhs_norm):
+                continue
+            if not expr_token_re.fullmatch(rhs_norm):
+                continue
+            refs = sorted(set(re.findall(r'\$[\\\w]+', rhs_norm)))
+            if not refs or var in refs:
+                continue
+            if not all(
+                r.casefold() in domain_names or r.casefold() in alias_names
+                for r in refs
+            ):
+                continue
+            rhs_display = next(iter(rhss))
+            toggle_aliases[var] = ['expr', rhs_display]
+            alias_names.add(vcf)
+            ev = eval_condition_default(rhs_display, defaults)
+            if ev is not None:
+                defaults[var] = 1 if ev else 0
+            progress = True
+        if not progress:
+            break
     return defaults, toggle_aliases

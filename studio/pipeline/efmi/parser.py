@@ -524,14 +524,19 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
     all_known_switches: dict[str, dict[str, Any]] = dict(key_swaps)
     for p_name, (first, last) in raw_panel_domains.items():
         if _canonical_switch_key(p_name, all_known_switches) is None:
-            all_known_switches[p_name] = {
+            panel_entry: dict[str, Any] = {
                 'section': '',
                 'key': '',
                 'type': 'cycle',
                 'condition': '',
                 'values': list(range(first, last + 1)),
             }
-
+            all_known_switches[p_name] = panel_entry
+            # Cycling state-machine variables are user-facing outfit selectors
+            # even when draw conditions only reference their derived boolean
+            # translations (``$v035 = $v039 == 3``); surface them as real
+            # switches so export emits multi-state ``persist`` controls.
+            key_swaps.setdefault(p_name, dict(panel_entry))
     dynamic_variables = collect_dynamic_variables(
         all_sections,
         persist_variables=persist_variables,
