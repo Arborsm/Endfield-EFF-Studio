@@ -65,8 +65,9 @@ def _write_ini(path: Path, header: list[str], sections: list[_Section], crlf: bo
         parts.extend(section.lines)
     while parts and parts[-1] == '':
         parts.pop()
-    newline = '\r\n' if crlf else '\n'
-    path.write_text(newline.join(parts) + newline, encoding='utf-8')
+    # Always LF bytes: the in-game panel renders labels verbatim, so CRLF leaves a
+    # stray CR (a missing glyph) at the end of every switch label.
+    path.write_bytes(('\n'.join(parts) + '\n').encode('utf-8'))
 
 
 def _kv(section: _Section, key: str) -> str:

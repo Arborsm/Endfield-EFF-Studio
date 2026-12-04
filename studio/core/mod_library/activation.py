@@ -118,6 +118,8 @@ def activate_mod_in_library(root: Path, plugin_dir: Path, folder_name: str) -> d
     try:
         from studio.pipeline.efmi.texture_variants import repair_package_materials
         repair_package_materials(final_dir)
+        from studio.pipeline.efmi.package_ini import normalize_package_ini
+        normalize_package_ini(final_dir)
     except Exception:
         pass
     try:

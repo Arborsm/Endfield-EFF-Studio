@@ -78,7 +78,9 @@ def _write_sections(path: Path, header: list[str], sections: list[Section]) -> N
         out.append(f'[{section.name}]')
         out.extend(section.lines)
     text = '\n'.join(out).rstrip('\n') + '\n'
-    path.write_text(text, encoding='utf-8')
+    # Binary write: text mode would translate LF to CRLF on Windows and leak a
+    # stray CR into every ``label=`` value that the in-game panel renders.
+    path.write_bytes(text.encode('utf-8'))
 
 
 def _section(sections: list[Section], name: str) -> Section | None:

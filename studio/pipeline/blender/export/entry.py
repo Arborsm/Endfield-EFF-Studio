@@ -2514,6 +2514,12 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         print('BODY_BASE_FAILED', exc)
 
+    try:
+        from studio.pipeline.efmi.package_ini import normalize_package_ini
+        print('INI_NORMALIZED', normalize_package_ini(Path(out)))
+    except Exception as exc:
+        print('INI_NORMALIZE_FAILED', exc)
+
     from EFF_Blender import eiem_format
     from studio.pipeline.efmi.packed_shapes import bind_interpolated_channels
 
