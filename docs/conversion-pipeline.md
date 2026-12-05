@@ -310,6 +310,12 @@ plugin\mods\zhuangfangyi-efmi-static-test
 
 两者都通过 Mod profile 启用：`body_writing.json` 使用 `{"shape_probe": true, "body_base": false, "bake_shapes": false}`；需要静态版时改成 `{"bake_shapes": true}`。
 
+### 线性形态键与 RabbitFX 原版几何
+
+除 EFMIv1 packed shape-key 外，导出器也识别 body_writing 类简单形变 shader：当 `[CustomShader*]` 的 `cs` 指向 `Shapes.hlsl`，并连续出现 `x88 = $Var` + `cs-t50/cs-t51` 时，每个 pass 的 `_VB0.boobs/.preg` 都会作为独立线性 morph target 导出（同一 `x88` 槽位不再只保留最后一组），并生成 `Boobsize`/`Pregnant` 滑条。
+
+RabbitFX 类 Mod 的 `run = CommandList_Draw_ComponentN` 只设置 `Resource\RabbitFX\*` 再 `run = CommandList\RabbitFx\SetTextures`；这类回调没有 draw，但语义是保留官方头发/脸部几何并替换贴图。导出器现在把它判为 texture-only passthrough，而不是生成 `handling=skip` 把官方模型隐藏。
+
 ### 开关冻结与资源裁剪（`--collapse-switch`）
 
 带几十档贴图选择器的 Mod 会把每个状态都展开成独立的 Part/Mesh/Material（Rossi_Bunny 的 `T`/`$switch_16` 有 40 档，共 2567 个 Part）。如果用户只需要其中一档，可在导出收尾把它冻结：
