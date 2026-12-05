@@ -13,6 +13,34 @@ from studio.pipeline.efmi.resources import read_structured
 from studio.pipeline.efmi.resources import resource_path
 
 
+def _float_rows_look_like_normals(
+    path: Path, stride: int, floats_per_row: int, normal_offset: int
+) -> bool:
+    """Heuristic check that rows decode as float3 position + float3 normal.
+
+    Some EFMI authors omit the ``format`` key on position resources, so the
+    stride alone cannot prove the layout. Real world normals are unit vectors,
+    which random or packed bytes almost never produce consistently.
+    """
+    try:
+        rows = (
+            read_structured(path, stride)
+            .copy()
+            .view('<f4')
+            .reshape(-1, floats_per_row)
+        )
+    except (OSError, ValueError):
+        return False
+    if not len(rows):
+        return False
+    normals = rows[:, normal_offset:normal_offset + 3]
+    if not np.isfinite(normals).all():
+        return False
+    magnitudes = np.sqrt((normals ** 2).sum(axis=1))
+    sample = magnitudes[: min(len(magnitudes), 256)]
+    return bool(np.abs(sample - 1.0).max() < 0.05)
+
+
 def decode_positions(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray]:
     """Decode a stride-16 EFMI position + packed-normal/tangent vertex buffer."""
     rows = read_structured(path, stride)
@@ -354,11 +382,27 @@ def load_mesh_buffers(
         pos = rows[:, :3].copy()
         normals = rows[:, 3:6].copy()
         tangents = rows[:, 6:].copy()
-    elif (
-        vb0.stride == 24
-        and (vb0.format or '').upper().removeprefix('DXGI_FORMAT_')
-        == 'R32G32B32_FLOAT'
+    elif vb0.stride == 44 and _float_rows_look_like_normals(
+        position_path, 44, 11, 3
     ):
+        # Verified against `chengqianyu` CorpusMods sample: stride-44 position
+        # streams are the stride-40 float3 position + float3 normal + float4
+        # tangent layout with four trailing per-vertex bytes (an auxiliary
+        # scalar the conversion pipeline does not consume).
+        rows = (
+            read_structured(position_path, 44).copy().view('<f4').reshape(-1, 11)
+        )
+        pos = rows[:, :3].copy()
+        normals = rows[:, 3:6].copy()
+        tangents = rows[:, 6:10].copy()
+    elif vb0.stride == 24 and (
+        (vb0.format or '').upper().removeprefix('DXGI_FORMAT_')
+        == 'R32G32B32_FLOAT'
+        or _float_rows_look_like_normals(position_path, 24, 6, 3)
+    ):
+        # Chen Qianyu Salt Line authors stride-24 VB0 without a `format` key;
+        # the bytes are still float3 position + float3 normal (verified unit
+        # normals and positions identical to the packed stride-16 LOD1 stream).
         rows = (
             read_structured(position_path, 24).copy().view('<f4').reshape(-1, 6)
         )
