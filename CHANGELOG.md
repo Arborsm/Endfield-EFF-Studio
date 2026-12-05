@@ -23,6 +23,25 @@
 - **形态烘焙兜底（`--bake-shapes`）**：对运行时确实无法注册通道的网格，把每个通道按用户当前 EFMI 权重烘焙进顶点并移除 `[Control*]`/`shape.*`/形态键；权重优先读 `d3dx_user.ini` 的 live persist 状态，缺失时才回退 `[Constants]`。插值通道保持原样。
 - **自动官方身体底板会与作者全身体重叠**：Mod 在每种服装状态都自带完整身体时（`__cvar1..3`），`add_body_base_part()` 补的官方身体底板只是重复绘制，且会用未烘焙身体盖住形变后的身体；新增 `--no-body-base` / profile `"body_base": false`。
 
+## [1.1.3] - 2026-12-05
+
+### 修复
+- **三模转换修复（阴影剪枝/组件丢失根因，`docs/issues-three-mods-root-cause.md`）**：剪除 `rt_width==rt_height`/D16 阴影 pass 分支，身体皮肤子网格不再在 Component 0/5 双渲染 z-fighting；解码 native VB0 stride 40 / VB2 stride 32 混合布局，裙摆组件不再按不支持丢弃；tracked 变量跨命名空间传播、常量代入间接 `drawindexedinstanced`、`ps-t112` 混合透明遮罩跟随；同目录不同 `$object_guid` 的 INI 与主组件入口发现隔离；`handling=skip` 空回调按 `ib_skip_only` 隐藏目标处理；persist 变量、浮点循环热键与派生开关别名不再被默认值折叠，绘制处仅剥纯 pass 守护条件（vs== 与 $var 条件保留）。
+
+- **非标准顶点流 stride 解码（大件服装整体丢失根因）**：部分 Mod（Chen Qianyu Salt Line 裙摆、个别武器）的 position 顶点流使用 24 字节（float3 位置 + float3 法线打包）或 44 字节（位置 + 法线 + 切线 + 附加尾字节）stride，解码器此前仅支持 16/40 字节布局，整个组件在重建阶段静默失败——Chen 单组件丢失 79,624 三角形。解码器现在对 stride 24 校验法线单位长度后按 packed position+normal 读取，stride 44 按 stride 40 布局扩展读取前 40 字节；新增 `tests/test_efmi_stride24.py` 回归测试。
+- **GUI 菜单驱动与手动编辑开关部件被误删（泳装/外衣丢失根因）**：作者把换装变量放在 GUI 菜单 CommandList 中以命名空间全名写入（如 `$\gujun\luoxischoolmizugi\swapkey3`），或仅声明 `global persist` 供用户手动编辑，两者都没有 `[Key*]` 热键绑定；导出端构建 switch 值域时只认热键变量，组件绘制条件里的局部变量提取为空，几何被当作「永久隐藏」整体丢弃（Rossi 泳装本体 7,151 三角形、Chromium 外衣 6,859 三角形）。导出端现在为命名空间 keyswap 注册去前缀局部名别名，并为「persist 声明 + 非运行时计算 + 被绘制条件引用」的变量按条件比较值合成布尔/整数 switch 值域，框架守护变量与机器生成的 `$draw_component_*` 管道变量除外。受影响部件恢复为正常 EFF 开关（默认状态与 `persist` 初始值一致）。
+- **全量语料验证衍生的正确性分类**：`native` index buffer 重画（`ResourceNativeOn`/`ResourceNativeHeadDetail*`）、无自定义几何的纯直绘、缺 vb0 的 CPU 蒙皮原生位置流组件不再被当作转换缺失——它们本来就没有可导出的自定义 mesh。
+
+- **布尔派生变量导致解析/转换崩溃（v1.1.2 回归）**：Si Ink Mist 等对象系统 Mod 使用 `$v101 = ($v086 == 1)` 形式的布尔派生赋值，v1.1.2 引入的 `['expr', ...]` 翻译层 alias 未被轻量开关识别路径（`simple_swapkey_condition`）理解，`int()` 直接崩溃——UI「解析失败」、EFMI→BEM 转换与 EFF 导出 fallback 均受影响。轻量路径现在把简单单变量比较（`($var == N)`）翻译回源变量状态；复合表达式与取反形式返回不可表示而非崩溃。修复后 Si 的 inspect 恢复 25 个开关、角色自动识别恢复为 `jsspsi`（此前崩溃连锁导致误显示为管理员）。
+
+### 新增
+
+- **Windows 自定义安装器（`apps/studio-installer`）**：独立 Tauri 2 + React 安装器，内嵌完整 Studio 载荷，注册卸载项与快捷方式；覆盖升级为事务式——替换前备份、失败回滚，`installed-payload-manifest.json` 让下次升级清理过期文件，卸载默认保留用户数据。数据根目录固定为 `%APPDATA%/Endfield-Studio/data`；`eff_mod_switcher.dll` 嵌入版本资源并按语义化版本比较提示升级。
+- **全量语料批量转换与视觉验证管线（`scripts/batch/corpus_inventory.py` / `corpus_batch_validate.py`）**：扫描、去重、转换、定量验证、viewer 截图一站式可断点续跑，262 个统一 EFMI 语料的全部产物落在 `work/full-corpus`；配套修复——native redraw 直通组件不再污染拓扑、运行时 `copy` 资源链回退到文件源、`$bones_count=0` 的 stride 40/32 蒙皮解码、武器-only 包在 viewer 保持武器可见、切线传递增加法线回退。
+
+- **转换前后数据级对比报告（`scripts/batch/corpus_before_after_diff.py`）**：按模组输出组件级源顶点/三角形 → 绑定 → EFF reimport 三段对照、材质与贴图流向审计；组件状态区分 `exported` / `duplicate_geometry_alias`（IB+Position 内容与已导出组件逐字节一致的 LOD/hash 复制入口，非丢失）/ `native_geometry_redraw` / `unmapped_missing`；贴图状态按最终材质 `texture_overrides` 口径区分 `exported_exact` / `consumed_transformed` / `unexported_component_reference`（组件缺失级联）/ `unused_branch_reference`（未启用分支或高级槽位），避免把 INI 里「提到过」误报为「丢失」。
+
+
 ## [1.1.2] - 2026-12-04
 
 ### 修复

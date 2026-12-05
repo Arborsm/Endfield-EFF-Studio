@@ -71,7 +71,7 @@ def run_bem_convert_cli(argv: list[str] | None = None) -> int:
         help='Force static BEM 1.0 (disable BEM 1.1 option_groups & 1.3 morphs)',
     )
     ap.add_argument('--dry-run', action='store_true', help='Only print planned output path')
-    ap.add_argument('--data-root', default=None, help='Writable data root')
+    ap.add_argument('--data-root', default=None, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
     if args.data_root:

@@ -1,0 +1,153 @@
+{
+  "app": {
+    "name": "Endfield Studio",
+    "installer": "安装器",
+    "version": "版本 {{version}}"
+  },
+  "window": {
+    "minimize": "最小化",
+    "close": "关闭"
+  },
+  "steps": {
+    "language": "语言",
+    "modules": "依赖",
+    "options": "目录",
+    "progress": "安装",
+    "finish": "完成",
+    "uninstall": "卸载",
+    "install": "安装"
+  },
+  "common": {
+    "back": "返回",
+    "next": "下一步",
+    "install": "开始安装",
+    "cancel": "取消",
+    "retry": "重试",
+    "browse": "浏览",
+    "finish": "完成",
+    "launch": "启动 Studio",
+    "close": "关闭",
+    "automatic": "自动",
+    "gameRequired": "需游戏目录",
+    "interactive": "交互安装",
+    "selected": "已选",
+    "notSelected": "未选"
+  },
+  "language": {
+    "title": "选择界面语言",
+    "kicker": "Setup Language",
+    "lede": "语言会写入 Studio 首次启动设置；之后仍可在应用内修改。",
+    "zh": "简体中文",
+    "en": "English",
+    "recommended": "默认",
+    "factsModules": "三个生态模块",
+    "factsData": "用户数据与程序分离",
+    "factsUpgrade": "覆盖升级保留数据"
+  },
+  "modules": {
+    "title": "安装后依赖模块",
+    "kicker": "Optional Components",
+    "lede": "主程序已安装；这里只安装缺失依赖，也可以稍后补装。",
+    "eff": {
+      "name": "EFF 工作流",
+      "summary": "官方 EFF 格式导出、材质/骨骼工具与游戏内运行时。"
+    },
+    "efmi": {
+      "name": "EFMI / XXMI 工作流",
+      "summary": "导入和转换 EFMI/XXMI Mod 所需的启动器生态。"
+    },
+    "bem": {
+      "name": "BEM 工作流",
+      "summary": "Better Endfield Next 的 BEM 资产转换与管理工具。"
+    },
+    "deps": {
+      "blender": "Blender 5.2 便携版",
+      "addon": "EFF_Blender 插件",
+      "animestudio": "AnimeStudio",
+      "sharedTools": "EFF 共享原生工具",
+      "runtime": "EFF Runtime",
+      "switcher": "EFF Mod Switcher",
+      "assetIndex": "终末地资产索引",
+      "xxmi": "XXMI Launcher",
+      "bemTools": "BEM-Tools",
+      "beRuntime": "Better Endfield Next"
+    },
+    "gameDir": "游戏目录",
+    "gameDirHelp": "留空时自动探测；EFF Runtime、切换器和资产索引需要它。",
+    "installGameRuntime": "游戏组件",
+    "noneWarning": "不选择依赖模块也可以完成安装；之后仍可在 Studio 依赖管理页补装。",
+    "interactiveNote": "Better Endfield Next 使用官方图形安装器，过程中可能需要你手动确认。",
+    "coreInstalled": "主程序已安装",
+    "skip": "跳过，稍后安装",
+    "installSelected": "安装所选依赖",
+    "installing": "正在安装依赖…",
+    "gameDirReady": "已填入游戏目录；安装前会按这个目录重新探测一次。",
+    "detecting": "正在探测",
+    "detectingHelp": "正在复用 Studio CLI 探测游戏目录和依赖状态…",
+    "reprobe": "重新探测",
+    "ready": "就绪",
+    "missing": "缺失",
+    "needsGame": "需目录",
+    "nothingMissing": "所选模块的依赖已经全部就绪，不会重复安装。",
+    "installMissing": "安装缺失依赖（{{count}}）"
+  },
+  "options": {
+    "title": "安装位置与启动项",
+    "kicker": "Install Target",
+    "installPath": "安装目录",
+    "installPathHelp": "程序会安装到所选目录下的 Endfield-Studio 子目录。",
+    "desktopShortcut": "创建桌面快捷方式",
+    "startMenu": "加入开始菜单",
+    "autoStart": "开机自动启动",
+    "disk": "磁盘空间",
+    "available": "可用 {{value}}",
+    "required": "预计需要 {{value}}",
+    "sufficient": "空间足够",
+    "insufficient": "空间不足",
+    "existing": "检测到现有安装 {{version}}",
+    "upgrade": "将覆盖程序文件并保留用户数据；失败时自动回滚。",
+    "invalid": "安装目录不可用",
+    "checking": "正在检查路径…",
+    "errors": {
+      "not_absolute": "请输入绝对路径。",
+      "filesystem_root": "不能把磁盘根目录作为安装目录。",
+      "path_not_directory": "目标已存在但不是目录。",
+      "directory_must_be_empty_or_endfield": "目标目录非空且不是 Endfield Studio 安装目录。",
+      "directory_not_writable": "安装目录不可写。",
+      "parent_not_writable": "父目录不可写。",
+      "inspect_directory_failed": "无法检查安装目录。"
+    }
+  },
+  "progress": {
+    "title": "正在安装主程序",
+    "kicker": "Assembly In Progress",
+    "wait": "正在写入程序文件、注册卸载入口与快捷方式。依赖模块会在主程序安装完成后再安装。",
+    "errorTitle": "安装失败",
+    "errorCopy": "程序文件已回滚。你可以修正问题后重试。",
+    "log": "当前步骤"
+  },
+  "finish": {
+    "title": "安装完成",
+    "kicker": "Ready For Launch",
+    "lede": "Endfield Studio 主程序已安装。用户数据保留在 %APPDATA%\\Endfield-Studio\\data，之后覆盖升级不会重写它。",
+    "actionsRun": "已执行 {{count}} 个依赖动作",
+    "noDependencyActions": "未执行依赖安装",
+    "warnings": "有 {{count}} 项依赖需要之后处理",
+    "warningsHelp": "这些项目不会阻止 Studio 启动；可在应用内依赖页重试。",
+    "launchNow": "完成时启动 Endfield Studio",
+    "readySkipped": "已就绪并跳过 {{count}} 项"
+  },
+  "uninstall": {
+    "title": "卸载 Endfield Studio",
+    "kicker": "Removal Protocol",
+    "lede": "卸载会移除程序文件、快捷方式和注册表入口。",
+    "path": "安装位置",
+    "deleteData": "同时删除用户数据（%APPDATA%\\Endfield-Studio）",
+    "deleteDataHelp": "包括设置、缓存、日志和已下载依赖；游戏目录与外部自定义依赖目录不会被删除。",
+    "confirm": "开始卸载",
+    "running": "正在卸载…",
+    "done": "卸载完成",
+    "error": "卸载失败",
+    "danger": "删除用户数据不可恢复。"
+  }
+}

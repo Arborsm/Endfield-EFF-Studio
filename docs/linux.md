@@ -37,8 +37,9 @@ You also need the Windows toolchain. Two options:
 
    The directory is expected to contain `blender/blender.exe`,
    `animestudio/AnimeStudio.GUI.exe`, `addon-scripts/addons/EFF_Blender/` and
-   `eff-resources/`. `EFMI2EFF_DEPS_DIR` (or `dependencies_dir` in
-   `work/gui-settings.json`) overrides `<data-root>/dependencies`.
+   `eff-resources/`. `EFMI2EFF_DEPS_DIR` is a non-persistent migration/reuse
+   override for `<data-root>/dependencies`; user-facing persistent customization
+   remains per dependency path rather than a whole dependencies directory.
 
 2. **Let the resolver download it** — `--yes` downloads the Windows portable
    Blender 5.2.5, the EFF_Blender add-on and AnimeStudio into
@@ -66,7 +67,6 @@ export WINEPREFIX="$HOME/Games/endfield"
 python -m studio.cli.convert \
   --mod /path/to/EFMI/Mod \
   --non-interactive --yes \
-  --data-root /path/to/studio-data \
   --audit
 ```
 
@@ -172,10 +172,13 @@ The script freezes the JSON-RPC backend (`studio_backend`) and the conversion
 CLI (`efmi2eff-cli`) with PyInstaller, builds the Tauri host with the frontend
 embedded, and assembles the resource tree (`studio/`, `locales/`, `config/`,
 `assets/`, `plugins/`, `addon-scripts/`, docs). The result is a self-contained
-portable directory (~300 MB including the seeded native-tools archive), the same distribution model as the Windows build;
-a distro package (`.deb`) would have to bundle the portable tree. Rebuilding
-into an existing directory keeps its user data (`dependencies/`, `inputs/`,
-`outputs/`, `work/`, caches) unless `--clean-data` is passed.
+portable program directory (~300 MB including the seeded native-tools archive);
+a distro package (`.deb`) would have to bundle the portable tree. Writable data
+for a fresh install lives in the per-user application-data root instead of the
+program directory (`%APPDATA%/Endfield-Studio/data` on Windows, XDG data on
+Linux). Rebuilding into an existing directory still preserves legacy user data
+(`dependencies/`, `inputs/`, `outputs/`, `work/`, caches) unless `--clean-data`
+is passed; those old directories are no longer adopted as whole data roots.
 
 The portable directory also ships `Endfield-Studio.sh`, a convenience
 launcher (from `packaging/linux-launcher.sh`, which also falls back to legacy

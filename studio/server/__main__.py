@@ -21,7 +21,7 @@ from pathlib import Path
 import sys
 import threading
 
-from studio.paths import DATA_ROOT_ENV, export_data_root_env
+from studio.paths import ALT_DATA_ROOT_ENV, DATA_ROOT_ENV, export_data_root_env
 from studio.server import rpc
 from studio.server.context import ServerContext
 from studio.server.methods import build_registry
@@ -111,6 +111,9 @@ def main(argv: list[str] | None = None) -> int:
     if '--bem-convert-worker' in argv:
         return _run_bem_convert_worker(list(argv))
     args = parse_args(argv)
+    data_root_explicit = bool(args.data_root) or bool(
+        (os.environ.get(ALT_DATA_ROOT_ENV) or os.environ.get(DATA_ROOT_ENV, '')).strip()
+    )
     if args.resource_root:
         resource_root = Path(args.resource_root).resolve()
     else:
@@ -136,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
 
     proto_stdout = _isolate_protocol_stdout()
     _prewarm_native_imports()
-    ctx = ServerContext(resource_root, data_root, proto_stdout)
+    ctx = ServerContext(resource_root, data_root, proto_stdout, data_root_explicit=data_root_explicit)
     ctx.roots.register('resource', resource_root)
     ctx.roots.register('data', data_root)
     for sub_id, rel in (

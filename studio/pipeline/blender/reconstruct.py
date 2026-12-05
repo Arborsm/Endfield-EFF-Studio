@@ -209,6 +209,66 @@ def resolve_draw_texture_overrides(
     return texture_meta
 
 
+def _resource_copy_assignments(parsed: Any) -> dict[str, str]:
+    cached = getattr(parsed, '_resource_copy_assignments', None)
+    if cached is not None:
+        return cached
+    copies: dict[str, str] = {}
+    sections = list(
+        getattr(parsed, 'all_sections', None)
+        or getattr(parsed, 'sections', ())
+        or ()
+    )
+    copy_re = re.compile(
+        r'^([^\s=;]+)\s*=\s*copy\s+([^\s,;]+)',
+        re.IGNORECASE,
+    )
+    for sec in sections:
+        for raw in getattr(sec, 'lines', ()) or ():
+            line = str(raw).partition(';')[0].strip()
+            match = copy_re.match(line)
+            if match:
+                copies[match.group(1).casefold()] = match.group(2)
+    try:
+        parsed._resource_copy_assignments = copies
+    except (AttributeError, TypeError):
+        pass
+    return copies
+
+
+def _file_backed_copy_source(parsed: Any, resource_name: str) -> str:
+    initial = str(resource_name or '')
+    resource = getattr(parsed, 'resources', {}).get(initial)
+    if resource is None or resource.normalized_filename:
+        return initial
+    copies = _resource_copy_assignments(parsed)
+    current = initial
+    seen = {current.casefold()}
+    while True:
+        source = copies.get(current.casefold())
+        if not source or source.casefold() in seen:
+            return current
+        seen.add(source.casefold())
+        source_resource = getattr(parsed, 'resources', {}).get(source)
+        if source_resource is not None and source_resource.normalized_filename:
+            return source
+        current = source
+
+
+def is_native_redraw_passthrough(draw: Any) -> bool:
+    """Whether a numeric draw merely replays the intercepted native draw.
+
+    These commands bind only a saved/native index buffer before issuing the
+    original numeric draw.  Their vertex streams remain the game's live native
+    VB bindings, not files shipped by the mod, so interpreting them with the
+    component's replacement streams corrupts topology.
+    """
+    resources = getattr(draw, 'resources', None) or {}
+    return bool(resources.get('ib')) and not any(
+        resources.get(key) for key in ('vb0', 'vb1', 'vb2')
+    )
+
+
 def effective_draw_resources(
     mod_root: Path,
     parsed: Any,
@@ -218,11 +278,7 @@ def effective_draw_resources(
     """Resolve ``(ib, vb0, vb1, vb2)`` for ``draw``, handling static/multi-LOD binds."""
     res_names = dict(getattr(comp, 'resources', {}) or {})
     res_names.update(getattr(draw, 'resources', {}) or {})
-    defaults = getattr(parsed, 'defaults', {}) or {}
-    if res_names.get('vb2') and (
-        res_names.get('vb2') == res_names.get('vb0')
-        or defaults.get('$bones_count') == 0
-    ):
+    if res_names.get('vb2') and res_names.get('vb2') == res_names.get('vb0'):
         res_names.pop('vb2', None)
 
     ib_name = res_names.get('ib', '')
@@ -268,12 +324,12 @@ def effective_draw_resources(
                 c_bytes = 2 if '16' in str(cand_ib.format or '') else 4
                 if cand_p.is_file() and (cand_p.stat().st_size // c_bytes) >= need_count:
                     res_names.update(grp)
-                    if res_names.get('vb2') and (
-                        res_names.get('vb2') == res_names.get('vb0')
-                        or defaults.get('$bones_count') == 0
-                    ):
+                    if res_names.get('vb2') and res_names.get('vb2') == res_names.get('vb0'):
                         res_names.pop('vb2', None)
                     break
+    for key in ('ib', 'vb0', 'vb1', 'vb2', 'vb3'):
+        if res_names.get(key):
+            res_names[key] = _file_backed_copy_source(parsed, res_names[key])
     return res_names
 
 
@@ -765,8 +821,25 @@ def build_mesh_object(
     )
     valid_tri = non_dup & np.isfinite(area2) & (area2 > 1e-12)
     dropped_tris = int(len(faces_np) - np.sum(valid_tri))
+    dropped_orphan_vertices = 0
     if dropped_tris > 0 and np.any(valid_tri):
         faces_np = faces_np[valid_tri]
+        used_vertices, inverse = np.unique(faces_np.reshape(-1), return_inverse=True)
+        dropped_orphan_vertices = int(len(positions) - len(used_vertices))
+        if dropped_orphan_vertices:
+            faces_np = inverse.reshape((-1, 3)).astype(np.uint32)
+            positions = positions[used_vertices]
+            uv = uv[used_vertices]
+            normals = normals[used_vertices]
+            compact['weights'] = compact['weights'][used_vertices]
+            compact['blend_indices'] = compact['blend_indices'][used_vertices]
+            src_ids = src_ids[used_vertices]
+            compact['src_ids'] = src_ids
+            if compact.get('extra_uvs'):
+                compact['extra_uvs'] = {
+                    channel: values[used_vertices]
+                    for channel, values in compact['extra_uvs'].items()
+                }
 
     condition_suffix = ''
     if draw.conditions:
@@ -781,6 +854,8 @@ def build_mesh_object(
     obj = bpy.data.objects.new(obj_name, mesh)
     if dropped_tris > 0:
         obj['degenerate_3d_tris_dropped'] = dropped_tris
+    if dropped_orphan_vertices:
+        obj['degenerate_orphan_vertices_dropped'] = dropped_orphan_vertices
 
     verts = positions.astype(np.float64).tolist()
     faces = faces_np.astype(np.uint32).tolist()
@@ -1075,6 +1150,7 @@ def write_scene_efmi_metadata(
     manifest_resources: dict[str, Any],
     failed_cids: set[int],
     shape_specs: dict[str, dict[str, Any]],
+    native_passthrough_cids: set[int] | None = None,
 ) -> None:
     """Persist scene-level EFMI semantic metadata for ``export/entry.py``."""
     float_swaps = extract_float_key_swaps(parsed)
@@ -1112,6 +1188,9 @@ def write_scene_efmi_metadata(
     )
     scene['efmi_failed_components_json'] = json.dumps(
         sorted(failed_cids), separators=(',', ':')
+    )
+    scene['efmi_native_passthrough_components_json'] = json.dumps(
+        sorted(native_passthrough_cids or ()), separators=(',', ':')
     )
     scene['efmi_toggle_aliases_json'] = json.dumps(
         getattr(parsed, 'toggle_aliases', {}) or {},

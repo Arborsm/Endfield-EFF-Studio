@@ -127,6 +127,7 @@ def _reconstruct_into_scene(
 
     created_objects: list[Any] = []
     failed_cids: set[int] = set()
+    native_passthrough_cids: set[int] = set()
     for cid, comp in sorted(parsed.components.items()):
         if not comp.draws:
             continue
@@ -171,6 +172,15 @@ def _reconstruct_into_scene(
         )
         draw_geom_cache: dict[Any, tuple[Any, int, int]] = {}
         for draw_index, draw in kept_draws:
+            if br.is_native_redraw_passthrough(draw):
+                native_passthrough_cids.add(cid)
+                print(
+                    'NATIVE_REDRAW_PASSTHROUGH',
+                    cid,
+                    draw.mesh_name,
+                    f'first={draw.first} count={draw.count}',
+                )
+                continue
             try:
                 buffers, resource_names = buffers_for_draw(draw)
                 buf_key = tuple(
@@ -271,6 +281,7 @@ def _reconstruct_into_scene(
         manifest['resources'],
         failed_cids,
         shape_specs,
+        native_passthrough_cids,
     )
 
     manifest['elapsed_seconds'] = round(time.time() - start, 3)

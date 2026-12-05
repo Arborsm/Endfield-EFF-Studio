@@ -429,17 +429,17 @@ async function captureOne(page, spec, opts) {
     );
 
     // 4. Animated Mid-Frame
-    const clipCatDeadline = Date.now() + 4000;
+    const clipCatDeadline = Date.now() + 15000;
     for (;;) {
       state = await page.evaluate(() => window.__studioViewer.getState());
       if (
-        (state.clips && state.clips.length > 0) ||
-        !state.matchedCharacter ||
+        (!state.loadingClips && state.clips && state.clips.length > 0) ||
+        (!state.loadingClips && !state.matchedCharacter) ||
         Date.now() > clipCatDeadline
       ) {
         break;
       }
-      await page.waitForTimeout(200);
+      await page.waitForTimeout(250);
     }
     const chosenClip = pickPreferredClip(state);
     let usedClipLabel = 'none';

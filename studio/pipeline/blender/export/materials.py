@@ -208,6 +208,23 @@ def transfer_author_channels(ef: Any, off: Any) -> dict[str, Any] | None:
 
     transferred: list[str] = []
     source_normals_cached = None
+    ef_source_normals = point_values_np(
+        ef.data, 'SourceNormal', 'FLOAT_VECTOR', n_ef
+    )
+
+    def usable_normal(values: Any) -> bool:
+        return bool(
+            np.isfinite(values).all()
+            and float(np.dot(values, values)) > 1e-12
+        )
+
+    def fallback_normal(index: int) -> Any:
+        for values in (ef_source_normals, ef_normals_fallback):
+            if values is not None and index < len(values):
+                candidate = np.asarray(values[index], dtype=np.float32)
+                if usable_normal(candidate):
+                    return candidate
+        return np.asarray((0.0, 0.0, 1.0), dtype=np.float32)
     for name, data_type in (
         ('Tangent', 'FLOAT_VECTOR'),
         ('TangentSign', 'FLOAT'),
@@ -227,6 +244,16 @@ def transfer_author_channels(ef: Any, off: Any) -> dict[str, Any] | None:
         else:
             out_arr = np.ones(n_ef, dtype=np.float32)
             out_arr[matched_mask] = source_values[matched_src]
+        if name == 'SourceNormal':
+            lengths = np.linalg.norm(out_arr, axis=1)
+            bad_rows = np.flatnonzero(
+                (~np.isfinite(lengths)) | (lengths <= 1e-6)
+            )
+            for index in bad_rows:
+                out_arr[index] = fallback_normal(int(index))
+            lengths = np.linalg.norm(out_arr, axis=1)
+            nonzero = lengths > 1e-6
+            out_arr[nonzero] = out_arr[nonzero] / lengths[nonzero][:, None]
         write_points_np(ef.data, name, data_type, out_arr)
         transferred.append(name)
 
@@ -240,6 +267,15 @@ def transfer_author_channels(ef: Any, off: Any) -> dict[str, Any] | None:
         else:
             norm_arr = np.zeros((n_ef, 3), dtype=np.float32)
         norm_arr[matched_mask] = source_normals_cached[matched_src]
+        lengths = np.linalg.norm(norm_arr, axis=1)
+        bad_normals = np.flatnonzero(
+            (~np.isfinite(lengths)) | (lengths <= 1e-6)
+        )
+        for index in bad_normals:
+            norm_arr[index] = fallback_normal(int(index))
+        lengths = np.linalg.norm(norm_arr, axis=1)
+        nonzero = lengths > 1e-6
+        norm_arr[nonzero] = norm_arr[nonzero] / lengths[nonzero][:, None]
         ef.data.normals_split_custom_set_from_vertices(norm_arr)
         ef.data.update()
         record_normal_baseline(ef.data)

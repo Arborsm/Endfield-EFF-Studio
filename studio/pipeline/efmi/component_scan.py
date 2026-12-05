@@ -82,10 +82,12 @@ def _callback_is_texture_only(section, section_map) -> bool:
     if cb_sec is None:
         return False
     saw_draw = False
+    saw_active = False
     for raw in cb_sec.lines:
         line = raw.partition(';')[0].strip().casefold()
         if not line:
             continue
+        saw_active = True
         if re.match(r'^(?:handling|ib|vb\d+)\s*=', line):
             return False
         dm = re.match(r'^drawindexed\w*\s*=\s*(\S+)', line)
@@ -112,14 +114,52 @@ def _callback_is_texture_only(section, section_map) -> bool:
         r'commandlist_draw_component\d+(?:_lod\d+)?', target.casefold()
     ) is not None
     if efmi_v1_component and not saw_draw:
-        # In the EFMIv1 component API only the callback draws.  A callback with
-        # no draw (all statements commented out, or only texture/skeleton runs
-        # such as Kay's "supplies the merged skeleton only" cloth_03/04) draws
-        # nothing, so the official component has to be skipped instead of kept.
-        return False
-    # The object-system API redraws the original through its own instance draw,
-    # so an empty or texture-only callback there still means vanilla geometry.
-    return True
+        # EFMIv1 per-component callbacks that neither bind geometry nor emit a
+        # pass-through draw rely on the entry point's own run chain.  When that
+        # chain skips the original (``handling = skip`` in the shared
+        # initialiser), the component renders nothing and the official mesh
+        # must be hidden rather than kept as texture-only passthrough.
+        return not _entry_suppresses_original(section, section_map)
+    if saw_active:
+        # The object-system API redraws the original through its own instance
+        # draw; texture-only or pass-through callbacks keep vanilla geometry.
+        return True
+    # An entirely empty callback draws nothing on its own.  Vanilla geometry
+    # only survives when the original draw still executes — i.e. no
+    # ``handling = skip`` anywhere in the entry point's run chain (e.g. the
+    # shared ``CommandList_Component_DrawInstances`` initialiser).  With the
+    # original suppressed the component renders nothing and must be hidden.
+    return not _entry_suppresses_original(section, section_map)
+
+
+def _entry_suppresses_original(section, section_map) -> bool:
+    """Return True when ``handling = skip`` suppresses the original draw.
+
+    The skip may live in the entry-point section itself or inside any
+    ``run =`` helper it invokes (object-system initialisers like
+    ``CommandList_Component_DrawInstances`` open with ``handling = skip``).
+    """
+    skip_re = re.compile(r'^handling\s*=\s*skip\b', re.IGNORECASE)
+    run_re = re.compile(r'^(?:pre\s+|post\s+)?run\s*=\s*(\S+)', re.IGNORECASE)
+    seen = {id(section)}
+    frontier = [section]
+    for _depth in range(4):
+        nxt = []
+        for sec in frontier:
+            for raw in sec.lines:
+                line = raw.partition(';')[0].strip()
+                if skip_re.match(line):
+                    return True
+                rm = run_re.match(line)
+                if rm:
+                    resolved = resolve_section_name(section_map, rm.group(1))
+                    if resolved is not None and id(resolved) not in seen:
+                        seen.add(id(resolved))
+                        nxt.append(resolved)
+        if not nxt:
+            break
+        frontier = nxt
+    return False
 
 
 

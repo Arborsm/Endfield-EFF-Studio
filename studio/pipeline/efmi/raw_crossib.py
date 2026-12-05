@@ -276,13 +276,17 @@ def parse_raw_crossib_components(
             return None
         m = raw_section_re.fullmatch(section.name)
         if m:
-            return m.group(1), int(m.group(2))
+            try:
+                count = int(section.kv.get('match_index_count', ''))
+            except ValueError:
+                count = int(m.group(2))
+            return section.kv.get('hash') or m.group(1), count
         m = raw_ib_re.fullmatch(section.name)
         if m:
             try:
-                return m.group(1), int(section.kv.get('match_index_count', ''))
+                return section.kv.get('hash') or m.group(1), int(section.kv.get('match_index_count', ''))
             except ValueError:
-                return m.group(1), None
+                return section.kv.get('hash') or m.group(1), None
         if (
             section.name.startswith('TextureOverride')
             and 'VertexLimitRaise' not in section.name

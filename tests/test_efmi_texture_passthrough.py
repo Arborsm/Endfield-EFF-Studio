@@ -36,7 +36,12 @@ class TexturePassthroughTests(unittest.TestCase):
             r';run = CommandList\EFMIv1\OverrideTextures',
             ';drawindexed = INDEX_COUNT, FIRST_INDEX, 0',
         ])
-        components, _ = discover_component_entrypoints([entry, callback])
+        initializer = IniSection('CommandList_Component_DrawInstances', lines=[
+            'handling = skip',
+        ])
+        components, _ = discover_component_entrypoints(
+            [entry, callback, initializer]
+        )
         self.assertFalse(components[3].texture_only_passthrough)
 
     def test_empty_object_system_callback_still_keeps_vanilla_geometry(self):
@@ -60,7 +65,12 @@ class TexturePassthroughTests(unittest.TestCase):
             r'run = CommandList\EFMIv1\OverrideTextures',
             '; This GPU component was removed from the blueprint. It binds or draws no mesh.',
         ])
-        components, _ = discover_component_entrypoints([entry, callback])
+        initializer = IniSection('CommandList_Component_DrawInstances', lines=[
+            'handling = skip',
+        ])
+        components, _ = discover_component_entrypoints(
+            [entry, callback, initializer]
+        )
         self.assertFalse(components[4].texture_only_passthrough)
 
     def test_efmiv1_pass_through_draw_keeps_the_original(self):

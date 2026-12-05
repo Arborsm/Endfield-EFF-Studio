@@ -37,8 +37,8 @@ _COLOR_CONDITION_NEGATED_RE = re.compile(
 )
 _REF_KW = r'(?:(?:ref|res|reference)\s+)?'
 _ATOM_EQ_RE = re.compile(r'^\(?\s*(\$[\\\w]+)\s*==\s*(-?\d+)\s*\)?$')
-_VAR_ASSIGN_RE = re.compile(r'^(?:local\s+)?\$(\w+)\s*=\s*(-?\d+)\s*$', re.IGNORECASE)
-_VAR_TOKEN_RE = re.compile(r'\$(\w+)')
+_VAR_ASSIGN_RE = re.compile(r'^(?:local\s+)?\$([\\\w]+)\s*=\s*(-?\d+)\s*$', re.IGNORECASE)
+_VAR_TOKEN_RE = re.compile(r'\$([\\\w]+)')
 _CUTOUT_SLOTS = frozenset({'ps-t61', 'ps-t116'})
 
 _POOL_COPY_RE = re.compile(
@@ -632,10 +632,119 @@ def is_non_lod0_branch(stack: list[str]) -> bool:
     return False
 
 
+_PASS_GUARD_COND_RE = re.compile(
+    r'rt_width|rt_height|o0\s*===|o0\s*!==|->format', re.IGNORECASE
+)
+
+
+def _strip_pass_guard_conditions(conds: list[str]) -> list[str]:
+    """Drop render-target/format pass guards (``rt_width``, ``o0``, ``*->Format``).
+
+    These are structural pass selectors already resolved by
+    ``_is_shadow_only_guard`` pruning; keeping them only splits one logical
+    draw into per-pass duplicates.  ``$var`` state conditions and shader
+    terms (``vs ==``/``ps ==``/``$pass``/``$vNN``) stay untouched — the
+    shader-variant collapser and non-colour-pass filter still need them.
+    """
+    return [c for c in conds if not _PASS_GUARD_COND_RE.search(str(c))]
+
+
+_MIXED_MASK_RE = re.compile(
+    r'^ps-t112\s*=\s*((?:ref|res|reference)\s+)?([^\s;]+)', re.IGNORECASE
+)
+_GREY_SCALE_RE = re.compile(
+    r'^\$[\\\w]*grey_opacity_scale\s*=\s*(-?[\d.]+)\s*$', re.IGNORECASE
+)
+
+
+def _mixed_mask_alpha(defaults) -> float | None:
+    """Resolve ``$grey_opacity_scale`` (possibly namespaced) from parsed defaults."""
+    for key, value in (defaults or {}).items():
+        leaf = str(key).rsplit('\\', 1)[-1].lstrip('$').casefold()
+        if leaf == 'grey_opacity_scale' and isinstance(value, (int, float)):
+            return float(value)
+    return None
+
+
+def _resolve_tracked_conditions(
+    conds: list[str],
+    variables: dict[str, int],
+    defaults: dict | None = None,
+    switch_vars_cf: set[str] | None = None,
+) -> tuple[list[str], bool]:
+    """Fold conditions over tracked constants and non-switch defaults.
+
+    Returns ``(kept_conditions, drop)`` where ``drop`` marks a branch that can
+    never execute (e.g. ``if $part_id == 2`` while ``$part_id`` is pinned to
+    ``3``, or ``!($enabled == 1)`` when ``$enabled`` is a non-switch constant
+    default ``1``).  A condition is only folded when every ``$var`` it names
+    is resolvable; user-controlled variables (key/panel/float switches and
+    ``persist`` constants, all supplied via ``switch_vars_cf``) are never
+    folded to defaults.
+    """
+    env: dict[str, int] = {}
+    for key, value in (defaults or {}).items():
+        if not isinstance(value, (int, float)):
+            continue
+        k = str(key)
+        cf = k.casefold()
+        if switch_vars_cf and (
+            cf in switch_vars_cf
+            or ('$' + k.lstrip('$')).casefold() in switch_vars_cf
+            or ('$' + k.rsplit('\\', 1)[-1].lstrip('$')).casefold() in switch_vars_cf
+        ):
+            continue
+        env[k if k.startswith('$') else '$' + k] = value
+        if '\\' in k:
+            env.setdefault('$' + k.rsplit('\\', 1)[-1], value)
+    for key, value in variables.items():
+        env['$' + str(key).lstrip('$')] = value
+        if '\\' in str(key):
+            env.setdefault('$' + str(key).rsplit('\\', 1)[-1], value)
+    if not env:
+        return list(conds), False
+    kept: list[str] = []
+    for cond in conds:
+        vars_in = re.findall(r'\$[\\\w]+', cond)
+        if not vars_in or not all(v in env for v in vars_in):
+            kept.append(cond)
+            continue
+        result = eval_condition_default(cond, env)
+        if result is False:
+            return kept, True
+        if result is True:
+            continue
+        kept.append(cond)
+    return kept, False
+
+
 def _is_shadow_only_guard(cond: str) -> bool:
-    """Return True when ``cond`` tests null render target ``o0 === null`` (shadow pass)."""
-    low = cond.lower()
-    return 'o0 === null' in low and '!' not in low.split('o0 === null')[0]
+    """Return True when ``cond`` marks a shadow/depth-only render pass.
+
+    Covers ``o0 === null`` (no colour target), ``rt_width == rt_height``
+    (square render targets are shadow maps in EFMI dumper passes) and
+    ``*->Format == DXGI_FORMAT_D16_UNORM`` (depth-buffer passes such as
+    white-shadow casts).  Each ``&&`` conjunct is checked individually and
+    negated forms (``!(od->Format == DXGI_FORMAT_D16_UNORM)``) are ignored —
+    they assert the colour pass, not the shadow pass.
+    """
+    for conjunct in _split_top_and(str(cond)):
+        c = _strip_parens(conjunct.strip())
+        negated = c.startswith('!')
+        if negated:
+            c = _strip_parens(c[1:].strip())
+        low = c.lower()
+        if 'o0 === null' in low:
+            if not negated:
+                return True
+            continue
+        if negated:
+            continue
+        if re.fullmatch(r'rt_width\s*==\s*rt_height', low):
+            return True
+        if re.fullmatch(r'[a-z0-9_.\[\]]+->format\s*==\s*dxgi_format_d16_unorm', low):
+            return True
+    return False
 
 
 class TextureHelperTracer:
@@ -873,14 +982,39 @@ class TextureHelperTracer:
                         )[kind] = res_name
 
 
-def _substitute_draw_vars(line: str, variables: dict[str, int]) -> str:
-    """Replace ``$name`` tokens inside a drawindexed line with tracked int assignments."""
-    return _VAR_TOKEN_RE.sub(
-        lambda m: str(variables[m.group(1)])
-        if m.group(1) in variables
-        else m.group(0),
-        line,
-    )
+def _substitute_draw_vars(
+    line: str,
+    variables: dict[str, int],
+    namespace: str | None = None,
+) -> str:
+    """Replace ``$name`` tokens inside a drawindexed line with tracked int assignments.
+
+    Cross-namespace assignments (``$\\NS\\var = N``) are stored under their
+    qualified key; an unqualified ``$var`` inside a section whose
+    ``namespace`` is ``NS`` resolves to it, and a unique leaf suffix match is
+    accepted as a last resort for helpers lacking a declared namespace.
+    """
+
+    def repl(m: re.Match) -> str:
+        tok = m.group(1)
+        if tok in variables:
+            return str(variables[tok])
+        if '\\' not in tok:
+            if namespace:
+                ns_key = '\\' + namespace + '\\' + tok
+                if ns_key in variables:
+                    return str(variables[ns_key])
+            suffix = '\\' + tok
+            matches = [k for k in variables if k.casefold().endswith(suffix.casefold())]
+            if len(matches) == 1:
+                return str(variables[matches[0]])
+            return m.group(0)
+        leaf = tok.rsplit('\\', 1)[-1]
+        if leaf in variables:
+            return str(variables[leaf])
+        return m.group(0)
+
+    return _VAR_TOKEN_RE.sub(repl, line)
 
 
 def _extract_ttl_alpha_expr(raw_rhs: str) -> str | None:
@@ -941,6 +1075,7 @@ def collect_component_draws(
     section_map=None,
     dynamic_variables=None,
     dds_dims=None,
+    protected_variables=None,
 ):
     """Collect DrawRange records across active component draw command lists."""
     external_invocations: list[
@@ -958,6 +1093,15 @@ def collect_component_draws(
                 )
     dynamic_cf = {str(v).casefold() for v in (dynamic_variables or ())}
     dynamic_set = set(dynamic_variables or ())
+    protected_cf = set(switch_domains_cf) | dynamic_cf
+    for _pv in (protected_variables or ()):
+        _s = str(_pv)
+        protected_cf.add(_s.casefold())
+        protected_cf.add(('$' + _s.lstrip('$')).casefold())
+        if '\\' in _s:
+            protected_cf.add(
+                ('$' + _s.rsplit('\\', 1)[-1].lstrip('$')).casefold()
+            )
 
     seen_section_keys: set[tuple[str, str]] = set()
     backup_from_ps_re = re.compile(
@@ -1034,6 +1178,8 @@ def collect_component_draws(
         pending_ttl_alpha: float | None = None
         pending_ttl_alpha_expr: str | None = None
         pending_ttl_mask_channel: int | None = None
+        pending_mask_res: str | None = None
+        pending_mask_alpha: float | None = None
         current_resources: dict[str, str] = {}
         current_texture_refs: dict[str, str] = {}
         current_ps_slots: dict[str, tuple[str, str]] = {}
@@ -1595,7 +1741,12 @@ def collect_component_draws(
             ):
                 comp.cpu_posed = True
                 pass_stack = tuple(condition_stack)
-                if pass_stack not in comp.pass_through_conditions:
+                if (
+                    pass_stack not in comp.pass_through_conditions
+                    and not any(
+                        _is_shadow_only_guard(c) for c in condition_stack
+                    )
+                ):
                     comp.pass_through_conditions.append(pass_stack)
 
             disp_assign = re.fullmatch(
@@ -1741,6 +1892,35 @@ def collect_component_draws(
                         if section_map is not None
                         else None
                     )
+                    if target_sec is not None:
+                        # Track mixed-transparency mask helpers
+                        # (``ps-t112 = ResourceMask`` bind / ``= ref`` restore)
+                        # such as CommandList\ZhuangFangyiMixed\Bind|Restore.
+                        for _rl in target_sec.lines:
+                            _mm = _MIXED_MASK_RE.match(
+                                _rl.partition(';')[0].strip()
+                            )
+                            if _mm:
+                                _rhs = _mm.group(2)
+                                _rd = resources.get(_rhs)
+                                if (
+                                    _mm.group(1)
+                                    or _rhs.casefold() == 'null'
+                                    or _rd is None
+                                    or not _rd.normalized_filename
+                                ):
+                                    pending_mask_res = None
+                                    pending_mask_alpha = None
+                                else:
+                                    pending_mask_res = _rhs
+                            _ma = _GREY_SCALE_RE.match(
+                                _rl.partition(';')[0].strip()
+                            )
+                            if _ma:
+                                try:
+                                    pending_mask_alpha = float(_ma.group(1))
+                                except ValueError:
+                                    pass
                     has_ext_draws = target_sec is not None and any(
                         draw_re.search(r.strip())
                         or 'drawindexed' in r.lower()
@@ -1797,6 +1977,10 @@ def collect_component_draws(
                             pending_color_bindings.setdefault(
                                 ConditionExpr(ck), {}
                             ).update(cv)
+                    if has_ext_draws and any(
+                        _is_shadow_only_guard(c) for c in condition_stack
+                    ):
+                        continue
                     if has_ext_draws:
                         for tf in tex_stack:
                             tf.had_draw = True
@@ -1817,9 +2001,19 @@ def collect_component_draws(
                         pending_ttl_alpha,
                         pending_ttl_alpha_expr,
                         pending_ttl_mask_channel,
+                        (
+                            pending_mask_res,
+                            pending_mask_alpha
+                            if pending_mask_alpha is not None
+                            else _mixed_mask_alpha(defaults),
+                        )
+                        if pending_mask_res
+                        else None,
                     ))
                     continue
-                dm = draw_re.search(_substitute_draw_vars(code, variables))
+                dm = draw_re.search(
+                    _substitute_draw_vars(code, variables, section.namespace)
+                )
                 if not dm:
                     continue
                 count = int(dm.group(1) or dm.group(3))
@@ -1829,10 +2023,20 @@ def collect_component_draws(
                 tf.had_draw = True
             if is_non_lod0_branch(condition_stack):
                 continue
+            if any(_is_shadow_only_guard(c) for c in condition_stack):
+                continue
             if count <= 3:
                 comp.degenerate_draw_count += 1
                 continue
-            conditions = list(condition_stack)
+            conditions, _dead_branch = _resolve_tracked_conditions(
+                list(condition_stack),
+                variables,
+                defaults,
+                protected_cf,
+            )
+            if _dead_branch:
+                continue
+            conditions = _strip_pass_guard_conditions(conditions)
             draw_resources = dict(current_resources)
             draw_textures = dict(current_texture_refs)
             draw_cutouts = list(active_cutouts)
@@ -1905,11 +2109,39 @@ def replay_external_draws(
     defaults=None,
     key_swaps=None,
     dynamic_variables=None,
+    protected_variables=None,
 ) -> None:
     """Replay external ``run = CommandList* / CustomShader*`` draw helpers."""
     external_draw_seen: set[tuple] = set()
     defaults_map = dict(defaults or {})
     dynamic_set = set(dynamic_variables or ())
+    dynamic_cf = {str(v).casefold() for v in dynamic_set}
+    replay_switch_cf: set[str] = set()
+    for _sw_name in (key_swaps or {}):
+        replay_switch_cf.add(str(_sw_name).casefold())
+        replay_switch_cf.add(
+            ('$' + str(_sw_name).lstrip('$')).casefold()
+        )
+        if '\\' in str(_sw_name):
+            replay_switch_cf.add(
+                ('$' + str(_sw_name).rsplit('\\', 1)[-1].lstrip('$')).casefold()
+            )
+    for _pv in (protected_variables or ()):
+        _s = str(_pv)
+        replay_switch_cf.add(_s.casefold())
+        replay_switch_cf.add(('$' + _s.lstrip('$')).casefold())
+        if '\\' in _s:
+            replay_switch_cf.add(
+                ('$' + _s.rsplit('\\', 1)[-1].lstrip('$')).casefold()
+            )
+    for _dv in dynamic_set:
+        _s = str(_dv)
+        replay_switch_cf.add(_s.casefold())
+        replay_switch_cf.add(('$' + _s.lstrip('$')).casefold())
+        if '\\' in _s:
+            replay_switch_cf.add(
+                ('$' + _s.rsplit('\\', 1)[-1].lstrip('$')).casefold()
+            )
     deduped_sections = list({id(s): s for s in section_map.values()}.values())
     resolve_pool_copy = make_pool_copy_resolver(deduped_sections, components)
 
@@ -1927,6 +2159,7 @@ def replay_external_draws(
         inherited_ttl: tuple[
             int | None, int | None, float | None, str | None, int | None
         ] = (None, None, None, None, None),
+        inherited_mask: tuple[str, float | None] | None = None,
     ) -> None:
         if depth >= 8:
             return
@@ -2122,7 +2355,13 @@ def replay_external_draws(
             nested_run = re.fullmatch(r'run\s*=\s*(\S+)', code, re.IGNORECASE)
             if nested_run and not ttl_run_re.match(code):
                 nested_name = nested_run.group(1)
-                if resolve_section_name(section_map, nested_name) is not None:
+                if (
+                    resolve_section_name(section_map, nested_name) is not None
+                    and not any(
+                        _is_shadow_only_guard(c)
+                        for c in prefix_conditions + local_conditions
+                    )
+                ):
                     append_external_draws(
                         nested_name,
                         prefix_conditions + local_conditions,
@@ -2141,6 +2380,7 @@ def replay_external_draws(
                             pending_ttl_alpha_expr,
                             pending_ttl_mask_channel,
                         ),
+                        inherited_mask,
                     )
                 continue
 
@@ -2179,7 +2419,11 @@ def replay_external_draws(
                 pending_ttl_mask_channel = None
                 is_ttl_draw = True
             else:
-                dm = draw_re.search(_substitute_draw_vars(code, local_variables))
+                dm = draw_re.search(
+                    _substitute_draw_vars(
+                        code, local_variables, getattr(target, 'namespace', None)
+                    )
+                )
                 if not dm:
                     continue
                 count = int(dm.group(1) or dm.group(3))
@@ -2191,6 +2435,14 @@ def replay_external_draws(
             conditions = prefix_conditions + local_conditions
             if is_non_lod0_branch(conditions):
                 continue
+            if any(_is_shadow_only_guard(c) for c in conditions):
+                continue
+            conditions, _dead_branch = _resolve_tracked_conditions(
+                conditions, local_variables, defaults_map, replay_switch_cf
+            )
+            if _dead_branch:
+                continue
+            conditions = _strip_pass_guard_conditions(conditions)
             if count <= 3:
                 target_comp.degenerate_draw_count += 1
                 continue
@@ -2236,6 +2488,16 @@ def replay_external_draws(
 
             draw_resources = dict(target_resources)
             draw_textures = dict(target_texture_refs)
+            if inherited_mask and not is_ttl_draw:
+                # Mixed-transparency helper bound ``ps-t112 = <mask>`` before
+                # submitting this draw (e.g. ``CommandList\ZhuangFangyiMixed\
+                # Bind/Draw/Restore``): at runtime the pixel shader writes
+                # ``alpha = mask.x * $grey_opacity_scale`` and discards only
+                # mask==0 texels, which maps onto the TTL alpha-bake path.
+                draw_textures.setdefault('Mask', inherited_mask[0])
+                is_ttl_draw = True
+                ttl_alpha = inherited_mask[1]
+                ttl_mask_channel = 0
             draw_cutouts = list(inherited_cutouts or ())
             draw_colors = {
                 ConditionExpr(k): dict(v)
@@ -2302,6 +2564,7 @@ def replay_external_draws(
             if len(rest) >= 8
             else (None, None, None, None, None)
         )
+        inherited_mask = rest[8] if len(rest) > 8 else None
         append_external_draws(
             section_name,
             conditions,
@@ -2314,6 +2577,7 @@ def replay_external_draws(
             inherited_cutouts,
             inherited_colors,
             inherited_ttl,
+            inherited_mask,
         )
 
 
@@ -2462,6 +2726,65 @@ def _remove_condition_term(condition: str, term: str) -> str:
         return '' if str(condition).strip() == wanted else str(condition).strip()
     kept = [part for part in parts if part.strip() != wanted]
     return ' && '.join(kept)
+
+
+_RUNTIME_IMPLEMENTATION_LEAF_VARS = frozenset({
+    'merged_skeleton_instance_id',
+    'draw_call_instance_id',
+    'instance_config_vs_cb_slot',
+    'double_sided',
+})
+
+
+def _is_runtime_implementation_atom(atom: str) -> bool:
+    """Whether one condition atom only selects a renderer implementation path."""
+    text = _strip_parens(str(atom or '').strip())
+    if text.startswith('!'):
+        text = _strip_parens(text[1:].strip())
+    if not text:
+        return False
+    if _classify_shader_term(text) is not None:
+        return True
+    low = text.casefold()
+    if 'vs-cb' in low or 'ps-cb' in low:
+        return True
+    variables = re.findall(r'\$[\\\w]+', text)
+    if not variables:
+        return False
+    for var in variables:
+        leaf = var.rsplit('\\', 1)[-1].lstrip('$').casefold()
+        if leaf in _RUNTIME_IMPLEMENTATION_LEAF_VARS:
+            continue
+        if leaf.startswith(('alpha_ready_', 'alpha_pending_')):
+            continue
+        return False
+    return True
+
+
+def _strip_runtime_implementation_conditions(conditions: list[str]) -> tuple[str, ...]:
+    """Remove renderer implementation guards while preserving user-facing state."""
+    stripped: list[str] = []
+    for condition in conditions or ():
+        parts = _split_top_and(str(condition).strip())
+        if len(parts) > 1:
+            kept = [
+                part.strip()
+                for part in parts
+                if part.strip() and not _is_runtime_implementation_atom(part)
+            ]
+            if kept:
+                text = ' && '.join(kept)
+            elif any(_is_runtime_implementation_atom(part) for part in parts):
+                continue
+            else:
+                text = str(condition).strip()
+        elif _is_runtime_implementation_atom(str(condition)):
+            continue
+        else:
+            text = str(condition).strip()
+        if text and text not in stripped:
+            stripped.append(text)
+    return tuple(stripped)
 
 
 def drop_shader_variant_draws(components: dict) -> int:
@@ -2641,4 +2964,48 @@ def drop_shader_variant_draws(components: dict) -> int:
                 draw for draw in component.draws if id(draw) not in drop_ids
             ]
             dropped += len(drop_ids)
+
+        implementation_groups: dict[tuple, list] = {}
+        for draw in component.draws:
+            resources_key = tuple(
+                sorted((getattr(draw, 'resources', None) or {}).items())
+            )
+            textures_key = tuple(
+                sorted((getattr(draw, 'texture_refs', None) or {}).items())
+            )
+            implementation_groups.setdefault(
+                (
+                    int(draw.first),
+                    int(draw.count),
+                    bool(draw.ttl),
+                    resources_key,
+                    textures_key,
+                ),
+                [],
+            ).append(draw)
+        runtime_drop_ids: set[int] = set()
+        for impl_draws in implementation_groups.values():
+            if len(impl_draws) < 2:
+                continue
+            by_stripped_conditions: dict[tuple[str, ...], list] = {}
+            for draw in impl_draws:
+                stripped_conditions = _strip_runtime_implementation_conditions(
+                    draw.conditions
+                )
+                by_stripped_conditions.setdefault(stripped_conditions, []).append(draw)
+            for stripped_conditions, equivalent_draws in by_stripped_conditions.items():
+                if len(equivalent_draws) < 2:
+                    continue
+                survivor = equivalent_draws[0]
+                survivor.conditions = list(stripped_conditions)
+                runtime_drop_ids.update(
+                    id(draw) for draw in equivalent_draws[1:]
+                )
+        if runtime_drop_ids:
+            component.draws = [
+                draw
+                for draw in component.draws
+                if id(draw) not in runtime_drop_ids
+            ]
+            dropped += len(runtime_drop_ids)
     return dropped

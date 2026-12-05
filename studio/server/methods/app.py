@@ -82,22 +82,12 @@ def register(registry: dict) -> None:
         return report
 
     def app_launcher_state(ctx: ServerContext, params):
-        """Expose how data_root was resolved so the first-run wizard can
-        offer migration when the user is falling back to a fresh default."""
-        import os
-        from studio.paths import DATA_ROOT_ENV, is_frozen, read_launcher_config, resolve_deps_dir
-        configured = read_launcher_config()
-        source = 'unknown'
-        if os.environ.get(DATA_ROOT_ENV):
+        """Expose the fixed data root and any legacy portable data for the UI."""
+        from studio.paths import is_frozen, resolve_deps_dir
+        if ctx.data_root_explicit:
             source = 'env'
-        elif isinstance(configured.get('dataRoot'), str) and configured.get('dataRoot'):
-            source = 'launcher-config'
         elif is_frozen():
-            exe_dir = ctx.resource_root
-            if (exe_dir / 'studio' / 'pipeline' / 'blender' / 'bone_slots.py').is_file() or                (exe_dir / 'tools' / 'build_bone_slot_map.py').is_file():
-                source = 'portable'
-            else:
-                source = 'default'
+            source = 'default'
         else:
             source = 'source-checkout'
         inherited = {
@@ -106,32 +96,33 @@ def register(registry: dict) -> None:
             'inputs': (ctx.data_root / 'inputs').is_dir(),
             'settings': (ctx.data_root / 'work' / 'gui-settings.json').is_file(),
         }
+        frozen = is_frozen()
+        suggested_data_root = ''
+        if frozen:
+            # Pre-APPDATA portable releases kept user data beside the executable.
+            # Detect that layout only so the UI can explain how to reuse large
+            # dependencies individually; the old root itself is never adopted.
+            exe_dir = Path(sys.executable).resolve().parent
+            markers = ('studio', 'pipeline', 'blender', 'bone_slots.py')
+            legacy_markers = ('tools', 'build_bone_slot_map.py')
+            portable_layout = any(
+                base.joinpath(*markers).is_file() or base.joinpath(*legacy_markers).is_file()
+                for base in (exe_dir, exe_dir / '_internal')
+            )
+            has_legacy_data = any(
+                (exe_dir / name).exists()
+                for name in ('dependencies', 'inputs', 'outputs', 'work', 'cache', 'reports')
+            )
+            if portable_layout and has_legacy_data and exe_dir.resolve() != ctx.data_root.resolve():
+                suggested_data_root = str(exe_dir)
         return {
             'dataRoot': str(ctx.data_root),
             'source': source,
-            'firstRunDone': bool(configured.get('firstRunDone')),
             'inherited': inherited,
-            'frozen': is_frozen(),
+            'frozen': frozen,
+            'suggestedDataRoot': suggested_data_root,
         }
 
-    def app_set_launcher_data_root(ctx: ServerContext, params):
-        """Persist a user-chosen data root into the fixed launcher config.
-
-        The running process cannot re-root itself; the frontend must tell
-        the user to restart. Writing fails loudly so the UI can surface it."""
-        if not isinstance(params, dict) or not params.get('dataRoot'):
-            from studio.server.rpc import invalid_params
-            raise invalid_params('app.setLauncherDataRoot requires "dataRoot"')
-        target = Path(str(params['dataRoot'])).expanduser().resolve()
-        target.mkdir(parents=True, exist_ok=True)
-        if not target.is_dir():
-            raise invalid_params(f'cannot create data root: {target}')
-        from studio.paths import read_launcher_config, write_launcher_config
-        config = read_launcher_config()
-        config['dataRoot'] = str(target)
-        config['firstRunDone'] = True
-        write_launcher_config(config)
-        return {'dataRoot': str(target), 'requiresRestart': True}
 
     def app_pick_directory(ctx: ServerContext, params):
         """Open a native folder picker without importing Qt."""
@@ -306,7 +297,6 @@ def register(registry: dict) -> None:
     registry['app.setLanguage'] = app_set_language
     registry['app.checkUpdates'] = app_check_updates
     registry['app.launcherState'] = app_launcher_state
-    registry['app.setLauncherDataRoot'] = app_set_launcher_data_root
     registry['app.pickDirectory'] = app_pick_directory
     registry['app.pickFile'] = app_pick_file
     registry['app.pickSaveFile'] = app_pick_save_file

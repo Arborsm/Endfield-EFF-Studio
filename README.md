@@ -14,9 +14,9 @@ Desktop mod workbench for *Arknights: Endfield* covering **EFF**, **EFMI (XXMI)*
 
 ## Quick Start
 
-1. Download the latest Windows portable `.zip` from **[GitHub Releases](https://github.com/Arborsm/Endfield-Studio/releases/latest)** and extract it anywhere (existing configs migrate automatically).
+1. Download the latest Windows custom installer `Endfield-Studio-Installer-v*-win64.exe` from **[GitHub Releases](https://github.com/Arborsm/Endfield-Studio/releases/latest)**. It supports a custom install folder, data-preserving in-place upgrades, and optional per-module dependency setup; the portable `.zip` remains available too.
 2. Run **`Endfield-Studio.exe`**.
-3. Open **Dependencies** to install or update your chosen mod loaders (`EFF` / `EFMI` / `BEM`), converter tools, and the in-game switcher in one click.
+3. Open **Dependencies** to install or update your chosen mod loaders (`EFF` / `EFMI` / `BEM`), converter tools, and the in-game switcher in one click. Installer behavior is documented in **[docs/installer.md](docs/installer.md)**.
 
 > **Linux (`x86_64` + Wine)**: the desktop app runs natively and bridges Windows-only tools through Wine. See **[docs/linux.md](docs/linux.md)**.
 

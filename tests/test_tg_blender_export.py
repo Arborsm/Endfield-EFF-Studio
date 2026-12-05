@@ -1202,6 +1202,123 @@ class StaticWeaponAndComponentIsolationTests(unittest.TestCase):
             self.assertEqual(len(kept), 1)
             self.assertEqual(extra_emissive, {0: {'Emissive': 'ResGlow'}})
 
+    def test_zero_global_bones_count_does_not_drop_independent_component_skinning(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'ib.buf').write_bytes(struct.pack('<3H', 0, 1, 2))
+            verts = [
+                (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
+                (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
+                (0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
+            ]
+            (root / 'vb0.buf').write_bytes(
+                b''.join(struct.pack('<10f', *v) for v in verts)
+            )
+            (root / 'vb1.buf').write_bytes(
+                b''.join(struct.pack('<2f', 0.25, 0.75) for _ in range(3))
+            )
+            (root / 'vb2.buf').write_bytes(
+                b''.join(
+                    struct.pack('<4H4B', 65535, 0, 0, 0, 2, 0, 0, 0)
+                    for _ in range(3)
+                )
+            )
+
+            parsed = SimpleNamespace(
+                defaults={'$bones_count': 0},
+                dynamic_variables=set(),
+                resources={
+                    'ResIB': ResourceDef(
+                        name='ResIB',
+                        filename='ib.buf',
+                        format='DXGI_FORMAT_R16_UINT',
+                        stride=6,
+                    ),
+                    'ResVB0': ResourceDef(
+                        name='ResVB0', filename='vb0.buf', stride=40
+                    ),
+                    'ResVB1': ResourceDef(
+                        name='ResVB1', filename='vb1.buf', stride=8
+                    ),
+                    'ResVB2': ResourceDef(
+                        name='ResVB2', filename='vb2.buf', stride=12
+                    ),
+                },
+                all_sections=[],
+            )
+            comp = SimpleNamespace(
+                component_id=3,
+                resources={
+                    'ib': 'ResIB',
+                    'vb0': 'ResVB0',
+                    'vb1': 'ResVB1',
+                    'vb2': 'ResVB2',
+                },
+                draws=[
+                    SimpleNamespace(
+                        first=0,
+                        count=3,
+                        mesh_name='Component3',
+                        conditions=[],
+                        resources={},
+                        texture_refs={},
+                    )
+                ],
+            )
+
+            eff_res = effective_draw_resources(root, parsed, comp, comp.draws[0])
+            self.assertEqual(eff_res.get('vb2'), 'ResVB2')
+            decoded = load_draw_buffers_safe(root, parsed, eff_res)
+            self.assertEqual(decoded['blend_mode'], 'u16norm4+u8index4')
+            self.assertEqual(decoded['weights'].shape, (3, 4))
+            self.assertTrue(np.all(decoded['weights'][:, 0] == 1.0))
+            self.assertTrue(np.all(decoded['blend_indices'][:, 0] == 2))
+
+    def test_runtime_copy_resource_falls_back_to_file_backed_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'ib.buf').write_bytes(struct.pack('<3H', 0, 1, 2))
+            parsed = SimpleNamespace(
+                defaults={},
+                resources={
+                    'ResIB': ResourceDef(
+                        name='ResIB',
+                        filename='ib.buf',
+                        format='DXGI_FORMAT_R16_UINT',
+                        stride=6,
+                    ),
+                    'ResRuntimeBlend': ResourceDef(
+                        name='ResRuntimeBlend', stride=16, type='RWBuffer'
+                    ),
+                    'ResSourceBlend': ResourceDef(
+                        name='ResSourceBlend', filename='blend.buf', stride=16
+                    ),
+                },
+                all_sections=[
+                    IniSection(
+                        name='CommandList_Draw_Component5',
+                        lines=['ResRuntimeBlend = copy ResSourceBlend'],
+                    )
+                ],
+            )
+            comp = SimpleNamespace(
+                component_id=5,
+                resources={'ib': 'ResIB', 'vb2': 'ResRuntimeBlend'},
+                draws=[
+                    SimpleNamespace(
+                        first=0,
+                        count=3,
+                        resources={},
+                    )
+                ],
+            )
+
+            eff_res = effective_draw_resources(root, parsed, comp, comp.draws[0])
+            self.assertEqual(eff_res['vb2'], 'ResSourceBlend')
+            self.assertEqual(eff_res['ib'], 'ResIB')
+
     def test_zero_armature_sanitize_and_hidden_target_deduplication(self) -> None:
         groups = [SimpleNamespace(name='vg_0')]
 

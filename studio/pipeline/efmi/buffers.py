@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+from typing import Any
 
 import numpy as np
 
@@ -10,6 +11,34 @@ from studio.pipeline.efmi.model import ParsedMod
 from studio.pipeline.efmi.model import ResourceDef
 from studio.pipeline.efmi.resources import read_structured
 from studio.pipeline.efmi.resources import resource_path
+
+
+def _float_rows_look_like_normals(
+    path: Path, stride: int, floats_per_row: int, normal_offset: int
+) -> bool:
+    """Heuristic check that rows decode as float3 position + float3 normal.
+
+    Some EFMI authors omit the ``format`` key on position resources, so the
+    stride alone cannot prove the layout. Real world normals are unit vectors,
+    which random or packed bytes almost never produce consistently.
+    """
+    try:
+        rows = (
+            read_structured(path, stride)
+            .copy()
+            .view('<f4')
+            .reshape(-1, floats_per_row)
+        )
+    except (OSError, ValueError):
+        return False
+    if not len(rows):
+        return False
+    normals = rows[:, normal_offset:normal_offset + 3]
+    if not np.isfinite(normals).all():
+        return False
+    magnitudes = np.sqrt((normals ** 2).sum(axis=1))
+    sample = magnitudes[: min(len(magnitudes), 256)]
+    return bool(np.abs(sample - 1.0).max() < 0.05)
 
 
 def decode_positions(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray]:
@@ -144,6 +173,18 @@ def sanitize_authored_tangents(
 def decode_blend(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray, str]:
     """Decode an EFMI skinning blend buffer (weights + bone indices)."""
     rows = read_structured(path, stride)
+    if stride == 32:
+        # Native ``BLENDWEIGHTS`` float32x4 + ``BLENDINDICES`` uint32x4 layout
+        # used by component LOD0 streams that keep full-width bone indices
+        # (verified against Chen Qianyu merged-skeleton Component6_VB2.buf:
+        # weights sum to 1, indices are merged-skeleton global slots < 2^16).
+        weights = rows[:, :16].copy().view('<f4').reshape(-1, 4)
+        indices = rows[:, 16:32].copy().view('<u4').reshape(-1, 4)
+        if not np.isfinite(weights).all() or np.any(weights < 0):
+            raise ValueError(f'{path}: invalid float32 skin weights')
+        if indices.size and int(indices.max()) > 0xFFFF:
+            raise ValueError(f'{path}: bone index outside uint16 range')
+        return weights, indices.astype(np.uint16), 'float32x4+u32index4'
     if stride == 24:
         weights = rows[:, :16].copy().view('<f4').reshape(-1, 4)
         indices = rows[:, 16:24].copy().view('<u2').reshape(-1, 4)
@@ -189,6 +230,98 @@ def decode_blend(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray, str]:
         weights[:, 0] = 1.0
         return weights, indices, 'u32index-rigid'
     raise ValueError(f'{path}: unsupported Blend stride {stride}')
+
+
+def _fit_config_vertex_count(path: Path) -> int:
+    try:
+        header = np.fromfile(path, dtype='<f4', count=1)
+    except OSError:
+        return 0
+    if not len(header) or not np.isfinite(header[0]):
+        return 0
+    count = int(header[0])
+    return count if 0 < count <= 4_000_000 else 0
+
+
+def _decode_fit_positions(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Decode rest positions/frames embedded in a BodyFit config buffer.
+
+    The compute shader treats each vertex record as eight float4 slots starting
+    at float4 index 11.  Slot zero is exactly the source VB0 frame: XYZ rest
+    position plus the packed normal/tangent frame word in W.
+    """
+    rows = np.fromfile(path, dtype='<f4').reshape((-1, 4))
+    count = _fit_config_vertex_count(path)
+    end = 11 + count * 8
+    if not count or len(rows) < end:
+        raise ValueError(f'{path}: truncated BodyFit config buffer')
+    records = rows[11:end].reshape((count, 8, 4))
+    frame = records[:, 0, :]
+    pos = frame[:, :3].copy()
+    encoded = frame[:, 3].copy().view('<u4')
+    normals = decode_normals_10_10_10_2(encoded)
+    tangents = decode_packed_tangents(encoded, normals)
+    return pos, normals, tangents
+
+
+def _find_fit_position_config(
+    root: Path,
+    parsed: ParsedMod,
+    resource_names: dict[str, str],
+    lookup: Any,
+    ib: np.ndarray,
+) -> Path | None:
+    vb0_name = str(resource_names.get('vb0', '') or '')
+    tail = vb0_name.rsplit('\\', 1)[-1].casefold()
+    if tail not in {'resourcefitcurrent', 'resourcefitprevious'}:
+        return None
+
+    expected_rows: set[int] = set()
+    for key in ('vb1', 'vb2'):
+        name = str(resource_names.get(key, '') or '')
+        rd = lookup(name) if name else None
+        if rd is None or not rd.filename or not rd.stride:
+            continue
+        try:
+            expected_rows.add(resource_path(root, rd).stat().st_size // rd.stride)
+        except OSError:
+            pass
+
+    candidates: list[tuple[int, Path]] = []
+    seen: set[str] = set()
+    for rd in parsed.resources.values():
+        filename = rd.normalized_filename or rd.filename
+        if not filename:
+            continue
+        basename = Path(filename).name.casefold()
+        resource_name = str(rd.name or '').casefold()
+        if not (
+            re.fullmatch(r'resourcefitconfigc\d+', resource_name)
+            or re.fullmatch(r'bodyfit.*\.buf', basename)
+        ):
+            continue
+        path = resource_path(root, rd)
+        key = str(path.resolve()).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        count = _fit_config_vertex_count(path)
+        if count:
+            candidates.append((count, path))
+
+    exact = [path for count, path in candidates if count in expected_rows]
+    if exact:
+        return exact[0]
+    if len(candidates) == 1:
+        return candidates[0][1]
+    if len(ib):
+        maximum = int(ib.max())
+        large_enough = sorted(
+            (count, path) for count, path in candidates if count > maximum
+        )
+        if large_enough:
+            return large_enough[0][1]
+    return None
 
 
 def load_mesh_buffers(
@@ -240,19 +373,46 @@ def load_mesh_buffers(
     ib_res = res('ib')
     ib = decode_indices(resource_path(root, ib_res), ib_res)
     vb0 = res('vb0')
-    position_path = resource_path(root, vb0)
-    if vb0.stride == 40:
+    fit_config = None
+    if not vb0.normalized_filename:
+        fit_config = _find_fit_position_config(
+            root, parsed, resource_names, lookup, ib
+        )
+    if fit_config is not None:
+        position_path = fit_config
+        pos, normals, tangents = _decode_fit_positions(fit_config)
+    else:
+        position_path = resource_path(root, vb0)
+    if fit_config is not None:
+        pass
+    elif vb0.stride == 40:
         rows = (
             read_structured(position_path, 40).copy().view('<f4').reshape(-1, 10)
         )
         pos = rows[:, :3].copy()
         normals = rows[:, 3:6].copy()
         tangents = rows[:, 6:].copy()
-    elif (
-        vb0.stride == 24
-        and (vb0.format or '').upper().removeprefix('DXGI_FORMAT_')
-        == 'R32G32B32_FLOAT'
+    elif vb0.stride == 44 and _float_rows_look_like_normals(
+        position_path, 44, 11, 3
     ):
+        # Verified against `chengqianyu` CorpusMods sample: stride-44 position
+        # streams are the stride-40 float3 position + float3 normal + float4
+        # tangent layout with four trailing per-vertex bytes (an auxiliary
+        # scalar the conversion pipeline does not consume).
+        rows = (
+            read_structured(position_path, 44).copy().view('<f4').reshape(-1, 11)
+        )
+        pos = rows[:, :3].copy()
+        normals = rows[:, 3:6].copy()
+        tangents = rows[:, 6:10].copy()
+    elif vb0.stride == 24 and (
+        (vb0.format or '').upper().removeprefix('DXGI_FORMAT_')
+        == 'R32G32B32_FLOAT'
+        or _float_rows_look_like_normals(position_path, 24, 6, 3)
+    ):
+        # Chen Qianyu Salt Line authors stride-24 VB0 without a `format` key;
+        # the bytes are still float3 position + float3 normal (verified unit
+        # normals and positions identical to the packed stride-16 LOD1 stream).
         rows = (
             read_structured(position_path, 24).copy().view('<f4').reshape(-1, 6)
         )
@@ -276,7 +436,7 @@ def load_mesh_buffers(
         or vb2_res.normalized_filename == vb0.normalized_filename
         or (
             bones_count == 0
-            and (vb2_res.stride or 0) not in (4, 8, 12, 16, 24)
+            and (vb2_res.stride or 0) not in (4, 8, 12, 16, 24, 32)
         )
     )
     if is_static_mesh:

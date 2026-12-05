@@ -217,10 +217,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=['system', 'zh-CN', 'en-US'],
         help='override UI/progress language for this run',
     )
-    ap.add_argument(
-        '--data-root',
-        help='writable data root for dependencies/inputs/outputs/work',
-    )
+    ap.add_argument('--data-root', help=argparse.SUPPRESS)
     ap.add_argument('--mod', required=True, help='EFMI/XXMI mod directory')
     ap.add_argument(
         '--eff',

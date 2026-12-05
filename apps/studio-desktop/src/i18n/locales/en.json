@@ -90,12 +90,8 @@
     "resourceRoot": "Resource root",
     "checkUpdates": "Check now",
     "checkingUpdates": "checking…",
-    "migrationAdopt": "Adopt",
-    "migrationDoneBody": "Restart the application to use {{path}}",
-    "migrationDoneTitle": "Data root saved",
-    "migrationPlaceholder": "Path to the old portable folder",
-    "migrationTitle": "Fresh data location in use",
-    "migrationBody": "No existing data was found. If you used an older portable release, enter its directory to inherit dependencies, settings and outputs.",
+    "migrationTitle": "Legacy portable data detected",
+    "migrationBody": "Studio now uses the fixed per-user data directory {{path}}. An older portable data directory was found at {{legacyPath}}; it cannot be adopted as a whole. To reuse large tools, open the Dependencies page and set individual dependency paths instead. Those choices are stored in the current data directory.",
     "noUpdateData": "no update data yet",
     "updates": "Updates",
     "updatesAvailable": "{{count}} update(s) available",
@@ -177,7 +173,7 @@
       "checkUpdate": "Check updates",
       "downloadLaunchSetup": "Download & Run Setup"
     },
-    "depsDir": "Dependencies directory",
+
     "xxmiLauncherCard": "XXMI Launcher (EFMI)",
     "beRuntimeCard": "Better Endfield Next (BEM Runtime)",
     "allUpToDate": "All components up to date",

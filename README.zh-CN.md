@@ -14,9 +14,9 @@
 
 ## 快速开始
 
-1. 前往 **[GitHub Releases](https://github.com/Arborsm/Endfield-Studio/releases/latest)** 下载最新的 Windows 便携版 `.zip` 并解压到任意目录（旧版配置自动迁移）。
+1. 前往 **[GitHub Releases](https://github.com/Arborsm/Endfield-Studio/releases/latest)** 下载最新的 Windows **自定义安装器** `Endfield-Studio-Installer-v*-win64.exe`；安装器支持自选目录、覆盖升级保留数据，并可在安装引导中按模块预装依赖。也可以继续下载便携版 `.zip`。
 2. 双击启动 **`Endfield-Studio.exe`**。
-3. 打开「**依赖管理**」页，按需一键安装或更新对应生态加载器（`EFF` / `EFMI` / `BEM`）、转换工具链与游戏内切换器。
+3. 打开「**依赖管理**」页，按需一键安装或更新对应生态加载器（`EFF` / `EFMI` / `BEM`）、转换工具链与游戏内切换器。安装器行为详见 **[docs/installer.md](docs/installer.md)**。
 
 > **Linux（`x86_64` + Wine）**：桌面端与后端原生运行，Windows 侧工具通过 Wine 自动桥接。详见 **[docs/linux.md](docs/linux.md)**。
 

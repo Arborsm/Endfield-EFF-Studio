@@ -9,9 +9,11 @@ Three kinds of roots exist (see docs/studio-tauri-rewrite-plan.md section 6):
 - game plugin directories: resolved from user settings/game detection and
   never derived here.
 
-In a source checkout both roots are the repository root. In frozen portable
-layouts they are both the directory containing the executable. Only an
-installed layout (or an explicit override) separates them.
+In a source checkout both roots are the repository root. Frozen builds keep
+resources next to the executable, but writable data is fixed to the per-user
+application-data directory (``%APPDATA%`` on Windows). Environment/CLI
+overrides remain internal development and child-process propagation hooks;
+they are not a user-facing data-root migration mechanism.
 
 Cross-process propagation: every entry point that spawns children (CLI, GUI,
 backend) must export ``EFMI2EFF_DATA_ROOT`` before spawning, because Python
@@ -19,7 +21,6 @@ interpreters embedded in Blender cannot re-derive the frozen layout.
 """
 from __future__ import annotations
 
-import json
 import os
 import sys
 from pathlib import Path
@@ -29,9 +30,8 @@ from studio import platform_compat as _host
 DATA_ROOT_ENV = 'EFMI2EFF_DATA_ROOT'
 ALT_DATA_ROOT_ENV = 'ENDFIELD_STUDIO_DATA_ROOT'
 
-_LAUNCHER_CONFIG_DIR = 'Endfield-Studio'
-_LEGACY_LAUNCHER_CONFIG_DIR = 'Endfield-EFF-Studio'
-_LAUNCHER_CONFIG_NAME = 'install.json'
+_APP_DATA_DIR = 'Endfield-Studio'
+_LEGACY_APP_DATA_DIR = 'Endfield-EFF-Studio'
 
 
 def _source_root() -> Path:
@@ -66,17 +66,6 @@ def app_root() -> Path:
     return resource_root()
 
 
-def _launcher_config_path() -> Path | None:
-    # APPDATA on Windows, XDG_CONFIG_HOME (~/.config) elsewhere.
-    return _host.launcher_config_path(_LAUNCHER_CONFIG_DIR, _LAUNCHER_CONFIG_NAME)
-
-
-def _legacy_launcher_config_path() -> Path | None:
-    roaming = os.environ.get('APPDATA')
-    if not roaming:
-        return None
-    return Path(roaming) / _LEGACY_LAUNCHER_CONFIG_DIR / _LAUNCHER_CONFIG_NAME
-
 
 DEPS_DIR_ENV = 'EFMI2EFF_DEPS_DIR'
 ALT_DEPS_DIR_ENV = 'ENDFIELD_STUDIO_DEPS_DIR'
@@ -85,51 +74,29 @@ ALT_DEPS_DIR_ENV = 'ENDFIELD_STUDIO_DEPS_DIR'
 def resolve_deps_dir(fallback_root: Path | None = None) -> Path:
     """Effective dependencies directory (blender/animestudio/addon/index caches).
 
-    Resolution order: ``ENDFIELD_STUDIO_DEPS_DIR`` / ``EFMI2EFF_DEPS_DIR`` env var,
-    then the ``dependencies_dir`` key in gui-settings.json (users who already have
-    the multi-GB toolchain elsewhere can point Studio at it), finally
-    ``<fallback_root or data_root>/dependencies``.
+    Resolution order: ``ENDFIELD_STUDIO_DEPS_DIR`` / ``EFMI2EFF_DEPS_DIR``
+    non-persistent environment override, then ``<fallback_root or data_root>/dependencies``.
+    Per-component paths are configured separately in the persistent settings;
+    there is no persisted whole-dependencies-directory override.
     """
     raw = os.environ.get(ALT_DEPS_DIR_ENV) or os.environ.get(DEPS_DIR_ENV)
     if raw and raw.strip():
         return Path(raw.strip()).expanduser().resolve()
-    try:
-        settings_file = data_root() / 'work' / 'gui-settings.json'
-        if settings_file.is_file():
-            data = json.loads(settings_file.read_text(encoding='utf-8-sig'))
-            custom = str(data.get('dependencies_dir') or '').strip()
-            if custom:
-                return Path(custom).expanduser().resolve()
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass
     base = Path(fallback_root).resolve() if fallback_root else data_root()
     return (base / 'dependencies').resolve()
 
 
-def read_launcher_config() -> dict:
-    """Read the small fixed launcher config, falling back to the legacy config dir."""
-    for path in (_launcher_config_path(), _legacy_launcher_config_path()):
-        if path is None or not path.is_file():
-            continue
-        try:
-            data = json.loads(path.read_text(encoding='utf-8-sig'))
-            if isinstance(data, dict):
-                return data
-        except (OSError, ValueError, TypeError):
-            continue
-    return {}
 
-
-def write_launcher_config(config: dict) -> Path:
-    """Persist the launcher config atomically next to its final location."""
-    path = _launcher_config_path()
-    if path is None:
-        raise RuntimeError('no launcher config location is available')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding='utf-8')
-    tmp.replace(path)
-    return path
+def _default_data_base() -> Path:
+    """Per-user application-data base used by fresh frozen installations."""
+    roaming = (os.environ.get('APPDATA') or '').strip()
+    if roaming:
+        return Path(roaming)
+    if _host.NATIVE_WINDOWS:
+        return Path.home() / 'AppData' / 'Roaming'
+    # There is no roaming-profile concept on Linux; XDG data is the closest
+    # user-owned application-data location.
+    return _host.local_app_data_dir()
 
 
 def data_root() -> Path:
@@ -138,38 +105,25 @@ def data_root() -> Path:
     Resolution order:
 
     1. ``EFMI2EFF_DATA_ROOT`` environment variable (also set by ``--data-root``).
+       This is retained for development, tests and child-process propagation.
     2. Source checkout: the repository root (identical to resource root).
-    3. Installed layout: ``dataRoot`` from the launcher config (the installer
-       writes it, so it must win over the portable heuristic below — an NSIS
-       install under Program Files has resources next to the exe but no
-       write permission there).
-    4. Frozen portable layout: program resources live next to the exe, so the
-       exe directory is the data root as before.
-    5. Fallback: ``%LOCALAPPDATA%/Endfield-Studio/data`` (auto-inheriting
-       ``%LOCALAPPDATA%/Endfield-EFF-Studio/data`` if it exists while the new
-       location does not).
+    3. Frozen layouts: ``%APPDATA%/Endfield-Studio/data`` on Windows (XDG data
+       elsewhere). Program resources may still live next to the exe, but
+       writable user data no longer does.
+    4. If the fresh location does not exist yet, inherit the legacy roaming
+       ``Endfield-EFF-Studio`` data directory. Data physically inside a
+       portable program directory or in a historical launcher config is
+       intentionally not adopted as a custom data root.
     """
     override = (os.environ.get(ALT_DATA_ROOT_ENV) or os.environ.get(DATA_ROOT_ENV, '')).strip()
     if override:
         return Path(override).expanduser().resolve()
     if not is_frozen():
         return _source_root()
-    exe_dir = Path(sys.executable).resolve().parent
-    configured = read_launcher_config().get('dataRoot')
-    if isinstance(configured, str) and configured.strip():
-        return Path(configured).expanduser().resolve()
-    # Portable: program resources physically sit next to the executable
-    # (data historically did too). Detect the marker files directly instead
-    # of comparing against resource_root(), whose own last-resort fallback
-    # would make every layout look portable.
-    markers = ('studio', 'pipeline', 'blender', 'bone_slots.py')
-    legacy_markers = ('tools', 'build_bone_slot_map.py')
-    for candidate in (exe_dir, exe_dir / '_internal'):
-        if candidate.joinpath(*markers).is_file() or candidate.joinpath(*legacy_markers).is_file():
-            return exe_dir
-    base = _host.local_app_data_dir()
-    preferred = (base / _LAUNCHER_CONFIG_DIR / 'data').resolve()
-    legacy = (base / _LEGACY_LAUNCHER_CONFIG_DIR / 'data').resolve()
+
+    roaming_base = _default_data_base()
+    preferred = (roaming_base / _APP_DATA_DIR / 'data').resolve()
+    legacy = (roaming_base / _LEGACY_APP_DATA_DIR / 'data').resolve()
     if not preferred.exists() and legacy.exists():
         return legacy
     return preferred

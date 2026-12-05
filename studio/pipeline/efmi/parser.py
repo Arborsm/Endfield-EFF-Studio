@@ -71,11 +71,41 @@ _BUILTIN_NAMESPACES = frozenset({
     'katfxmatcap',
 })
 
+_OBJECT_GUID_RE = re.compile(
+    r'^\s*global\s+(?:persist\s+)?\$object_guid\s*=\s*(-?\d+)', re.IGNORECASE
+)
+_OBJECT_ENTRY_RE = re.compile(
+    r'^(?:TextureOverride_(?:EntryPoint_)?Component\d+|'
+    r'TextureOverrideEntry\d+|CommandList_Draw_)',
+    re.IGNORECASE,
+)
+
+
+def _ini_object_guid(sections: list[IniSection]) -> int | None:
+    """Extract ``global $object_guid = N`` from a parsed INI's ``[Constants]``."""
+    for sec in sections:
+        if sec.name.casefold() != 'constants':
+            continue
+        for raw in sec.lines:
+            m = _OBJECT_GUID_RE.match(raw.partition(';')[0].strip())
+            if m:
+                return int(m.group(1))
+    return None
+
 
 def _collect_secondary_ini_sections(
-    root: Path, ini_path: Path
+    root: Path, ini_path: Path, primary_guid: int | None = None
 ) -> list[IniSection]:
-    """Collect sections from every other active ``*.ini`` in ``root``."""
+    """Collect sections from every other active ``*.ini`` in ``root``.
+
+    Sibling INIs that register a *different* ``$object_guid`` belong to an
+    independent EFMI object (e.g. an alternate character variant shipped in
+    the same package).  Their component entry points, draw lists and
+    ``Resource_Component*`` buffers must never mix into the primary object's
+    component table, so such files are excluded entirely when they declare
+    their own component sections.  Helper INIs without ``$object_guid`` (or
+    without component sections) are unaffected.
+    """
     extra: list[IniSection] = []
     ini_path = ini_path.resolve()
     for path in sorted(root.rglob('*.ini')):
@@ -91,6 +121,19 @@ def _collect_secondary_ini_sections(
         try:
             _pk, secs = parse_ini(path)
         except (OSError, UnicodeError, ValueError):
+            continue
+        sec_guid = _ini_object_guid(secs)
+        if (
+            primary_guid is not None
+            and sec_guid is not None
+            and sec_guid != primary_guid
+            and any(_OBJECT_ENTRY_RE.match(sec.name) for sec in secs)
+        ):
+            print(
+                'ISOLATED_OBJECT_INI',
+                path.name,
+                f'$object_guid={sec_guid} != {primary_guid}',
+            )
             continue
         try:
             rel_dir = path.parent.relative_to(root)
@@ -446,7 +489,9 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         ini_path = _choose_primary_ini(root, candidates)
 
     pre_kv, sections = parse_ini(ini_path)
-    secondary_sections = _collect_secondary_ini_sections(root, ini_path)
+    secondary_sections = _collect_secondary_ini_sections(
+        root, ini_path, _ini_object_guid(sections)
+    )
     # Secondary first so the primary ini wins same-name collisions.
     all_sections = secondary_sections + sections
     ext_ns_sections = _collect_external_namespace_sections(
@@ -694,6 +739,11 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         section_map=section_map,
         dynamic_variables=dynamic_variables,
         dds_dims=_dds_dims,
+        protected_variables=(
+            set(float_key_swaps)
+            | set(persist_variables)
+            | set(toggle_aliases)
+        ),
     )
 
     replay_external_draws(
@@ -714,6 +764,11 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
         defaults=defaults,
         key_swaps=all_known_switches,
         dynamic_variables=dynamic_variables,
+        protected_variables=(
+            set(float_key_swaps)
+            | set(persist_variables)
+            | set(toggle_aliases)
+        ),
     )
 
     parse_raw_crossib_components(

@@ -151,13 +151,6 @@ class DownloadMixin:
         request = urllib.request.Request(url, headers={'User-Agent': 'efmi-to-eff-converter/1.0'})
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.loads(response.read().decode('utf-8'))
-    @staticmethod
-    def _file_sha256(path: Path) -> str:
-        h = hashlib.sha256()
-        with Path(path).open('rb') as fh:
-            for chunk in iter(lambda: fh.read(256 * 1024), b''):
-                h.update(chunk)
-        return h.hexdigest()
     def fetch_latest_github_asset(self, repo: str, suffix: str, prefix: str = '') -> tuple[str, str, str]:
         """Return (tag_name, asset_name, download_url) for latest GitHub release asset matching prefix/suffix."""
         api_url = f'https://api.github.com/repos/{repo}/releases/latest'

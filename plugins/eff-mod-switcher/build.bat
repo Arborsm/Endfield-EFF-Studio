@@ -34,9 +34,14 @@ if errorlevel 1 (
 
 if not exist "%~dp0bin" mkdir "%~dp0bin"
 
+echo Generating eff_mod_switcher version resource ...
+python "%~dp0generate_version.py"
+if errorlevel 1 exit /b 1
+rc /nologo /i"%~dp0bin" /fo"%~dp0bin\version.res" "%~dp0bin\version.rc"
+if errorlevel 1 exit /b 1
 
 echo Building eff_mod_switcher.dll ...
-cl /nologo /std:c++17 /O2 /MT /utf-8 /EHsc /LD ^
+cl /nologo /std:c++17 /O2 /MT /utf-8 /EHsc /LD /I"%~dp0bin" ^
    "%~dp0src\eff_mod_switcher.cpp" ^
    "%~dp0src\eff_control_api.cpp" ^
    "%~dp0src\eff_hotkey_bridge.cpp" ^
@@ -50,6 +55,7 @@ cl /nologo /std:c++17 /O2 /MT /utf-8 /EHsc /LD ^
    "%~dp0src\switcher_ui_window.cpp" ^
    /Fe:"%~dp0bin\eff_mod_switcher.dll" ^
    /Fo:"%~dp0bin\\" ^
+   "%~dp0bin\version.res" ^
    user32.lib gdi32.lib gdiplus.lib ole32.lib bcrypt.lib
 if errorlevel 1 exit /b 1
 

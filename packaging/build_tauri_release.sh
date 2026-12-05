@@ -25,10 +25,11 @@
 # EFMI2EFF_NATIVE_TOOLS_ARCHIVE/_SHA256 so the first dependency install works
 # offline.
 #
-# Rebuilding into an existing portable directory keeps its user data
+# Rebuilding into an existing portable directory keeps legacy user data
 # (dependencies/, inputs/, outputs/, work/, cache/, reports/) unless
-# --clean-data is given: the portable layout uses the output directory as the
-# data root, so wiping it would discard the downloaded toolchain.
+# --clean-data is given. Fresh installs use the fixed per-user application-data
+# root instead; old directories are preserved only so individual dependencies
+# can be reused or copied manually.
 #
 # The in-game overlay DLL (plugins/eff-mod-switcher/bin/eff_mod_switcher.dll)
 # is a Windows binary loaded by the game process; it is shipped as-is and must
@@ -209,8 +210,8 @@ main() {
 
   echo "=== Assembling portable layout at ${output} ==="
   mkdir -p "${output}"
-  # The portable layout keeps its data root inside the output directory; only
-  # the program files below are owned by this script.
+  # Older portable layouts may keep user data inside the output directory;
+  # only the program files below are owned by this script.
   local dir
   if [[ "${clean_data}" -eq 1 ]]; then
     for dir in "${DATA_DIRS[@]}"; do

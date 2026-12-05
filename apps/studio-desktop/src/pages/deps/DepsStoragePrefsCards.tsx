@@ -280,6 +280,7 @@ export function CacheStorageCard({
           </Button>
         </div>
       </div>
+
       {cacheSummary ? (
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           {cacheSummary.buckets
