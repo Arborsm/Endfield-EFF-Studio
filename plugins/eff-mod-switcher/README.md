@@ -9,7 +9,8 @@
 ## 核心功能
 
 1. **3 列视觉卡片网格 & 预览放大**：
-   - 左侧展示带官方角色头像的角色列表（自动读取 `plugin\eff_mod_switcher_icons\<char>.png`）及各角色已收录 Mod 数量；
+   - 角色分组优先读取 Studio 导出清单 `.eff-studio-export.json` 的 `character`/`source_package`；大招等复用本体资产名的目标不会被错误并入本体；
+- 左侧展示带官方角色头像的角色列表（自动读取 `plugin\eff_mod_switcher_icons\<char>.png`）及各角色已收录 Mod 数量；
    - 右侧以 3 列卡片展示当前角色的所有 Mod，自动读取包内 `preview.jpg` / `preview.png` / `1.png` / `cover.*`（采用内存流解码，**不占用磁盘文件句柄**，不影响目录切换）；
    - 点击卡片右上角「**放大**」弹出大图预览浮层，点击任意位置或按 `ESC` 关闭。
 2. **同角色互斥换皮 & 自动热重载**：
