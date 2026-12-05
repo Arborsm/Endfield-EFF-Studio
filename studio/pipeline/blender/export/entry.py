@@ -2046,6 +2046,11 @@ def main(argv: list[str] | None = None) -> int:
         for x in json_prop(scene, 'efmi_failed_components_json', [])
         if isinstance(x, (int, float))
     }
+    failed_cids.update(
+        int(x)
+        for x in json_prop(scene, 'efmi_native_passthrough_components_json', [])
+        if isinstance(x, (int, float))
+    )
     hidden_targets = collect_hidden_targets(
         mapped_cids, recon_cids, components, failed_cids, find_official
     )

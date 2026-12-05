@@ -227,6 +227,7 @@ export function ViewerPage() {
     variables: pkg.variables,
     clips: playback.clips,
     featuredClips: playback.featuredClips,
+    loadingClips: playback.loadingClips,
     selectedClip: playback.selectedClip,
     loadingClipFile: playback.loadingClipFile,
     clipStatus: playback.clipStatus,

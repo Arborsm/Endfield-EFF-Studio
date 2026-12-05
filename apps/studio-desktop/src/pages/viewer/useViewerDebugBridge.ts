@@ -22,6 +22,7 @@ export function useViewerDebugBridge({
   variables,
   clips,
   featuredClips,
+  loadingClips,
   selectedClip,
   loadingClipFile,
   clipStatus,
@@ -49,6 +50,7 @@ export function useViewerDebugBridge({
   variables: Record<string, number>;
   clips: ClipInfo[];
   featuredClips: FeaturedClipGroup[];
+  loadingClips: boolean;
   selectedClip: string;
   loadingClipFile: string;
   clipStatus: string;
@@ -87,6 +89,7 @@ export function useViewerDebugBridge({
         name: clip.name,
         duration: clip.duration,
       })),
+      loadingClips,
       featuredClips: featuredClips.map((group) => ({
         label: group.id || group.labelKey,
         items: group.items.map((item) => ({

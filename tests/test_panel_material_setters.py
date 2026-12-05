@@ -730,3 +730,50 @@ parts = PartJet
             desc = describe_package(pkg)
         self.assertNotIn('defaultVisible', desc['parts']['Body'])
         self.assertIs(desc['parts']['Jet']['defaultVisible'], False)
+
+    def test_viewer_keeps_weapon_only_replacement_visible(self):
+        from studio.server.methods.viewer import describe_package
+        with TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            (pkg / 'mod.ini').write_text(r"""
+[Mod]
+id = weapon-only-test
+format = 3
+[Mesh_PartWeapon]
+path = meshes/weapon.effres
+[PartWeapon]
+mesh = Mesh_PartWeapon
+visible = 1
+[ReplaceWeapon]
+target.asset = S_wpn_pistol_0008_01_lod0
+parts = PartWeapon
+""")
+            desc = describe_package(pkg)
+        self.assertNotIn('defaultVisible', desc['parts']['Weapon'])
+
+    def test_viewer_hides_weapon_when_character_parts_are_present(self):
+        from studio.server.methods.viewer import describe_package
+        with TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            (pkg / 'mod.ini').write_text(r"""
+[Mod]
+id = mixed-weapon-test
+format = 3
+[Mesh_PartBody]
+path = meshes/body.effres
+[Mesh_PartWeapon]
+path = meshes/weapon.effres
+[PartBody]
+mesh = Mesh_PartBody
+[PartWeapon]
+mesh = Mesh_PartWeapon
+[ReplaceBody]
+target.asset = S_actor_liino_body_01_lod0
+parts = PartBody
+[ReplaceWeapon]
+target.asset = S_wpn_sword_0003_01_lod0
+parts = PartWeapon
+""")
+            desc = describe_package(pkg)
+        self.assertNotIn('defaultVisible', desc['parts']['Body'])
+        self.assertIs(desc['parts']['Weapon']['defaultVisible'], False)

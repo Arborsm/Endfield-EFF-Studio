@@ -1156,6 +1156,34 @@ filename = texture/body_d.dds
             draw = parse_mod(root).components[0].draws[0]
         self.assertEqual(draw.texture_refs.get('Diffuse'), 'Resource-Body_D')
 
+    def test_raw_crossib_prefers_explicit_match_index_count_over_section_suffix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ini = r"""[TextureOverride_586b4574_123174_0]
+hash = d160fb72
+match_index_count = 123678
+handling = skip
+ib = Resource_Index
+vb0 = Resource_Position
+vb1 = Resource_Texcoord
+vb2 = Resource_Blend
+; [mesh:586b4574-123174-0.body_copy] [vertex_count:4]
+drawindexedinstanced = 12,1,0,0,0
+
+[Resource_Index]
+filename = ib.buf
+[Resource_Position]
+filename = vb0.buf
+[Resource_Texcoord]
+filename = vb1.buf
+[Resource_Blend]
+filename = vb2.buf
+"""
+            (root / 'mod.ini').write_text(ini, encoding='utf-8')
+            comp = parse_mod(root).components[0]
+        self.assertEqual(comp.hash, 'd160fb72')
+        self.assertEqual(comp.match_index_count, 123678)
+
     def test_raw_crossib_chain_duplicates_and_identity_markers_dropped(self) -> None:
         """RabbitFX chain-skeleton copies of the same range are dropped statically."""
         with tempfile.TemporaryDirectory() as tmp:

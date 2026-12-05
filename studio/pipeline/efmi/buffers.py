@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+from typing import Any
 
 import numpy as np
 
@@ -193,6 +194,98 @@ def decode_blend(path: Path, stride: int) -> tuple[np.ndarray, np.ndarray, str]:
     raise ValueError(f'{path}: unsupported Blend stride {stride}')
 
 
+def _fit_config_vertex_count(path: Path) -> int:
+    try:
+        header = np.fromfile(path, dtype='<f4', count=1)
+    except OSError:
+        return 0
+    if not len(header) or not np.isfinite(header[0]):
+        return 0
+    count = int(header[0])
+    return count if 0 < count <= 4_000_000 else 0
+
+
+def _decode_fit_positions(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Decode rest positions/frames embedded in a BodyFit config buffer.
+
+    The compute shader treats each vertex record as eight float4 slots starting
+    at float4 index 11.  Slot zero is exactly the source VB0 frame: XYZ rest
+    position plus the packed normal/tangent frame word in W.
+    """
+    rows = np.fromfile(path, dtype='<f4').reshape((-1, 4))
+    count = _fit_config_vertex_count(path)
+    end = 11 + count * 8
+    if not count or len(rows) < end:
+        raise ValueError(f'{path}: truncated BodyFit config buffer')
+    records = rows[11:end].reshape((count, 8, 4))
+    frame = records[:, 0, :]
+    pos = frame[:, :3].copy()
+    encoded = frame[:, 3].copy().view('<u4')
+    normals = decode_normals_10_10_10_2(encoded)
+    tangents = decode_packed_tangents(encoded, normals)
+    return pos, normals, tangents
+
+
+def _find_fit_position_config(
+    root: Path,
+    parsed: ParsedMod,
+    resource_names: dict[str, str],
+    lookup: Any,
+    ib: np.ndarray,
+) -> Path | None:
+    vb0_name = str(resource_names.get('vb0', '') or '')
+    tail = vb0_name.rsplit('\\', 1)[-1].casefold()
+    if tail not in {'resourcefitcurrent', 'resourcefitprevious'}:
+        return None
+
+    expected_rows: set[int] = set()
+    for key in ('vb1', 'vb2'):
+        name = str(resource_names.get(key, '') or '')
+        rd = lookup(name) if name else None
+        if rd is None or not rd.filename or not rd.stride:
+            continue
+        try:
+            expected_rows.add(resource_path(root, rd).stat().st_size // rd.stride)
+        except OSError:
+            pass
+
+    candidates: list[tuple[int, Path]] = []
+    seen: set[str] = set()
+    for rd in parsed.resources.values():
+        filename = rd.normalized_filename or rd.filename
+        if not filename:
+            continue
+        basename = Path(filename).name.casefold()
+        resource_name = str(rd.name or '').casefold()
+        if not (
+            re.fullmatch(r'resourcefitconfigc\d+', resource_name)
+            or re.fullmatch(r'bodyfit.*\.buf', basename)
+        ):
+            continue
+        path = resource_path(root, rd)
+        key = str(path.resolve()).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        count = _fit_config_vertex_count(path)
+        if count:
+            candidates.append((count, path))
+
+    exact = [path for count, path in candidates if count in expected_rows]
+    if exact:
+        return exact[0]
+    if len(candidates) == 1:
+        return candidates[0][1]
+    if len(ib):
+        maximum = int(ib.max())
+        large_enough = sorted(
+            (count, path) for count, path in candidates if count > maximum
+        )
+        if large_enough:
+            return large_enough[0][1]
+    return None
+
+
 def load_mesh_buffers(
     root: Path, parsed: ParsedMod, resource_names: dict[str, str]
 ) -> dict[str, np.ndarray | str]:
@@ -242,8 +335,19 @@ def load_mesh_buffers(
     ib_res = res('ib')
     ib = decode_indices(resource_path(root, ib_res), ib_res)
     vb0 = res('vb0')
-    position_path = resource_path(root, vb0)
-    if vb0.stride == 40:
+    fit_config = None
+    if not vb0.normalized_filename:
+        fit_config = _find_fit_position_config(
+            root, parsed, resource_names, lookup, ib
+        )
+    if fit_config is not None:
+        position_path = fit_config
+        pos, normals, tangents = _decode_fit_positions(fit_config)
+    else:
+        position_path = resource_path(root, vb0)
+    if fit_config is not None:
+        pass
+    elif vb0.stride == 40:
         rows = (
             read_structured(position_path, 40).copy().view('<f4').reshape(-1, 10)
         )

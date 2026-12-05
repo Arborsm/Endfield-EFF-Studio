@@ -772,20 +772,32 @@ def describe_package(pkg_dir: Path) -> dict[str, Any]:
             state_ini = None
 
     constants = _parse_constants(sections.get('Constants', {}))
+    weapon_parts: set[str] = set()
+    has_non_weapon_replacement = False
     for rep in replaces.values():
         lower_asset = (rep.get('targetAsset') or '').lower()
         if not lower_asset:
             continue
-        if (
-            'vfx' in lower_asset
-            or 'toppotential' in lower_asset
-            or '_skill_' in lower_asset
-            or lower_asset.startswith('s_wpn_')
-        ):
-            for raw_part in rep.get('parts') or []:
-                pname = re.sub(r'^Part', '', raw_part.strip())
+        part_names = {
+            re.sub(r'^Part', '', raw_part.strip())
+            for raw_part in rep.get('parts') or []
+        }
+        if lower_asset.startswith('s_wpn_'):
+            weapon_parts.update(part_names)
+        else:
+            has_non_weapon_replacement = True
+        if 'vfx' in lower_asset or 'toppotential' in lower_asset or '_skill_' in lower_asset:
+            for pname in part_names:
                 if pname in parts:
                     parts[pname]['defaultVisible'] = False
+    # Character replacement packages keep weapon parts hidden because the
+    # offline viewer does not reconstruct weapon sockets. A weapon-only
+    # package, however, has no other visible content; hiding its sole weapon
+    # would make the viewer validation report a false empty scene.
+    if has_non_weapon_replacement:
+        for pname in weapon_parts:
+            if pname in parts:
+                parts[pname]['defaultVisible'] = False
     actor = _extract_actor(materials, material_payloads, replaces, renders=renders, pkg_dir=pkg_dir)
     material_props = extract_material_props(material_payloads)
     switch_groups = _build_switch_groups(constants, key_switches, parts, state_ini)

@@ -1093,7 +1093,7 @@ def collect_component_draws(
                 )
     dynamic_cf = {str(v).casefold() for v in (dynamic_variables or ())}
     dynamic_set = set(dynamic_variables or ())
-    protected_cf = set(switch_domains_cf)
+    protected_cf = set(switch_domains_cf) | dynamic_cf
     for _pv in (protected_variables or ()):
         _s = str(_pv)
         protected_cf.add(_s.casefold())
@@ -2103,6 +2103,14 @@ def replay_external_draws(
             replay_switch_cf.add(
                 ('$' + _s.rsplit('\\', 1)[-1].lstrip('$')).casefold()
             )
+    for _dv in dynamic_set:
+        _s = str(_dv)
+        replay_switch_cf.add(_s.casefold())
+        replay_switch_cf.add(('$' + _s.lstrip('$')).casefold())
+        if '\\' in _s:
+            replay_switch_cf.add(
+                ('$' + _s.rsplit('\\', 1)[-1].lstrip('$')).casefold()
+            )
     deduped_sections = list({id(s): s for s in section_map.values()}.values())
     resolve_pool_copy = make_pool_copy_resolver(deduped_sections, components)
 
@@ -2689,6 +2697,65 @@ def _remove_condition_term(condition: str, term: str) -> str:
     return ' && '.join(kept)
 
 
+_RUNTIME_IMPLEMENTATION_LEAF_VARS = frozenset({
+    'merged_skeleton_instance_id',
+    'draw_call_instance_id',
+    'instance_config_vs_cb_slot',
+    'double_sided',
+})
+
+
+def _is_runtime_implementation_atom(atom: str) -> bool:
+    """Whether one condition atom only selects a renderer implementation path."""
+    text = _strip_parens(str(atom or '').strip())
+    if text.startswith('!'):
+        text = _strip_parens(text[1:].strip())
+    if not text:
+        return False
+    if _classify_shader_term(text) is not None:
+        return True
+    low = text.casefold()
+    if 'vs-cb' in low or 'ps-cb' in low:
+        return True
+    variables = re.findall(r'\$[\\\w]+', text)
+    if not variables:
+        return False
+    for var in variables:
+        leaf = var.rsplit('\\', 1)[-1].lstrip('$').casefold()
+        if leaf in _RUNTIME_IMPLEMENTATION_LEAF_VARS:
+            continue
+        if leaf.startswith(('alpha_ready_', 'alpha_pending_')):
+            continue
+        return False
+    return True
+
+
+def _strip_runtime_implementation_conditions(conditions: list[str]) -> tuple[str, ...]:
+    """Remove renderer implementation guards while preserving user-facing state."""
+    stripped: list[str] = []
+    for condition in conditions or ():
+        parts = _split_top_and(str(condition).strip())
+        if len(parts) > 1:
+            kept = [
+                part.strip()
+                for part in parts
+                if part.strip() and not _is_runtime_implementation_atom(part)
+            ]
+            if kept:
+                text = ' && '.join(kept)
+            elif any(_is_runtime_implementation_atom(part) for part in parts):
+                continue
+            else:
+                text = str(condition).strip()
+        elif _is_runtime_implementation_atom(str(condition)):
+            continue
+        else:
+            text = str(condition).strip()
+        if text and text not in stripped:
+            stripped.append(text)
+    return tuple(stripped)
+
+
 def drop_shader_variant_draws(components: dict) -> int:
     """Drop custom-shader draws when their plain fallback draws the same range."""
     dropped = 0
@@ -2866,4 +2933,48 @@ def drop_shader_variant_draws(components: dict) -> int:
                 draw for draw in component.draws if id(draw) not in drop_ids
             ]
             dropped += len(drop_ids)
+
+        implementation_groups: dict[tuple, list] = {}
+        for draw in component.draws:
+            resources_key = tuple(
+                sorted((getattr(draw, 'resources', None) or {}).items())
+            )
+            textures_key = tuple(
+                sorted((getattr(draw, 'texture_refs', None) or {}).items())
+            )
+            implementation_groups.setdefault(
+                (
+                    int(draw.first),
+                    int(draw.count),
+                    bool(draw.ttl),
+                    resources_key,
+                    textures_key,
+                ),
+                [],
+            ).append(draw)
+        runtime_drop_ids: set[int] = set()
+        for impl_draws in implementation_groups.values():
+            if len(impl_draws) < 2:
+                continue
+            by_stripped_conditions: dict[tuple[str, ...], list] = {}
+            for draw in impl_draws:
+                stripped_conditions = _strip_runtime_implementation_conditions(
+                    draw.conditions
+                )
+                by_stripped_conditions.setdefault(stripped_conditions, []).append(draw)
+            for stripped_conditions, equivalent_draws in by_stripped_conditions.items():
+                if len(equivalent_draws) < 2:
+                    continue
+                survivor = equivalent_draws[0]
+                survivor.conditions = list(stripped_conditions)
+                runtime_drop_ids.update(
+                    id(draw) for draw in equivalent_draws[1:]
+                )
+        if runtime_drop_ids:
+            component.draws = [
+                draw
+                for draw in component.draws
+                if id(draw) not in runtime_drop_ids
+            ]
+            dropped += len(runtime_drop_ids)
     return dropped
