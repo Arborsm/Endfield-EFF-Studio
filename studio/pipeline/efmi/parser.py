@@ -771,6 +771,24 @@ def parse_mod(root: Path, ini_name: str | None = None) -> ParsedMod:
 
     has_merged_skeleton = resolve_skeleton_layout(all_sections, components)
 
+    # Raw CrossIB draws may be executed by a TextureOverride section whose
+    # renderer/palette is not the provider that authored the blend buffer.
+    # Move them back to the provider component before any palette-dependent
+    # processing.  Merged-skeleton mods use one global palette, so their
+    # cross-section draws are already correct.
+    if not has_merged_skeleton:
+        from studio.pipeline.efmi.bone_offsets import reassign_cross_component_draws
+        reassigned = reassign_cross_component_draws(components)
+        if reassigned:
+            print(
+                'CROSS_COMPONENT_DRAWS_REASSIGNED',
+                len(reassigned),
+                [
+                    (row['draw'], row['from'], row['to'], row['action'])
+                    for row in reassigned
+                ],
+            )
+
     filter_non_color_pass_draws(components)
 
     dropped_shader_variants = 0

@@ -367,6 +367,14 @@ def add_body_base_part(
         if best is None:
             continue
         _score, source_part, mesh_name, material = best
+        source_visible = _kv(by_name[source_part], 'visible')
+        visible = _complement_visible(source_visible, domains)
+        if visible is None:
+            # A broad ``!(a && b)`` fallback also draws while *other* variants
+            # of the same region are active.  For multi-variant mods that
+            # duplicates the lower body (Liino), so skip the base rather than
+            # inventing an unsafe complement.
+            continue
         section_name = part_name
         serial = 1
         while section_name in used_names:
@@ -381,10 +389,6 @@ def add_body_base_part(
         clone_mesh_name = f'Mesh{section_name}'
         sections.append(_Section(clone_mesh_name, [f'path={clone_rel}']))
         mesh_name = clone_mesh_name
-        source_visible = _kv(by_name[source_part], 'visible')
-        visible = _complement_visible(source_visible, domains)
-        if visible is None:
-            visible = f'!({source_visible})'
         sections.append(_Section(section_name, [
             f'mesh={mesh_name}',
             f'visible={visible}',

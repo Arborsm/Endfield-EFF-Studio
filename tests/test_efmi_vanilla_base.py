@@ -117,6 +117,33 @@ class BodyBaseTests(unittest.TestCase):
             self.assertIn('[MeshPartBodyBase_0]\npath=meshes/PartBodyBase_0.effres', text)
             self.assertIn('visible=($switch_1 == 1 || $switch_1 == 2 || $switch_1 == 3)', text)
 
+    def test_complex_variant_condition_is_not_approximated(self):
+        with tempfile.TemporaryDirectory() as td:
+            package, official = self._packages(Path(td))
+            ini = package / 'mod.ini'
+            text = ini.read_text(encoding='utf-8')
+            text = text.replace(
+                'visible=($switch_1 == 0)\nmaterial_slot=0',
+                'visible=(($switch_1 == 0) && ($switch_2 == 1))\nmaterial_slot=0',
+                1,
+            )
+            text = text.replace(
+                'visible=($switch_1 == 1)\nmaterial_slot=0',
+                'visible=1\nmaterial_slot=0',
+                1,
+            )
+            text = text.replace(
+                'visible=($switch_2 == 1)\nmaterial_slot=0',
+                'visible=1\nmaterial_slot=0',
+                1,
+            )
+            ini.write_text(text, encoding='utf-8')
+            self.assertEqual(
+                add_body_base_part(package, official, mesh_reader=self._reader()), []
+            )
+            self.assertNotIn('PartBodyBase_0', ini.read_text(encoding='utf-8'))
+            self.assertFalse((package / 'meshes' / 'PartBodyBase_0.effres').exists())
+
     def test_cloned_mesh_declares_the_new_part_in_its_envelope(self):
         with tempfile.TemporaryDirectory() as td:
             package, official = self._packages(Path(td))

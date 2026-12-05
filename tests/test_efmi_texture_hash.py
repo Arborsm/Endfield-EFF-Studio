@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 
 from studio.pipeline.efmi.texture_hash import (
+    _is_pure_runtime_guard,
     crc32c_append,
     is_unmodified_texture_dump,
     official_texture_hashes,
@@ -34,6 +35,13 @@ def _make_dx10_dds(
 
 
 class TextureHashTests(unittest.TestCase):
+    def test_managed_slot_guard_is_a_runtime_guard(self):
+        self.assertTrue(_is_pure_runtime_guard(
+            r'$managed_slot_id == $\modmanageragl\group_12\active_slot',
+            set(),
+        ))
+        self.assertFalse(_is_pure_runtime_guard('$swapkey0 == 1', set()))
+
     def test_static_and_conflicting_replacements(self):
         mip = bytes(range(16))
         digest = texture2d_hash(mip, 4, 4, 1, 99)

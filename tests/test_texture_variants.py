@@ -181,6 +181,50 @@ class TextureVariantTests(unittest.TestCase):
             self.assertIn('float._HairBrowMaskThreshold=0.0', decoded[1].decode('utf-8'))
             self.assertEqual(repair_hair_materials(package), {'sections': 0, 'materials': 0})
 
+    def test_repair_hair_materials_clamps_inherited_brow_mask(self):
+        with tempfile.TemporaryDirectory() as td:
+            package = Path(td) / 'package'
+            (package / 'materials').mkdir(parents=True)
+            payload = (
+                b'format=EFFMAT\nversion=1\noverrides=true\n'
+                b'source=assets/test/hair.mat\nname=M_hair\nrender_queue=2000\n'
+                b'float._HairBrowMaskThreshold=0.5\n'
+                b';EFF_MATERIAL_IMPORT={"texture._HairBrowMask":"mask"}\n'
+            )
+            (package / 'materials' / 'M_hair_base.effres').write_bytes(
+                _build_material_envelope(
+                    ['EFF_AUTHOR_MATERIAL_EDITS/1', 'MaterialM_hair_base',
+                     'materials/M_hair_base.effres', 'assets/test/hair.mat', 'M_hair'],
+                    payload,
+                )
+            )
+            (package / 'materials' / 'M_cloth.effres').write_bytes(
+                _build_material_envelope(
+                    ['EFF_AUTHOR_MATERIAL_EDITS/1', 'MaterialM_cloth',
+                     'materials/M_cloth.effres', 'assets/test/cloth.mat', 'M_cloth'],
+                    b'format=EFFMAT\nversion=1\nsource=assets/test/cloth.mat\nname=M_cloth\n',
+                )
+            )
+            (package / 'mod.ini').write_text(
+                '[Mod]\nformat=3\nid=Test\n'
+                '[MaterialM_hair_base]\npath=materials/M_hair_base.effres\n'
+                'source.path=assets/test/hair.mat\nsource.asset=M_hair\n'
+                'texture._BaseMap=TextureHair\n'
+                '[MaterialM_cloth]\npath=materials/M_cloth.effres\n'
+                'source.path=assets/test/cloth.mat\nsource.asset=M_cloth\n'
+                'texture._BaseMap=TextureCloth\n', encoding='utf-8')
+            result = repair_hair_materials(package)
+            self.assertEqual(result, {'sections': 0, 'materials': 1})
+            decoded = _read_material_envelope(
+                (package / 'materials' / 'M_hair_base.effres').read_bytes())
+            self.assertIsNotNone(decoded)
+            self.assertIn('float._HairBrowMaskThreshold=0.0',
+                          decoded[1].decode('utf-8'))
+            cloth = _read_material_envelope(
+                (package / 'materials' / 'M_cloth.effres').read_bytes())
+            self.assertIsNotNone(cloth)
+            self.assertNotIn('_HairBrowMaskThreshold', cloth[1].decode('utf-8'))
+
     def test_repair_material_clone_files_for_existing_package(self):
         with tempfile.TemporaryDirectory() as td:
             package = Path(td) / 'package'

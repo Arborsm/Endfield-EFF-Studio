@@ -419,7 +419,8 @@ def apply_ib_skip_components(
     for sib in sorted(root.glob('*.ini')):
         if sib == ini_path or sib.name.lower().startswith('disabled'):
             continue
-        if 'ibskip' not in sib.stem.lower():
+        stem = sib.stem.lower()
+        if 'ibskip' not in stem and 'skip' not in stem:
             continue
         try:
             _, sib_sections = parse_ini(sib)

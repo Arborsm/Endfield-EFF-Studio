@@ -3,7 +3,10 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from studio.pipeline.efmi.package_ini import normalize_package_ini
+from studio.pipeline.efmi.package_ini import (
+    normalize_package_ini,
+    promote_shape_control_sections,
+)
 
 
 class PackageIniTests(unittest.TestCase):
@@ -39,6 +42,47 @@ class PackageIniTests(unittest.TestCase):
             normalize_package_ini(package)
             self.assertEqual((package / 'mod.ini.off').read_bytes(),
                              b'[KeySwitch1]\nlabel=x\n')
+
+    def test_legacy_control_sections_are_promoted(self):
+        with tempfile.TemporaryDirectory() as td:
+            package = Path(td)
+            payload = (
+                b'[Mod]\nformat=3\ncontrols=ini\n'
+                b'[Constants]\npersist $efmi_shape_boobsize=1\n'
+                b'[Control1]\nvariable=$efmi_shape_boobsize\n'
+                b'label=Boobsize\nmin=0\nmax=1\n'
+                b'[PartBody]\nshape.boobs=$efmi_shape_boobsize\n'
+            )
+            (package / 'mod.ini').write_bytes(payload)
+            report = promote_shape_control_sections(package)
+            self.assertEqual(report['promoted'], {'mod.ini': ['Control1']})
+            text = (package / 'mod.ini').read_text(encoding='utf-8')
+            self.assertIn('[ShapeControl1]', text)
+            self.assertNotIn('[Control1]', text)
+
+    def test_unrelated_control_section_is_not_promoted(self):
+        with tempfile.TemporaryDirectory() as td:
+            package = Path(td)
+            payload = (
+                b'[Mod]\nformat=3\ncontrols=ini\n'
+                b'[Control0]\nname=chest\n'
+            )
+            (package / 'mod.ini').write_bytes(payload)
+            report = promote_shape_control_sections(package)
+            self.assertEqual(report['promoted'], {})
+            self.assertEqual((package / 'mod.ini').read_bytes(), payload)
+
+    def test_control_section_kept_without_controls_ini(self):
+        with tempfile.TemporaryDirectory() as td:
+            package = Path(td)
+            payload = (
+                b'[Mod]\nformat=3\n'
+                b'[Control1]\nvariable=$size\nmin=0\nmax=1\n'
+            )
+            (package / 'mod.ini').write_bytes(payload)
+            report = promote_shape_control_sections(package)
+            self.assertEqual(report['promoted'], {})
+            self.assertEqual((package / 'mod.ini').read_bytes(), payload)
 
 
 if __name__ == '__main__':

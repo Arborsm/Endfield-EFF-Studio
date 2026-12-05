@@ -2772,7 +2772,9 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         print('MATERIAL_REPAIRS_FAILED', exc)
     vanilla_base_reports = []
-    if add_body_base:
+    if add_body_base and slot_map.get('local_bone_palettes'):
+        print('BODY_BASE_SKIPPED_LOCAL_PALETTE', len(slot_map['local_bone_palettes']))
+    elif add_body_base:
         try:
             from EFF_Blender import eiem_format as _mesh_format
             from studio.pipeline.efmi.vanilla_base import add_body_base_part
@@ -2794,7 +2796,11 @@ def main(argv: list[str] | None = None) -> int:
         print('MESH_DEDUPE_FAILED', exc)
 
     try:
-        from studio.pipeline.efmi.package_ini import normalize_package_ini
+        from studio.pipeline.efmi.package_ini import (
+            normalize_package_ini,
+            promote_shape_control_sections,
+        )
+        print('SHAPE_CONTROLS', promote_shape_control_sections(Path(out)))
         print('INI_NORMALIZED', normalize_package_ini(Path(out)))
     except Exception as exc:
         print('INI_NORMALIZE_FAILED', exc)

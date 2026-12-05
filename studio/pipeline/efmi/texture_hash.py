@@ -360,10 +360,18 @@ _META_KV_RE = re.compile(
 )
 
 
+_MANAGED_SLOT_GUARD_RE = re.compile(
+    r'^\$managed_slot_id\s*==\s*\$\\modmanageragl\\[\w\\]+$',
+    re.IGNORECASE,
+)
+
+
 def _is_pure_runtime_guard(cond: str, switch_vars_cf: set[str]) -> bool:
     """Return True when ``cond`` only checks non-switch runtime detection/scope state."""
     if not cond or not cond.strip():
         return False
+    if _MANAGED_SLOT_GUARD_RE.fullmatch(cond.strip()):
+        return True
     vars_in = re.findall(r'\$[\\\w]+', cond)
     if not vars_in:
         return False

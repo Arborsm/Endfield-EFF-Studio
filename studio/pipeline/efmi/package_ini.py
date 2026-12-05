@@ -15,7 +15,75 @@ from pathlib import Path
 
 _PACKAGE_INIS = ('mod.ini', 'mod.ini.off', 'state.ini')
 
-__all__ = ['normalize_package_ini']
+__all__ = ['normalize_package_ini', 'promote_shape_control_sections']
+
+
+def _promote_control_text(text: str) -> tuple[str, list[str]]:
+    """Rename legacy ``[ControlN]`` shape declarations to ``[ShapeControlN]``.
+
+    EFF's runtime, F9 switcher and Studio viewer all read ``[ShapeControlN]``;
+    the native author writer used to emit ``[ControlN]``, which was silently
+    ignored (no slider UI and ``EFF_SetModControlValue`` rejected the write).
+    Only declarations that carry ``variable=`` and ``min=``/``max=`` inside a
+    ``controls=ini`` package are rewritten, so unrelated sections are kept.
+    """
+    if not re.search(r'(?mi)^controls\s*=\s*ini\s*$', text):
+        return text, []
+    existing = {
+        match.group(1)
+        for match in re.finditer(r'(?m)^\[ShapeControl(\d+)\][ \t]*$', text)
+    }
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    promoted: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        header = re.match(r'^\[Control(\d+)\][ \t]*$', line.rstrip('\r\n'))
+        if header and header.group(1) not in existing:
+            body_end = index + 1
+            while body_end < len(lines) and not lines[body_end].lstrip().startswith('['):
+                body_end += 1
+            body = ''.join(lines[index + 1:body_end])
+            if (
+                re.search(r'(?m)^variable\s*=\s*\S', body)
+                and re.search(r'(?m)^(?:min|max)\s*=', body)
+            ):
+                out.append(line.replace(
+                    f'[Control{header.group(1)}]',
+                    f'[ShapeControl{header.group(1)}]',
+                    1,
+                ))
+                out.extend(lines[index + 1:body_end])
+                promoted.append(f'Control{header.group(1)}')
+                index = body_end
+                continue
+        out.append(line)
+        index += 1
+    return ''.join(out), promoted
+
+
+def promote_shape_control_sections(package: Path) -> dict:
+    """Rewrite legacy shape-control sections in ``mod.ini``/``mod.ini.off``.
+
+    Returns ``{'promoted': {filename: [old section, ...]}}``.
+    """
+    package = Path(package)
+    promoted: dict[str, list[str]] = {}
+    for name in ('mod.ini', 'mod.ini.off'):
+        path = package / name
+        if not path.is_file():
+            continue
+        raw = path.read_bytes()
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            continue
+        fixed, sections = _promote_control_text(text)
+        if sections:
+            path.write_bytes(fixed.encode('utf-8'))
+            promoted[name] = sections
+    return {'promoted': promoted}
 
 
 def normalize_package_ini(package: Path) -> dict:
